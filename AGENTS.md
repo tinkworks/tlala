@@ -47,7 +47,16 @@ In this order. Each step ends with a number measured against TLC on the same spe
 6. **Trace validation**: a `tlala-trace` crate a Rust program uses to write its state after each
    step as JSON lines; `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step (with the spec's variables mapped from the log), and names the first that isn't.
-7. **Later**: parallel search, symmetry, liveness (`<>`, `~>`, fairness).
+7. **tear models from a spec**: a `tlala-tear` crate that turns a spec into a
+   [tear](https://crates.io/crates/tear-pbt) model test. tear generates sequences of the spec's
+   enabled actions, runs each on the Rust implementation, and after every step checks that a
+   refinement mapping (implementation state to spec state) gives the state the spec reaches. A failure
+   shrinks to the shortest such sequence.
+8. **Link code, proofs and specs**: an attribute on a Rust type names the spec variables its fields
+   map to, used by both 6 and 7. A manifest names which Lean theorem (Aeneas or hand-written) covers
+   which spec invariant, with the SHA-256 of the code it was proved on, so `tlala check` reports
+   every invariant as model-checked, tested on runs, proved on code, or none.
+9. **Later**: parallel search, symmetry, liveness (`<>`, `~>`, fairness).
 
 ## Validate
 

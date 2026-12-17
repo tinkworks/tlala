@@ -15,8 +15,14 @@ The plan is in [AGENTS.md](AGENTS.md#next).
   each logged step against the specification's next-state relation. A model says what a design
   promises; this says whether the code that ships keeps it on the runs it had.
 
+- **Model tests from a spec**: [tear](https://crates.io/crates/tear-pbt) generates runs of the spec's
+  actions, drives the Rust implementation through them, and checks it against the spec after every
+  step.
+- **One map from code to proofs**: which invariant is model-checked, tested on real runs, or proved
+  on the code by Lean, on which version of the code.
+
 It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
-[Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that.
+[Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that, and tlala records them.
 
 ## License
 
