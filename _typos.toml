@@ -1,2 +1,6 @@
 [default]
 locale = "en-us"
+
+# Names of tinkworks repositories.
+[default.extend-words]
+mek = "mek"

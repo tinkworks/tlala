@@ -16,6 +16,39 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
+- Same answer as TLC 1.7.4, or a named, tested reason why not. A spec tlala can't read yet is an
+  error naming the construct, never a silent pass.
+
+## Map
+
+- `src/main.rs`: the command line. Nothing else yet.
+- `tests/cli.rs`: runs the built binary.
+
+## Next
+
+In this order. Each step ends with a number measured against TLC on the same spec and config.
+
+1. **Parse.** A lexer and parser for the TLA+ the target specs use: modules, `EXTENDS`,
+   `CONSTANTS`, `VARIABLES`, operator definitions with arguments, `LET`, `IF`, `CASE`, `\A`/`\E`,
+   `CHOOSE`, sets, set comprehension and filter, functions, records, tuples, `EXCEPT`, `DOMAIN`,
+   primes, `UNCHANGED`, `[][Next]_vars`. `tlala parse <spec.tla>` exits 0 or prints the first error
+   at its line and column. Targets: mek's `JobLease.tla` and `Provenance.tla`, reseetz's
+   `ReceiptProtocol.tla`, tot's `ModelSwap.tla`.
+2. **Read a TLC config**: `CONSTANT(S)` with model values and sets of them, `INIT`/`NEXT` or
+   `SPECIFICATION`, `INVARIANT(S)`, `CONSTRAINT`. Unknown keys are errors.
+3. **Evaluate**: values (booleans, integers, strings, model values, sets, functions, records,
+   sequences) and the standard modules those specs use: Naturals, Integers, Sequences, FiniteSets,
+   TLC.
+4. **Check safety**: breadth-first search over the next-state relation from every initial state,
+   deduplicated by fingerprint; each invariant checked in every state; a violation prints the
+   shortest trace. Report distinct states found and compare with TLC's count.
+5. **Parity in CI**: every target spec and safety config, the result and the state count matched
+   against TLC's, recorded with the machine and date.
+6. **Trace validation**: a `tlala-trace` crate a Rust program uses to write its state after each
+   step as JSON lines; `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
+   `Next` step (with the spec's variables mapped from the log), and names the first that isn't.
+7. **Later**: parallel search, symmetry, liveness (`<>`, `~>`, fairness).
+
 ## Validate
 
 ```bash

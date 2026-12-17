@@ -1,3 +1,24 @@
 # tlala
 
 Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
+
+**Status: nothing works yet.** This is the start of the repository: `tlala --version` is all it does.
+The plan is in [AGENTS.md](AGENTS.md#next).
+
+## What it is for
+
+- **A model checker for the TLA+ that real specifications use**, in one Rust binary with no JVM:
+  the safety configs of the specifications in tinkworks' repositories (mek's `JobLease.tla` and
+  `Provenance.tla`, reseetz's `ReceiptProtocol.tla`, tot's `ModelSwap.tla`), with the same answer
+  and the same number of distinct states as TLC.
+- **Trace validation**: a Rust program logs its state changes through a small crate, and tlala checks
+  each logged step against the specification's next-state relation. A model says what a design
+  promises; this says whether the code that ships keeps it on the runs it had.
+
+It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
+[Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that.
+
+## License
+
+Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md)
+(FSL-1.1-ALv2).
