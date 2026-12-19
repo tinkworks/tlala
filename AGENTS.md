@@ -21,14 +21,17 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
 ## Map
 
-- `src/main.rs`: the command line. Nothing else yet.
+- `src/main.rs`: the command line, its exit codes, and the test that every target spec parses.
+- `src/lexer.rs`: text to tokens with line and column; one spelling per operator.
+- `src/parser.rs`: tokens to `src/ast.rs`, by precedence; junction lists end at their bullets' column.
 - `tests/cli.rs`: runs the built binary.
+- `tests/specs/`: copies of the target specs, with where each came from.
 
 ## Next
 
 In this order. Each step ends with a number measured against TLC on the same spec and config.
 
-1. **Parse.** A lexer and parser for the TLA+ the target specs use: modules, `EXTENDS`,
+1. **Parse.** Done (#1). A lexer and parser for the TLA+ the target specs use: modules, `EXTENDS`,
    `CONSTANTS`, `VARIABLES`, operator definitions with arguments, `LET`, `IF`, `CASE`, `\A`/`\E`,
    `CHOOSE`, sets, set comprehension and filter, functions, records, tuples, `EXCEPT`, `DOMAIN`,
    primes, `UNCHANGED`, `[][Next]_vars`. `tlala parse <spec.tla>` exits 0 or prints the first error
