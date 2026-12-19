@@ -2,8 +2,20 @@
 
 Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
-**Status: nothing works yet.** This is the start of the repository: `tlala --version` is all it does.
-The plan is in [AGENTS.md](AGENTS.md#next).
+**Status: it parses.** `tlala parse <spec.tla>...` reads each module and says what it holds, or
+prints the first error as `file:line:col: message`. It checks nothing yet. The plan is in
+[AGENTS.md](AGENTS.md#next).
+
+```bash
+tlala parse tests/specs/*.tla
+```
+
+Exit codes: 0 every file parsed; 1 a syntax error; 2 a wrong command line; 3 a file that can't be
+read; 4 valid TLA+ that tlala doesn't read yet (`INSTANCE`, `M!Op`, user-defined infix operators,
+`\AA`/`\EE`, proofs).
+
+Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug build: measured
+2026-12-19 on an Apple M3 Max with `time ./target/debug/tlala parse tests/specs/*.tla`.
 
 ## What it is for
 
