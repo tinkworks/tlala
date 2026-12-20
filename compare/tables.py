@@ -84,17 +84,20 @@ def main():
       f"{max(r['rss_mb'] for _, r in have):.0f} MB |")
     for t in tools:
         same_n = diff_n = err = rc_only = 0
-        ratios, tot, rss = [], 0.0, 0.0
+        ratios, tot, rss, read, tlc_read = [], 0.0, 0.0, 0, 0.0
         for e, ref in have:
             r = base.get(f"{t}|{e['repo']}|{e['cfg']}")
             if not r:
                 continue
+            if r["verdict"].startswith(("error", "TIMEOUT")):
+                err += 1  # a refusal is not a time: it stays out of the sums, the means and the memory
+                continue
             tot += r["wall"]
+            tlc_read += ref["wall"]
+            read += 1
             rss = max(rss, r["rss_mb"])
             ratios.append(ref["wall"] / r["wall"])
-            if r["verdict"].startswith(("error", "TIMEOUT")):
-                err += 1
-            elif t != "tlx-default" and cp.same(ref, r, base.get(f"tlc-w1|{e['repo']}|{e['cfg']}")):
+            if t != "tlx-default" and cp.same(ref, r, base.get(f"tlc-w1|{e['repo']}|{e['cfg']}")):
                 same_n += 1
             elif t != "tlx-default" and cp.same(ref, r, base.get(f"tlc-w1|{e['repo']}|{e['cfg']}"), rc=False):
                 rc_only += 1
@@ -103,10 +106,13 @@ def main():
             else:
                 diff_n += 1
         label = {"tlx-default": "tlx default (same verdict only)"}.get(t, t)
-        w(f"| {label} | {same_n} | {rc_only if t != 'tlx-default' else '—'} | {diff_n} | {err} | {tot:.0f} s | {geomean(ratios):.1f}× | {rss:.0f} MB |")
+        total = f"{tot:.0f} s" if not err else f"{tot:.0f} s over the {read} read (TLC: {tlc_read:.0f} s)"
+        w(f"| {label} | {same_n} | {rc_only if t != 'tlx-default' else '—'} | {diff_n} | {err} | {total} | {geomean(ratios):.1f}× | {rss:.0f} MB |")
     w("")
     w("“Same answer” means the same verdict, the same exit code, the same number of distinct states on a pass and the same "
-      "length of counterexample on a violation. For `tlx default` only the verdict is compared.\n")
+      "length of counterexample on a safety violation (against one-worker TLC where that one is shorter); of a liveness "
+      "violation only that it exists is compared. For `tlx default` only the verdict is compared. A config a tool refused "
+      "(errors) is left out of its total time, geometric mean and largest memory.\n")
 
     # ---- every config
     w("## Every config\n")
@@ -190,6 +196,8 @@ def main():
         changed = base_ref and (base_ref["verdict"] != ref["verdict"] or base_ref["trace"] != ref["trace"]
                                 or base_ref.get("distinct") != ref.get("distinct"))
         stats["mutants"] += 1
+        if ref["verdict"] != "pass" and base_ref and base_ref["verdict"] == ref["verdict"]:
+            stats["already_fails"] += 1  # the unbroken config already fails the same way
         stats["tlc_violation" if ref["verdict"] != "pass" else "tlc_pass"] += 1
         if changed:
             stats["changes_answer"] += 1
@@ -217,7 +225,8 @@ def main():
       f"{stats['tlc_violation']} and a pass on {stats['tlc_pass']}.")
     w(f"Same answer as TLC: tla-mc {stats['tla-mc_same']}, tlx {stats['tlx_same']}, tlx default (verdict only) {stats['tlx-default_same']} "
       f"of {stats['mutants']}. A violation TLC found and the checker passed (a missed violation): tla-mc {stats['tla-mc_missed']}, "
-      f"tlx {stats['tlx_missed']}.\n")
+      f"tlx {stats['tlx_missed']}. Of the {stats['tlc_violation']} violations, {stats['already_fails']} start from a config that "
+      f"already fails the same way, so {stats['tlc_violation'] - stats['already_fails']} show that a planted bug is noticed.\n")
     RESULTS.mkdir(exist_ok=True)
     (RESULTS / "RESULTS.md").write_text("\n".join(out))
     print(f"wrote {RESULTS}/RESULTS.md")

@@ -39,10 +39,12 @@ It does not translate Rust into TLA+, and it is not a proof assistant: for proof
 ## Rust checkers instead of TLC
 
 [compare/](compare/README.md) runs TLC 1.7.4, tla-mc 0.4.3 and tlx 0.3.2 on the 120 configs of the
-specs in eight tinkworks repositories, and on 76 broken versions of them. tlx gave TLC's verdict,
-exit code, number of distinct states and counterexample length on all 120 configs and on 75 of the 76
-broken specs; tla-mc could not read 3 configs and gives other exit codes for deadlock and liveness.
-tlx took 905 s over all 120 configs against TLC's 3,452 s, on one 4-core machine (2026-12-20, `compare/run.sh all`); the full
+specs in eight tinkworks repositories, and on 76 broken versions of them. tlx gave TLC's verdict and exit code on all 120 configs, the same number of distinct states on the 57 passing
+ones and the same counterexample length on the 62 safety violations (6 only against one-worker TLC; the one
+liveness violation has 14 states in TLC and 17 in tlx), and found a violation in all 62 violating broken specs (75
+of 76 answered like TLC; one named another invariant). tla-mc could not read 3 configs and gives other exit codes
+for deadlock and liveness.
+tlx took 905 s over all 120 configs against TLC's 3,452 s (tla-mc: 1,160 s over the 117 it read, against TLC's 3,136 s on those), on one 4-core machine (2026-12-20, `compare/run.sh all`); the full
 tables and the recommendation are in [compare/README.md](compare/README.md). It needs Java, so CI
 doesn't run it.
 

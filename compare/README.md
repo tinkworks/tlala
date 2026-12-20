@@ -7,11 +7,11 @@ Details and reasons are below; the tables are in [results/RESULTS.md](results/RE
 
 | | TLC 1.7.4 | tla-mc 0.4.3 | tlx 0.3.2 (`-tlc`) |
 |---|---|---|---|
-| Same verdict, exit code, distinct states and counterexample length as TLC, of 120 configs | — | 116 (+1 with another exit code, 3 errors) | **120** |
+| Same verdict and exit code as TLC, of 120 configs; the same distinct states on the 57 passes, the same counterexample length on the 62 safety violations (6 of them only against one-worker TLC; the one liveness violation, `BrokerLeaseNoResumeBudget.cfg`: 14 states in TLC, 17 in tlx) | — | 116 (+1 with another exit code, 3 errors) | **120** |
 | Same, of 76 broken specs (mutants) | — | 46 (+18 other exit code, 11 errors, 1 other invariant named) | **75** (1 other invariant named) |
 | A violation TLC found that the checker passed | — | 0 | 0 |
-| Time, sum over 120 configs | 3,452 s | 1,160 s | 905 s |
-| Time, 14 configs where TLC took 30 s or more | 3,071 s | 1,084 s | 721 s |
+| Time, sum over the configs the tool read (tla-mc 117 of 120; TLC's sum over those 117: 3,136 s) | 3,452 s | 1,160 s | 905 s |
+| Time, the 14 configs where TLC took 30 s or more (tla-mc read 12: TLC 2,766 s on those 12; 2 refused) | 3,071 s | 1,084 s | 721 s |
 | Slower than TLC on | — | none | 9 configs (ReceiptProtocol, 8 DeviceLock), up to 2× |
 | Reads every config of the 8 repositories | yes (86 waaagh configs only with the `ALIAS` line removed) | no: 3 of 120 | yes |
 
@@ -123,16 +123,19 @@ longer than shortest on 6 configs and 5 mutants; `-workers 1`, tla-mc and tlx al
 check skipped), a protection removed (the flock taken without checking, the fence matching
 anything, a dead holder keeping its lock), a fairness term removed, an invariant weakened. 66
 change TLC's answer; the others are meant to stay equal (a redundant guard, an invariant made
-TRUE). On 62 TLC finds a violation. **Neither Rust checker missed one**, and none of the 14 that
-pass in TLC fails in either. tlx answered like TLC on 75; tla-mc on 46, with 18 exit codes, 11
+TRUE). On 62 TLC finds a violation; 4 of those start from a config that already fails the same way
+(`waaagh` `ApprovalRefreshLock` and `MainSyncLock`, two mutants each), so 58 show that a planted bug is
+noticed. **Neither Rust checker missed one of the 62**, and none of the 14 that pass in TLC fails in either. tlx answered like TLC on 75; tla-mc on 46, with 18 exit codes, 11
 errors (the three constructs above), 1 other invariant. That is a check of the same kind of mistake
 the specs guard against, on 24 of the repositories' specs; it is not a proof for other TLA+.
 
 ## Recommendation
 
 1. **Pin tlx 0.3.2 (`tlx check -tlc -workers auto`) in place of TLC** in mek, erk, reseetz,
-   rust-build, tot, waaagh and simee: same verdict, exit code, distinct states and counterexample
-   length on all 120 configs, and no violation lost on 76 mutants. Install the released binary from its
+   rust-build, tot, waaagh and simee: same verdict and exit code on all 120 configs, the same distinct
+   states on the 57 passes and the same counterexample length on the 62 safety violations (the one
+   liveness violation, `BrokerLeaseNoResumeBudget.cfg`, has 14 states in TLC and 17 in tlx: lassos have
+   no canonical length), and none of the 62 violating mutants lost. Install the released binary from its
    GitHub release with a checked SHA-256 (the installer script was not run here; `cargo install
    --locked` needs `cc`). Expect smaller wins than the README's "8×": 4× on the configs TLC takes
    30 s or more, and a loss on some of them, on 4 cores. Remove the `ALIAS`-driven 1.8.0 jar from
@@ -143,7 +146,8 @@ the specs guard against, on 24 of the repositories' specs; it is not a proof for
 3. **Keep TLC as a periodic cross-check**, by hand or nightly in one repository, not on every PR, while
    tlx is 4 weeks old: its issue list is short and its test suite deep, but nothing yet shows it over
    months. A disagreement is what to file upstream.
-4. **Don't pin tla-mc.** It is the faster of the two in the interpreter (median 25×) and its
+4. **Don't pin tla-mc.** It is faster than tlx in the median (25× TLC against 13×) but not in total (1,160 s
+   against tlx's 893 s on the 117 configs it read), and its
    verdicts matched TLC on every config it read. But three of the repositories' constructs
    stop it, and its exit codes differ for deadlock and liveness, which simee's script tests for.
    It is a useful second opinion where it reads the spec.
@@ -184,7 +188,9 @@ try); or one release of either checker changing a count. Pin both the version an
 - Timings are one machine with 4 cores; both checkers' speed claims (6×, 8×) are for other hardware. Medians
   of three exist for the 106 configs under 30 s; the others are one run, and the `n` column of
   `results/baseline.tsv` says which.
-- TLC 1.8.0 was run on 5 configs only: `HoldLock.cfg` (786,830 distinct states, as 1.7.4) and 4 of the
+- TLC 1.8.0 was run on 5 configs only, by hand; there is no result file for those runs (`results/*.tsv`
+  hold TLC 1.7.4 only), so the counts below are not reproducible from the repository except by rerunning
+  `compare.py run --tools tlc-1.8.0 --cfg ...`: `HoldLock.cfg` (786,830 distinct states, as 1.7.4) and 4 of the
   configs where 1.7.4 with several workers gave a longer counterexample (1.8.0 gave the shortest with 4
   workers and with 1: an improvement or luck, not known). Not on all 120.
 - Liveness: 21 configs check a `PROPERTY`, and 15 mutants end in a temporal violation. Only the existence of the
@@ -193,3 +199,5 @@ try); or one release of either checker changing a count. Pin both the version an
   the result), not at random, and cover only the constructs these specs use.
 - Open issues of both repositories were read on 2026-12-20; the GitHub API was rate-limited at times
   and the issue counts of tla-mc come from the issue list, not from a search of all labels.
+- The issue also names everystate, tla-checker and tlaplusplus. They were not run: everystate and
+  tla-checker were not read beyond the issue's table, and tlaplusplus is GPL-3.0, which rules out linking it.

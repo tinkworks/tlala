@@ -14,11 +14,11 @@ Not run: `simee:bazel/downloader.cfg` (not a TLC configuration (no SPECIFICATION
 | tool | same answer as TLC | … same except the exit code | different | errors / timeouts | total time (sum of medians) | geometric mean speed-up | largest peak memory |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | TLC 1.7.4 | — | — | — | 0 | 3452 s | 1 | 1029 MB |
-| tla-mc | 116 | 1 | 0 | 3 | 1160 s | 17.5× | 1867 MB |
+| tla-mc | 116 | 1 | 0 | 3 | 1160 s over the 117 read (TLC: 3136 s) | 15.7× | 1867 MB |
 | tlx | 120 | 0 | 0 | 0 | 905 s | 9.8× | 1463 MB |
 | tlx default (same verdict only) | 120 | — | 0 | 0 | 850 s | 9.7× | 1213 MB |
 
-“Same answer” means the same verdict, the same exit code, the same number of distinct states on a pass and the same length of counterexample on a violation. For `tlx default` only the verdict is compared.
+“Same answer” means the same verdict, the same exit code, the same number of distinct states on a pass and the same length of counterexample on a safety violation (against one-worker TLC where that one is shorter); of a liveness violation only that it exists is compared. For `tlx default` only the verdict is compared. A config a tool refused (errors) is left out of its total time, geometric mean and largest memory.
 
 ## Every config
 
@@ -242,4 +242,4 @@ Each mutant is `compare/mutants.tsv`: one edit to a spec (`guard` = a guard turn
 | `waaagh/MainSyncLock/giveup-when-free` | guard ✱ | `Base.cfg` | invariant HolderOwnsLock, trace 28, exit 12 | = | = | same verdict |
 
 ✱ = the edit changed TLC's answer (verdict, states or counterexample length) compared with the unbroken spec. 66 of 76 mutants do; TLC reports a violation or error on 62 and a pass on 14.
-Same answer as TLC: tla-mc 46, tlx 75, tlx default (verdict only) 74 of 76. A violation TLC found and the checker passed (a missed violation): tla-mc 0, tlx 0.
+Same answer as TLC: tla-mc 46, tlx 75, tlx default (verdict only) 74 of 76. A violation TLC found and the checker passed (a missed violation): tla-mc 0, tlx 0. Of the 62 violations, 4 start from a config that already fails the same way, so 58 show that a planted bug is noticed.
