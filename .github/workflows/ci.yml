@@ -86,7 +86,7 @@ jobs:
         id: setup
         with:
           sha: ${{ inputs.ref }}
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152
       - if: ${{ !inputs.test }}
@@ -127,7 +127,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.22.2,cargo-shear@1.14.1,shellcheck@0.11.0,typos@1.53.0,zizmor@1.33.1
       - name: Install actionlint
