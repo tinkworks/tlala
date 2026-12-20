@@ -36,6 +36,16 @@ Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug b
 It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
 [Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that, and tlala records them.
 
+## Rust checkers instead of TLC
+
+[compare/](compare/README.md) runs TLC 1.7.4, tla-mc 0.4.3 and tlx 0.3.2 on the 120 configs of the
+specs in eight tinkworks repositories, and on 76 broken versions of them. tlx gave TLC's verdict,
+exit code, number of distinct states and counterexample length on all 120 configs and on 75 of the 76
+broken specs; tla-mc could not read 3 configs and gives other exit codes for deadlock and liveness.
+tlx took 905 s over all 120 configs against TLC's 3,452 s, on one 4-core machine (2026-12-20, `compare/run.sh all`); the full
+tables and the recommendation are in [compare/README.md](compare/README.md). It needs Java, so CI
+doesn't run it.
+
 ## License
 
 Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md)

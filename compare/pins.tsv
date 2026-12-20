@@ -1,0 +1,18 @@
+# What compare/run.sh fetches, and the check that it got the right bytes. Tab separated.
+# repo  <name>  <url>  <commit>        a public repository at a recorded commit (read on 2026-12-20)
+# jar   <name>  <url>  <sha256>        a TLC jar: the one every repository pins (1.7.4, checksum from mek's
+#                                      ci/tools.sha256), and the v1.8.0 tag that waaagh, simee and spectra use
+# crate <name>  <version>  <sha256>    a crates.io package, installed with `cargo install --locked`; the sha256 is
+#                                      the .crate file's, which cargo also checks against the registry index
+repo	mek	https://github.com/tinkworks/mek	7f9d26b92d0b413f1e8a43dbbea3cff969aa2c46
+repo	rust-build	https://github.com/tinkworks/rust-build	9db9c00e7c12185c89f7549674ade0406c26c298
+repo	waaagh	https://github.com/tinkworks/waaagh	f291d1fd55cc7048fbad42d6687b5320c9cb94b0
+repo	reseetz	https://github.com/tinkworks/reseetz	88ba03dbd8a78abff8104120bbb3aebf9d9d8e3d
+repo	erk	https://github.com/tinkworks/erk	785c7119fcb1c3be6d3af241462400889a1dad10
+repo	tot	https://github.com/tinkworks/tot	65b1dc896794396a0d0a678d92d582c369c6327f
+repo	spectra	https://github.com/tinkworks/spectra	3d1fbca7eedde272da9ef65376b384bb37d0f136
+repo	simee	https://github.com/auto-mobile-oss/simee	c9192f67c9e22b82c65fa48b077e97ab65a26d54
+jar	tlc-1.7.4	https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar	936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+jar	tlc-1.8.0	https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar	b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+crate	tla-mc	0.4.3	6ed4e4f381c8f1ec76881e16ee4766233943e0fa44cbb0b6fc02451ede885ccd
+crate	tlx	0.3.2	eba45ca806916ef0ca95895a9062fb0122ec954e814652e055af945ee7619a07

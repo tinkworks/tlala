@@ -1,0 +1,33 @@
+case	deadlock_flag	tool	verdict	exit	states	trace_states
+AliasLine.cfg		tlc	error: Error: TLC threw an unexpected exception.	255		0
+AliasLine.cfg		tla-mc	pass	0	3	0
+AliasLine.cfg		tlx	pass	0	3	0
+AliasLine.cfg		tlx-default	pass	0	3	0
+LassoLength.cfg		tlc	temporal property	13	3	3
+LassoLength.cfg		tla-mc	temporal property	12	3	2
+LassoLength.cfg		tlx	temporal property	13	3	3
+LassoLength.cfg		tlx-default	temporal property	13	3	3
+MissedFairness.cfg		tlc	temporal property	13	2	2
+MissedFairness.cfg		tla-mc	temporal property	12	2	2
+MissedFairness.cfg		tlx	temporal property	13	2	2
+MissedFairness.cfg		tlx-default	temporal property	13	2	2
+MissedFairness.fair.cfg		tlc	pass	0	2	0
+MissedFairness.fair.cfg		tla-mc	pass	0	2	0
+MissedFairness.fair.cfg		tlx	pass	0	2	0
+MissedFairness.fair.cfg		tlx-default	pass	0	2	0
+NoDeadlockFlag.cfg		tlc	deadlock	11	3	3
+NoDeadlockFlag.cfg		tla-mc	deadlock	12	3	3
+NoDeadlockFlag.cfg		tlx	deadlock	11	3	3
+NoDeadlockFlag.cfg		tlx-default	deadlock	11	3	3
+NoDeadlockFlag.cfg	-deadlock	tlc	pass	0	3	0
+NoDeadlockFlag.cfg	-deadlock	tla-mc	pass	0	3	0
+NoDeadlockFlag.cfg	-deadlock	tlx	pass	0	3	0
+NoDeadlockFlag.cfg	-deadlock	tlx-default	pass	0	3	0
+SubsetInfinite.cfg		tlc	pass	0	1	0
+SubsetInfinite.cfg		tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	2	1	1
+SubsetInfinite.cfg		tlx	pass	0	1	0
+SubsetInfinite.cfg		tlx-default	pass	0	1	0
+TrueConjunct.cfg		tlc	pass	0	2	0
+TrueConjunct.cfg		tla-mc	error: Error: Init leaves x unassigned	2	0	0
+TrueConjunct.cfg		tlx	pass	0	2	0
+TrueConjunct.cfg		tlx-default	pass	0	1	0
