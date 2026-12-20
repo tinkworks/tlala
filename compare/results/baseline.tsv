@@ -1,0 +1,487 @@
+repo	config	tool	verdict	distinct_states	trace_states	exit	wall_s_median	runs	peak_rss_mb	agrees_with_tlc	note
+mek	docs/verification/JobLease.cfg	tlc	pass	9894	0	0	1.82	3	133		
+mek	docs/verification/JobLease.cfg	tla-mc	pass	9894	0	0	0.14	3	54	yes	
+mek	docs/verification/JobLease.cfg	tlx	pass	9894	0	0	0.14	3	71	yes	
+mek	docs/verification/JobLease.cfg	tlx-default	pass	1934	0	0	0.16	3	69	no: 1934 states	
+mek	docs/verification/JobLease.fenced.cfg	tlc	pass	7274	0	0	1.87	3	134		
+mek	docs/verification/JobLease.fenced.cfg	tla-mc	pass	7274	0	0	0.14	3	56	yes	
+mek	docs/verification/JobLease.fenced.cfg	tlx	pass	7274	0	0	0.12	3	70	yes	
+mek	docs/verification/JobLease.fenced.cfg	tlx-default	pass	1532	0	0	0.18	3	69	no: 1532 states	
+mek	docs/verification/JobLease.liveness.cfg	tlc	pass	322	0	0	1.45	3	103		
+mek	docs/verification/JobLease.liveness.cfg	tla-mc	pass	322	0	0	0.06	3	54	yes	
+mek	docs/verification/JobLease.liveness.cfg	tlx	pass	322	0	0	0.14	3	72	yes	
+mek	docs/verification/JobLease.liveness.cfg	tlx-default	pass	322	0	0	0.12	3	68	yes	
+mek	docs/verification/Provenance.cfg	tlc	pass	68642	0	0	11.47	3	434		
+mek	docs/verification/Provenance.cfg	tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	1	1	2	0.02	3	23	no: verdict error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat, exit 2	
+mek	docs/verification/Provenance.cfg	tlx	pass	68642	0	0	0.48	3	121	yes	
+mek	docs/verification/Provenance.cfg	tlx-default	pass	68642	0	0	0.48	3	116	yes	
+mek	docs/verification/Provenance.deep.cfg	tlc	pass	1728546	0	0	269.78	1	1013		
+mek	docs/verification/Provenance.deep.cfg	tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	1	1	2	0.02	3	23	no: verdict error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat, exit 2	
+mek	docs/verification/Provenance.deep.cfg	tlx	pass	1728546	0	0	7.99	3	495	yes	
+mek	docs/verification/Provenance.deep.cfg	tlx-default	pass	1728546	0	0	8.96	3	494	yes	
+erk	docs/verification/JobLease.cfg	tlc	pass	9894	0	0	2.04	3	134		
+erk	docs/verification/JobLease.cfg	tla-mc	pass	9894	0	0	0.10	3	56	yes	
+erk	docs/verification/JobLease.cfg	tlx	pass	9894	0	0	0.14	3	75	yes	
+erk	docs/verification/JobLease.cfg	tlx-default	pass	1934	0	0	0.16	3	68	no: 1934 states	
+erk	docs/verification/JobLease.fenced.cfg	tlc	pass	7274	0	0	1.98	3	132		
+erk	docs/verification/JobLease.fenced.cfg	tla-mc	pass	7274	0	0	0.14	3	58	yes	
+erk	docs/verification/JobLease.fenced.cfg	tlx	pass	7274	0	0	0.12	3	73	yes	
+erk	docs/verification/JobLease.fenced.cfg	tlx-default	pass	1532	0	0	0.16	3	69	no: 1532 states	
+erk	docs/verification/JobLease.liveness.cfg	tlc	pass	322	0	0	1.63	3	103		
+erk	docs/verification/JobLease.liveness.cfg	tla-mc	pass	322	0	0	0.04	3	56	yes	
+erk	docs/verification/JobLease.liveness.cfg	tlx	pass	322	0	0	0.08	3	70	yes	
+erk	docs/verification/JobLease.liveness.cfg	tlx-default	pass	322	0	0	0.08	3	70	yes	
+erk	docs/verification/StreamingCarry.cfg	tlc	pass	156	0	0	1.24	3	102		
+erk	docs/verification/StreamingCarry.cfg	tla-mc	pass	156	0	0	0.02	3	52	yes	
+erk	docs/verification/StreamingCarry.cfg	tlx	pass	156	0	0	0.12	3	90	yes	
+erk	docs/verification/StreamingCarry.cfg	tlx-default	pass	156	0	0	0.12	3	92	yes	
+reseetz	docs/verification/JobLease.cfg	tlc	pass	9894	0	0	1.81	3	132		
+reseetz	docs/verification/JobLease.cfg	tla-mc	pass	9894	0	0	0.12	3	56	yes	
+reseetz	docs/verification/JobLease.cfg	tlx	pass	9894	0	0	0.12	3	72	yes	
+reseetz	docs/verification/JobLease.cfg	tlx-default	pass	1934	0	0	0.14	3	71	no: 1934 states	
+reseetz	docs/verification/JobLease.fenced.cfg	tlc	pass	7274	0	0	1.69	3	133		
+reseetz	docs/verification/JobLease.fenced.cfg	tla-mc	pass	7274	0	0	0.14	3	58	yes	
+reseetz	docs/verification/JobLease.fenced.cfg	tlx	pass	7274	0	0	0.12	3	73	yes	
+reseetz	docs/verification/JobLease.fenced.cfg	tlx-default	pass	1532	0	0	0.18	3	67	no: 1532 states	
+reseetz	docs/verification/JobLease.liveness.cfg	tlc	pass	322	0	0	1.41	3	105		
+reseetz	docs/verification/JobLease.liveness.cfg	tla-mc	pass	322	0	0	0.04	3	48	yes	
+reseetz	docs/verification/JobLease.liveness.cfg	tlx	pass	322	0	0	0.08	3	70	yes	
+reseetz	docs/verification/JobLease.liveness.cfg	tlx-default	pass	322	0	0	0.08	3	70	yes	
+reseetz	docs/verification/ReceiptProtocol.cfg	tlc	pass	101966	0	0	99.97	1	395		
+reseetz	docs/verification/ReceiptProtocol.cfg	tla-mc	pass	101966	0	0	53.94	1	311	yes	
+reseetz	docs/verification/ReceiptProtocol.cfg	tlx	pass	101966	0	0	148.64	1	332	yes	
+reseetz	docs/verification/ReceiptProtocol.cfg	tlx-default	pass	101966	0	0	135.81	1	321	yes	
+rust-build	docs/verification/JobLease.cfg	tlc	pass	9894	0	0	1.77	3	135		
+rust-build	docs/verification/JobLease.cfg	tla-mc	pass	9894	0	0	0.10	3	60	yes	
+rust-build	docs/verification/JobLease.cfg	tlx	pass	9894	0	0	0.14	3	71	yes	
+rust-build	docs/verification/JobLease.cfg	tlx-default	pass	1934	0	0	0.16	3	67	no: 1934 states	
+rust-build	docs/verification/JobLease.fenced.cfg	tlc	pass	7274	0	0	1.75	3	134		
+rust-build	docs/verification/JobLease.fenced.cfg	tla-mc	pass	7274	0	0	0.12	3	58	yes	
+rust-build	docs/verification/JobLease.fenced.cfg	tlx	pass	7274	0	0	0.14	3	71	yes	
+rust-build	docs/verification/JobLease.fenced.cfg	tlx-default	pass	1532	0	0	0.14	3	69	no: 1532 states	
+rust-build	docs/verification/JobLease.liveness.cfg	tlc	pass	322	0	0	1.41	3	104		
+rust-build	docs/verification/JobLease.liveness.cfg	tla-mc	pass	322	0	0	0.04	3	50	yes	
+rust-build	docs/verification/JobLease.liveness.cfg	tlx	pass	322	0	0	0.12	3	68	yes	
+rust-build	docs/verification/JobLease.liveness.cfg	tlx-default	pass	322	0	0	0.12	3	70	yes	
+tot	docs/verification/ModelSwap.cfg	tlc	pass	99	0	0	1.13	3	87		
+tot	docs/verification/ModelSwap.cfg	tla-mc	pass	99	0	0	0.04	3	50	yes	
+tot	docs/verification/ModelSwap.cfg	tlx	pass	99	0	0	0.10	3	60	yes	
+tot	docs/verification/ModelSwap.cfg	tlx-default	pass	25	0	0	0.10	3	60	no: 25 states	
+waaagh	docs/spec-review/blind-main-sync/Base.cfg	tlc	invariant HolderOwnsLock	3537106	28	12	37.67	1	1002		
+waaagh	docs/spec-review/blind-main-sync/Base.cfg	tla-mc	invariant HolderOwnsLock	3358979	28	12	17.37	3	395	yes	
+waaagh	docs/spec-review/blind-main-sync/Base.cfg	tlx	invariant HolderOwnsLock	2998136	28	12	1.47	3	280	yes	
+waaagh	docs/spec-review/blind-main-sync/Base.cfg	tlx-default	invariant HolderOwnsLock	535985	28	12	0.73	3	132	yes	
+waaagh	docs/spec-review/blind-main-sync/CrashReuse.cfg	tlc	invariant DeadLockRecognisable	1296	7	12	1.31	3	107		
+waaagh	docs/spec-review/blind-main-sync/CrashReuse.cfg	tlc-w1	invariant DeadLockRecognisable	730	6	12	1.51	1	108	yes	
+waaagh	docs/spec-review/blind-main-sync/CrashReuse.cfg	tla-mc	invariant DeadLockRecognisable	581	6	12	0.04	3	54	yes	
+waaagh	docs/spec-review/blind-main-sync/CrashReuse.cfg	tlx	invariant DeadLockRecognisable	504	6	12	0.30	3	82	yes	
+waaagh	docs/spec-review/blind-main-sync/CrashReuse.cfg	tlx-default	invariant DeadLockRecognisable	352	6	12	0.36	3	91	yes	
+waaagh	docs/spec-review/blind-main-sync/NoTime.cfg	tlc	invariant MutualExclusion	448459	41	12	5.74	3	537		
+waaagh	docs/spec-review/blind-main-sync/NoTime.cfg	tla-mc	invariant MutualExclusion	489429	41	12	2.00	3	116	yes	
+waaagh	docs/spec-review/blind-main-sync/NoTime.cfg	tlx	invariant MutualExclusion	495200	41	12	0.42	3	113	yes	
+waaagh	docs/spec-review/blind-main-sync/NoTime.cfg	tlx-default	invariant MutualExclusion	245953	41	12	0.75	3	115	yes	
+waaagh	docs/spec-review/blind-main-sync/Stall.cfg	tlc	invariant MutualExclusion	49566	24	12	2.14	3	347		
+waaagh	docs/spec-review/blind-main-sync/Stall.cfg	tla-mc	invariant MutualExclusion	47426	24	12	0.20	3	76	yes	
+waaagh	docs/spec-review/blind-main-sync/Stall.cfg	tlx	invariant MutualExclusion	47432	24	12	0.30	3	87	yes	
+waaagh	docs/spec-review/blind-main-sync/Stall.cfg	tlx-default	invariant MutualExclusion	24100	24	12	0.63	3	92	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash.cfg	tlc	pass	5502313	0	0	55.91	1	1019		
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash.cfg	tla-mc	pass	5502313	0	0	30.17	3	377	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash.cfg	tlx	pass	5502313	0	0	2.46	3	387	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash.cfg	tlx-default	pass	917417	0	0	0.93	3	140	no: 917417 states	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash2.cfg	tlc	invariant HolderOwnsLock	22754922	38	12	326.54	1	1012		
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash2.cfg	tla-mc	invariant HolderOwnsLock	22434292	38	12	140.80	1	1453	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash2.cfg	tlx	invariant HolderOwnsLock	22319437	38	12	10.74	3	1463	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicCrash2.cfg	tlx-default	invariant HolderOwnsLock	3721483	38	12	2.92	3	344	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicNoFault.cfg	tlc	pass	236671	0	0	5.22	3	509		
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicNoFault.cfg	tla-mc	pass	236671	0	0	1.49	3	102	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicNoFault.cfg	tlx	pass	236671	0	0	0.46	3	105	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicNoFault.cfg	tlx-default	pass	39651	0	0	0.71	3	97	no: 39651 states	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicStall.cfg	tlc	invariant HolderOwnsLock	58823	14	12	3.06	3	430		
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicStall.cfg	tla-mc	invariant HolderOwnsLock	62627	14	12	0.42	3	92	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicStall.cfg	tlx	invariant HolderOwnsLock	55767	14	12	0.34	3	93	yes	
+waaagh	docs/spec-review/blind-main-sync/WhatIfAtomicStall.cfg	tlx-default	invariant HolderOwnsLock	9907	14	12	0.75	3	97	yes	
+waaagh	docs/verification/JobLease.cfg	tlc	pass	9894	0	0	1.73	3	133		
+waaagh	docs/verification/JobLease.cfg	tla-mc	pass	9894	0	0	0.10	3	60	yes	
+waaagh	docs/verification/JobLease.cfg	tlx	pass	9894	0	0	0.14	3	76	yes	
+waaagh	docs/verification/JobLease.cfg	tlx-default	pass	1934	0	0	0.16	3	71	no: 1934 states	
+waaagh	docs/verification/JobLease.fenced.cfg	tlc	pass	7274	0	0	1.87	3	130		
+waaagh	docs/verification/JobLease.fenced.cfg	tla-mc	pass	7274	0	0	0.14	3	54	yes	
+waaagh	docs/verification/JobLease.fenced.cfg	tlx	pass	7274	0	0	0.12	3	73	yes	
+waaagh	docs/verification/JobLease.fenced.cfg	tlx-default	pass	1532	0	0	0.16	3	69	no: 1532 states	
+waaagh	docs/verification/JobLease.liveness.cfg	tlc	pass	322	0	0	1.43	3	101		
+waaagh	docs/verification/JobLease.liveness.cfg	tla-mc	pass	322	0	0	0.04	3	54	yes	
+waaagh	docs/verification/JobLease.liveness.cfg	tlx	pass	322	0	0	0.08	3	68	yes	
+waaagh	docs/verification/JobLease.liveness.cfg	tlx-default	pass	322	0	0	0.10	3	70	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock.cfg	tlc	pass	6947	0	0	1.70	3	129		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock.cfg	tla-mc	pass	6947	0	0	0.06	3	70	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock.cfg	tlx	pass	6947	0	0	0.10	3	64	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock.cfg	tlx-default	pass	6947	0	0	0.12	3	68	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_mixed.cfg	tlc	invariant MutualExclusion	85	5	12	1.25	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_mixed.cfg	tla-mc	invariant MutualExclusion	40	5	12	0.04	3	54	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_mixed.cfg	tlx	invariant MutualExclusion	47	5	12	0.10	3	64	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_mixed.cfg	tlx-default	invariant MutualExclusion	46	5	12	0.08	3	64	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_pidreuse.cfg	tlc	pass	10947	0	0	1.94	3	145		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_pidreuse.cfg	tla-mc	pass	10947	0	0	0.08	3	68	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_pidreuse.cfg	tlx	pass	10947	0	0	0.12	3	68	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_pidreuse.cfg	tlx-default	pass	10947	0	0	0.12	3	64	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_stall.cfg	tlc	invariant MutualExclusion	730	10	12	1.37	3	105		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_stall.cfg	tla-mc	invariant MutualExclusion	604	10	12	0.04	3	68	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_stall.cfg	tlx	invariant MutualExclusion	527	10	12	0.10	3	64	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshFlock_stall.cfg	tlx-default	invariant MutualExclusion	556	10	12	0.12	3	68	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock.cfg	tlc	invariant MutualExclusion	15156	15	12	1.85	3	167		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock.cfg	tla-mc	invariant MutualExclusion	17604	15	12	0.10	3	70	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock.cfg	tlx	invariant MutualExclusion	17126	15	12	0.16	3	80	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock.cfg	tlx-default	invariant MutualExclusion	16950	15	12	0.18	3	80	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_empty.cfg	tlc	invariant MutualExclusion	12048	15	12	1.77	3	163		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_empty.cfg	tla-mc	invariant MutualExclusion	14068	15	12	0.10	3	78	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_empty.cfg	tlx	invariant MutualExclusion	13120	15	12	0.20	3	80	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_empty.cfg	tlx-default	invariant MutualExclusion	12648	15	12	0.16	3	78	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath.cfg	tlc	invariant MutualExclusion	1111	17	12	1.33	3	114		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath.cfg	tla-mc	invariant MutualExclusion	1746	17	12	0.06	3	68	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath.cfg	tlx	invariant MutualExclusion	1695	17	12	0.14	3	84	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath.cfg	tlx-default	invariant MutualExclusion	1791	17	12	0.16	3	78	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath4.cfg	tlc	invariant MutualExclusion	10332	15	12	1.71	3	146		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath4.cfg	tla-mc	invariant MutualExclusion	10322	15	12	0.10	3	70	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath4.cfg	tlx	invariant MutualExclusion	10635	15	12	0.20	3	90	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath4.cfg	tlx-default	invariant MutualExclusion	10793	15	12	0.16	3	88	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath_empty.cfg	tlc	invariant MutualExclusion	326	9	12	1.23	3	102		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath_empty.cfg	tla-mc	invariant MutualExclusion	652	9	12	0.04	3	66	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath_empty.cfg	tlx	invariant MutualExclusion	569	9	12	0.14	3	78	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_nodeath_empty.cfg	tlx-default	invariant MutualExclusion	563	9	12	0.14	3	80	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_pidreuse.cfg	tlc	invariant DeadHolderReclaimable	99	2	12	1.15	3	97		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_pidreuse.cfg	tla-mc	invariant DeadHolderReclaimable	16	2	12	0.02	3	32	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_pidreuse.cfg	tlx	invariant DeadHolderReclaimable	16	2	12	0.14	3	80	yes	
+waaagh	models/approval-refresh-lock/ApprovalRefreshLock_pidreuse.cfg	tlx-default	invariant DeadHolderReclaimable	16	2	12	0.14	3	80	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback.cfg	tlc	pass	1648	0	0	1.51	3	123		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback.cfg	tla-mc	pass	1648	0	0	0.06	3	68	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback.cfg	tlx	pass	1648	0	0	0.22	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback.cfg	tlx-default	pass	1648	0	0	0.20	3	99	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_addall.cfg	tlc	invariant OnlyApprovalsStaged	66	13	12	1.29	3	102		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_addall.cfg	tla-mc	invariant OnlyApprovalsStaged	59	13	12	0.04	3	56	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_addall.cfg	tlx	invariant OnlyApprovalsStaged	60	13	12	0.14	3	94	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_addall.cfg	tlx-default	invariant OnlyApprovalsStaged	59	13	12	0.16	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_committed.cfg	tlc	invariant NeverCommitted	1080	12	12	1.43	3	116		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_committed.cfg	tla-mc	invariant NeverCommitted	963	12	12	0.06	3	62	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_committed.cfg	tlx	invariant NeverCommitted	1011	12	12	0.22	3	98	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_committed.cfg	tlx-default	invariant NeverCommitted	903	12	12	0.22	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflict.cfg	tlc	pass	168	0	0	1.27	3	102		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflict.cfg	tla-mc	pass	168	0	0	0.04	3	58	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflict.cfg	tlx	pass	168	0	0	0.18	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflict.cfg	tlx-default	pass	168	0	0	0.18	3	98	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictedit.cfg	tlc	invariant NoForeignDiscard	90	6	12	1.31	3	96		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictedit.cfg	tla-mc	invariant NoForeignDiscard	20	6	12	0.04	3	48	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictedit.cfg	tlx	invariant NoForeignDiscard	20	6	12	0.19	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictedit.cfg	tlx-default	invariant NoForeignDiscard	20	6	12	0.18	3	92	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstage.cfg	tlc	invariant NoForeignLoss	81	7	12	1.33	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstage.cfg	tla-mc	invariant NoForeignLoss	36	7	12	0.04	3	56	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstage.cfg	tlx	invariant NoForeignLoss	36	7	12	0.22	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstage.cfg	tlx-default	invariant NoForeignLoss	35	7	12	0.20	3	92	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstuck.cfg	tlc	invariant NoStuckMerge	589	14	12	1.35	3	110		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstuck.cfg	tla-mc	invariant NoStuckMerge	601	14	12	0.06	3	62	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstuck.cfg	tlx	invariant NoStuckMerge	556	14	12	0.24	3	101	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_conflictstuck.cfg	tlx-default	invariant NoStuckMerge	585	14	12	0.22	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_headrace.cfg	tlc	pass	167	0	0	1.23	3	97		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_headrace.cfg	tla-mc	pass	167	0	0	0.04	3	70	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_headrace.cfg	tlx	pass	167	0	0	0.18	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_headrace.cfg	tlx-default	pass	167	0	0	0.16	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_kept.cfg	tlc	invariant NeverKept	151	14	12	1.33	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_kept.cfg	tlc-w1	invariant NeverKept	128	13	12	1.45	1	102	yes	ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_kept.cfg	tla-mc	invariant NeverKept	132	13	12	0.04	3	54	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_kept.cfg	tlx	invariant NeverKept	131	13	12	0.18	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_kept.cfg	tlx-default	invariant NeverKept	131	13	12	0.18	3	97	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_old.cfg	tlc	invariant NoForeignDiscard	163	15	12	1.33	3	97		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_old.cfg	tlc-w1	invariant NoForeignDiscard	150	14	12	1.35	1	99	yes	ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_old.cfg	tla-mc	invariant NoForeignDiscard	152	14	12	0.04	3	60	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_old.cfg	tlx	invariant NoForeignDiscard	156	14	12	0.18	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_old.cfg	tlx-default	invariant NoForeignDiscard	158	14	12	0.14	3	98	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_post.cfg	tlc	pass	172	0	0	1.25	3	99		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_post.cfg	tla-mc	pass	172	0	0	0.04	3	60	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_post.cfg	tlx	pass	172	0	0	0.20	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_post.cfg	tlx-default	pass	172	0	0	0.20	3	105	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_pre.cfg	tlc	pass	42	0	0	1.21	3	100		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_pre.cfg	tla-mc	pass	42	0	0	0.04	3	58	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_pre.cfg	tlx	pass	42	0	0	0.18	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_pre.cfg	tlx-default	pass	42	0	0	0.16	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbcommit.cfg	tlc	invariant NoHeadPastForeign	175	16	12	1.23	3	102		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbcommit.cfg	tla-mc	invariant NoHeadPastForeign	174	16	12	0.04	3	58	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbcommit.cfg	tlx	invariant NoHeadPastForeign	175	16	12	0.16	3	92	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbcommit.cfg	tlx-default	invariant NoHeadPastForeign	174	16	12	0.20	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbrace.cfg	tlc	invariant NoForeignDiscard	180	14	12	1.25	3	102		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbrace.cfg	tla-mc	invariant NoForeignDiscard	170	14	12	0.04	3	60	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbrace.cfg	tlx	invariant NoForeignDiscard	166	14	12	0.20	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rbrace.cfg	tlx-default	invariant NoForeignDiscard	167	14	12	0.16	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_refused.cfg	tlc	invariant NeverRefused	1094	12	12	1.37	3	117		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_refused.cfg	tla-mc	invariant NeverRefused	845	12	12	0.04	3	68	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_refused.cfg	tlx	invariant NeverRefused	893	12	12	0.20	3	98	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_refused.cfg	tlx-default	invariant NeverRefused	936	12	12	0.22	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rolledback.cfg	tlc	invariant NeverRolledBack	902	11	12	1.37	3	114		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rolledback.cfg	tla-mc	invariant NeverRolledBack	791	11	12	0.04	3	62	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rolledback.cfg	tlx	invariant NeverRolledBack	693	11	12	0.20	3	100	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_rolledback.cfg	tlx-default	invariant NeverRolledBack	644	11	12	0.22	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signal2.cfg	tlc	pass	112	0	0	1.27	3	100		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signal2.cfg	tla-mc	pass	112	0	0	0.04	3	64	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signal2.cfg	tlx	pass	112	0	0	0.16	3	94	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signal2.cfg	tlx-default	pass	112	0	0	0.18	3	96	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signalmerge.cfg	tlc	pass	82	0	0	1.19	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signalmerge.cfg	tla-mc	pass	82	0	0	0.06	3	62	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signalmerge.cfg	tlx	pass	82	0	0	0.18	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_signalmerge.cfg	tlx-default	pass	82	0	0	0.18	3	102	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_stagedmerge.cfg	tlc	pass	178	0	0	1.27	3	101		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/approval-refresh-rollback/ApprovalRollback_stagedmerge.cfg	tla-mc	pass	178	0	0	0.04	3	66	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_stagedmerge.cfg	tlx	pass	178	0	0	0.20	3	98	yes	
+waaagh	models/approval-refresh-rollback/ApprovalRollback_stagedmerge.cfg	tlx-default	pass	178	0	0	0.20	3	99	yes	
+waaagh	models/device-lock/DeviceLock.cfg	tlc	invariant MutualExclusion	1121245	28	12	21.38	3	1005		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock.cfg	tla-mc	invariant MutualExclusion	1130738	28	12	9.34	3	246	yes	
+waaagh	models/device-lock/DeviceLock.cfg	tlx	invariant MutualExclusion	1073296	28	12	34.99	1	165	yes	
+waaagh	models/device-lock/DeviceLock.cfg	tlx-default	invariant MutualExclusion	1072033	28	12	37.66	1	173	yes	
+waaagh	models/device-lock/DeviceLock_check.cfg	tlc	invariant UseExclusion	4223694	40	12	91.70	1	1010		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_check.cfg	tla-mc	invariant UseExclusion	4222698	40	12	43.46	1	472	yes	
+waaagh	models/device-lock/DeviceLock_check.cfg	tlx	invariant UseExclusion	4235254	40	12	189.13	1	435	yes	
+waaagh	models/device-lock/DeviceLock_check.cfg	tlx-default	invariant UseExclusion	4173137	40	12	193.57	1	426	yes	
+waaagh	models/device-lock/DeviceLock_flock.cfg	tlc	pass	536952	0	0	18.94	3	882		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_flock.cfg	tla-mc	pass	536952	0	0	7.16	3	115	yes	
+waaagh	models/device-lock/DeviceLock_flock.cfg	tlx	pass	536952	0	0	24.76	3	124	yes	
+waaagh	models/device-lock/DeviceLock_flock.cfg	tlx-default	pass	536952	0	0	25.23	3	137	yes	
+waaagh	models/device-lock/DeviceLock_flock_mixed.cfg	tlc	invariant MutualExclusion	128975	53	12	5.54	3	426		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_flock_mixed.cfg	tla-mc	invariant MutualExclusion	129130	53	12	1.27	3	112	yes	
+waaagh	models/device-lock/DeviceLock_flock_mixed.cfg	tlx	invariant MutualExclusion	129244	53	12	4.41	3	91	yes	
+waaagh	models/device-lock/DeviceLock_flock_mixed.cfg	tlx-default	invariant MutualExclusion	129068	53	12	4.23	3	95	yes	
+waaagh	models/device-lock/DeviceLock_flock_pidreuse.cfg	tlc	pass	865072	0	0	21.79	3	781		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_flock_pidreuse.cfg	tla-mc	pass	865072	0	0	9.17	3	129	yes	
+waaagh	models/device-lock/DeviceLock_flock_pidreuse.cfg	tlx	pass	865072	0	0	35.14	1	118	yes	
+waaagh	models/device-lock/DeviceLock_flock_pidreuse.cfg	tlx-default	pass	865072	0	0	36.38	1	119	yes	
+waaagh	models/device-lock/DeviceLock_guard.cfg	tlc	invariant DeadGuardBreakable	78	3	12	1.75	3	105		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_guard.cfg	tla-mc	invariant DeadGuardBreakable	68	3	12	0.04	3	52	yes	
+waaagh	models/device-lock/DeviceLock_guard.cfg	tlx	invariant DeadGuardBreakable	68	3	12	0.16	3	49	yes	
+waaagh	models/device-lock/DeviceLock_guard.cfg	tlx-default	invariant DeadGuardBreakable	66	3	12	0.16	3	46	yes	
+waaagh	models/device-lock/DeviceLock_guard_pidreuse.cfg	tlc	invariant DeadGuardBreakable	76	2	12	1.66	3	102		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_guard_pidreuse.cfg	tla-mc	invariant DeadGuardBreakable	61	2	12	0.02	3	34	yes	
+waaagh	models/device-lock/DeviceLock_guard_pidreuse.cfg	tlx	invariant DeadGuardBreakable	26	2	12	0.16	3	47	yes	
+waaagh	models/device-lock/DeviceLock_guard_pidreuse.cfg	tlx-default	invariant DeadGuardBreakable	26	2	12	0.15	3	45	yes	
+waaagh	models/device-lock/DeviceLock_nodeath.cfg	tlc	invariant MutualExclusion	286895	45	12	12.33	3	586		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_nodeath.cfg	tla-mc	invariant MutualExclusion	287168	45	12	3.33	3	124	yes	
+waaagh	models/device-lock/DeviceLock_nodeath.cfg	tlx	invariant MutualExclusion	286905	45	12	12.74	3	105	yes	
+waaagh	models/device-lock/DeviceLock_nodeath.cfg	tlx-default	invariant MutualExclusion	286852	45	12	12.19	3	107	yes	
+waaagh	models/device-lock/DeviceLock_nopid.cfg	tlc	invariant MutualExclusion	845264	28	12	25.08	3	1011		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_nopid.cfg	tla-mc	invariant MutualExclusion	851372	28	12	10.63	3	191	yes	
+waaagh	models/device-lock/DeviceLock_nopid.cfg	tlx	invariant MutualExclusion	826161	28	12	45.23	1	156	yes	
+waaagh	models/device-lock/DeviceLock_nopid.cfg	tlx-default	invariant MutualExclusion	817227	28	12	49.25	1	146	yes	
+waaagh	models/device-lock/DeviceLock_pidreuse.cfg	tlc	pass	1468560	0	0	44.97	1	1001		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_pidreuse.cfg	tla-mc	pass	1468560	0	0	15.70	3	170	yes	
+waaagh	models/device-lock/DeviceLock_pidreuse.cfg	tlx	pass	1468560	0	0	65.28	1	146	yes	
+waaagh	models/device-lock/DeviceLock_pidreuse.cfg	tlx-default	pass	1468560	0	0	65.94	1	144	yes	
+waaagh	models/device-lock/DeviceLock_release.cfg	tlc	invariant NoForeignRelease	4224092	40	12	151.03	1	1013		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_release.cfg	tla-mc	invariant NoForeignRelease	4217292	40	12	61.54	1	487	yes	
+waaagh	models/device-lock/DeviceLock_release.cfg	tlx	invariant NoForeignRelease	4176455	40	12	242.16	1	407	yes	
+waaagh	models/device-lock/DeviceLock_release.cfg	tlx-default	invariant NoForeignRelease	4157296	40	12	197.63	1	415	yes	
+waaagh	models/device-lock/DeviceLock_sharedname.cfg	tlc	invariant NoForeignRelease	215941	30	12	7.52	3	518		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/device-lock/DeviceLock_sharedname.cfg	tla-mc	invariant NoForeignRelease	210525	30	12	1.90	3	143	yes	
+waaagh	models/device-lock/DeviceLock_sharedname.cfg	tlx	invariant NoForeignRelease	202817	30	12	6.15	3	104	yes	
+waaagh	models/device-lock/DeviceLock_sharedname.cfg	tlx-default	invariant NoForeignRelease	202434	30	12	5.70	3	106	yes	
+waaagh	models/hold-lock/HoldLock.cfg	tlc	pass	786830	0	0	14.11	3	568		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/hold-lock/HoldLock.cfg	tla-mc	pass	786830	0	0	3.41	3	98	yes	
+waaagh	models/hold-lock/HoldLock.cfg	tlx	pass	786830	0	0	0.50	3	128	yes	
+waaagh	models/hold-lock/HoldLock.cfg	tlx-default	pass	786830	0	0	0.54	3	130	yes	
+waaagh	models/hold-lock/HoldLock_break.cfg	tlc	pass	538117	0	0	11.08	3	525		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/hold-lock/HoldLock_break.cfg	tla-mc	pass	538117	0	0	2.32	3	94	yes	
+waaagh	models/hold-lock/HoldLock_break.cfg	tlx	pass	538117	0	0	0.42	3	108	yes	
+waaagh	models/hold-lock/HoldLock_break.cfg	tlx-default	pass	538117	0	0	0.36	3	106	yes	
+waaagh	models/hold-lock/HoldLock_noflock.cfg	tlc	invariant NoLiveBreak	15385	15	12	2.44	3	176		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/hold-lock/HoldLock_noflock.cfg	tla-mc	invariant NoLiveBreak	17103	15	12	0.08	3	70	yes	
+waaagh	models/hold-lock/HoldLock_noflock.cfg	tlx	invariant NoLiveBreak	17114	15	12	0.14	3	80	yes	
+waaagh	models/hold-lock/HoldLock_noflock.cfg	tlx-default	invariant NoLiveBreak	17645	15	12	0.18	3	78	yes	
+waaagh	models/hold-lock/HoldLock_release.cfg	tlc	pass	8627	0	0	2.73	3	178		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/hold-lock/HoldLock_release.cfg	tla-mc	pass	8627	0	0	0.10	3	74	yes	
+waaagh	models/hold-lock/HoldLock_release.cfg	tlx	pass	8627	0	0	0.16	3	82	yes	
+waaagh	models/hold-lock/HoldLock_release.cfg	tlx-default	pass	8627	0	0	0.14	3	80	yes	
+waaagh	models/hold-lock/HoldLock_twostep.cfg	tlc	invariant NoStrandedLock	1189	7	12	1.78	3	108		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/hold-lock/HoldLock_twostep.cfg	tla-mc	invariant NoStrandedLock	1176	7	12	0.04	3	64	yes	
+waaagh	models/hold-lock/HoldLock_twostep.cfg	tlx	invariant NoStrandedLock	1197	7	12	0.12	3	76	yes	
+waaagh	models/hold-lock/HoldLock_twostep.cfg	tlx-default	invariant NoStrandedLock	1197	7	12	0.12	3	74	yes	
+waaagh	models/hold-lock/HoldLock_wedge.cfg	tlc	pass	18164	0	0	3.21	3	180		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/hold-lock/HoldLock_wedge.cfg	tla-mc	pass	18164	0	0	0.10	3	72	yes	
+waaagh	models/hold-lock/HoldLock_wedge.cfg	tlx	pass	18164	0	0	0.12	3	74	yes	
+waaagh	models/hold-lock/HoldLock_wedge.cfg	tlx-default	pass	18164	0	0	0.12	3	74	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock.cfg	tlc	pass	14333	0	0	2.54	3	167		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/lane-claim-lock/LaneClaimLock.cfg	tla-mc	pass	14333	0	0	0.14	3	72	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock.cfg	tlx	pass	14333	0	0	0.14	3	76	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock.cfg	tlx-default	pass	14333	0	0	0.14	3	76	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_nodeath.cfg	tlc	pass	80	0	0	1.43	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/lane-claim-lock/LaneClaimLock_nodeath.cfg	tla-mc	pass	80	0	0	0.04	3	60	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_nodeath.cfg	tlx	pass	80	0	0	0.10	3	75	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_nodeath.cfg	tlx-default	pass	80	0	0	0.10	3	78	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_noflock.cfg	tlc	invariant NoLiveBreak	2593	15	12	1.81	3	118		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/lane-claim-lock/LaneClaimLock_noflock.cfg	tla-mc	invariant NoLiveBreak	2421	15	12	0.04	3	74	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_noflock.cfg	tlx	invariant NoLiveBreak	2673	15	12	0.12	3	82	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_noflock.cfg	tlx-default	invariant NoLiveBreak	2812	15	12	0.12	3	82	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_stall.cfg	tlc	pass	116	0	0	1.59	3	97		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/lane-claim-lock/LaneClaimLock_stall.cfg	tla-mc	pass	116	0	0	0.04	3	64	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_stall.cfg	tlx	pass	116	0	0	0.12	3	82	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_stall.cfg	tlx-default	pass	116	0	0	0.10	3	80	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_twostep.cfg	tlc	invariant NoStrandedLock	81	7	12	1.55	3	97		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/lane-claim-lock/LaneClaimLock_twostep.cfg	tla-mc	invariant NoStrandedLock	79	7	12	0.04	3	60	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_twostep.cfg	tlx	invariant NoStrandedLock	77	7	12	0.10	3	74	yes	
+waaagh	models/lane-claim-lock/LaneClaimLock_twostep.cfg	tlx-default	invariant NoStrandedLock	73	7	12	0.10	3	72	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock.cfg	tlc	pass	104678	0	0	4.15	3	410		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock.cfg	tla-mc	pass	104678	0	0	0.63	3	80	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock.cfg	tlx	pass	104678	0	0	0.20	3	89	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock.cfg	tlx-default	pass	104678	0	0	0.20	3	91	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_busynoat.cfg	tlc	invariant NoBusyOnNoAt	99	7	12	1.49	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_busynoat.cfg	tla-mc	invariant NoBusyOnNoAt	87	7	12	0.04	3	60	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_busynoat.cfg	tlx	invariant NoBusyOnNoAt	88	7	12	0.12	3	76	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_busynoat.cfg	tlx-default	invariant NoBusyOnNoAt	88	7	12	0.12	3	78	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_nodeath.cfg	tlc	pass	2687	0	0	1.96	3	132		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_nodeath.cfg	tla-mc	pass	2687	0	0	0.06	3	70	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_nodeath.cfg	tlx	pass	2687	0	0	0.14	3	80	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_nodeath.cfg	tlx-default	pass	2687	0	0	0.14	3	82	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noflock.cfg	tlc	invariant NoLiveBreak	2427	15	12	1.81	3	132		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noflock.cfg	tla-mc	invariant NoLiveBreak	2171	15	12	0.04	3	66	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noflock.cfg	tlx	invariant NoLiveBreak	2035	15	12	0.14	3	84	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noflock.cfg	tlx-default	invariant NoLiveBreak	2161	15	12	0.12	3	80	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noguard.cfg	tlc	invariant MutualExclusion	772	16	12	1.59	3	103		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noguard.cfg	tla-mc	invariant MutualExclusion	741	16	12	0.04	3	66	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noguard.cfg	tlx	invariant MutualExclusion	736	16	12	0.12	3	76	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_noguard.cfg	tlx-default	invariant MutualExclusion	729	16	12	0.12	3	78	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_reclaim.cfg	tlc	invariant NoReclaim	694	13	12	1.64	3	103		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_reclaim.cfg	tlc-w1	invariant NoReclaim	558	12	12	1.33	1	105	yes	ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_reclaim.cfg	tla-mc	invariant NoReclaim	550	12	12	0.04	3	64	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_reclaim.cfg	tlx	invariant NoReclaim	580	12	12	0.12	3	76	yes	
+waaagh	models/merge-sensitive-lock/MergeSensitiveLock_reclaim.cfg	tlx-default	invariant NoReclaim	549	12	12	0.12	3	76	yes	
+waaagh	models/mkdir-lock/FlockLock.cfg	tlc	pass	275	0	0	1.45	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/FlockLock.cfg	tla-mc	pass	275	0	0	0.04	3	60	yes	
+waaagh	models/mkdir-lock/FlockLock.cfg	tlx	pass	275	0	0	0.08	3	59	yes	
+waaagh	models/mkdir-lock/FlockLock.cfg	tlx-default	pass	275	0	0	0.06	3	58	yes	
+waaagh	models/mkdir-lock/FlockLock_inherit.cfg	tlc	pass	135	0	0	1.31	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/FlockLock_inherit.cfg	tla-mc	pass	135	0	0	0.04	3	62	yes	
+waaagh	models/mkdir-lock/FlockLock_inherit.cfg	tlx	pass	135	0	0	0.06	3	58	yes	
+waaagh	models/mkdir-lock/FlockLock_inherit.cfg	tlx-default	pass	135	0	0	0.06	3	60	yes	
+waaagh	models/mkdir-lock/FlockLock_inherit_orphan.cfg	tlc	invariant NoOrphanHold	51	4	12	1.47	3	88		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/FlockLock_inherit_orphan.cfg	tla-mc	invariant NoOrphanHold	34	4	12	0.02	3	52	yes	
+waaagh	models/mkdir-lock/FlockLock_inherit_orphan.cfg	tlx	invariant NoOrphanHold	31	4	12	0.06	3	57	yes	
+waaagh	models/mkdir-lock/FlockLock_inherit_orphan.cfg	tlx-default	invariant NoOrphanHold	30	4	12	0.06	3	58	yes	
+waaagh	models/mkdir-lock/MkdirLock.cfg	tlc	invariant MutualExclusion	32432	36	12	3.94	3	419		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock.cfg	tla-mc	invariant MutualExclusion	32420	36	12	0.43	3	78	yes	
+waaagh	models/mkdir-lock/MkdirLock.cfg	tlx	invariant MutualExclusion	32421	36	12	0.26	3	110	yes	
+waaagh	models/mkdir-lock/MkdirLock.cfg	tlx-default	invariant MutualExclusion	32419	36	12	0.26	3	102	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed.cfg	tlc	pass	46559	0	0	5.20	3	417		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_fixed.cfg	tla-mc	pass	46559	0	0	0.59	3	76	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed.cfg	tlx	pass	46559	0	0	0.30	3	116	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed.cfg	tlx-default	pass	46559	0	0	0.28	3	116	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break.cfg	tlc	invariant MutualExclusion	169209	37	12	7.55	3	517		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_fixed_break.cfg	tla-mc	invariant MutualExclusion	167503	37	12	1.83	3	94	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break.cfg	tlx	invariant MutualExclusion	168842	37	12	0.40	3	112	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break.cfg	tlx-default	invariant MutualExclusion	166427	37	12	0.40	3	110	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_reclaim.cfg	tlc	invariant MutualExclusion	145030	37	12	6.73	3	474		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_reclaim.cfg	tla-mc	invariant MutualExclusion	143206	37	12	1.37	3	94	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_reclaim.cfg	tlx	invariant MutualExclusion	145824	37	12	0.36	3	114	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_reclaim.cfg	tlx-default	invariant MutualExclusion	144642	37	12	0.34	3	110	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_release.cfg	tlc	invariant MutualExclusion	156529	44	12	5.88	3	455		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_release.cfg	tla-mc	invariant MutualExclusion	156648	44	12	1.49	3	80	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_release.cfg	tlx	invariant MutualExclusion	156723	44	12	0.32	3	110	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_break_release.cfg	tlx-default	invariant MutualExclusion	156976	44	12	0.34	3	114	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_lockage.cfg	tlc	invariant MutualExclusion	27888	18	12	3.66	3	410		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_fixed_lockage.cfg	tla-mc	invariant MutualExclusion	30053	18	12	0.26	3	76	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_lockage.cfg	tlx	invariant MutualExclusion	28754	18	12	0.26	3	112	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_lockage.cfg	tlx-default	invariant MutualExclusion	30070	18	12	0.30	3	108	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_pidreuse.cfg	tlc	invariant DeadHolderReclaimable	416	5	12	1.55	3	108		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_fixed_pidreuse.cfg	tla-mc	invariant DeadHolderReclaimable	245	5	12	0.04	3	58	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_pidreuse.cfg	tlx	invariant DeadHolderReclaimable	253	5	12	0.24	3	106	yes	
+waaagh	models/mkdir-lock/MkdirLock_fixed_pidreuse.cfg	tlx-default	invariant DeadHolderReclaimable	256	5	12	0.26	3	108	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2.cfg	tlc	invariant MutualExclusion	30393735	77	12	917.55	1	1015		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2.cfg	tla-mc	invariant MutualExclusion	30204820	77	12	326.24	1	1867	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2.cfg	tlx	invariant MutualExclusion	29844445	77	12	23.76	3	1206	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2.cfg	tlx-default	invariant MutualExclusion	29866081	77	12	22.94	3	1213	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_fix.cfg	tlc	invariant MutexExclusion	11906429	75	12	371.52	1	1019		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2_fix.cfg	tla-mc	invariant MutexExclusion	11889369	75	12	135.73	1	621	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_fix.cfg	tlx	invariant MutexExclusion	11865912	75	12	8.15	3	435	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_fix.cfg	tlx-default	invariant MutexExclusion	11880692	75	12	9.21	3	428	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_lockage.cfg	tlc	invariant MutualExclusion	179791	26	12	8.16	3	534		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2_lockage.cfg	tla-mc	invariant MutualExclusion	172346	26	12	1.69	3	106	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_lockage.cfg	tlx	invariant MutualExclusion	164604	26	12	0.44	3	104	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_lockage.cfg	tlx-default	invariant MutualExclusion	162527	26	12	0.46	3	110	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_mutexage.cfg	tlc	invariant MutualExclusion	21082713	59	12	574.04	1	1029		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2_mutexage.cfg	tla-mc	invariant MutualExclusion	21397467	59	12	225.63	1	1552	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_mutexage.cfg	tlx	invariant MutualExclusion	20589953	59	12	14.22	3	936	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_mutexage.cfg	tlx-default	invariant MutualExclusion	21143085	59	12	12.61	3	934	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_noputfail.cfg	tlc	invariant MutexExclusion	2080785	50	12	52.22	1	1024		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2_noputfail.cfg	tla-mc	invariant MutexExclusion	2022209	50	12	16.91	3	242	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_noputfail.cfg	tlx	invariant MutexExclusion	2002161	50	12	1.75	3	155	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_noputfail.cfg	tlx-default	invariant MutexExclusion	2000404	50	12	1.17	3	155	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_orphan.cfg	tlc	invariant NoOrphanMutex	1692128	49	12	42.93	1	1012		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2_orphan.cfg	tla-mc	invariant NoOrphanMutex	1751915	49	12	16.46	3	218	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_orphan.cfg	tlx	invariant NoOrphanMutex	1763569	49	12	2.12	3	147	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_orphan.cfg	tlx-default	invariant NoOrphanMutex	1757108	49	12	1.41	3	138	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_pidreuse.cfg	tlc	invariant DeadHolderReclaimable	379	5	12	1.65	3	108		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/mkdir-lock/MkdirLock_round2_pidreuse.cfg	tla-mc	invariant DeadHolderReclaimable	245	5	12	0.04	3	58	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_pidreuse.cfg	tlx	invariant DeadHolderReclaimable	348	5	12	0.30	3	110	yes	
+waaagh	models/mkdir-lock/MkdirLock_round2_pidreuse.cfg	tlx-default	invariant DeadHolderReclaimable	432	5	12	0.32	3	110	yes	
+waaagh	models/shared-build-lock/SharedBuildLock.cfg	tlc	pass	14333	0	0	2.44	3	171		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/shared-build-lock/SharedBuildLock.cfg	tla-mc	pass	14333	0	0	0.12	3	66	yes	
+waaagh	models/shared-build-lock/SharedBuildLock.cfg	tlx	pass	14333	0	0	0.14	3	76	yes	
+waaagh	models/shared-build-lock/SharedBuildLock.cfg	tlx-default	pass	14333	0	0	0.16	3	80	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_nodeath.cfg	tlc	pass	80	0	0	1.49	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/shared-build-lock/SharedBuildLock_nodeath.cfg	tla-mc	pass	80	0	0	0.04	3	60	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_nodeath.cfg	tlx	pass	80	0	0	0.10	3	78	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_nodeath.cfg	tlx-default	pass	80	0	0	0.10	3	80	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_noflock.cfg	tlc	invariant NoLiveBreak	2280	16	12	1.82	3	117		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/shared-build-lock/SharedBuildLock_noflock.cfg	tlc-w1	invariant NoLiveBreak	2654	15	12	1.59	1	124	yes	ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/shared-build-lock/SharedBuildLock_noflock.cfg	tla-mc	invariant NoLiveBreak	2316	15	12	0.06	3	70	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_noflock.cfg	tlx	invariant NoLiveBreak	2834	15	12	0.14	3	80	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_noflock.cfg	tlx-default	invariant NoLiveBreak	2311	15	12	0.14	3	82	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_twostep.cfg	tlc	invariant NoStrandedLock	79	8	12	1.66	3	98		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/shared-build-lock/SharedBuildLock_twostep.cfg	tlc-w1	invariant NoStrandedLock	62	7	12	1.31	1	96	yes	ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/shared-build-lock/SharedBuildLock_twostep.cfg	tla-mc	invariant NoStrandedLock	65	7	12	0.04	3	58	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_twostep.cfg	tlx	invariant NoStrandedLock	74	7	12	0.12	3	74	yes	
+waaagh	models/shared-build-lock/SharedBuildLock_twostep.cfg	tlx-default	invariant NoStrandedLock	78	7	12	0.12	3	74	yes	
+waaagh	models/slots-lock/SlotsLock.cfg	tlc	pass	277054	0	0	7.31	3	493		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock.cfg	tla-mc	pass	277054	0	0	1.63	3	104	yes	
+waaagh	models/slots-lock/SlotsLock.cfg	tlx	pass	277054	0	0	0.28	3	111	yes	
+waaagh	models/slots-lock/SlotsLock.cfg	tlx-default	pass	277054	0	0	0.32	3	105	yes	
+waaagh	models/slots-lock/SlotsLock_clean.cfg	tlc	pass	42771	0	0	3.24	3	346		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock_clean.cfg	tla-mc	pass	42771	0	0	0.30	3	78	yes	
+waaagh	models/slots-lock/SlotsLock_clean.cfg	tlx	pass	42771	0	0	0.18	3	84	yes	
+waaagh	models/slots-lock/SlotsLock_clean.cfg	tlx-default	pass	42771	0	0	0.18	3	87	yes	
+waaagh	models/slots-lock/SlotsLock_deadslot.cfg	tlc	pass	2585	0	0	2.08	3	132		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock_deadslot.cfg	tla-mc	pass	2585	0	0	0.08	3	80	yes	
+waaagh	models/slots-lock/SlotsLock_deadslot.cfg	tlx	pass	2585	0	0	0.18	3	92	yes	
+waaagh	models/slots-lock/SlotsLock_deadslot.cfg	tlx-default	pass	2585	0	0	0.20	3	88	yes	
+waaagh	models/slots-lock/SlotsLock_nodeath.cfg	tlc	pass	2558	0	0	2.11	3	139		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock_nodeath.cfg	tla-mc	pass	2558	0	0	0.06	3	74	yes	
+waaagh	models/slots-lock/SlotsLock_nodeath.cfg	tlx	pass	2558	0	0	0.18	3	86	yes	
+waaagh	models/slots-lock/SlotsLock_nodeath.cfg	tlx-default	pass	2558	0	0	0.16	3	84	yes	
+waaagh	models/slots-lock/SlotsLock_nodeath_slot.cfg	tlc	pass	2558	0	0	2.18	3	133		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock_nodeath_slot.cfg	tla-mc	pass	2558	0	0	0.06	3	78	yes	
+waaagh	models/slots-lock/SlotsLock_nodeath_slot.cfg	tlx	pass	2558	0	0	0.16	3	84	yes	
+waaagh	models/slots-lock/SlotsLock_nodeath_slot.cfg	tlx-default	pass	2558	0	0	0.16	3	86	yes	
+waaagh	models/slots-lock/SlotsLock_noflock.cfg	tlc	invariant SlotExclusion	1015484	35	12	17.12	3	741		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock_noflock.cfg	tla-mc	invariant SlotExclusion	1188840	35	12	5.56	3	183	yes	
+waaagh	models/slots-lock/SlotsLock_noflock.cfg	tlx	invariant SlotExclusion	1163181	35	12	0.88	3	149	yes	
+waaagh	models/slots-lock/SlotsLock_noflock.cfg	tlx-default	invariant SlotExclusion	1181134	35	12	0.93	3	156	yes	
+waaagh	models/slots-lock/SlotsLock_twostep.cfg	tlc	invariant NoStrandedLock	164	11	12	1.63	3	101		ALIAS line removed after: error: Error: The invariant ALIAS specified in the configuration file
+waaagh	models/slots-lock/SlotsLock_twostep.cfg	tla-mc	invariant NoStrandedLock	196	11	12	0.04	3	66	yes	
+waaagh	models/slots-lock/SlotsLock_twostep.cfg	tlx	invariant NoStrandedLock	199	11	12	0.14	3	80	yes	
+waaagh	models/slots-lock/SlotsLock_twostep.cfg	tlx-default	invariant NoStrandedLock	196	11	12	0.14	3	77	yes	
+simee	docs/specs/BrokerLease.cfg	tlc	pass	556474	0	0	8.67	3	484		
+simee	docs/specs/BrokerLease.cfg	tla-mc	pass	556474	0	0	2.60	3	110	yes	
+simee	docs/specs/BrokerLease.cfg	tlx	pass	556474	0	0	0.67	3	117	yes	
+simee	docs/specs/BrokerLease.cfg	tlx-default	pass	95793	0	0	0.42	3	99	no: 95793 states	
+simee	docs/specs/BrokerLeaseAcquireNoLock.cfg	tlc	invariant NoForeignWrite	142	5	12	1.53	3	96		
+simee	docs/specs/BrokerLeaseAcquireNoLock.cfg	tla-mc	invariant NoForeignWrite	99	5	12	0.02	3	56	yes	
+simee	docs/specs/BrokerLeaseAcquireNoLock.cfg	tlx	invariant NoForeignWrite	104	5	12	0.20	3	83	yes	
+simee	docs/specs/BrokerLeaseAcquireNoLock.cfg	tlx-default	invariant NoForeignWrite	41	5	12	0.32	3	89	yes	
+simee	docs/specs/BrokerLeaseLiveness.cfg	tlc	pass	556474	0	0	35.12	1	833		
+simee	docs/specs/BrokerLeaseLiveness.cfg	tla-mc	error: tla-mc: PROPERTY ReleasedIfMaintainerRecovers: unsupported temporal formula Bin("=>", Temporal("<>", [Temporal("[]", [BoxAction(Not(Ident("M		0	2	0.02	3	18	no: verdict error: tla-mc: PROPERTY ReleasedIfMaintainerRecovers: unsupported temporal formula Bin("=>", Temporal("<>", [Temporal("[]", [BoxAction(Not(Ident("M, exit 2	
+simee	docs/specs/BrokerLeaseLiveness.cfg	tlx	pass	556474	0	0	3.16	3	237	yes	
+simee	docs/specs/BrokerLeaseLiveness.cfg	tlx-default	pass	556474	0	0	3.06	3	241	yes	
+simee	docs/specs/BrokerLeaseNoResumeBudget.cfg	tlc	temporal property	50344	14	13	4.92	3	422		
+simee	docs/specs/BrokerLeaseNoResumeBudget.cfg	tla-mc	temporal property	3236	7	12	0.06	3	62	no: exit 12	
+simee	docs/specs/BrokerLeaseNoResumeBudget.cfg	tlx	temporal property	320756	17	13	1.09	3	199	yes	
+simee	docs/specs/BrokerLeaseNoResumeBudget.cfg	tlx-default	temporal property	320756	17	13	1.17	3	195	yes	
+simee	docs/specs/BrokerLeaseRevertNoLock.cfg	tlc	invariant RevertComplete	2691	10	12	1.72	3	115		
+simee	docs/specs/BrokerLeaseRevertNoLock.cfg	tla-mc	invariant RevertComplete	5095	10	12	0.04	3	68	yes	
+simee	docs/specs/BrokerLeaseRevertNoLock.cfg	tlx	invariant RevertComplete	4836	10	12	0.20	3	79	yes	
+simee	docs/specs/BrokerLeaseRevertNoLock.cfg	tlx-default	invariant RevertComplete	748	10	12	0.42	3	97	yes	
+spectra	verification/tla/MCPublishCrates.cfg	tlc	pass	10052	0	0	3.03	3	175		
+spectra	verification/tla/MCPublishCrates.cfg	tla-mc	pass	10052	0	0	0.12	3	70	yes	
+spectra	verification/tla/MCPublishCrates.cfg	tlx	pass	10052	0	0	0.18	3	90	yes	
+spectra	verification/tla/MCPublishCrates.cfg	tlx-default	pass	10052	0	0	0.18	3	92	yes	

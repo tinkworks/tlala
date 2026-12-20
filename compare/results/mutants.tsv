@@ -1,0 +1,310 @@
+mutant	repo	kind	tool	verdict	distinct_states	trace_states	exit	wall_s	agrees_with_tlc
+mek/JobLease/fail-never-discards	mek	guard	tlc	invariant AvailableHasAttemptsLeft	106	7	12	1.4	
+mek/JobLease/fail-never-discards	mek	guard	tla-mc	invariant AvailableHasAttemptsLeft	116	7	12	0.1	yes
+mek/JobLease/fail-never-discards	mek	guard	tlx	invariant AvailableHasAttemptsLeft	119	7	12	0.1	yes
+mek/JobLease/fail-never-discards	mek	guard	tlx-default	invariant AvailableHasAttemptsLeft	53	7	12	0.2	yes
+mek/JobLease/claim-any-state	mek	guard	tlc	action property TerminalIsFinal	93	4	13	1.3	
+mek/JobLease/claim-any-state	mek	guard	tla-mc	action property TerminalIsFinal	32	4	12	0.0	no: exit 12
+mek/JobLease/claim-any-state	mek	guard	tlx	action property TerminalIsFinal	56	4	13	0.1	yes
+mek/JobLease/claim-any-state	mek	guard	tlx-default	action property TerminalIsFinal	19	4	13	0.1	yes
+mek/JobLease/fence-removed	mek	protection	tlc	action property OnlyTheCurrentRunDecides	43	5	13	1.5	
+mek/JobLease/fence-removed	mek	protection	tla-mc	action property OnlyTheCurrentRunDecides	30	5	12	0.0	no: exit 12
+mek/JobLease/fence-removed	mek	protection	tlx	action property OnlyTheCurrentRunDecides	42	5	13	0.2	yes
+mek/JobLease/fence-removed	mek	protection	tlx-default	action property OnlyTheCurrentRunDecides	21	5	13	0.2	yes
+mek/JobLease/no-rescue-fairness	mek	fairness	tlc	temporal property	322	10	13	1.7	
+mek/JobLease/no-rescue-fairness	mek	fairness	tla-mc	error: Error: Init leaves state unassigned	0	0	2	0.0	no: verdict error: Error: Init leaves state unassigned, exit 2
+mek/JobLease/no-rescue-fairness	mek	fairness	tlx	temporal property	322	10	13	0.1	yes
+mek/JobLease/no-rescue-fairness	mek	fairness	tlx-default	temporal property	322	10	13	0.1	yes
+mek/JobLease/no-claim-fairness	mek	fairness	tlc	temporal property	322	8	13	1.7	
+mek/JobLease/no-claim-fairness	mek	fairness	tla-mc	temporal property	322	2	12	0.0	no: exit 12
+mek/JobLease/no-claim-fairness	mek	fairness	tlx	temporal property	322	8	13	0.1	yes
+mek/JobLease/no-claim-fairness	mek	fairness	tlx-default	temporal property	322	8	13	0.1	yes
+mek/JobLease/invariant-weakened	mek	invariant	tlc	pass	9894	0	0	2.0	
+mek/JobLease/invariant-weakened	mek	invariant	tla-mc	pass	9894	0	0	0.1	yes
+mek/JobLease/invariant-weakened	mek	invariant	tlx	pass	9894	0	0	0.1	yes
+mek/JobLease/invariant-weakened	mek	invariant	tlx-default	pass	1934	0	0	0.2	no: 1934 states
+erk/JobLease/fail-never-discards	erk	guard	tlc	invariant AvailableHasAttemptsLeft	100	7	12	1.2	
+erk/JobLease/fail-never-discards	erk	guard	tla-mc	invariant AvailableHasAttemptsLeft	119	7	12	0.0	yes
+erk/JobLease/fail-never-discards	erk	guard	tlx	invariant AvailableHasAttemptsLeft	123	7	12	0.1	yes
+erk/JobLease/fail-never-discards	erk	guard	tlx-default	invariant AvailableHasAttemptsLeft	69	7	12	0.2	yes
+erk/JobLease/claim-any-state	erk	guard	tlc	action property TerminalIsFinal	64	4	13	1.5	
+erk/JobLease/claim-any-state	erk	guard	tla-mc	action property TerminalIsFinal	20	4	12	0.0	no: exit 12
+erk/JobLease/claim-any-state	erk	guard	tlx	action property TerminalIsFinal	50	4	13	0.1	yes
+erk/JobLease/claim-any-state	erk	guard	tlx-default	action property TerminalIsFinal	19	4	13	0.1	yes
+erk/JobLease/fence-removed	erk	protection	tlc	action property OnlyTheCurrentRunDecides	69	5	13	1.4	
+erk/JobLease/fence-removed	erk	protection	tla-mc	action property OnlyTheCurrentRunDecides	35	5	12	0.0	no: exit 12
+erk/JobLease/fence-removed	erk	protection	tlx	action property OnlyTheCurrentRunDecides	41	5	13	0.1	yes
+erk/JobLease/fence-removed	erk	protection	tlx-default	action property OnlyTheCurrentRunDecides	21	5	13	0.1	yes
+erk/JobLease/no-rescue-fairness	erk	fairness	tlc	temporal property	322	10	13	1.7	
+erk/JobLease/no-rescue-fairness	erk	fairness	tla-mc	error: Error: Init leaves state unassigned	0	0	2	0.0	no: verdict error: Error: Init leaves state unassigned, exit 2
+erk/JobLease/no-rescue-fairness	erk	fairness	tlx	temporal property	322	10	13	0.1	yes
+erk/JobLease/no-rescue-fairness	erk	fairness	tlx-default	temporal property	322	10	13	0.1	yes
+erk/JobLease/no-claim-fairness	erk	fairness	tlc	temporal property	322	8	13	1.7	
+erk/JobLease/no-claim-fairness	erk	fairness	tla-mc	temporal property	322	2	12	0.0	no: exit 12
+erk/JobLease/no-claim-fairness	erk	fairness	tlx	temporal property	322	8	13	0.1	yes
+erk/JobLease/no-claim-fairness	erk	fairness	tlx-default	temporal property	322	8	13	0.1	yes
+erk/JobLease/invariant-weakened	erk	invariant	tlc	pass	9894	0	0	2.2	
+erk/JobLease/invariant-weakened	erk	invariant	tla-mc	pass	9894	0	0	0.1	yes
+erk/JobLease/invariant-weakened	erk	invariant	tlx	pass	9894	0	0	0.1	yes
+erk/JobLease/invariant-weakened	erk	invariant	tlx-default	pass	1934	0	0	0.1	no: 1934 states
+reseetz/JobLease/fail-never-discards	reseetz	guard	tlc	invariant AvailableHasAttemptsLeft	117	7	12	1.2	
+reseetz/JobLease/fail-never-discards	reseetz	guard	tla-mc	invariant AvailableHasAttemptsLeft	131	7	12	0.0	yes
+reseetz/JobLease/fail-never-discards	reseetz	guard	tlx	invariant AvailableHasAttemptsLeft	122	7	12	0.1	yes
+reseetz/JobLease/fail-never-discards	reseetz	guard	tlx-default	invariant AvailableHasAttemptsLeft	53	7	12	0.2	yes
+reseetz/JobLease/claim-any-state	reseetz	guard	tlc	action property TerminalIsFinal	72	4	13	1.3	
+reseetz/JobLease/claim-any-state	reseetz	guard	tla-mc	action property TerminalIsFinal	32	4	12	0.0	no: exit 12
+reseetz/JobLease/claim-any-state	reseetz	guard	tlx	action property TerminalIsFinal	40	4	13	0.1	yes
+reseetz/JobLease/claim-any-state	reseetz	guard	tlx-default	action property TerminalIsFinal	19	4	13	0.1	yes
+reseetz/JobLease/fence-removed	reseetz	protection	tlc	action property OnlyTheCurrentRunDecides	46	5	13	1.3	
+reseetz/JobLease/fence-removed	reseetz	protection	tla-mc	action property OnlyTheCurrentRunDecides	31	5	12	0.0	no: exit 12
+reseetz/JobLease/fence-removed	reseetz	protection	tlx	action property OnlyTheCurrentRunDecides	40	5	13	0.1	yes
+reseetz/JobLease/fence-removed	reseetz	protection	tlx-default	action property OnlyTheCurrentRunDecides	21	5	13	0.2	yes
+reseetz/JobLease/no-rescue-fairness	reseetz	fairness	tlc	temporal property	322	10	13	1.4	
+reseetz/JobLease/no-rescue-fairness	reseetz	fairness	tla-mc	error: Error: Init leaves state unassigned	0	0	2	0.0	no: verdict error: Error: Init leaves state unassigned, exit 2
+reseetz/JobLease/no-rescue-fairness	reseetz	fairness	tlx	temporal property	322	10	13	0.1	yes
+reseetz/JobLease/no-rescue-fairness	reseetz	fairness	tlx-default	temporal property	322	10	13	0.1	yes
+reseetz/JobLease/no-claim-fairness	reseetz	fairness	tlc	temporal property	322	8	13	1.4	
+reseetz/JobLease/no-claim-fairness	reseetz	fairness	tla-mc	temporal property	322	2	12	0.0	no: exit 12
+reseetz/JobLease/no-claim-fairness	reseetz	fairness	tlx	temporal property	322	8	13	0.1	yes
+reseetz/JobLease/no-claim-fairness	reseetz	fairness	tlx-default	temporal property	322	8	13	0.1	yes
+reseetz/JobLease/invariant-weakened	reseetz	invariant	tlc	pass	9894	0	0	2.0	
+reseetz/JobLease/invariant-weakened	reseetz	invariant	tla-mc	pass	9894	0	0	0.1	yes
+reseetz/JobLease/invariant-weakened	reseetz	invariant	tlx	pass	9894	0	0	0.1	yes
+reseetz/JobLease/invariant-weakened	reseetz	invariant	tlx-default	pass	1934	0	0	0.1	no: 1934 states
+rust-build/JobLease/fail-never-discards	rust-build	guard	tlc	invariant AvailableHasAttemptsLeft	97	7	12	1.1	
+rust-build/JobLease/fail-never-discards	rust-build	guard	tla-mc	invariant AvailableHasAttemptsLeft	111	7	12	0.0	yes
+rust-build/JobLease/fail-never-discards	rust-build	guard	tlx	invariant AvailableHasAttemptsLeft	132	7	12	0.1	yes
+rust-build/JobLease/fail-never-discards	rust-build	guard	tlx-default	invariant AvailableHasAttemptsLeft	54	7	12	0.2	yes
+rust-build/JobLease/claim-any-state	rust-build	guard	tlc	action property TerminalIsFinal	89	4	13	1.3	
+rust-build/JobLease/claim-any-state	rust-build	guard	tla-mc	action property TerminalIsFinal	32	4	12	0.0	no: exit 12
+rust-build/JobLease/claim-any-state	rust-build	guard	tlx	action property TerminalIsFinal	38	4	13	0.1	yes
+rust-build/JobLease/claim-any-state	rust-build	guard	tlx-default	action property TerminalIsFinal	19	4	13	0.1	yes
+rust-build/JobLease/fence-removed	rust-build	protection	tlc	action property OnlyTheCurrentRunDecides	46	5	13	1.4	
+rust-build/JobLease/fence-removed	rust-build	protection	tla-mc	action property OnlyTheCurrentRunDecides	41	5	12	0.0	no: exit 12
+rust-build/JobLease/fence-removed	rust-build	protection	tlx	action property OnlyTheCurrentRunDecides	48	5	13	0.1	yes
+rust-build/JobLease/fence-removed	rust-build	protection	tlx-default	action property OnlyTheCurrentRunDecides	21	5	13	0.2	yes
+rust-build/JobLease/no-rescue-fairness	rust-build	fairness	tlc	temporal property	322	10	13	1.6	
+rust-build/JobLease/no-rescue-fairness	rust-build	fairness	tla-mc	error: Error: Init leaves state unassigned	0	0	2	0.0	no: verdict error: Error: Init leaves state unassigned, exit 2
+rust-build/JobLease/no-rescue-fairness	rust-build	fairness	tlx	temporal property	322	10	13	0.1	yes
+rust-build/JobLease/no-rescue-fairness	rust-build	fairness	tlx-default	temporal property	322	10	13	0.1	yes
+rust-build/JobLease/no-claim-fairness	rust-build	fairness	tlc	temporal property	322	8	13	1.4	
+rust-build/JobLease/no-claim-fairness	rust-build	fairness	tla-mc	temporal property	322	2	12	0.0	no: exit 12
+rust-build/JobLease/no-claim-fairness	rust-build	fairness	tlx	temporal property	322	8	13	0.1	yes
+rust-build/JobLease/no-claim-fairness	rust-build	fairness	tlx-default	temporal property	322	8	13	0.1	yes
+rust-build/JobLease/invariant-weakened	rust-build	invariant	tlc	pass	9894	0	0	1.9	
+rust-build/JobLease/invariant-weakened	rust-build	invariant	tla-mc	pass	9894	0	0	0.1	yes
+rust-build/JobLease/invariant-weakened	rust-build	invariant	tlx	pass	9894	0	0	0.1	yes
+rust-build/JobLease/invariant-weakened	rust-build	invariant	tlx-default	pass	1934	0	0	0.1	no: 1934 states
+waaagh/JobLease/fail-never-discards	waaagh	guard	tlc	invariant AvailableHasAttemptsLeft	117	7	12	1.2	
+waaagh/JobLease/fail-never-discards	waaagh	guard	tla-mc	invariant AvailableHasAttemptsLeft	111	7	12	0.0	yes
+waaagh/JobLease/fail-never-discards	waaagh	guard	tlx	invariant AvailableHasAttemptsLeft	126	7	12	0.1	yes
+waaagh/JobLease/fail-never-discards	waaagh	guard	tlx-default	invariant AvailableHasAttemptsLeft	58	7	12	0.1	yes
+waaagh/JobLease/claim-any-state	waaagh	guard	tlc	action property TerminalIsFinal	61	4	13	1.3	
+waaagh/JobLease/claim-any-state	waaagh	guard	tla-mc	action property TerminalIsFinal	33	4	12	0.0	no: exit 12
+waaagh/JobLease/claim-any-state	waaagh	guard	tlx	action property TerminalIsFinal	56	4	13	0.1	yes
+waaagh/JobLease/claim-any-state	waaagh	guard	tlx-default	action property TerminalIsFinal	19	4	13	0.1	yes
+waaagh/JobLease/fence-removed	waaagh	protection	tlc	action property OnlyTheCurrentRunDecides	51	5	13	1.2	
+waaagh/JobLease/fence-removed	waaagh	protection	tla-mc	action property OnlyTheCurrentRunDecides	35	5	12	0.0	no: exit 12
+waaagh/JobLease/fence-removed	waaagh	protection	tlx	action property OnlyTheCurrentRunDecides	44	5	13	0.1	yes
+waaagh/JobLease/fence-removed	waaagh	protection	tlx-default	action property OnlyTheCurrentRunDecides	21	5	13	0.2	yes
+waaagh/JobLease/no-rescue-fairness	waaagh	fairness	tlc	temporal property	322	10	13	1.6	
+waaagh/JobLease/no-rescue-fairness	waaagh	fairness	tla-mc	error: Error: Init leaves state unassigned	0	0	2	0.0	no: verdict error: Error: Init leaves state unassigned, exit 2
+waaagh/JobLease/no-rescue-fairness	waaagh	fairness	tlx	temporal property	322	10	13	0.1	yes
+waaagh/JobLease/no-rescue-fairness	waaagh	fairness	tlx-default	temporal property	322	10	13	0.1	yes
+waaagh/JobLease/no-claim-fairness	waaagh	fairness	tlc	temporal property	322	8	13	1.3	
+waaagh/JobLease/no-claim-fairness	waaagh	fairness	tla-mc	temporal property	322	2	12	0.0	no: exit 12
+waaagh/JobLease/no-claim-fairness	waaagh	fairness	tlx	temporal property	322	8	13	0.1	yes
+waaagh/JobLease/no-claim-fairness	waaagh	fairness	tlx-default	temporal property	322	8	13	0.1	yes
+waaagh/JobLease/invariant-weakened	waaagh	invariant	tlc	pass	9894	0	0	1.9	
+waaagh/JobLease/invariant-weakened	waaagh	invariant	tla-mc	pass	9894	0	0	0.1	yes
+waaagh/JobLease/invariant-weakened	waaagh	invariant	tlx	pass	9894	0	0	0.1	yes
+waaagh/JobLease/invariant-weakened	waaagh	invariant	tlx-default	pass	1934	0	0	0.2	no: 1934 states
+mek/Provenance/proof-once-dropped	mek	guard	tlc	invariant NoResponseCountsTwice	54	5	12	1.3	
+mek/Provenance/proof-once-dropped	mek	guard	tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	1	1	2	0.0	no: verdict error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat, exit 2
+mek/Provenance/proof-once-dropped	mek	guard	tlx	invariant NoResponseCountsTwice	109	4	12	0.2	yes
+mek/Provenance/proof-once-dropped	mek	guard	tlx-default	invariant NoResponseCountsTwice	79	4	12	0.1	yes
+mek/Provenance/witness-dropped	mek	protection	tlc	invariant ReceiptKeptOrRewriteShows	488	6	12	1.4	
+mek/Provenance/witness-dropped	mek	protection	tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	1	1	2	0.0	no: verdict error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat, exit 2
+mek/Provenance/witness-dropped	mek	protection	tlx	invariant ReceiptKeptOrRewriteShows	119	4	12	0.2	yes
+mek/Provenance/witness-dropped	mek	protection	tlx-default	invariant ReceiptKeptOrRewriteShows	211	4	12	0.2	yes
+mek/Provenance/backs-without-proof	mek	protection	tlc	invariant AgentOnlyIfProven	11	2	12	1.1	
+mek/Provenance/backs-without-proof	mek	protection	tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	1	1	2	0.0	no: verdict error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat, exit 2
+mek/Provenance/backs-without-proof	mek	protection	tlx	invariant AgentOnlyIfProven	6	2	12	0.1	yes
+mek/Provenance/backs-without-proof	mek	protection	tlx-default	invariant AgentOnlyIfProven	6	2	12	0.2	yes
+mek/Provenance/cosign-any	mek	guard	tlc	action property WitnessOnlyExtends	1200	5	13	2.3	
+mek/Provenance/cosign-any	mek	guard	tla-mc	error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat	1	1	2	0.0	no: verdict error: Error: evaluating TypeOK: cannot enumerate the infinite set Nat, exit 2
+mek/Provenance/cosign-any	mek	guard	tlx	action property WitnessOnlyExtends	590	5	13	0.2	yes
+mek/Provenance/cosign-any	mek	guard	tlx-default	action property WitnessOnlyExtends	412	5	13	0.2	yes
+reseetz/ReceiptProtocol/signature-unchecked	reseetz	guard	tlc	invariant SignatureBeforeBody	1968	11	12	4.8	
+reseetz/ReceiptProtocol/signature-unchecked	reseetz	guard	tla-mc	invariant SignatureBeforeBody	1970	11	12	0.3	yes
+reseetz/ReceiptProtocol/signature-unchecked	reseetz	guard	tlx	invariant AcceptedIsSigned	1985	11	12	1.5	no: verdict invariant AcceptedIsSigned
+reseetz/ReceiptProtocol/signature-unchecked	reseetz	guard	tlx-default	invariant AcceptedIsSigned	1985	11	12	1.9	no: verdict invariant AcceptedIsSigned
+reseetz/ReceiptProtocol/disclosure-unchecked	reseetz	guard	tlc	invariant AcceptedDisclosure	9402	11	12	7.8	
+reseetz/ReceiptProtocol/disclosure-unchecked	reseetz	guard	tla-mc	invariant AcceptedDisclosure	8269	11	12	0.6	yes
+reseetz/ReceiptProtocol/disclosure-unchecked	reseetz	guard	tlx	invariant AcceptedDisclosure	2237	11	12	1.6	yes
+reseetz/ReceiptProtocol/disclosure-unchecked	reseetz	guard	tlx-default	invariant AcceptedDisclosure	3074	11	12	2.4	yes
+reseetz/ReceiptProtocol/flags-widened	reseetz	protection	tlc	pass	101966	0	0	116.8	
+reseetz/ReceiptProtocol/flags-widened	reseetz	protection	tla-mc	pass	101966	0	0	70.8	yes
+reseetz/ReceiptProtocol/flags-widened	reseetz	protection	tlx	pass	101966	0	0	138.5	yes
+reseetz/ReceiptProtocol/flags-widened	reseetz	protection	tlx-default	pass	101966	0	0	130.9	yes
+reseetz/ReceiptProtocol/chain-link-unchecked	reseetz	guard	tlc	invariant ChainMatchesDeclarative	2403	12	12	5.0	
+reseetz/ReceiptProtocol/chain-link-unchecked	reseetz	guard	tla-mc	invariant ChainMatchesDeclarative	29298	12	12	1.9	yes
+reseetz/ReceiptProtocol/chain-link-unchecked	reseetz	guard	tlx	invariant ChainMatchesDeclarative	37437	12	12	32.4	yes
+reseetz/ReceiptProtocol/chain-link-unchecked	reseetz	guard	tlx-default	invariant ChainMatchesDeclarative	69046	12	12	52.0	yes
+tot/ModelSwap/publish-unloaded	tot	guard	tlc	invariant PublishedModelIsLoaded	12	2	12	1.2	
+tot/ModelSwap/publish-unloaded	tot	guard	tla-mc	invariant PublishedModelIsLoaded	3	2	12	0.1	yes
+tot/ModelSwap/publish-unloaded	tot	guard	tlx	invariant PublishedModelIsLoaded	3	2	12	0.1	yes
+tot/ModelSwap/publish-unloaded	tot	guard	tlx-default	invariant PublishedModelIsLoaded	3	2	12	0.1	yes
+tot/ModelSwap/decide-guard-dropped	tot	guard	tlc	pass	99	0	0	1.1	
+tot/ModelSwap/decide-guard-dropped	tot	guard	tla-mc	pass	99	0	0	0.0	yes
+tot/ModelSwap/decide-guard-dropped	tot	guard	tlx	pass	99	0	0	0.1	yes
+tot/ModelSwap/decide-guard-dropped	tot	guard	tlx-default	pass	22	0	0	0.1	no: 22 states
+tot/ModelSwap/fail-unloads	tot	protection	tlc	invariant PublishedModelIsLoaded	38	5	12	1.1	
+tot/ModelSwap/fail-unloads	tot	protection	tla-mc	invariant PublishedModelIsLoaded	34	5	12	0.0	yes
+tot/ModelSwap/fail-unloads	tot	protection	tlx	invariant PublishedModelIsLoaded	38	5	12	0.1	yes
+tot/ModelSwap/fail-unloads	tot	protection	tlx-default	invariant PublishedModelIsLoaded	12	5	12	0.1	yes
+erk/StreamingCarry/carry-dropped	erk	guard	tlc	invariant NoPlainSecretByte	107	3	12	1.2	
+erk/StreamingCarry/carry-dropped	erk	guard	tla-mc	invariant NoPlainSecretByte	73	3	12	0.0	yes
+erk/StreamingCarry/carry-dropped	erk	guard	tlx	invariant NoPlainSecretByte	82	3	12	0.1	yes
+erk/StreamingCarry/carry-dropped	erk	guard	tlx-default	invariant NoPlainSecretByte	73	3	12	0.1	yes
+erk/StreamingCarry/finish-forgets-detection	erk	protection	tlc	pass	156	0	0	1.2	
+erk/StreamingCarry/finish-forgets-detection	erk	protection	tla-mc	pass	156	0	0	0.0	yes
+erk/StreamingCarry/finish-forgets-detection	erk	protection	tlx	pass	156	0	0	0.1	yes
+erk/StreamingCarry/finish-forgets-detection	erk	protection	tlx-default	pass	156	0	0	0.1	yes
+erk/StreamingCarry/feed-scans-late	erk	protection	tlc	invariant ScannedBeforeEmit	20	2	12	1.3	
+erk/StreamingCarry/feed-scans-late	erk	protection	tla-mc	invariant ScannedBeforeEmit	13	2	12	0.0	yes
+erk/StreamingCarry/feed-scans-late	erk	protection	tlx	invariant ScannedBeforeEmit	32	2	12	0.1	yes
+erk/StreamingCarry/feed-scans-late	erk	protection	tlx-default	invariant ScannedBeforeEmit	28	2	12	0.1	yes
+simee/BrokerLease/done-with-pending	simee	guard	tlc	invariant RevertComplete	1391	9	12	1.2	
+simee/BrokerLease/done-with-pending	simee	guard	tla-mc	invariant RevertComplete	1879	9	12	0.0	yes
+simee/BrokerLease/done-with-pending	simee	guard	tlx	invariant RevertComplete	1863	9	12	0.2	yes
+simee/BrokerLease/done-with-pending	simee	guard	tlx-default	invariant RevertComplete	486	9	12	0.3	yes
+simee/BrokerLease/revert-without-lock	simee	protection	tlc	invariant NoForeignWrite	4453	10	12	1.5	
+simee/BrokerLease/revert-without-lock	simee	protection	tla-mc	invariant RevertComplete	5058	10	12	0.1	no: verdict invariant RevertComplete
+simee/BrokerLease/revert-without-lock	simee	protection	tlx	invariant NoForeignWrite	5151	10	12	0.2	yes
+simee/BrokerLease/revert-without-lock	simee	protection	tlx-default	invariant NoForeignWrite	1223	10	12	0.3	yes
+simee/BrokerLease/no-done-fairness	simee	fairness	tlc	temporal property	59126	16	13	4.6	
+simee/BrokerLease/no-done-fairness	simee	fairness	tla-mc	error: tla-mc: PROPERTY ReleasedIfMaintainerRecovers: unsupported temporal formula Bin("=>", Temporal("<>", [Temporal("[]", [BoxAction(Not(Ident("M		0	2	0.0	no: verdict error: tla-mc: PROPERTY ReleasedIfMaintainerRecovers: unsupported temporal formula Bin("=>", Temporal("<>", [Temporal("[]", [BoxAction(Not(Ident("M, exit 2
+simee/BrokerLease/no-done-fairness	simee	fairness	tlx	temporal property	320756	17	13	0.9	yes
+simee/BrokerLease/no-done-fairness	simee	fairness	tlx-default	temporal property	320756	17	13	1.0	yes
+simee/BrokerLease/no-claim-fairness	simee	fairness	tlc	temporal property	70397	17	13	4.6	
+simee/BrokerLease/no-claim-fairness	simee	fairness	tla-mc	error: tla-mc: PROPERTY ReleasedIfMaintainerRecovers: unsupported temporal formula Bin("=>", Temporal("<>", [Temporal("[]", [BoxAction(Not(Ident("M		0	2	0.0	no: verdict error: tla-mc: PROPERTY ReleasedIfMaintainerRecovers: unsupported temporal formula Bin("=>", Temporal("<>", [Temporal("[]", [BoxAction(Not(Ident("M, exit 2
+simee/BrokerLease/no-claim-fairness	simee	fairness	tlx	temporal property	320756	15	13	0.9	yes
+simee/BrokerLease/no-claim-fairness	simee	fairness	tlx-default	temporal property	320756	15	13	0.8	yes
+spectra/PublishCrates/ready-ignores-deps	spectra	guard	tlc	temporal property	15084	26	13	2.7	
+spectra/PublishCrates/ready-ignores-deps	spectra	guard	tla-mc	temporal property	1437	9	12	0.0	no: exit 12
+spectra/PublishCrates/ready-ignores-deps	spectra	guard	tlx	temporal property	15084	16	13	0.2	yes
+spectra/PublishCrates/ready-ignores-deps	spectra	guard	tlx-default	temporal property	15084	16	13	0.2	yes
+spectra/PublishCrates/duplicate-upload	spectra	guard	tlc	invariant AtMostOnce	985	14	12	1.5	
+spectra/PublishCrates/duplicate-upload	spectra	guard	tla-mc	invariant AtMostOnce	1134	14	12	0.0	yes
+spectra/PublishCrates/duplicate-upload	spectra	guard	tlx	invariant AtMostOnce	1031	14	12	0.2	yes
+spectra/PublishCrates/duplicate-upload	spectra	guard	tlx-default	invariant AtMostOnce	1062	14	12	0.2	yes
+spectra/PublishCrates/script-unfair	spectra	fairness	tlc	temporal property	10052	34	13	2.1	
+spectra/PublishCrates/script-unfair	spectra	fairness	tla-mc	temporal property	1389	2	12	0.0	no: exit 12
+spectra/PublishCrates/script-unfair	spectra	fairness	tlx	temporal property	10052	19	13	0.1	yes
+spectra/PublishCrates/script-unfair	spectra	fairness	tlx-default	temporal property	10052	19	13	0.1	yes
+spectra/PublishCrates/indexer-unfair	spectra	fairness	tlc	temporal property	10052	33	13	2.2	
+spectra/PublishCrates/indexer-unfair	spectra	fairness	tla-mc	temporal property	2912	17	12	0.1	no: exit 12
+spectra/PublishCrates/indexer-unfair	spectra	fairness	tlx	temporal property	10052	31	13	0.2	yes
+spectra/PublishCrates/indexer-unfair	spectra	fairness	tlx-default	temporal property	10052	31	13	0.2	yes
+waaagh/HoldLock/flock-ignored	waaagh	protection	tlc	pass	1237631	0	0	12.8	
+waaagh/HoldLock/flock-ignored	waaagh	protection	tla-mc	pass	1237631	0	0	3.5	yes
+waaagh/HoldLock/flock-ignored	waaagh	protection	tlx	pass	1237631	0	0	0.7	yes
+waaagh/HoldLock/flock-ignored	waaagh	protection	tlx-default	pass	1237631	0	0	0.7	yes
+waaagh/HoldLock/flock-holder-forgotten	waaagh	protection	tlc	pass	591054	0	0	7.5	
+waaagh/HoldLock/flock-holder-forgotten	waaagh	protection	tla-mc	pass	591054	0	0	1.8	yes
+waaagh/HoldLock/flock-holder-forgotten	waaagh	protection	tlx	pass	591054	0	0	0.3	yes
+waaagh/HoldLock/flock-holder-forgotten	waaagh	protection	tlx-default	pass	591054	0	0	0.3	yes
+waaagh/LaneClaimLock/flock-ignored	waaagh	protection	tlc	pass	38055	0	0	2.3	
+waaagh/LaneClaimLock/flock-ignored	waaagh	protection	tla-mc	pass	38055	0	0	0.2	yes
+waaagh/LaneClaimLock/flock-ignored	waaagh	protection	tlx	pass	38055	0	0	0.1	yes
+waaagh/LaneClaimLock/flock-ignored	waaagh	protection	tlx-default	pass	38055	0	0	0.1	yes
+waaagh/LaneClaimLock/flock-holder-forgotten	waaagh	protection	tlc	pass	18007	0	0	1.8	
+waaagh/LaneClaimLock/flock-holder-forgotten	waaagh	protection	tla-mc	pass	18007	0	0	0.1	yes
+waaagh/LaneClaimLock/flock-holder-forgotten	waaagh	protection	tlx	pass	18007	0	0	0.1	yes
+waaagh/LaneClaimLock/flock-holder-forgotten	waaagh	protection	tlx-default	pass	18007	0	0	0.1	yes
+waaagh/SharedBuildLock/flock-ignored	waaagh	protection	tlc	invariant NoLiveSweep	1386	7	12	1.3	
+waaagh/SharedBuildLock/flock-ignored	waaagh	protection	tla-mc	invariant NoLiveSweep	1360	7	12	0.0	yes
+waaagh/SharedBuildLock/flock-ignored	waaagh	protection	tlx	invariant NoLiveSweep	1278	7	12	0.1	yes
+waaagh/SharedBuildLock/flock-ignored	waaagh	protection	tlx-default	invariant NoLiveSweep	1120	7	12	0.1	yes
+waaagh/SharedBuildLock/flock-holder-forgotten	waaagh	protection	tlc	invariant NoLiveSweep	868	7	12	1.4	
+waaagh/SharedBuildLock/flock-holder-forgotten	waaagh	protection	tla-mc	invariant NoLiveSweep	669	7	12	0.0	yes
+waaagh/SharedBuildLock/flock-holder-forgotten	waaagh	protection	tlx	invariant NoLiveSweep	836	7	12	0.2	yes
+waaagh/SharedBuildLock/flock-holder-forgotten	waaagh	protection	tlx-default	invariant NoLiveSweep	737	7	12	0.1	yes
+waaagh/SlotsLock/flock-ignored	waaagh	protection	tlc	invariant NoLiveSweep	3080	11	12	1.7	
+waaagh/SlotsLock/flock-ignored	waaagh	protection	tla-mc	invariant NoLiveSweep	4112	11	12	0.1	yes
+waaagh/SlotsLock/flock-ignored	waaagh	protection	tlx	invariant NoLiveSweep	4404	11	12	0.1	yes
+waaagh/SlotsLock/flock-ignored	waaagh	protection	tlx-default	invariant NoLiveSweep	3721	11	12	0.1	yes
+waaagh/SlotsLock/flock-holder-forgotten	waaagh	protection	tlc	invariant NoLiveSweep	1046	11	12	1.5	
+waaagh/SlotsLock/flock-holder-forgotten	waaagh	protection	tla-mc	invariant NoLiveSweep	1812	11	12	0.1	yes
+waaagh/SlotsLock/flock-holder-forgotten	waaagh	protection	tlx	invariant NoLiveSweep	1729	11	12	0.1	yes
+waaagh/SlotsLock/flock-holder-forgotten	waaagh	protection	tlx-default	invariant NoLiveSweep	1913	11	12	0.1	yes
+waaagh/MergeSensitiveLock/flock-ignored	waaagh	protection	tlc	invariant NoLiveBreak	52604	15	12	3.6	
+waaagh/MergeSensitiveLock/flock-ignored	waaagh	protection	tla-mc	invariant NoLiveBreak	63560	15	12	0.3	yes
+waaagh/MergeSensitiveLock/flock-ignored	waaagh	protection	tlx	invariant NoLiveBreak	52735	15	12	0.1	yes
+waaagh/MergeSensitiveLock/flock-ignored	waaagh	protection	tlx-default	invariant NoLiveBreak	51951	15	12	0.2	yes
+waaagh/MergeSensitiveLock/pc-guard-dropped	waaagh	guard	tlc	invariant NoLiveBreak	10355	12	12	2.2	
+waaagh/MergeSensitiveLock/pc-guard-dropped	waaagh	guard	tla-mc	invariant NoLiveBreak	10979	12	12	0.1	yes
+waaagh/MergeSensitiveLock/pc-guard-dropped	waaagh	guard	tlx	invariant NoLiveBreak	10706	12	12	0.1	yes
+waaagh/MergeSensitiveLock/pc-guard-dropped	waaagh	guard	tlx-default	invariant NoLiveBreak	9805	12	12	0.2	yes
+waaagh/DeviceLock/pc-guard-dropped-1	waaagh	guard	tlc	invariant MutualExclusion	1398	3	12	1.5	
+waaagh/DeviceLock/pc-guard-dropped-1	waaagh	guard	tla-mc	invariant MutualExclusion	1343	3	12	0.1	yes
+waaagh/DeviceLock/pc-guard-dropped-1	waaagh	guard	tlx	invariant MutualExclusion	1330	3	12	0.2	yes
+waaagh/DeviceLock/pc-guard-dropped-1	waaagh	guard	tlx-default	invariant MutualExclusion	1357	3	12	0.2	yes
+waaagh/DeviceLock/pc-guard-dropped-2	waaagh	guard	tlc	invariant GuardExclusion	1382	3	12	1.3	
+waaagh/DeviceLock/pc-guard-dropped-2	waaagh	guard	tla-mc	invariant GuardExclusion	1333	3	12	0.1	yes
+waaagh/DeviceLock/pc-guard-dropped-2	waaagh	guard	tlx	invariant GuardExclusion	1357	3	12	0.2	yes
+waaagh/DeviceLock/pc-guard-dropped-2	waaagh	guard	tlx-default	invariant MutualExclusion	1344	3	12	0.2	no: verdict invariant MutualExclusion
+waaagh/ApprovalRollback/guard-dropped-1	waaagh	guard	tlc	invariant NoStuckMerge	62	6	12	1.3	
+waaagh/ApprovalRollback/guard-dropped-1	waaagh	guard	tla-mc	invariant NoStuckMerge	42	5	12	0.0	yes
+waaagh/ApprovalRollback/guard-dropped-1	waaagh	guard	tlx	invariant NoStuckMerge	42	5	12	0.2	yes
+waaagh/ApprovalRollback/guard-dropped-1	waaagh	guard	tlx-default	invariant NoStuckMerge	42	5	12	0.2	yes
+waaagh/ApprovalRollback/guard-dropped-2	waaagh	guard	tlc	pass	168	0	0	1.3	
+waaagh/ApprovalRollback/guard-dropped-2	waaagh	guard	tla-mc	pass	168	0	0	0.0	yes
+waaagh/ApprovalRollback/guard-dropped-2	waaagh	guard	tlx	pass	168	0	0	0.2	yes
+waaagh/ApprovalRollback/guard-dropped-2	waaagh	guard	tlx-default	pass	168	0	0	0.2	yes
+waaagh/MkdirLock/pc-guard-dropped	waaagh	guard	tlc	invariant MutualExclusion	180	3	12	1.2	
+waaagh/MkdirLock/pc-guard-dropped	waaagh	guard	tla-mc	invariant MutualExclusion	150	3	12	0.0	yes
+waaagh/MkdirLock/pc-guard-dropped	waaagh	guard	tlx	invariant MutualExclusion	101	3	12	0.3	yes
+waaagh/MkdirLock/pc-guard-dropped	waaagh	guard	tlx-default	invariant MutualExclusion	79	3	12	0.2	yes
+waaagh/MkdirLock/guard-dropped-2	waaagh	guard	tlc	pass	46559	0	0	3.6	
+waaagh/MkdirLock/guard-dropped-2	waaagh	guard	tla-mc	pass	46559	0	0	0.5	yes
+waaagh/MkdirLock/guard-dropped-2	waaagh	guard	tlx	pass	46559	0	0	0.3	yes
+waaagh/MkdirLock/guard-dropped-2	waaagh	guard	tlx-default	pass	46559	0	0	0.3	yes
+waaagh/FlockLock/flock-ignored	waaagh	protection	tlc	invariant MutualExclusion	25	4	12	1.2	
+waaagh/FlockLock/flock-ignored	waaagh	protection	tla-mc	invariant MutualExclusion	19	3	12	0.0	yes
+waaagh/FlockLock/flock-ignored	waaagh	protection	tlx	invariant MutualExclusion	16	3	12	0.1	yes
+waaagh/FlockLock/flock-ignored	waaagh	protection	tlx-default	invariant MutualExclusion	16	3	12	0.1	yes
+waaagh/FlockLock/death-keeps-fd	waaagh	protection	tlc	invariant DeadHolderFree	19	3	12	1.2	
+waaagh/FlockLock/death-keeps-fd	waaagh	protection	tla-mc	invariant DeadHolderFree	23	3	12	0.0	yes
+waaagh/FlockLock/death-keeps-fd	waaagh	protection	tlx	invariant DeadHolderFree	22	3	12	0.1	yes
+waaagh/FlockLock/death-keeps-fd	waaagh	protection	tlx-default	invariant DeadHolderFree	22	3	12	0.1	yes
+waaagh/ApprovalRefreshFlock/flock-ignored	waaagh	protection	tlc	invariant MutualExclusion	934	5	12	1.4	
+waaagh/ApprovalRefreshFlock/flock-ignored	waaagh	protection	tla-mc	invariant MutualExclusion	572	5	12	0.0	yes
+waaagh/ApprovalRefreshFlock/flock-ignored	waaagh	protection	tlx	invariant MutualExclusion	593	5	12	0.1	yes
+waaagh/ApprovalRefreshFlock/flock-ignored	waaagh	protection	tlx-default	invariant MutualExclusion	586	5	12	0.1	yes
+waaagh/ApprovalRefreshFlock/judge-never-waits	waaagh	guard	tlc	invariant MutualExclusion	2073	8	12	1.5	
+waaagh/ApprovalRefreshFlock/judge-never-waits	waaagh	guard	tla-mc	invariant MutualExclusion	1738	8	12	0.1	yes
+waaagh/ApprovalRefreshFlock/judge-never-waits	waaagh	guard	tlx	invariant MutualExclusion	1497	8	12	0.1	yes
+waaagh/ApprovalRefreshFlock/judge-never-waits	waaagh	guard	tlx-default	invariant MutualExclusion	1622	8	12	0.1	yes
+waaagh/ApprovalRefreshLock/mkdir-always-succeeds	waaagh	protection	tlc	invariant MutualExclusion	77	5	12	1.3	
+waaagh/ApprovalRefreshLock/mkdir-always-succeeds	waaagh	protection	tla-mc	invariant MutualExclusion	173	5	12	0.0	yes
+waaagh/ApprovalRefreshLock/mkdir-always-succeeds	waaagh	protection	tlx	invariant MutualExclusion	188	5	12	0.1	yes
+waaagh/ApprovalRefreshLock/mkdir-always-succeeds	waaagh	protection	tlx-default	invariant MutualExclusion	189	5	12	0.1	yes
+waaagh/ApprovalRefreshLock/seen-not-reset	waaagh	guard	tlc	invariant MutualExclusion	17890	15	12	2.0	
+waaagh/ApprovalRefreshLock/seen-not-reset	waaagh	guard	tla-mc	invariant MutualExclusion	18588	15	12	0.1	yes
+waaagh/ApprovalRefreshLock/seen-not-reset	waaagh	guard	tlx	invariant MutualExclusion	17276	15	12	0.2	yes
+waaagh/ApprovalRefreshLock/seen-not-reset	waaagh	guard	tlx-default	invariant MutualExclusion	17202	15	12	0.2	yes
+waaagh/MainSyncLock/mkdir-always-succeeds	waaagh	protection	tlc	invariant HolderOwnsLock	1399	8	12	1.4	
+waaagh/MainSyncLock/mkdir-always-succeeds	waaagh	protection	tla-mc	invariant HolderOwnsLock	1243	7	12	0.0	yes
+waaagh/MainSyncLock/mkdir-always-succeeds	waaagh	protection	tlx	invariant HolderOwnsLock	1162	7	12	0.3	yes
+waaagh/MainSyncLock/mkdir-always-succeeds	waaagh	protection	tlx-default	invariant HolderOwnsLock	327	7	12	0.4	yes
+waaagh/MainSyncLock/giveup-when-free	waaagh	guard	tlc	invariant HolderOwnsLock	3347570	28	12	44.0	
+waaagh/MainSyncLock/giveup-when-free	waaagh	guard	tla-mc	invariant HolderOwnsLock	3636719	28	12	21.9	yes
+waaagh/MainSyncLock/giveup-when-free	waaagh	guard	tlx	invariant HolderOwnsLock	3267142	28	12	2.1	yes
+waaagh/MainSyncLock/giveup-when-free	waaagh	guard	tlx-default	invariant HolderOwnsLock	558992	28	12	0.9	yes
+mek/Provenance/proof-once-dropped	mek	guard	tlc-w1	invariant NoResponseCountsTwice	75	4	12	1.5	yes
+mek/Provenance/witness-dropped	mek	protection	tlc-w1	invariant ReceiptKeptOrRewriteShows	297	4	12	1.4	yes
+waaagh/ApprovalRollback/guard-dropped-1	waaagh	guard	tlc-w1	invariant NoStuckMerge	27	5	12	1.3	yes
+waaagh/FlockLock/flock-ignored	waaagh	protection	tlc-w1	invariant MutualExclusion	10	3	12	1.2	yes
+waaagh/MainSyncLock/mkdir-always-succeeds	waaagh	protection	tlc-w1	invariant HolderOwnsLock	1910	7	12	1.7	yes
