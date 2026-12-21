@@ -26,6 +26,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/parser.rs`: tokens to `src/ast.rs`, by precedence; junction lists end at their bullets' column.
 - `tests/cli.rs`: runs the built binary.
 - `tests/specs/`: copies of the target specs, with where each came from.
+- `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser on a pinned corpus in CI;
+  `sany/known-gaps.tsv` lists the files they disagree on, and only shrinks.
 
 ## Next
 
