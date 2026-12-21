@@ -1,0 +1,3 @@
+---- MODULE BadTwoSymbolsArgument ----
+X == F(+ +)
+====

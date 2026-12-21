@@ -2,7 +2,8 @@
 //! junction list ends where a token sits at or left of its bullets' column.
 
 use crate::ast::{
-    AssumeProve, Assumption, Bound, Decl, Def, Expr, Fact, Module, NewDecl, Pattern, Proof, Sel, Step, StepBody, Stmt, Theorem, Unit, Use,
+    AssumeProve, Assumption, Bound, Decl, Def, Expr, Fact, Instance, Module, NewDecl, Pattern, Proof, Sel, Step, StepBody, Stmt, Theorem,
+    Unit, Use,
 };
 use crate::lexer::{Tok, Token, lex, step_is_ref, step_level};
 
@@ -33,7 +34,9 @@ enum Assoc {
     None,
 }
 
-/// The infix operators: precedence (higher binds tighter) and associativity.
+/// The infix operators: precedence (higher binds tighter) and associativity. SANY's table
+/// (`tla2sany.configuration.ConfigConstants`) gives each a range, from 10 to 140; this is the low end
+/// over ten. Where an operator's range is wider, precedence conflicts aren't errors yet (#30).
 fn infix(tok: &Tok) -> Option<(&'static str, u8, Assoc)> {
     let Tok::Op(op) = tok else { return None };
     let (prec, assoc) = match *op {
@@ -41,18 +44,52 @@ fn infix(tok: &Tok) -> Option<(&'static str, u8, Assoc)> {
         "<=>" | "~>" | "-+->" => (2, Assoc::None),
         "/\\" | "\\/" => (3, Assoc::Left),
         "=" | "#" | "<" | ">" | "<=" | ">=" | "\\in" | "\\notin" | "\\subseteq" | "\\subset" | "\\supseteq" | "\\supset" | "\\prec"
-        | "\\preceq" | "\\succ" | "\\succeq" | "\\sqsubseteq" => (5, Assoc::None),
+        | "\\preceq" | "\\succ" | "\\succeq" | "\\sqsubseteq" | "\\sqsubset" | "\\sqsupset" | "\\sqsupseteq" | "\\sim" | "\\simeq"
+        | "\\ll" | "\\gg" | "\\asymp" | "\\approx" | "\\cong" | "\\doteq" | "\\propto" | "|-" | "|=" | "-|" | "=|" | ":=" | "::=" => {
+            (5, Assoc::None)
+        }
         "@@" => (6, Assoc::Left),
-        ":>" => (7, Assoc::None),
+        ":>" | "<:" => (7, Assoc::None),
         "\\cup" | "\\cap" | "\\" => (8, Assoc::Left),
-        ".." => (9, Assoc::None),
-        "+" | "%" | "\\X" => (10, Assoc::Left),
-        "-" => (11, Assoc::Left),
-        "*" | "/" | "\\div" | "\\o" | "\\cdot" => (13, Assoc::Left),
-        "^" => (14, Assoc::None),
+        ".." | "..." | "!!" | "\\wr" => (9, Assoc::None),
+        "$" | "$$" | "??" | "##" | "\\uplus" | "\\sqcap" | "\\sqcup" => (9, Assoc::Left),
+        "+" | "%" | "\\X" | "++" | "%%" | "|" | "||" | "(+)" => (10, Assoc::Left),
+        "-" | "--" | "(-)" => (11, Assoc::Left),
+        "*" | "/" | "\\div" | "\\o" | "\\cdot" | "&" | "&&" | "**" | "(.)" | "(\\X)" | "\\star" | "\\bigcirc" | "\\bullet" => {
+            (13, Assoc::Left)
+        }
+        "//" | "(/)" => (13, Assoc::None),
+        "^" | "^^" => (14, Assoc::None),
         _ => return None,
     };
     Some((op, prec, assoc))
+}
+
+/// A postfix operator: `'`, `^+`, `^*`, `^#`.
+fn postfix(tok: &Tok) -> Option<&'static str> {
+    match tok {
+        Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => Some(op),
+        _ => None,
+    }
+}
+
+/// A prefix operator a definition, a parameter or a declaration can name: every one but `-`, which
+/// is written `-.` there.
+fn definable_prefix(tok: &Tok) -> Option<&'static str> {
+    match tok {
+        Tok::Op(op @ ("-." | "~" | "[]" | "<>")) | Tok::Kw(op @ ("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")) => Some(op),
+        _ => None,
+    }
+}
+
+/// An operator's symbol where it stands alone, as an argument (`F(+, 0)`) or in an instance's
+/// `WITH`: infix (but `\X`), prefix (`-` too) or postfix.
+fn op_symbol(tok: &Tok) -> Option<&'static str> {
+    match tok {
+        Tok::Op("\\X") => None,
+        Tok::Op("-") => Some("-"),
+        _ => infix(tok).map(|(op, _, _)| op).or_else(|| postfix(tok)).or_else(|| definable_prefix(tok)),
+    }
 }
 
 /// Binds tighter than every infix operator: application, fields, primes.
@@ -66,7 +103,7 @@ struct Parser {
     /// The levels of the proofs being read, innermost last: a proof's step number `<n>`, or `-1`
     /// before its first step (SANY's `proofLevelStack`).
     levels: Vec<i64>,
-    /// Where a definition starts, by token index, sorted; worked out on the first proof step.
+    /// Where a definition starts, by token index, sorted; worked out the first time it is asked for.
     defbreaks: Option<Vec<usize>>,
 }
 
@@ -130,7 +167,7 @@ fn operator(tok: &Tok) -> bool {
     match tok {
         Tok::Op(op) => !matches!(
             *op,
-            "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | "::" | "." | "!" | "@" | "|" | "_" | "==" | "<<" | ">>" | "->" | "|->" | "<-"
+            "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | "::" | "." | "!" | "@" | "_" | "==" | "<<" | ">>" | "->" | "|->" | "<-"
         ),
         Tok::Kw(kw) => matches!(*kw, "SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"),
         _ => false,
@@ -139,7 +176,7 @@ fn operator(tok: &Tok) -> bool {
 
 /// An operator that can be applied as a prefix: `-x`, `~p`, `[]p`, `SUBSET S`.
 fn prefix_operator(tok: &Tok) -> bool {
-    matches!(tok, Tok::Op("-" | "-." | "~" | "[]" | "<>") | Tok::Kw("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"))
+    matches!(tok, Tok::Op("-" | "~" | "[]" | "<>") | Tok::Kw("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"))
 }
 
 /// What can start an expression, as SANY's parser decides whether a list of facts follows `BY`.
@@ -235,9 +272,9 @@ impl Parser {
 
     // Module and units.
 
+    /// A module, through the `====` that ends it; modules nested in it are among its units.
     fn module(&mut self) -> Result<Module> {
-        self.expect(&Tok::Dashes)?;
-        self.expect(&Tok::Kw("MODULE"))?;
+        self.expect(&Tok::Begin)?;
         let name = self.ident()?;
         self.expect(&Tok::Dashes)?;
         let mut extends = Vec::new();
@@ -245,16 +282,31 @@ impl Parser {
             extends = self.comma_list(Self::ident)?;
         }
         let mut units = Vec::new();
+        // Whether the last unit was a nested module: SANY's parser then rejects a named theorem
+        // (`THEOREM T == e`) as the next unit, unless a `----` comes between.
+        let mut after_module = false;
         loop {
-            match self.peek().clone() {
-                Tok::End | Tok::Eof => break,
-                Tok::Dashes => {
+            let nested = after_module;
+            after_module = false;
+            match self.peek() {
+                Tok::End => {
                     self.pos += 1;
+                    return Ok(Module { name, extends, units });
+                }
+                Tok::Eof => return self.fail(format!("expected the end of module `{name}`, `====`, found the end of the file")),
+                Tok::Begin => {
+                    units.push(Unit::Module(self.module()?));
+                    after_module = true;
+                }
+                Tok::Dashes => self.pos += 1,
+                Tok::Kw("THEOREM" | "LEMMA" | "PROPOSITION" | "COROLLARY")
+                    if nested && matches!(self.peek_at(1), Tok::Ident(_)) && self.peek_at(2) == &Tok::Op("==") =>
+                {
+                    return self.fail("a named theorem right after a nested module's `====`: put `----` between, as SANY needs");
                 }
                 _ => units.push(self.unit()?),
             }
         }
-        Ok(Module { name, extends, units })
     }
 
     fn unit(&mut self) -> Result<Unit> {
@@ -290,12 +342,16 @@ impl Parser {
             }
             Tok::Kw("LOCAL") => {
                 self.pos += 1;
+                if self.is(&Tok::Kw("INSTANCE")) {
+                    return Ok(Unit::Instance { local: true, instance: self.instance()? });
+                }
                 let mut d = self.def()?;
                 d.local = true;
                 Ok(Unit::Def(d))
             }
-            Tok::Kw("INSTANCE") => self.unsupported("`INSTANCE`"),
+            Tok::Kw("INSTANCE") => Ok(Unit::Instance { local: false, instance: self.instance()? }),
             Tok::Ident(_) => Ok(Unit::Def(self.def()?)),
+            t if definable_prefix(&t).is_some() && matches!(self.peek_at(1), Tok::Ident(_)) => Ok(Unit::Def(self.def()?)),
             t => self.fail(format!("expected a definition or a declaration, found {t}")),
         }
     }
@@ -319,8 +375,11 @@ impl Parser {
         Ok(out)
     }
 
-    /// `Name` or `Name(_, _)`.
+    /// `Name`, `Name(_, _)`, or an operator symbol: `_+_`, `-. _`, `_^+`.
     fn decl(&mut self) -> Result<Decl> {
+        if let Some(d) = self.op_decl() {
+            return Ok(d);
+        }
         let name = self.ident()?;
         let mut arity = 0;
         if self.eat(&Tok::Op("(")) {
@@ -336,35 +395,102 @@ impl Parser {
         Ok(Decl { name, arity })
     }
 
-    /// A parameter of a definition: `x` or `F(_, _)`.
+    /// An operator symbol declared with `_` for its operands: `_+_`, `-. _`, `_^+`.
+    fn op_decl(&mut self) -> Option<Decl> {
+        let blank = Tok::Op("_");
+        let (a, b) = (self.peek(), self.peek_at(1));
+        let (name, arity, len) = if *a == blank {
+            match (infix(b), postfix(b)) {
+                (Some((op, _, _)), _) if self.peek_at(2) == &blank => (op, 2, 3),
+                (_, Some(op)) => (op, 1, 2),
+                _ => return None,
+            }
+        } else {
+            (definable_prefix(a).filter(|_| *b == blank)?, 1, 2)
+        };
+        self.pos += len;
+        Some(Decl { name: name.to_owned(), arity })
+    }
+
+    /// A parameter of a definition: `x`, `F(_, _)` or an operator symbol (`_+_`).
     fn param(&mut self) -> Result<Decl> {
+        if let Some(d) = self.op_decl() {
+            return Ok(d);
+        }
         if matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Op("(") {
             return self.decl();
         }
         Ok(Decl { name: self.ident()?, arity: 0 })
     }
 
+    /// `Name == e`, `Name(p, q) == e`, `f[x \in S] == e`, `Name == INSTANCE M`, or an operator
+    /// symbol's definition: `a ++ b == e`, `-. a == e`, `a ^+ == e`.
     fn def(&mut self) -> Result<Def> {
         let line = self.raw().line;
-        let name = self.ident()?;
         let mut params = Vec::new();
         let mut fn_bounds = Vec::new();
-        if self.eat(&Tok::Op("(")) {
-            params = self.comma_list(Self::param)?;
-            self.expect(&Tok::Op(")"))?;
-        } else if self.eat(&Tok::Op("[")) {
-            fn_bounds = self.bounds(false)?;
-            self.expect(&Tok::Op("]"))?;
-        }
-        if !self.is(&Tok::Op("==")) {
-            if infix(self.peek()).is_some() || matches!(self.peek(), Tok::Ident(_)) {
-                return self.unsupported("defining an infix or postfix operator");
+        let mut symbol = true;
+        let name = if let Some(op) = definable_prefix(self.peek()) {
+            self.pos += 1;
+            params.push(Decl { name: self.ident()?, arity: 0 });
+            op.to_owned()
+        } else {
+            let first = self.ident()?;
+            let (op, next) = (self.peek(), self.peek_at(1));
+            if let (Some((op, _, _)), Tok::Ident(_)) = (infix(op), next) {
+                self.pos += 1;
+                params = vec![Decl { name: first, arity: 0 }, Decl { name: self.ident()?, arity: 0 }];
+                op.to_owned()
+            } else if let Some(op) = postfix(op) {
+                self.pos += 1;
+                params.push(Decl { name: first, arity: 0 });
+                op.to_owned()
+            } else {
+                symbol = false;
+                if self.eat(&Tok::Op("(")) {
+                    params = self.comma_list(Self::param)?;
+                    self.expect(&Tok::Op(")"))?;
+                } else if self.eat(&Tok::Op("[")) {
+                    fn_bounds = self.bounds(false)?;
+                    self.expect(&Tok::Op("]"))?;
+                }
+                first
             }
+        };
+        if !self.eat(&Tok::Op("==")) {
             return self.fail(format!("expected `==` after `{name}`, found {}", self.peek()));
         }
-        self.pos += 1;
-        let body = self.expr(0)?;
+        let body = if self.is(&Tok::Kw("INSTANCE")) {
+            if symbol || !fn_bounds.is_empty() {
+                return self.fail("only a name, with or without parameters, can be defined as an `INSTANCE`");
+            }
+            Expr::Instance(self.instance()?)
+        } else {
+            self.expr(0)?
+        };
         Ok(Def { name, params, fn_bounds, body, local: false, line })
+    }
+
+    /// `INSTANCE M WITH a <- e, + <- F`.
+    fn instance(&mut self) -> Result<Instance> {
+        self.expect(&Tok::Kw("INSTANCE"))?;
+        let module = self.ident()?;
+        let mut with = Vec::new();
+        if self.eat(&Tok::Kw("WITH")) {
+            with = self.comma_list(|p| {
+                let name = match p.peek() {
+                    Tok::Ident(name) => name.clone(),
+                    t => match op_symbol(t) {
+                        Some(op) => op.to_owned(),
+                        None => return p.fail(format!("expected a name or an operator to replace, found {t}")),
+                    },
+                };
+                p.pos += 1;
+                p.expect(&Tok::Op("<-"))?;
+                Ok((name, p.arg()?))
+            })?;
+        }
+        Ok(Instance { module, with })
     }
 
     // Theorems and proofs, as SANY 1.7.4's parser reads them (`Theorem`, `Proof` and `Step` in its
@@ -424,9 +550,6 @@ impl Parser {
         let level = if level.is_empty() { "CONSTANT" } else { level };
         if level == "VARIABLE" {
             return Ok(NewDecl { level, decl: Decl { name: self.ident()?, arity: 0 }, set: None });
-        }
-        if self.is(&Tok::Op("_")) || (prefix_operator(self.peek()) && self.peek() != &Tok::Op("-") && self.peek_at(1) == &Tok::Op("_")) {
-            return self.unsupported("declaring an operator symbol");
         }
         let decl = self.decl()?;
         let mut set = None;
@@ -582,7 +705,7 @@ impl Parser {
             return Ok((StepBody::Assert { suffices, stmt: self.statement()? }, true));
         }
         if tok == Tok::Kw("INSTANCE") {
-            return self.unsupported("`INSTANCE`");
+            return Ok((StepBody::Instance(self.instance()?), false));
         }
         self.pos += 1;
         Ok(match tok {
@@ -670,10 +793,48 @@ impl Parser {
         Ok(Fact::Expr(self.expr(0)?))
     }
 
+    /// Whether the `!` at the next token starts a chain (`!M`, `!1`, `!M(x)!N`) that ends in a name
+    /// and `::`, which SANY's parser rejects: a label is a plain name. After arguments
+    /// (`L!M(x) ::`) SANY's parser accepts it.
+    fn bang_label(&self) -> bool {
+        let mut k = 0;
+        let mut after_args = false;
+        while self.peek_at(k) == &Tok::Op("!") {
+            if !matches!(self.peek_at(k + 1), Tok::Ident(_) | Tok::Num(_)) {
+                return false;
+            }
+            k += 2;
+            after_args = false;
+            if self.peek_at(k) == &Tok::Op("(") {
+                let mut depth = 0usize;
+                loop {
+                    match self.peek_at(k) {
+                        Tok::Op("(") => depth += 1,
+                        Tok::Op(")") => depth -= 1,
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                    k += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                after_args = true;
+            }
+        }
+        !after_args && self.peek_at(k) == &Tok::Op("::")
+    }
+
     /// Whether a definition starts at the next token (see [`defbreaks`]).
     fn at_defbreak(&mut self) -> bool {
+        self.defbreak_at(0)
+    }
+
+    /// Whether a definition starts `k` tokens ahead.
+    fn defbreak_at(&mut self, k: usize) -> bool {
+        let at = self.pos.saturating_add(k);
         let starts = self.defbreaks.get_or_insert_with(|| defbreaks(&self.toks));
-        starts.binary_search(&self.pos).is_ok()
+        starts.binary_search(&at).is_ok()
     }
 
     // Expressions.
@@ -685,6 +846,11 @@ impl Parser {
                 Tok::Op("'") => {
                     self.pos += 1;
                     Expr::Prime(Box::new(left))
+                }
+                Tok::Op(op @ ("^+" | "^*" | "^#")) => {
+                    let op: &'static str = op;
+                    self.pos += 1;
+                    Expr::Postfix(op, Box::new(left))
                 }
                 Tok::Op("[") => {
                     self.pos += 1;
@@ -721,14 +887,29 @@ impl Parser {
         match tok {
             Tok::Ident(name) => {
                 self.pos += 1;
+                if self.eat(&Tok::Op("::")) {
+                    return Ok(Expr::Label(name, Vec::new(), Box::new(self.expr(0)?)));
+                }
                 if self.is(&Tok::Op("!")) {
+                    if self.bang_label() {
+                        return self.fail("a label is a name, not `M!Op`: `L::`");
+                    }
                     return self.unsupported("an instance's operator `M!Op`");
                 }
                 if self.eat(&Tok::Op("(")) {
-                    let args = self.comma_list(|p| p.expr(0))?;
+                    let args = self.comma_list(Self::arg)?;
                     self.expect(&Tok::Op(")"))?;
                     if self.is(&Tok::Op("!")) {
+                        if self.bang_label() {
+                            return self.fail("a label is a name, not `Op(x)!M`: `L::`");
+                        }
                         return self.unsupported("a part of a definition `Op(x)!1`");
+                    }
+                    if self.is(&Tok::Op("::")) {
+                        let names = args.into_iter().map(|a| if let Expr::Name(n) = a { Some(n) } else { None }).collect();
+                        let Some(names) = names else { return self.fail("a label's arguments are names: `P(x, y) ::`") };
+                        self.pos += 1;
+                        return Ok(Expr::Label(name, names, Box::new(self.expr(0)?)));
                     }
                     return Ok(Expr::Call(name, args));
                 }
@@ -787,7 +968,7 @@ impl Parser {
             }
             Tok::Op(op @ ("/\\" | "\\/")) => self.junction(op, col),
             Tok::Op("~") => self.unary("~", 4),
-            Tok::Op("-" | "-.") => self.unary("-", 12),
+            Tok::Op("-") => self.unary("-", 12),
             Tok::Op(op @ ("[]" | "<>")) => self.unary(op, 4),
             Tok::Kw(kw @ ("SUBSET" | "UNION" | "DOMAIN")) => self.unary(kw, 9),
             Tok::Kw(kw @ ("ENABLED" | "UNCHANGED")) => self.unary(kw, 4),
@@ -857,9 +1038,36 @@ impl Parser {
                 }
                 Ok(Expr::Tuple(items))
             }
-            Tok::Kw("INSTANCE") => self.unsupported("`INSTANCE`"),
+            Tok::Kw("INSTANCE") => self.fail("`INSTANCE` is a definition's whole body (`I == INSTANCE M`), or a unit of its own"),
+            // An infix or postfix operator's symbol, or `-.`, as SANY's parser reads it in an expression:
+            // alone (`F(+, 0)`) or applied (`+(a, b)`).
+            Tok::Op(op) if op_symbol(&tok).is_some() && !matches!(op, "/\\" | "\\/") => {
+                self.pos += 1;
+                if self.eat(&Tok::Op("(")) {
+                    let args = self.comma_list(Self::arg)?;
+                    self.expect(&Tok::Op(")"))?;
+                    return Ok(Expr::Call(op.to_owned(), args));
+                }
+                Ok(Expr::Op(op))
+            }
             t => self.fail(format!("expected an expression, found {t}")),
         }
+    }
+
+    /// An argument of an operator, or what an instance's `WITH` puts in: an expression, which may
+    /// be an operator's symbol (`F(+, 0)`). A symbol that can also start an expression (`-`, `~`,
+    /// `/\`) stands alone only where no expression follows it: the next token can't start one, or
+    /// a definition starts there (`INSTANCE M WITH x <- -` then `Y == 1`).
+    fn arg(&mut self) -> Result<Expr> {
+        let tok = self.peek();
+        if let Some(op) = op_symbol(tok)
+            && (prefix_operator(tok) || matches!(tok, Tok::Op("/\\" | "\\/")))
+            && (!starts_expr(self.peek_at(1)) || self.defbreak_at(1))
+        {
+            self.pos += 1;
+            return Ok(Expr::Op(op));
+        }
+        self.expr(0)
     }
 
     fn unary(&mut self, op: &'static str, prec: u8) -> Result<Expr> {
@@ -1046,9 +1254,11 @@ mod tests {
             Expr::Call(f, a) => format!("({f} {})", all(a)),
             Expr::Apply(f, a) => format!("([] {} {})", sx(f), all(a)),
             Expr::Field(r, f) => format!("(. {} {f})", sx(r)),
-            Expr::Prefix(op, a) => format!("({op} {})", sx(a)),
+            Expr::Prefix(op, a) | Expr::Postfix(op, a) => format!("({op} {})", sx(a)),
             Expr::Infix(op, a, b) => format!("({op} {} {})", sx(a), sx(b)),
             Expr::Prime(a) => format!("(' {})", sx(a)),
+            Expr::Op(op) => format!("`{op}`"),
+            Expr::Label(l, args, e) => format!("({l}{args:?}:: {})", sx(e)),
             Expr::And(es) => format!("(and {})", all(es)),
             Expr::Or(es) => format!("(or {})", all(es)),
             Expr::Forall(_, b) => format!("(A {})", sx(b)),
@@ -1117,7 +1327,7 @@ mod tests {
     fn errors_name_the_place_and_unsupported_forms_say_so() {
         let e = parse("---- MODULE M ----\nX == (a + \n====").unwrap_err();
         assert_eq!((e.line, e.col, e.unsupported), (3, 1, false));
-        let e = parse("---- MODULE M ----\nI == INSTANCE N\n====").unwrap_err();
+        let e = parse("---- MODULE M ----\nX == M!Op\n====").unwrap_err();
         assert!(e.unsupported, "{e:?}");
         let e = parse("---- MODULE M ----\nX == a = b = c\n====").unwrap_err();
         assert!(e.msg.contains("doesn't chain"), "{e:?}");
@@ -1131,6 +1341,155 @@ mod tests {
         assert_eq!(m.constants().map(|c| (c.name.as_str(), c.arity)).collect::<Vec<_>>(), [("N", 0), ("F", 2)]);
         assert_eq!(m.variables().collect::<Vec<_>>(), ["x", "y"]);
         assert_eq!(m.defs().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["G", "f"]);
+    }
+
+    fn module(src: &str) -> Module {
+        parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+    }
+
+    /// What each definition defines: its name or symbol, and its parameters with their arities.
+    fn heads(src: &str) -> Vec<String> {
+        let m = module(src);
+        let decl = |d: &Decl| if d.arity == 0 { d.name.clone() } else { format!("{}/{}", d.name, d.arity) };
+        m.defs().map(|d| format!("{} {}", d.name, d.params.iter().map(decl).collect::<Vec<_>>().join(" "))).collect()
+    }
+
+    /// Infix, prefix and postfix definitions, as in BNFGrammars.tla (`L & M ==`), AddTwo.tla
+    /// (`a|b ==`), Prob.tla (`a \odot b ==`), ProtoReals.tla (`_+_`) and FiniteSets.tla (`LOCAL
+    /// INSTANCE`).
+    #[test]
+    fn operator_symbols_are_defined_and_declared() {
+        let src = "CONSTANTS _**_, -. _, _^#, C(_)\nRECURSIVE _++_\nL & M == L\na|b == a\na \\odot b == a\n\
+                   -. a == a\n~ a == a\nSUBSET a == a\na ^+ == a\na' == a\n\
+                   F(_+_, -. _, _^*, G(_, _), x) == x\nLOCAL a (+) b == a";
+        assert_eq!(heads(src), ["& L M", "| a b", "(.) a b", "-. a", "~ a", "SUBSET a", "^+ a", "' a", "F +/2 -./1 ^*/1 G/2 x", "(+) a b"]);
+        let m = module(src);
+        assert_eq!(m.constants().map(|c| (c.name.as_str(), c.arity)).collect::<Vec<_>>(), [("**", 2), ("-.", 1), ("^#", 1), ("C", 1)]);
+        assert!(m.defs().last().is_some_and(|d| d.local));
+        // `-` is written `-.` where it is defined; `F(_ +)` declares nothing.
+        for bad in ["- a == a", "F(- _) == 1", "F(_ +) == 1", "CONSTANT - _", "a . b == a", "LOCAL LOCAL X == 1", "LOCAL CONSTANT C"] {
+            assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn operator_symbols_have_sanys_precedence() {
+        assert_eq!(body("a ++ b ** c = d"), "(= (++ a (** b c)) d)");
+        assert_eq!(body("a & b \\oplus c"), "((+) (& a b) c)");
+        assert_eq!(body("a | b .. c ^^ d"), "(.. (| a b) (^^ c d))");
+        assert_eq!(body("a $ b $$ c"), "($$ ($ a b) c)");
+        assert_eq!(body("a := b \\/ c |- d"), "(\\/ (:= a b) (|- c d))");
+        assert_eq!(body("x^+^* ' = y^#"), "(= (' (^* (^+ x))) (^# y))");
+        assert!(parse("---- MODULE M ----\nX == a |- b |- c\n====").unwrap_err().msg.contains("doesn't chain"));
+        // `-.` names the prefix minus; it doesn't apply it.
+        assert!(parse("---- MODULE M ----\nX == -. 1\n====").is_err());
+    }
+
+    /// Operators passed as arguments, as in Util.tla (`ReduceSet(\intersect, ...)`), EWD998.tla
+    /// (`FoldFunctionOnSet(+, 0, f, S)`) and btree.tla (`IsStrictlyTotallyOrderedUnder(<, Keys)`).
+    #[test]
+    fn operators_are_arguments() {
+        assert_eq!(body("F(+, 0, \\intersect, <, ', ^+, -., (+))"), "(F `+` 0 `\\cap` `<` `'` `^+` `-.` `(+)`)");
+        assert_eq!(body("F(-, ~, SUBSET, /\\, [])"), "(F `-` `~` `SUBSET` `/\\` `[]`)");
+        assert_eq!(body("F(- x, ~ y)"), "(F (- x) (~ y))");
+        assert_eq!(body("+(1, 2)"), "(+ 1 2)");
+        for bad in ["F(\\X, 1)", "F(+ +)", "F(0, + 1)", "F(~ ~)"] {
+            assert!(parse(&format!("---- MODULE M ----\nX == {bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    /// Labels, as in EWD840.tla (`\/ P0:: \A i \in Node : ...`): before an expression, never a
+    /// definition.
+    #[test]
+    fn labels_name_expressions() {
+        assert_eq!(body("\\/ P0:: \\A i \\in S : i > 0\n\\/ P1(a, b):: a + b"), "(or (P0[]:: (A (> i 0))) (P1[\"a\", \"b\"]:: (+ a b)))");
+        assert_eq!(body("L:: M :: 1 + 2"), "(L[]:: (M[]:: (+ 1 2)))");
+        for bad in ["L:: X == 1", "X == LET L:: Y == 1 IN Y", "X == L(1):: 1", "THEOREM L:: ASSUME TRUE PROVE TRUE"] {
+            assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    /// Nested modules, as in RTMemory.tla, and instances of them.
+    #[test]
+    fn modules_nest_and_instances_are_read() {
+        let m = module(
+            "LOCAL INSTANCE Naturals\nINSTANCE Seq WITH a <- 1, + <- -, -. <- F, b <- +\n\
+             \x20 ---- MODULE Inner ----\n  VARIABLE t\n  a ++ b == a\n  ======\n\
+             I(t) == INSTANCE Inner\nLOCAL J == INSTANCE Inner WITH t <- LAMBDA x : x",
+        );
+        let kinds: Vec<String> = m
+            .units
+            .iter()
+            .map(|u| match u {
+                Unit::Instance { local, instance } => format!("{local} {} {}", instance.module, instance.with.len()),
+                Unit::Module(inner) => format!("module {} {}", inner.name, inner.units.len()),
+                Unit::Def(d) => format!("{} {} {}", d.name, d.local, matches!(d.body, Expr::Instance(_))),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["true Naturals 0", "false Seq 4", "module Inner 2", "I false true", "J true true"]);
+        for bad in [
+            "---- MODULE Inner ----\nY == 1",
+            "----\nMODULE Inner ----\n====",
+            "a ++ b == INSTANCE M",
+            "f[x \\in S] == INSTANCE M",
+            "X == 1 + INSTANCE M",
+            "INSTANCE M WITH",
+            "INSTANCE M WITH a = 1",
+        ] {
+            assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+        assert!(parse("---- MODULE M ----\nX == 1\n").is_err(), "a module ends with `====`");
+    }
+
+    /// A prefix symbol put in by `WITH` stands alone before a definition, as SANY reads it.
+    #[test]
+    fn instance_symbol_stands_alone_before_a_definition() {
+        for sym in ["-", "~", "[]", "<>", "/\\", "\\/", "-."] {
+            for next in ["Y == 1", "Y(a) == 1", "a ++ b == 1", "f[a \\in S] == 1"] {
+                for src in [format!("INSTANCE M WITH x <- {sym}\n{next}"), format!("I == INSTANCE M WITH x <- {sym}\n{next}")] {
+                    let m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+                    assert_eq!(m.units.len(), 2, "{src}");
+                }
+            }
+        }
+        for bad in ["INSTANCE M WITH x <- -\n== 1", "INSTANCE M WITH x <- - -\nY == 1", "INSTANCE M WITH x <- /\\\nY"] {
+            assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    /// SANY's parser rejects a named theorem right after a nested module, and a label written
+    /// `L!M::`.
+    #[test]
+    fn sany_rejects_these_neighbors() {
+        let inner = "---- MODULE Inner ----\nZ == 1\n====\n";
+        for kw in ["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY"] {
+            for (between, ok) in [("", false), ("\n", false), ("----\n", true), ("Y == 1\n", true)] {
+                let src = format!("---- MODULE M ----\n{inner}{between}{kw} T == TRUE\n====");
+                assert_eq!(parse(&src).is_ok(), ok, "{src}");
+            }
+            assert!(parse(&format!("---- MODULE M ----\n{inner}{kw} TRUE\n====")).is_ok(), "{kw}");
+        }
+        assert!(parse(&format!("---- MODULE M ----\n{inner}ASSUME A == TRUE\n====")).is_ok());
+        for bad in ["X == L!M:: 1", "X == L(x)!M:: 1", "X == L!M!N:: 1", "X == L!1:: 1"] {
+            let e = parse(&format!("---- MODULE M ----\n{bad}\n====")).unwrap_err();
+            assert!(!e.unsupported, "{bad}: {e:?}");
+        }
+    }
+
+    /// A proof step defines operator symbols as a module does (#42).
+    #[test]
+    fn steps_define_operator_symbols() {
+        let ts = theorems("THEOREM TRUE\n<1> a ++ b == a\n<1> -. a == a\n<1> DEFINE a \\oplus b == a  c ^+ == c\n<1> INSTANCE M\n<1> QED");
+        let names: Vec<String> = steps(ts[0].proof.as_ref())
+            .iter()
+            .map(|s| match &s.body {
+                StepBody::Define(defs) => defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" "),
+                StepBody::Instance(i) => i.module.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(names, ["++", "-.", "(+) ^+", "M", ""]);
     }
 
     fn theorems(src: &str) -> Vec<Theorem> {
@@ -1208,9 +1567,10 @@ mod tests {
     #[test]
     fn truncated_specs_never_panic() {
         let proofs = include_str!("../sany/corpus/proofs/ProofForms.tla");
-        for src in crate::SPECS.iter().chain([&proofs]) {
+        let operators = include_str!("../sany/corpus/operators/OperatorForms.tla");
+        for src in crate::SPECS.iter().chain([&proofs, &operators]) {
             let chars: Vec<char> = src.chars().collect();
-            for end in (0..chars.len()).step_by(if src == &proofs { 7 } else { 61 }) {
+            for end in (0..chars.len()).step_by(if crate::SPECS.contains(src) { 61 } else { 7 }) {
                 let cut: String = chars[..end].iter().collect();
                 let _ = parse(&cut);
             }

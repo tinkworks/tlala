@@ -1,0 +1,3 @@
+---- MODULE BadDefMinusPrefix ----
+- a == a
+====

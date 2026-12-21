@@ -27,8 +27,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `tests/cli.rs`: runs the built binary.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser on a pinned corpus in CI;
-  `sany/known-gaps.tsv` lists the files they disagree on, and only shrinks. `sany/corpus/proofs/`:
-  proofs SANY accepts and mistakes it rejects, one per file.
+  `sany/known-gaps.tsv` lists the files they disagree on, and only shrinks. `sany/corpus/proofs/`
+  and `sany/corpus/operators/`: proofs, and operator symbols, labels, nested modules and instances,
+  that SANY accepts and mistakes it rejects, one per file.
 
 ## Next
 
