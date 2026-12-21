@@ -1,8 +1,10 @@
 //! Tokens to a [`Module`]. Expressions are parsed by precedence, as in the TLA+ book's table; a
 //! junction list ends where a token sits at or left of its bullets' column.
 
-use crate::ast::{Bound, Decl, Def, Expr, Module, Pattern, Sel, Unit};
-use crate::lexer::{Tok, Token, lex};
+use crate::ast::{
+    AssumeProve, Assumption, Bound, Decl, Def, Expr, Fact, Module, NewDecl, Pattern, Proof, Sel, Step, StepBody, Stmt, Theorem, Unit, Use,
+};
+use crate::lexer::{Tok, Token, lex, step_is_ref, step_level};
 
 /// Why a module didn't parse, and where.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,7 +21,7 @@ type Result<T> = std::result::Result<T, ParseError>;
 /// Parses the first module in `src`.
 pub(crate) fn parse(src: &str) -> Result<Module> {
     let toks = lex(src).map_err(|e| ParseError { line: e.line, col: e.col, msg: e.msg, unsupported: false })?;
-    Parser { toks, pos: 0, fences: Vec::new() }.module()
+    Parser { toks, pos: 0, fences: Vec::new(), levels: Vec::new(), defbreaks: None }.module()
 }
 
 static EOF: Tok = Tok::Eof;
@@ -61,6 +63,101 @@ struct Parser {
     pos: usize,
     /// The columns of the junction lists being read, innermost last.
     fences: Vec<usize>,
+    /// The levels of the proofs being read, innermost last: a proof's step number `<n>`, or `-1`
+    /// before its first step (SANY's `proofLevelStack`).
+    levels: Vec<i64>,
+    /// Where a definition starts, by token index, sorted; worked out on the first proof step.
+    defbreaks: Option<Vec<usize>>,
+}
+
+/// Proofs nest at most this deep, as in SANY.
+const MAX_PROOF_DEPTH: usize = 100;
+
+/// Where each definition starts: the token before which SANY's lexer puts its `DEFBREAK`, worked
+/// back from each `==` as SANY's `belchDEF` does. A proof step that starts there is a definition.
+fn defbreaks(toks: &[Token]) -> Vec<usize> {
+    let is = |i: usize, f: fn(&Tok) -> bool| toks.get(i).is_some_and(|t| f(&t.tok));
+    let ident = |t: &Tok| matches!(t, Tok::Ident(_));
+    let mut out = Vec::new();
+    for eq in 1..toks.len() {
+        if toks[eq].tok != Tok::Op("==") {
+            continue;
+        }
+        let mut t = eq - 1;
+        match &toks[t].tok {
+            Tok::Op(")" | "]") => {
+                let mut depth = 1;
+                while let Some(prev) = t.checked_sub(1) {
+                    t = prev;
+                    match toks[t].tok {
+                        Tok::Op("(" | "[") if depth == 1 => break,
+                        Tok::Op("(" | "[") => depth -= 1,
+                        Tok::Op(")" | "]") => depth += 1,
+                        _ => {}
+                    }
+                }
+                if t > 0 && is(t - 1, ident) {
+                    t -= 1;
+                }
+            }
+            Tok::Ident(_) => {
+                if t > 0
+                    && is(t - 1, operator)
+                    && toks[t - 1].tok != Tok::Op("'")
+                    && (infix(&toks[t - 1].tok).is_none() || (t > 1 && is(t - 2, ident)))
+                {
+                    let name = t;
+                    t -= 1;
+                    if t > 0 && toks[t - 1].tok == Tok::Op("<-") {
+                        t = name;
+                    } else if infix(&toks[t].tok).is_some() {
+                        t -= 1;
+                    }
+                }
+            }
+            tok if operator(tok) => t = t.saturating_sub(1),
+            _ => {}
+        }
+        out.push(t);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// An operator symbol, as opposed to punctuation.
+fn operator(tok: &Tok) -> bool {
+    match tok {
+        Tok::Op(op) => !matches!(
+            *op,
+            "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | "::" | "." | "!" | "@" | "|" | "_" | "==" | "<<" | ">>" | "->" | "|->" | "<-"
+        ),
+        Tok::Kw(kw) => matches!(*kw, "SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"),
+        _ => false,
+    }
+}
+
+/// An operator that can be applied as a prefix: `-x`, `~p`, `[]p`, `SUBSET S`.
+fn prefix_operator(tok: &Tok) -> bool {
+    matches!(tok, Tok::Op("-" | "-." | "~" | "[]" | "<>") | Tok::Kw("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"))
+}
+
+/// What can start an expression, as SANY's parser decides whether a list of facts follows `BY`.
+fn starts_expr(tok: &Tok) -> bool {
+    match tok {
+        Tok::Ident(_) | Tok::Num(_) | Tok::Str(_) => true,
+        Tok::Step(s) => step_is_ref(s),
+        Tok::Op(op) => operator(tok) || matches!(*op, "(" | "[" | "{" | "<<" | "@"),
+        Tok::Kw(kw) => {
+            operator(tok)
+                || matches!(*kw, "TRUE" | "FALSE" | "BOOLEAN" | "STRING" | "CHOOSE" | "LAMBDA" | "IF" | "CASE" | "LET" | "WF_" | "SF_")
+        }
+        _ => false,
+    }
+}
+
+fn assume_kw(tok: &Tok) -> bool {
+    matches!(tok, Tok::Kw("ASSUME" | "[]ASSUME"))
 }
 
 impl Parser {
@@ -172,13 +269,20 @@ impl Parser {
             }
             Tok::Kw("ASSUME" | "ASSUMPTION" | "AXIOM") => {
                 self.pos += 1;
-                self.skip_label();
+                self.label();
                 Ok(Unit::Assume(self.expr(0)?))
             }
             Tok::Kw("THEOREM" | "LEMMA" | "PROPOSITION" | "COROLLARY") => {
                 self.pos += 1;
-                self.skip_label();
-                Ok(Unit::Theorem(self.expr(0)?))
+                let name = self.label();
+                let stmt = self.statement()?;
+                let proof = if self.begins_proof()? { Some(self.proof()?) } else { None };
+                Ok(Unit::Theorem(Theorem { name, stmt, proof }))
+            }
+            Tok::Kw("USE") if self.peek_at(1) == &Tok::Kw("ONLY") => self.fail("`USE ONLY` is only for a step of a proof"),
+            Tok::Kw(kw @ ("USE" | "HIDE")) => {
+                self.pos += 1;
+                Ok(Unit::Use(self.use_body(kw == "HIDE")?))
             }
             Tok::Kw("RECURSIVE") => {
                 self.pos += 1;
@@ -197,10 +301,14 @@ impl Parser {
     }
 
     /// `Name ==` before an assumption or a theorem.
-    fn skip_label(&mut self) {
-        if matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Op("==") {
+    fn label(&mut self) -> Option<String> {
+        if let Tok::Ident(name) = self.peek().clone()
+            && self.peek_at(1) == &Tok::Op("==")
+        {
             self.pos += 2;
+            return Some(name);
         }
+        None
     }
 
     fn comma_list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
@@ -259,6 +367,315 @@ impl Parser {
         Ok(Def { name, params, fn_bounds, body, local: false, line })
     }
 
+    // Theorems and proofs, as SANY 1.7.4's parser reads them (`Theorem`, `Proof` and `Step` in its
+    // grammar, `tla+.jj`), step numbering rules included.
+
+    /// What a theorem or a step asserts: `ASSUME ... PROVE ...` or an expression.
+    fn statement(&mut self) -> Result<Stmt> {
+        Ok(if assume_kw(self.peek()) { Stmt::AssumeProve(self.assume_prove()?) } else { Stmt::Expr(self.expr(0)?) })
+    }
+
+    /// `L :: ASSUME a, NEW x, ASSUME b PROVE c PROVE e`.
+    fn assume_prove(&mut self) -> Result<AssumeProve> {
+        let mut labels = Vec::new();
+        while matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Op("::") {
+            labels.push(self.ident()?);
+            self.pos += 1;
+        }
+        if !assume_kw(self.peek()) {
+            return self.fail(format!("expected `ASSUME`, found {}", self.peek()));
+        }
+        self.pos += 1;
+        let assume = self.comma_list(|p| {
+            let nested = assume_kw(p.peek()) || (p.peek_at(1) == &Tok::Op("::") && assume_kw(p.peek_at(2)));
+            Ok(match p.peek() {
+                _ if nested => Assumption::Nested(p.assume_prove()?),
+                Tok::Kw(
+                    "NEW" | "CONSTANT" | "CONSTANTS" | "VARIABLE" | "VARIABLES" | "STATE" | "ACTION" | "ACTIONS" | "TEMPORAL" | "TEMPORALS",
+                ) => Assumption::New(p.new_decl()?),
+                _ => Assumption::Expr(p.expr(0)?),
+            })
+        })?;
+        if !matches!(self.peek(), Tok::Kw("PROVE" | "[]PROVE")) {
+            return self.fail(format!("expected `PROVE` or `,`, found {}", self.peek()));
+        }
+        self.pos += 1;
+        Ok(AssumeProve { labels, assume, prove: self.expr(0)? })
+    }
+
+    /// `NEW x`, `NEW x \in S`, `CONSTANT F(_)`, `NEW VARIABLE v`, `STATE s`, `NEW ACTION A`, `TEMPORAL T`.
+    fn new_decl(&mut self) -> Result<NewDecl> {
+        let new = self.eat(&Tok::Kw("NEW"));
+        let level = match self.peek() {
+            Tok::Kw("CONSTANT" | "CONSTANTS") => "CONSTANT",
+            Tok::Kw("VARIABLE" | "VARIABLES") => "VARIABLE",
+            Tok::Kw("STATE") => "STATE",
+            Tok::Kw("ACTION" | "ACTIONS") => "ACTION",
+            Tok::Kw("TEMPORAL" | "TEMPORALS") => "TEMPORAL",
+            _ => "",
+        };
+        if level.is_empty() {
+            if !new {
+                return self.fail(format!("expected `NEW`, found {}", self.peek()));
+            }
+        } else {
+            self.pos += 1;
+        }
+        let level = if level.is_empty() { "CONSTANT" } else { level };
+        if level == "VARIABLE" {
+            return Ok(NewDecl { level, decl: Decl { name: self.ident()?, arity: 0 }, set: None });
+        }
+        if self.is(&Tok::Op("_")) || (prefix_operator(self.peek()) && self.peek() != &Tok::Op("-") && self.peek_at(1) == &Tok::Op("_")) {
+            return self.unsupported("declaring an operator symbol");
+        }
+        let decl = self.decl()?;
+        let mut set = None;
+        if level == "CONSTANT" && self.is(&Tok::Op("\\in")) {
+            if decl.arity > 0 {
+                return self.fail(format!("`{}` takes arguments, so it can't be in a set", decl.name));
+            }
+            self.pos += 1;
+            set = Some(self.expr(0)?);
+        }
+        Ok(NewDecl { level, decl, set })
+    }
+
+    /// The level of a step number: `<3>` is 3, `<*>` -1, `<+>` -2.
+    fn level(&self, image: &str) -> Result<i64> {
+        match step_level(image) {
+            Some(l) => Ok(l),
+            None => self.fail(format!("the level of `{image}` is too large")),
+        }
+    }
+
+    /// Whether a step number can be named here: inside a proof that has a level, or nested in one.
+    fn in_proof(&self) -> bool {
+        self.levels.len() > 1 || self.levels.last().is_some_and(|&l| l >= 0)
+    }
+
+    /// Whether the next token starts a proof (SANY's `beginsProof`): `BY`, `PROOF`, `OBVIOUS`,
+    /// `OMITTED`, `<+>`, `<*>` outside a proof, or a step whose level is above the current proof's.
+    fn begins_proof(&self) -> Result<bool> {
+        Ok(match self.peek() {
+            Tok::Kw("BY" | "PROOF" | "OBVIOUS" | "OMITTED") => true,
+            Tok::Step(image) => match image.as_bytes()[1] {
+                b'*' => self.levels.is_empty(),
+                b'+' => true,
+                _ => match self.levels.last() {
+                    None => true,
+                    Some(&level) => {
+                        let mine = self.level(image)?;
+                        level >= 0 && mine > level
+                    }
+                },
+            },
+            _ => false,
+        })
+    }
+
+    /// Whether a step's number fits the proof it is in (SANY's `correctLevel`); the first step sets
+    /// the proof's level, which must be above the level of the proof around it.
+    fn correct_level(&mut self, image: &str) -> Result<bool> {
+        let mine = self.level(image)?;
+        let n = self.levels.len();
+        let outer = if n > 1 { self.levels[n - 2] } else { -1 };
+        let Some(level) = self.levels.last_mut() else { return Ok(false) };
+        Ok(match mine {
+            -1 => {
+                if *level < 0 {
+                    *level = outer + 1;
+                }
+                true
+            }
+            -2 if *level < 0 => {
+                *level = outer + 1;
+                true
+            }
+            -2 => false,
+            _ if *level < 0 => {
+                *level = mine;
+                mine > outer
+            }
+            _ => *level == mine,
+        })
+    }
+
+    fn proof(&mut self) -> Result<Proof> {
+        self.levels.push(-1);
+        let proof = if self.levels.len() > MAX_PROOF_DEPTH {
+            self.fail(format!("proofs nest more than {MAX_PROOF_DEPTH} deep"))
+        } else {
+            self.proof_body()
+        };
+        self.levels.pop();
+        proof
+    }
+
+    /// `BY ...`, `OBVIOUS`, `OMITTED` (each after an optional `PROOF`), or steps that end with `QED`.
+    fn proof_body(&mut self) -> Result<Proof> {
+        let terminal = |t: &Tok| matches!(t, Tok::Kw("OBVIOUS" | "OMITTED"));
+        let (first, second) = (self.peek().clone(), self.peek_at(1).clone());
+        if first == Tok::Kw("BY") || second == Tok::Kw("BY") {
+            self.eat(&Tok::Kw("PROOF"));
+            self.expect(&Tok::Kw("BY"))?;
+            return Ok(Proof::By(self.use_body(false)?));
+        }
+        if terminal(&first) || (first == Tok::Kw("PROOF") && terminal(&second)) {
+            self.eat(&Tok::Kw("PROOF"));
+            return Ok(if self.next() == Tok::Kw("OBVIOUS") { Proof::Obvious } else { Proof::Omitted });
+        }
+        self.eat(&Tok::Kw("PROOF"));
+        let mut steps = Vec::new();
+        loop {
+            let qed = self.peek_at(1) == &Tok::Kw("QED");
+            steps.push(self.step(qed)?);
+            if qed {
+                return Ok(Proof::Steps(steps));
+            }
+        }
+    }
+
+    /// One step, or with `qed` the `QED` step that ends a proof.
+    fn step(&mut self, qed: bool) -> Result<Step> {
+        let line = self.raw().line;
+        let Tok::Step(name) = self.peek().clone() else {
+            let found = self.peek();
+            return self.fail(format!("expected a step like `<1>2.`{}, found {found}", if qed { "" } else { " or the `QED` step" }));
+        };
+        if !self.correct_level(&name)? {
+            let what = if qed { "the `QED` step" } else { "this step" };
+            return self.fail(format!("{what} has the wrong level for its proof: `{name}`"));
+        }
+        self.pos += 1;
+        let (body, takes_proof) = if qed {
+            self.expect(&Tok::Kw("QED"))?;
+            (StepBody::Qed, true)
+        } else {
+            self.step_body()?
+        };
+        let mut proof = None;
+        if self.begins_proof()? {
+            if !takes_proof {
+                return self.fail(format!("step `{name}` takes no proof"));
+            }
+            proof = Some(self.proof()?);
+        }
+        Ok(Step { name, line, body, proof })
+    }
+
+    /// What a step says, and whether it may have a proof.
+    fn step_body(&mut self) -> Result<(StepBody, bool)> {
+        let tok = self.peek().clone();
+        if tok == Tok::Kw("DEFINE") || self.at_defbreak() {
+            self.eat(&Tok::Kw("DEFINE"));
+            let mut defs = Vec::new();
+            while self.at_defbreak() {
+                defs.push(self.def()?);
+            }
+            if defs.is_empty() {
+                return self.fail(format!("expected a definition, found {}", self.peek()));
+            }
+            return Ok((StepBody::Define(defs), false));
+        }
+        if !matches!(tok, Tok::Kw("USE" | "HIDE" | "INSTANCE" | "HAVE" | "TAKE" | "WITNESS" | "PICK" | "CASE")) {
+            let suffices = self.eat(&Tok::Kw("SUFFICES"));
+            return Ok((StepBody::Assert { suffices, stmt: self.statement()? }, true));
+        }
+        if tok == Tok::Kw("INSTANCE") {
+            return self.unsupported("`INSTANCE`");
+        }
+        self.pos += 1;
+        Ok(match tok {
+            Tok::Kw(kw @ ("USE" | "HIDE")) => (StepBody::Use(self.use_body(kw == "HIDE")?), false),
+            Tok::Kw("HAVE") => (StepBody::Have(self.expr(0)?), false),
+            Tok::Kw("TAKE") => {
+                let bounded = self.is(&Tok::Op("<<")) || self.names_then(&Tok::Op("\\in"));
+                (StepBody::Take(if bounded { self.quant_bounds()? } else { self.names()? }), false)
+            }
+            Tok::Kw("WITNESS") => (StepBody::Witness(self.comma_list(|p| p.expr(0))?), false),
+            Tok::Kw("PICK") => {
+                let bounds = if self.names_then(&Tok::Op(":")) { self.names()? } else { self.quant_bounds()? };
+                self.expect(&Tok::Op(":"))?;
+                (StepBody::Pick(bounds, self.expr(0)?), true)
+            }
+            _ => (StepBody::Case(self.expr(0)?), true),
+        })
+    }
+
+    /// Whether `x, y, z` and then `tok` come next.
+    fn names_then(&self, tok: &Tok) -> bool {
+        let mut k = 0;
+        loop {
+            if !matches!(self.peek_at(k), Tok::Ident(_)) {
+                return false;
+            }
+            match self.peek_at(k + 1) {
+                Tok::Op(",") => k += 2,
+                t => return t == tok,
+            }
+        }
+    }
+
+    /// `x, y` as bounds without a set.
+    fn names(&mut self) -> Result<Vec<Bound>> {
+        let names = self.comma_list(Self::ident)?;
+        Ok(vec![Bound { vars: names.into_iter().map(Pattern::Name).collect(), set: None }])
+    }
+
+    /// `x, y \in S, <<a, b>> \in T`: each bound a tuple or a list of names, then its set.
+    fn quant_bounds(&mut self) -> Result<Vec<Bound>> {
+        self.comma_list(|p| {
+            let vars = if p.eat(&Tok::Op("<<")) {
+                let names = if p.is(&Tok::Op(">>")) { Vec::new() } else { p.comma_list(Self::ident)? };
+                p.expect(&Tok::Op(">>"))?;
+                vec![Pattern::Tuple(names)]
+            } else {
+                p.comma_list(Self::ident)?.into_iter().map(Pattern::Name).collect()
+            };
+            p.expect(&Tok::Op("\\in"))?;
+            Ok(Bound { vars, set: Some(p.expr(0)?) })
+        })
+    }
+
+    /// What follows `BY`, `USE` or `HIDE`: `ONLY` (not after `HIDE`), facts, then `DEF` and names.
+    fn use_body(&mut self, hide: bool) -> Result<Use> {
+        let only = !hide && self.eat(&Tok::Kw("ONLY"));
+        let mut facts = Vec::new();
+        if self.is(&Tok::Kw("MODULE")) || (starts_expr(self.peek()) && !self.at_defbreak()) {
+            facts = self.comma_list(Self::fact)?;
+        }
+        let mut defs = Vec::new();
+        if matches!(self.peek(), Tok::Kw("DEF" | "DEFS")) {
+            self.pos += 1;
+            defs = self.comma_list(Self::fact)?;
+        }
+        Ok(Use { hide, only, facts, defs })
+    }
+
+    /// A fact or a definition named in `BY`, `USE` or `HIDE`: an expression, `MODULE M`, or an
+    /// operator's symbol.
+    fn fact(&mut self) -> Result<Fact> {
+        if self.eat(&Tok::Kw("MODULE")) {
+            return Ok(Fact::Module(self.ident()?));
+        }
+        // An infix or postfix operator's symbol stands alone; a prefix one (`-`, `~`, `SUBSET`), a
+        // bullet or a quantifier starts an expression, as in SANY, so `DEF -` is an error.
+        let tok = self.peek().clone();
+        let alone = tok == Tok::Op("-.")
+            || (operator(&tok) && !prefix_operator(&tok) && !matches!(tok, Tok::Op("/\\" | "\\/" | "\\A" | "\\E" | "\\AA" | "\\EE")));
+        if let (true, Tok::Op(op)) = (alone, tok) {
+            self.pos += 1;
+            return Ok(Fact::Op(op));
+        }
+        Ok(Fact::Expr(self.expr(0)?))
+    }
+
+    /// Whether a definition starts at the next token (see [`defbreaks`]).
+    fn at_defbreak(&mut self) -> bool {
+        let starts = self.defbreaks.get_or_insert_with(|| defbreaks(&self.toks));
+        starts.binary_search(&self.pos).is_ok()
+    }
+
     // Expressions.
 
     fn expr(&mut self, min: u8) -> Result<Expr> {
@@ -310,9 +727,33 @@ impl Parser {
                 if self.eat(&Tok::Op("(")) {
                     let args = self.comma_list(|p| p.expr(0))?;
                     self.expect(&Tok::Op(")"))?;
+                    if self.is(&Tok::Op("!")) {
+                        return self.unsupported("a part of a definition `Op(x)!1`");
+                    }
                     return Ok(Expr::Call(name, args));
                 }
                 Ok(Expr::Name(name))
+            }
+            Tok::Step(name) if step_is_ref(&name) => {
+                if !self.in_proof() {
+                    return self.fail("a step number outside a proof");
+                }
+                if name.as_bytes()[1] == b'+' {
+                    return self.fail("`<+>` can't name a step: write its level");
+                }
+                self.pos += 1;
+                if self.is(&Tok::Op("!")) {
+                    return self.unsupported("a part of a step `<1>2!1`");
+                }
+                if self.eat(&Tok::Op("(")) {
+                    let args = self.comma_list(|p| p.expr(0))?;
+                    self.expect(&Tok::Op(")"))?;
+                    if self.is(&Tok::Op("!")) {
+                        return self.unsupported("a part of a step `<1>2(x)!1`");
+                    }
+                    return Ok(Expr::Call(name, args));
+                }
+                Ok(Expr::Step(name))
             }
             Tok::Num(n) => {
                 self.pos += 1;
@@ -592,6 +1033,7 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::{NewDecl, Step};
 
     /// An expression as a short s-expression, to compare shapes.
     fn sx(e: &Expr) -> String {
@@ -691,12 +1133,84 @@ mod tests {
         assert_eq!(m.defs().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["G", "f"]);
     }
 
+    fn theorems(src: &str) -> Vec<Theorem> {
+        let m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap();
+        m.units.into_iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(t) } else { None }).collect()
+    }
+
+    fn steps(proof: Option<&Proof>) -> Vec<&Step> {
+        match proof {
+            Some(Proof::Steps(s)) => s.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn proofs_are_read() {
+        let src = "THEOREM T == ASSUME NEW x \\in S, VARIABLE v, ASSUME P PROVE P PROVE x = x\n\
+                   <1>1. x = x\n  OBVIOUS\n\
+                   <1>2. SUFFICES ASSUME NEW y PROVE y = y\n  BY <1>1 DEF Inv\n\
+                   <1> DEFINE A == 1\n           B(k) == k\n\
+                   <1>3. PICK z \\in S : z = x\n\
+                   \x20 <2>1. TAKE a, b \\in S\n  <2> QED\n\
+                   <1> QED BY <1>2, <1>3\n\
+                   LEMMA TRUE OMITTED";
+        let ts = theorems(src);
+        assert_eq!(ts.len(), 2);
+        assert_eq!(ts[0].name.as_deref(), Some("T"));
+        let Stmt::AssumeProve(ap) = &ts[0].stmt else { panic!("{:?}", ts[0].stmt) };
+        assert!(matches!(
+            ap.assume[..],
+            [
+                Assumption::New(NewDecl { level: "CONSTANT", set: Some(_), .. }),
+                Assumption::New(NewDecl { level: "VARIABLE", .. }),
+                Assumption::Nested(_)
+            ]
+        ));
+        let top = steps(ts[0].proof.as_ref());
+        assert_eq!(top.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["<1>1.", "<1>2.", "<1>", "<1>3.", "<1>"]);
+        assert!(matches!(top[0].proof, Some(Proof::Obvious)));
+        assert!(matches!(&top[1].proof, Some(Proof::By(u)) if u.facts.len() == 1 && u.defs.len() == 1));
+        assert!(matches!(&top[2].body, StepBody::Define(d) if d.len() == 2));
+        assert_eq!(steps(top[3].proof.as_ref()).len(), 2);
+        assert!(matches!(top[4].body, StepBody::Qed));
+        assert!(matches!(ts[1].proof, Some(Proof::Omitted)));
+    }
+
+    /// The step numbering SANY's parser checks: each mistake is an error, at the token that makes it.
+    #[test]
+    fn step_numbers_follow_sanys_rules() {
+        let err = |src: &str| parse(&format!("---- MODULE M ----\nTHEOREM TRUE\n{src}\n====")).unwrap_err();
+        let cases = [
+            ("<1>1. TRUE\nQED", (4, 1), "expected a step"),
+            ("<1>1. TRUE", (4, 1), "expected a step"),
+            ("<2>1. TRUE\n<1>2. QED", (4, 1), "wrong level"),
+            ("<2>1. TRUE\n  PROOF <1>1. QED\n<2>2. QED", (4, 9), "wrong level"),
+            ("<1>1. TRUE\n<1>2. QED BY <+>1", (4, 14), "`<+>`"),
+            ("<1>1. USE TRUE\n  OBVIOUS\n<1>2. QED", (4, 3), "takes no proof"),
+            ("<1>1. HAVE TRUE\n  BY TRUE\n<1>2. QED", (4, 3), "takes no proof"),
+            ("<99999999999>1. QED", (3, 1), "too large"),
+            ("BY <1>1", (3, 4), "outside a proof"),
+        ];
+        for (src, at, says) in cases {
+            let e = err(src);
+            assert_eq!(((e.line, e.col), e.unsupported), (at, false), "{src}: {e:?}");
+            assert!(e.msg.contains(says), "{src}: {e:?}");
+        }
+        // The first step of a proof sets its level, which must be above the outer proof's; `<*>`
+        // starts a proof only outside one; `<+>` only starts one.
+        assert!(parse("---- MODULE M ----\nTHEOREM TRUE\n<3>1. TRUE\n  <5>1. QED\n<3>2. QED\n====").is_ok());
+        assert!(parse("---- MODULE M ----\nTHEOREM TRUE\n<+>1. TRUE\n  <+>1. QED\n<*>2. QED BY <*>1\n====").is_ok());
+        assert!(parse("---- MODULE M ----\nTHEOREM TRUE\n<1>1. TRUE\n  <*>1. QED\n<1>2. QED\n====").is_err());
+    }
+
     /// Every prefix of a real spec is an error or a module, never a panic.
     #[test]
     fn truncated_specs_never_panic() {
-        for src in crate::SPECS {
+        let proofs = include_str!("../sany/corpus/proofs/ProofForms.tla");
+        for src in crate::SPECS.iter().chain([&proofs]) {
             let chars: Vec<char> = src.chars().collect();
-            for end in (0..chars.len()).step_by(61) {
+            for end in (0..chars.len()).step_by(if src == &proofs { 7 } else { 61 }) {
                 let cut: String = chars[..end].iter().collect();
                 let _ = parse(&cut);
             }
