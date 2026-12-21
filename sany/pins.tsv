@@ -1,0 +1,8 @@
+# What scripts/sany-compare.sh fetches, and the check that it got the right bytes. Tab separated.
+# jar   <name>  <url>  <sha256>                    tla2tools.jar 1.7.4, the version AGENTS.md names (the
+#                                                  checksum compare/pins.tsv has, from mek's ci/tools.sha256)
+# repo  <name>  <url>  <commit>  <dir>  <sha256>   a public repository at a commit, only <dir>'s .tla files;
+#                                                  the sha256 is of `sha256sum` over them, sorted by path
+#                                                  (MIT: tlaplus/Examples LICENSE.md; read on 2026-12-21)
+jar	tla2tools-1.7.4	https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar	936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+repo	Examples	https://github.com/tlaplus/Examples	59fd4c8af32d7e4d6787a5547a8955a0e0aa893e	specifications	ebe646957a44020706a1293eed91c989aad4bfffa5b52bb0fb26bafb1610eb52

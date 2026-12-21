@@ -99,6 +99,27 @@ jobs:
           # rustc's own warnings fail here, so that this doesn't hang on clippy.
           CARGO_BUILD_WARNINGS: deny
           TEST: ${{ inputs.test }}
+      # `tlala parse` against SANY 1.7.4's parser on every file of the corpus, with the runner's own Java:
+      # a disagreement sany/known-gaps.tsv doesn't list fails, and so does a listed one that agrees now
+      # (scripts/sany-compare.sh). The jar and tlaplus/Examples are cached by sany/pins.tsv.
+      - if: ${{ !inputs.test }}
+        id: sany
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sany/cache
+          key: sany-${{ hashFiles('sany/pins.tsv') }}
+      - if: ${{ !inputs.test }}
+        name: Compare with SANY
+        run: |
+          cargo build --locked --profile ci
+          scripts/sany-compare.sh target/ci/tlala
+        env:
+          SANY_DIR: ${{ runner.temp }}/sany
+      - if: github.event_name == 'push' && steps.sany.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sany/cache
+          key: sany-${{ hashFiles('sany/pins.tsv') }}
       # Main saves for everyone, after the tests passed.
       - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

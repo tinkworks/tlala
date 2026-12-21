@@ -17,6 +17,21 @@ read; 4 valid TLA+ that tlala doesn't read yet (`INSTANCE`, `M!Op`, user-defined
 Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug build: measured
 2026-12-19 on an Apple M3 Max with `time ./target/debug/tlala parse tests/specs/*.tla`.
 
+## Compared with SANY in CI
+
+`scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
+all files, the parser alone as tlala reads only the file it is given) on 435 files: `tests/specs`,
+`sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's) and
+the `specifications/` of [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at
+the commit and checked against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as
+valid, 1 as invalid. 348 files agree; the other 87 are in `sany/known-gaps.tsv`, each with its issue
+(#26 proofs: 57, #27 `LOCAL INSTANCE` and operator symbols: 20, #29 nested modules, operator
+arguments and labels: 10). CI fails on a disagreement the list doesn't hold, and on a listed file
+that agrees now: delete its line, so the list only shrinks.
+
+The script takes 6.0 s with nothing downloaded yet and 4.6 s with the jar and the corpus already there:
+measured 2026-12-21 on an Apple M3 Max with `time scripts/sany-compare.sh target/ci/tlala`.
+
 ## What it is for
 
 - **A model checker for the TLA+ that real specifications use**, in one Rust binary with no JVM:
