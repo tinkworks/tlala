@@ -103,7 +103,7 @@ struct Parser {
     /// The levels of the proofs being read, innermost last: a proof's step number `<n>`, or `-1`
     /// before its first step (SANY's `proofLevelStack`).
     levels: Vec<i64>,
-    /// Where a definition starts, by token index, sorted; worked out on the first proof step.
+    /// Where a definition starts, by token index, sorted; worked out the first time it is asked for.
     defbreaks: Option<Vec<usize>>,
 }
 
@@ -1461,7 +1461,7 @@ mod tests {
     /// SANY's parser rejects a named theorem right after a nested module, and a label written
     /// `L!M::`.
     #[test]
-    fn sany_rejects_these_neighbours() {
+    fn sany_rejects_these_neighbors() {
         let inner = "---- MODULE Inner ----\nZ == 1\n====\n";
         for kw in ["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY"] {
             for (between, ok) in [("", false), ("\n", false), ("----\n", true), ("Y == 1\n", true)] {
