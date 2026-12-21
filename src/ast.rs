@@ -32,6 +32,21 @@ pub(crate) enum Unit {
     Def(Def),
     /// `USE` or `HIDE` outside a proof.
     Use(Use),
+    /// `INSTANCE M WITH ...`, or `LOCAL INSTANCE ...`.
+    Instance {
+        local: bool,
+        instance: Instance,
+    },
+    /// A module nested in this one.
+    Module(Module),
+}
+
+/// `INSTANCE M WITH a <- e, + <- F`: the module, and what each of its constants and variables is
+/// replaced by (a name, or an operator's symbol).
+#[derive(Debug)]
+pub(crate) struct Instance {
+    pub(crate) module: String,
+    pub(crate) with: Vec<(String, Expr)>,
 }
 
 /// `THEOREM Name == statement`, `LEMMA`, `PROPOSITION` or `COROLLARY`, with its proof if it has one.
@@ -118,6 +133,7 @@ pub(crate) enum StepBody {
     /// `TAKE x, y` (bounds without a set) or `TAKE x \in S`.
     Take(Vec<Bound>),
     Witness(Vec<Expr>),
+    Instance(Instance),
     Pick(Vec<Bound>, Expr),
     Case(Expr),
     Assert {
@@ -127,14 +143,16 @@ pub(crate) enum StepBody {
     Qed,
 }
 
-/// A declared operator: a constant, or a `RECURSIVE` one, with how many arguments it takes.
+/// A declared operator: a constant, or a `RECURSIVE` one, with how many arguments it takes. An
+/// operator symbol (`CONSTANT _**_`, `F(-. _)`) is named by its symbol.
 #[derive(Debug)]
 pub(crate) struct Decl {
     pub(crate) name: String,
     pub(crate) arity: usize,
 }
 
-/// `Name == body`, `Name(p, q) == body` or `f[x \in S] == body`.
+/// `Name == body`, `Name(p, q) == body` or `f[x \in S] == body`; an operator symbol's definition
+/// (`a ++ b ==`, `-. a ==`, `a ^+ ==`) is named by its symbol, with its operands as parameters.
 #[derive(Debug)]
 pub(crate) struct Def {
     pub(crate) name: String,
@@ -180,12 +198,20 @@ pub(crate) enum Expr {
     Call(String, Vec<Expr>),
     /// `f[a, b]`.
     Apply(Box<Expr>, Vec<Expr>),
+    /// An operator by its symbol, as an argument: `F(+, 0)`.
+    Op(&'static str),
     /// `r.field`.
     Field(Box<Expr>, String),
     /// `~`, `-`, `SUBSET`, `UNION`, `DOMAIN`, `ENABLED`, `UNCHANGED`, `[]`, `<>`.
     Prefix(&'static str, Box<Expr>),
     Infix(&'static str, Box<Expr>, Box<Expr>),
     Prime(Box<Expr>),
+    /// `a^+`, `a^*`, `a^#`.
+    Postfix(&'static str, Box<Expr>),
+    /// `P0:: e` or `P(x, y):: e`: a label and its arguments.
+    Label(String, Vec<String>, Box<Expr>),
+    /// The body of `I == INSTANCE M`, which is all it can be.
+    Instance(Instance),
     /// A `/\` junction list, or bullets of one.
     And(Vec<Expr>),
     /// A `\/` junction list.

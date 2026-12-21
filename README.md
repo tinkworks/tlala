@@ -4,7 +4,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
 **Status: it parses.** `tlala parse <spec.tla>...` reads each module and says what it holds, or
 prints the first error as `file:line:col: message`. It checks nothing yet. It reads TLAPS proofs as
-SANY's parser does, step numbering included, but doesn't check them. The plan is in
+SANY's parser does, step numbering included, but doesn't check them; and every operator symbol in
+SANY's table, defined, declared (`CONSTANT _**_`) or passed as an argument (`Fold(+, 0, S)`), labels,
+nested modules and `INSTANCE`. The plan is in
 [AGENTS.md](AGENTS.md#next).
 
 ```bash
@@ -12,8 +14,7 @@ tlala parse tests/specs/*.tla
 ```
 
 Exit codes: 0 every file parsed; 1 a syntax error; 2 a wrong command line; 3 a file that can't be
-read; 4 valid TLA+ that tlala doesn't read yet (`INSTANCE`, `M!Op` and `<1>2!1`, user-defined
-operator symbols, `\AA`/`\EE`).
+read; 4 valid TLA+ that tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`).
 
 Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug build: measured
 2026-12-19 on an Apple M3 Max with `time ./target/debug/tlala parse tests/specs/*.tla`.
@@ -21,19 +22,21 @@ Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug b
 ## Compared with SANY in CI
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
-all files, the parser alone as tlala reads only the file it is given) on 480 files: `tests/specs`,
-`sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's, and
+all files, the parser alone as tlala reads only the file it is given) on 509 files: `tests/specs`,
+`sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's;
 in `sany/corpus/proofs` 45 proof probes: two that SANY accepts and 43 mistakes it rejects, such as
-a step numbered at the wrong level or a `QED` step missing) and the `specifications/` of
+a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 29 probes of
+operator symbols, labels, nested modules and instances: one that SANY accepts and 28 mistakes it
+rejects, such as a label before a definition or `LOCAL LOCAL`) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
 against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
-448 files agree; the other 32 are in `sany/known-gaps.tsv`, each with its issue (#27 `LOCAL INSTANCE`
-and operator symbols: 21, #29 nested modules, operator arguments and labels: 11). CI fails on a
-disagreement the list doesn't hold, and on a listed file that agrees now: delete its line, so the
-list only shrinks.
+All 509 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is empty.
+CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now: delete its
+line, so the list only shrinks.
 
 The script takes 6.5 s with nothing downloaded yet and 4.2 s with the jar and the corpus already there:
-measured 2026-12-21 on an Apple M3 Max with `time scripts/sany-compare.sh target/ci/tlala`.
+measured 2026-12-21 on an Apple M3 Max with `time scripts/sany-compare.sh target/ci/tlala` (4.2 s again
+with the 509 files, `time scripts/sany-compare.sh target/release/tlala`, the same day).
 
 ## What it is for
 

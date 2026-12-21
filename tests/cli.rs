@@ -35,7 +35,7 @@ fn parse_names_the_line_and_column_of_an_error() {
 
 #[test]
 fn parse_says_when_tla_is_valid_but_not_read_yet() {
-    let out = tlala_parse("Inst.tla", "---- MODULE Inst ----\nI == INSTANCE Other\n====\n");
+    let out = tlala_parse("Inst.tla", "---- MODULE Inst ----\nI == INSTANCE Other\nX == I!Y\n====\n");
     assert_eq!(out.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't read yet"));
 }

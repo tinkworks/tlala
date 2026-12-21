@@ -16,7 +16,9 @@ pub(crate) enum Tok {
     Kw(&'static str),
     /// The start of a proof step or a reference to one, as written: `<1>2.`, `<1>a`, `<*>`, `<+>.`.
     Step(String),
-    /// Four or more `-`: the module's header and its separators.
+    /// Four or more `-` then `MODULE` on the same line: the start of a module, nested ones included.
+    Begin,
+    /// Four or more `-`: the end of a module's header, and its separators.
     Dashes,
     /// Four or more `=`: the end of the module.
     End,
@@ -30,6 +32,7 @@ impl fmt::Display for Tok {
             Tok::Str(s) => write!(f, "the string \"{s}\""),
             Tok::Op(s) | Tok::Kw(s) => write!(f, "`{s}`"),
             Tok::Step(s) => write!(f, "the step `{s}`"),
+            Tok::Begin => f.write_str("a `---- MODULE` line"),
             Tok::Dashes => f.write_str("a `----` line"),
             Tok::End => f.write_str("the module's end `====`"),
             Tok::Eof => f.write_str("the end of the file"),
@@ -130,12 +133,40 @@ const KEYWORDS: &[&str] = &[
     "WITNESS",
 ];
 
-/// Symbols, each with the spelling the parser matches. Longest first: the lexer takes the first
-/// that matches.
+/// Symbols, each with the spelling the parser matches: every operator symbol of SANY's table and
+/// the punctuation. Longest first: the lexer takes the first that matches.
 const SYMBOLS: &[(&str, &str)] = &[
+    ("(\\X)", "(\\X)"),
     ("-+->", "-+->"),
+    ("(+)", "(+)"),
+    ("(-)", "(-)"),
+    ("(.)", "(.)"),
+    ("(/)", "(/)"),
+    ("...", "..."),
+    ("::=", "::="),
     ("<=>", "<=>"),
     ("|->", "|->"),
+    ("!!", "!!"),
+    ("##", "##"),
+    ("$$", "$$"),
+    ("%%", "%%"),
+    ("&&", "&&"),
+    ("**", "**"),
+    ("++", "++"),
+    ("--", "--"),
+    ("-|", "-|"),
+    ("//", "//"),
+    (":=", ":="),
+    ("<:", "<:"),
+    ("=|", "=|"),
+    ("??", "??"),
+    ("^#", "^#"),
+    ("^*", "^*"),
+    ("^+", "^+"),
+    ("^^", "^^"),
+    ("|-", "|-"),
+    ("|=", "|="),
+    ("||", "||"),
     ("=>", "=>"),
     ("==", "=="),
     ("=<", "<="),
@@ -156,6 +187,8 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("@@", "@@"),
     ("~>", "~>"),
     ("-.", "-."),
+    ("$", "$"),
+    ("&", "&"),
     ("=", "="),
     ("#", "#"),
     ("<", "<"),
@@ -189,25 +222,47 @@ const BACKSLASH: &[(&str, &str)] = &[
     ("E", "\\E"),
     ("EE", "\\EE"),
     ("X", "\\X"),
+    ("approx", "\\approx"),
+    ("asymp", "\\asymp"),
+    ("bigcirc", "\\bigcirc"),
+    ("bullet", "\\bullet"),
     ("cap", "\\cap"),
     ("cdot", "\\cdot"),
     ("circ", "\\o"),
+    ("cong", "\\cong"),
     ("cup", "\\cup"),
     ("div", "\\div"),
+    ("doteq", "\\doteq"),
     ("equiv", "<=>"),
     ("geq", ">="),
+    ("gg", "\\gg"),
     ("in", "\\in"),
     ("intersect", "\\cap"),
     ("land", "/\\"),
     ("leq", "<="),
+    ("ll", "\\ll"),
     ("lnot", "~"),
     ("lor", "\\/"),
     ("neg", "~"),
     ("notin", "\\notin"),
     ("o", "\\o"),
+    ("odot", "(.)"),
+    ("ominus", "(-)"),
+    ("oplus", "(+)"),
+    ("oslash", "(/)"),
+    ("otimes", "(\\X)"),
     ("prec", "\\prec"),
     ("preceq", "\\preceq"),
+    ("propto", "\\propto"),
+    ("sim", "\\sim"),
+    ("simeq", "\\simeq"),
+    ("sqcap", "\\sqcap"),
+    ("sqcup", "\\sqcup"),
+    ("sqsubset", "\\sqsubset"),
     ("sqsubseteq", "\\sqsubseteq"),
+    ("sqsupset", "\\sqsupset"),
+    ("sqsupseteq", "\\sqsupseteq"),
+    ("star", "\\star"),
     ("subset", "\\subset"),
     ("subseteq", "\\subseteq"),
     ("succ", "\\succ"),
@@ -216,6 +271,8 @@ const BACKSLASH: &[(&str, &str)] = &[
     ("supseteq", "\\supseteq"),
     ("times", "\\X"),
     ("union", "\\cup"),
+    ("uplus", "\\uplus"),
+    ("wr", "\\wr"),
 ];
 
 /// The tokens of the first module in `src`, ending with `End` (or `Eof` if it has none) and `Eof`.
@@ -223,7 +280,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, LexError> {
     let Some(first) = header_line(src) else {
         return Err(LexError { line: 1, col: 1, msg: "no `---- MODULE Name ----` line".into() });
     };
-    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: 1, col: 1, out: Vec::new() };
+    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: 1, col: 1, out: Vec::new(), depth: 0 };
     while lx.line < first {
         lx.bump();
     }
@@ -247,6 +304,8 @@ struct Lexer {
     line: usize,
     col: usize,
     out: Vec<Token>,
+    /// How many modules are open: a nested module's `====` doesn't end the text that is read.
+    depth: usize,
 }
 
 impl Lexer {
@@ -293,10 +352,25 @@ impl Lexer {
                 while self.at(0) == Some('-') {
                     self.bump();
                 }
-                self.push(Tok::Dashes, line, col);
+                if let Some(n) = self.module_follows() {
+                    for _ in 0..n {
+                        self.bump();
+                    }
+                    self.depth += 1;
+                    self.push(Tok::Begin, line, col);
+                } else {
+                    self.push(Tok::Dashes, line, col);
+                }
             } else if self.starts("====") {
+                while self.at(0) == Some('=') {
+                    self.bump();
+                }
                 self.push(Tok::End, line, col);
-                break;
+                // A nested module's end; the outer module's ends the text that is read.
+                self.depth = self.depth.saturating_sub(1);
+                if self.depth == 0 {
+                    break;
+                }
             } else if let Some(n) = self.step_len() {
                 let image: String = self.chars[self.pos..self.pos + n].iter().collect();
                 for _ in 0..n {
@@ -333,6 +407,15 @@ impl Lexer {
         let (line, col) = (self.line, self.col);
         self.push(Tok::Eof, line, col);
         Ok(())
+    }
+
+    /// After dashes, spaces and then the word `MODULE` on the same line: the start of a module (SANY's
+    /// `BEGIN_MODULE`). Their length.
+    fn module_follows(&self) -> Option<usize> {
+        let k = self.run_of(0, |c| c == ' ' || c == '\t');
+        let word = self.run_of(k, |c| c.is_ascii_alphanumeric() || c == '_');
+        let w = self.chars.get(self.pos + k..self.pos + k + word)?;
+        w.iter().copied().eq("MODULE".chars()).then_some(k + word)
     }
 
     /// How many characters from `k` on are `f`.
@@ -463,7 +546,7 @@ mod tests {
     use super::*;
 
     fn toks(src: &str) -> Vec<Tok> {
-        lex(&format!("---- MODULE M ----\n{src}\n====")).unwrap().into_iter().map(|t| t.tok).skip(4).collect()
+        lex(&format!("---- MODULE M ----\n{src}\n====")).unwrap().into_iter().map(|t| t.tok).skip(3).collect()
     }
 
     #[test]
@@ -553,11 +636,70 @@ mod tests {
         assert!(!step_is_ref("<1>2.") && !step_is_ref("<1>") && !step_is_ref("<1>*"));
     }
 
+    /// Every operator symbol of SANY's table lexes as one token, in one spelling.
+    #[test]
+    fn every_operator_symbol_lexes() {
+        for &(text, op) in SYMBOLS {
+            assert_eq!(
+                toks(&format!("a {text} b")),
+                [Tok::Ident("a".into()), Tok::Op(op), Tok::Ident("b".into()), Tok::End, Tok::Eof],
+                "{text}"
+            );
+        }
+        for &(name, op) in BACKSLASH {
+            assert_eq!(toks(&format!("a \\{name} b"))[1], Tok::Op(op), "\\{name}");
+        }
+        assert_eq!(
+            toks(r"\oplus \ominus \odot \oslash \otimes")[..5],
+            [Tok::Op("(+)"), Tok::Op("(-)"), Tok::Op("(.)"), Tok::Op("(/)"), Tok::Op("(\\X)")]
+        );
+        assert_eq!(
+            toks("x^+^*' F(-) a---b")[..9],
+            [
+                Tok::Ident("x".into()),
+                Tok::Op("^+"),
+                Tok::Op("^*"),
+                Tok::Op("'"),
+                Tok::Ident("F".into()),
+                Tok::Op("(-)"),
+                Tok::Ident("a".into()),
+                Tok::Op("--"),
+                Tok::Op("-"),
+            ]
+        );
+        assert!(lex("---- MODULE M ----\nx \\mod y\n====").is_err(), "SANY's lexer doesn't know `\\mod`");
+    }
+
+    #[test]
+    fn a_nested_module_doesnt_end_the_text() {
+        let src = "---- MODULE M ----\n  ---- MODULE Inner ----\n  x\n  ======\ny\n----\nMODULE\n====\nz";
+        let t: Vec<Tok> = lex(src).unwrap().into_iter().map(|t| t.tok).collect();
+        let module = Tok::Kw("MODULE");
+        assert_eq!(
+            t,
+            [
+                Tok::Begin,
+                Tok::Ident("M".into()),
+                Tok::Dashes,
+                Tok::Begin,
+                Tok::Ident("Inner".into()),
+                Tok::Dashes,
+                Tok::Ident("x".into()),
+                Tok::End,
+                Tok::Ident("y".into()),
+                Tok::Dashes,
+                module,
+                Tok::End,
+                Tok::Eof,
+            ]
+        );
+    }
+
     #[test]
     fn text_outside_the_module_is_not_read() {
         let t = lex("notes ` here\n---- MODULE M ----\nx\n====\n` more").unwrap();
-        assert_eq!(t[4].tok, Tok::Ident("x".into()));
-        assert_eq!((t[4].line, t[4].col), (3, 1));
+        assert_eq!(t[3].tok, Tok::Ident("x".into()));
+        assert_eq!((t[3].line, t[3].col), (3, 1));
         assert_eq!(t.last().map(|t| &t.tok), Some(&Tok::Eof));
     }
 

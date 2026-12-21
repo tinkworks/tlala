@@ -1,0 +1,3 @@
+---- MODULE BadConstantMinusPrefix ----
+CONSTANT - _
+====

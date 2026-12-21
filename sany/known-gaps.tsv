@@ -3,35 +3,3 @@
 # Seeded on 2026-12-21 from the comparison's own run. When a fix makes a file agree, CI fails until its
 # line is deleted, so the list only shrinks; a new disagreement is a bug to fix, not a line to add,
 # unless an open issue covers it.
-Examples/specifications/FiniteMonotonic/CRDT_proof.tla	1	#29
-Examples/specifications/KeyValueStore/Util.tla	1	#29
-Examples/specifications/KnuthYao/Prob.tla	1	#27
-Examples/specifications/KnuthYao/SimKnuthYao.tla	1	#29
-Examples/specifications/LearnProofs/AddTwo.tla	1	#27
-Examples/specifications/LeastCircularSubstring/ZSequences.tla	1	#27
-Examples/specifications/NanoBlockchain/Nano.tla	1	#27
-Examples/specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/SPA_Attack_New.tla	1	#27
-Examples/specifications/SDP_Verification/SDP_Attack_Spec/SPA_Attack.tla	1	#27
-Examples/specifications/SpecifyingSystems/AdvancedExamples/BNFGrammars.tla	1	#27
-Examples/specifications/SpecifyingSystems/AdvancedExamples/DifferentialEquations.tla	1	#27
-Examples/specifications/SpecifyingSystems/AdvancedExamples/Graphs.tla	1	#27
-Examples/specifications/SpecifyingSystems/Composing/JointActionMemory.tla	1	#29
-Examples/specifications/SpecifyingSystems/RealTime/RTMemory.tla	1	#29
-Examples/specifications/SpecifyingSystems/RealTime/RealTimeHourClock.tla	1	#29
-Examples/specifications/SpecifyingSystems/Standard/Bags.tla	1	#27
-Examples/specifications/SpecifyingSystems/Standard/FiniteSets.tla	1	#27
-Examples/specifications/SpecifyingSystems/Standard/ProtoReals.tla	1	#27
-Examples/specifications/SpecifyingSystems/Standard/Sequences.tla	1	#27
-Examples/specifications/SpecifyingSystems/Syntax/BNFGrammars.tla	1	#27
-Examples/specifications/SpecifyingSystems/Syntax/TLAPlusGrammar.tla	1	#27
-Examples/specifications/SpecifyingSystems/TLC/BNFGrammars.tla	1	#27
-Examples/specifications/SpecifyingSystems/TLC/ConfigFileGrammar.tla	1	#27
-Examples/specifications/btree/btree.tla	1	#29
-Examples/specifications/diskpaxos/Synod.tla	1	#29
-Examples/specifications/ewd687a/EWD687a.tla	1	#29
-Examples/specifications/ewd840/EWD840.tla	1	#29
-Examples/specifications/ewd998/EWD998.tla	1	#29
-Examples/specifications/tower_of_hanoi/Bits.tla	1	#27
-Examples/specifications/tower_of_hanoi/Hanoi.tla	1	#27
-Examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/Bits.tla	1	#27
-Examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/Hanoi.tla	1	#27

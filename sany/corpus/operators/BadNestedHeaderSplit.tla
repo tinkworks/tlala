@@ -1,0 +1,5 @@
+---- MODULE BadNestedHeaderSplit ----
+----
+MODULE Inner ----
+====
+====
