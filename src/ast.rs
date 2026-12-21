@@ -27,9 +27,104 @@ pub(crate) enum Unit {
     Constants(Vec<Decl>),
     Variables(Vec<String>),
     Assume(Expr),
-    Theorem(Expr),
+    Theorem(Theorem),
     Recursive(Vec<Decl>),
     Def(Def),
+    /// `USE` or `HIDE` outside a proof.
+    Use(Use),
+}
+
+/// `THEOREM Name == statement`, `LEMMA`, `PROPOSITION` or `COROLLARY`, with its proof if it has one.
+/// tlala reads proofs but doesn't check them.
+#[derive(Debug)]
+pub(crate) struct Theorem {
+    pub(crate) name: Option<String>,
+    pub(crate) stmt: Stmt,
+    pub(crate) proof: Option<Proof>,
+}
+
+/// What a theorem or a step asserts.
+#[derive(Debug)]
+pub(crate) enum Stmt {
+    Expr(Expr),
+    AssumeProve(AssumeProve),
+}
+
+/// `ASSUME a, NEW x, ... PROVE e`, with the labels written before it (`L :: ASSUME ...`).
+#[derive(Debug)]
+pub(crate) struct AssumeProve {
+    pub(crate) labels: Vec<String>,
+    pub(crate) assume: Vec<Assumption>,
+    pub(crate) prove: Expr,
+}
+
+#[derive(Debug)]
+pub(crate) enum Assumption {
+    Expr(Expr),
+    /// `NEW x \in S`, `NEW VARIABLE v`, `STATE s`, `NEW F(_)`.
+    New(NewDecl),
+    Nested(AssumeProve),
+}
+
+/// A symbol an `ASSUME` declares: its level (`CONSTANT`, `VARIABLE`, `STATE`, `ACTION` or `TEMPORAL`),
+/// and for a constant the set it is in, if given.
+#[derive(Debug)]
+pub(crate) struct NewDecl {
+    pub(crate) level: &'static str,
+    pub(crate) decl: Decl,
+    pub(crate) set: Option<Expr>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Proof {
+    Obvious,
+    Omitted,
+    By(Use),
+    Steps(Vec<Step>),
+}
+
+/// The facts and definitions of a `BY`, `USE` or `HIDE`.
+#[derive(Debug)]
+pub(crate) struct Use {
+    pub(crate) hide: bool,
+    pub(crate) only: bool,
+    pub(crate) facts: Vec<Fact>,
+    pub(crate) defs: Vec<Fact>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Fact {
+    Expr(Expr),
+    /// `MODULE Name`.
+    Module(String),
+    /// An operator by its symbol: `DEF +`.
+    Op(&'static str),
+}
+
+/// One step of a proof: its number as written (`<1>2.`), what it says, and its proof.
+#[derive(Debug)]
+pub(crate) struct Step {
+    pub(crate) name: String,
+    pub(crate) line: usize,
+    pub(crate) body: StepBody,
+    pub(crate) proof: Option<Proof>,
+}
+
+#[derive(Debug)]
+pub(crate) enum StepBody {
+    Use(Use),
+    Define(Vec<Def>),
+    Have(Expr),
+    /// `TAKE x, y` (bounds without a set) or `TAKE x \in S`.
+    Take(Vec<Bound>),
+    Witness(Vec<Expr>),
+    Pick(Vec<Bound>, Expr),
+    Case(Expr),
+    Assert {
+        suffices: bool,
+        stmt: Stmt,
+    },
+    Qed,
 }
 
 /// A declared operator: a constant, or a `RECURSIVE` one, with how many arguments it takes.
@@ -79,6 +174,8 @@ pub(crate) enum Expr {
     Bool(bool),
     /// `@` in an `EXCEPT`: the value being replaced.
     At,
+    /// A step of the proof it is in: `<1>2`, `<*>a`.
+    Step(String),
     /// `Op(a, b)`.
     Call(String, Vec<Expr>),
     /// `f[a, b]`.

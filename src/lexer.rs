@@ -12,8 +12,10 @@ pub(crate) enum Tok {
     Str(String),
     /// An operator or punctuation, in one spelling: `\land` is `/\`, `=<` is `<=`, `/=` is `#`.
     Op(&'static str),
-    /// A reserved word, `WF_` and `SF_` included.
+    /// A reserved word, `WF_`, `SF_`, `[]ASSUME` and `[]PROVE` included.
     Kw(&'static str),
+    /// The start of a proof step or a reference to one, as written: `<1>2.`, `<1>a`, `<*>`, `<+>.`.
+    Step(String),
     /// Four or more `-`: the module's header and its separators.
     Dashes,
     /// Four or more `=`: the end of the module.
@@ -27,6 +29,7 @@ impl fmt::Display for Tok {
             Tok::Ident(s) | Tok::Num(s) => write!(f, "`{s}`"),
             Tok::Str(s) => write!(f, "the string \"{s}\""),
             Tok::Op(s) | Tok::Kw(s) => write!(f, "`{s}`"),
+            Tok::Step(s) => write!(f, "the step `{s}`"),
             Tok::Dashes => f.write_str("a `----` line"),
             Tok::End => f.write_str("the module's end `====`"),
             Tok::Eof => f.write_str("the end of the file"),
@@ -41,6 +44,22 @@ pub(crate) struct Token {
     pub(crate) col: usize,
 }
 
+/// The level of a step token: its number, `-1` for `<*>` and `-2` for `<+>`, or `None` when the
+/// number doesn't fit SANY's `int` (which SANY rejects).
+pub(crate) fn step_level(image: &str) -> Option<i64> {
+    match image.as_bytes().get(1) {
+        Some(b'*') => Some(-1),
+        Some(b'+') => Some(-2),
+        _ => image[1..image.find('>')?].parse::<i32>().ok().map(i64::from),
+    }
+}
+
+/// Whether a step token can name a step in an expression (`BY <1>2`): a name, with no dots after it.
+pub(crate) fn step_is_ref(image: &str) -> bool {
+    let name = image.split_once('>').map_or("", |(_, n)| n);
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Where the text can't be read as tokens.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LexError {
@@ -51,21 +70,28 @@ pub(crate) struct LexError {
 
 const KEYWORDS: &[&str] = &[
     "ACTION",
+    "ACTIONS",
     "ASSUME",
     "ASSUMPTION",
     "AXIOM",
     "BOOLEAN",
+    "BY",
     "CASE",
     "CHOOSE",
     "CONSTANT",
     "CONSTANTS",
     "COROLLARY",
+    "DEF",
+    "DEFINE",
+    "DEFS",
     "DOMAIN",
     "ELSE",
     "ENABLED",
     "EXCEPT",
     "EXTENDS",
     "FALSE",
+    "HAVE",
+    "HIDE",
     "IF",
     "IN",
     "INSTANCE",
@@ -74,19 +100,34 @@ const KEYWORDS: &[&str] = &[
     "LET",
     "LOCAL",
     "MODULE",
+    "NEW",
+    "OBVIOUS",
+    "OMITTED",
+    "ONLY",
     "OTHER",
+    "PICK",
+    "PROOF",
     "PROPOSITION",
+    "PROVE",
+    "QED",
     "RECURSIVE",
+    "STATE",
     "STRING",
     "SUBSET",
+    "SUFFICES",
+    "TAKE",
+    "TEMPORAL",
+    "TEMPORALS",
     "THEN",
     "THEOREM",
     "TRUE",
     "UNCHANGED",
     "UNION",
+    "USE",
     "VARIABLE",
     "VARIABLES",
     "WITH",
+    "WITNESS",
 ];
 
 /// Symbols, each with the spelling the parser matches. Longest first: the lexer takes the first
@@ -256,6 +297,17 @@ impl Lexer {
             } else if self.starts("====") {
                 self.push(Tok::End, line, col);
                 break;
+            } else if let Some(n) = self.step_len() {
+                let image: String = self.chars[self.pos..self.pos + n].iter().collect();
+                for _ in 0..n {
+                    self.bump();
+                }
+                self.push(Tok::Step(image), line, col);
+            } else if let Some(kw) = ["[]ASSUME", "[]PROVE"].into_iter().find(|kw| self.starts(kw)) {
+                for _ in 0..kw.len() {
+                    self.bump();
+                }
+                self.push(Tok::Kw(kw), line, col);
             } else if c == '"' {
                 let s = self.string(line, col)?;
                 self.push(Tok::Str(s), line, col);
@@ -281,6 +333,40 @@ impl Lexer {
         let (line, col) = (self.line, self.col);
         self.push(Tok::Eof, line, col);
         Ok(())
+    }
+
+    /// How many characters from `k` on are `f`.
+    fn run_of(&self, k: usize, f: impl Fn(char) -> bool) -> usize {
+        self.chars.get(self.pos + k..).map_or(0, |rest| rest.iter().take_while(|&&c| f(c)).count())
+    }
+
+    /// The length of the proof step token here, as SANY's lexer takes the longest: `<` then digits,
+    /// `+` or `*`, then `>`; then a name of letters, digits and `_` (only letters and digits after `<+>`
+    /// or `<*>`, unless dots follow), then dots; or `*` or `-` then dots; or dots alone; or nothing.
+    fn step_len(&self) -> Option<usize> {
+        let word = |k: usize, under: bool| self.run_of(k, |c| c.is_ascii_alphanumeric() || (under && c == '_'));
+        let dots = |k: usize| self.run_of(k, |c| c == '.');
+        if self.at(0) != Some('<') {
+            return None;
+        }
+        let digits = self.run_of(1, |c| c.is_ascii_digit());
+        let level = if digits > 0 { digits } else { usize::from(matches!(self.at(1), Some('+' | '*'))) };
+        if level == 0 || self.at(1 + level) != Some('>') {
+            return None;
+        }
+        let k = level + 2;
+        let name = word(k, true);
+        Some(if name > 0 {
+            match dots(k + name) {
+                0 if digits > 0 => k + name,
+                0 => k + word(k, false),
+                d => k + name + d,
+            }
+        } else if matches!(self.at(k), Some('*' | '-')) {
+            k + 1 + dots(k + 1)
+        } else {
+            k + dots(k)
+        })
     }
 
     /// `_` right after `]` or `>>`: the subscript of `[A]_v` or `<<A>>_v`.
@@ -429,6 +515,42 @@ mod tests {
                 Tok::Eof,
             ]
         );
+    }
+
+    #[test]
+    fn step_numbers_are_one_token_each_as_sany_lexes_them() {
+        let step = |s: &str| Tok::Step(s.into());
+        assert_eq!(
+            toks("<1>2. <1>a_b <*>a_b <+>x.. <1>-.. <1>* <1> <<1>> a < 1 > b []ASSUME []PROVE"),
+            [
+                step("<1>2."),
+                step("<1>a_b"),
+                step("<*>a"),
+                Tok::Ident("_b".into()),
+                step("<+>x.."),
+                step("<1>-.."),
+                step("<1>*"),
+                step("<1>"),
+                Tok::Op("<<"),
+                Tok::Num("1".into()),
+                Tok::Op(">>"),
+                Tok::Ident("a".into()),
+                Tok::Op("<"),
+                Tok::Num("1".into()),
+                Tok::Op(">"),
+                Tok::Ident("b".into()),
+                Tok::Kw("[]ASSUME"),
+                Tok::Kw("[]PROVE"),
+                Tok::End,
+                Tok::Eof,
+            ]
+        );
+        assert_eq!(step_level("<007>1."), Some(7));
+        assert_eq!(step_level("<*>"), Some(-1));
+        assert_eq!(step_level("<+>a"), Some(-2));
+        assert_eq!(step_level("<99999999999>1."), None);
+        assert!(step_is_ref("<1>a_b") && step_is_ref("<*>1"));
+        assert!(!step_is_ref("<1>2.") && !step_is_ref("<1>") && !step_is_ref("<1>*"));
     }
 
     #[test]

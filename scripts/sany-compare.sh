@@ -4,7 +4,8 @@
 #
 #   scripts/sany-compare.sh <tlala binary>
 #
-# The corpus: tests/specs/*.tla and sany/corpus/ (tinkworks' own specs), and tlaplus/Examples'
+# The corpus: tests/specs/*.tla and sany/corpus/ (tinkworks' own specs, and proof probes that SANY
+# accepts or rejects, so a wrong accept fails too), and tlaplus/Examples'
 # specifications/ at the commit in sany/pins.tsv. tlala exit 0 or 4 means valid, 1 invalid; any other
 # exit fails. SANY's side is sany/Parse.java, one JVM for every file: the parser alone, as
 # `tlala parse` reads only the file it is given.
@@ -15,7 +16,7 @@
 # Needs git, curl and java 11+. Downloads go to $SANY_DIR (default target/sany), checked against
 # sany/pins.tsv, and are reused while they match it.
 set -euo pipefail
-[[ $# -eq 1 ]] || { sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $# -eq 1 ]] || { sed -n '2,17s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 tlala=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [[ -x "$tlala" ]] || { echo "sany-compare: $1 is not an executable" >&2; exit 2; }

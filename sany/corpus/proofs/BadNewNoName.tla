@@ -1,0 +1,3 @@
+---- MODULE BadNewNoName ----
+THEOREM ASSUME NEW PROVE TRUE
+====

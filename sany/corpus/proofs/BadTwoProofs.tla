@@ -1,0 +1,3 @@
+---- MODULE BadTwoProofs ----
+THEOREM TRUE OBVIOUS OBVIOUS
+====
