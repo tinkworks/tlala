@@ -282,15 +282,28 @@ impl Parser {
             extends = self.comma_list(Self::ident)?;
         }
         let mut units = Vec::new();
+        // Whether the last unit was a nested module: SANY's parser then rejects a named theorem
+        // (`THEOREM T == e`) as the next unit, unless a `----` comes between.
+        let mut after_module = false;
         loop {
+            let nested = after_module;
+            after_module = false;
             match self.peek() {
                 Tok::End => {
                     self.pos += 1;
                     return Ok(Module { name, extends, units });
                 }
                 Tok::Eof => return self.fail(format!("expected the end of module `{name}`, `====`, found the end of the file")),
-                Tok::Begin => units.push(Unit::Module(self.module()?)),
+                Tok::Begin => {
+                    units.push(Unit::Module(self.module()?));
+                    after_module = true;
+                }
                 Tok::Dashes => self.pos += 1,
+                Tok::Kw("THEOREM" | "LEMMA" | "PROPOSITION" | "COROLLARY")
+                    if nested && matches!(self.peek_at(1), Tok::Ident(_)) && self.peek_at(2) == &Tok::Op("==") =>
+                {
+                    return self.fail("a named theorem right after a nested module's `====`: put `----` between, as SANY needs");
+                }
                 _ => units.push(self.unit()?),
             }
         }
@@ -780,10 +793,48 @@ impl Parser {
         Ok(Fact::Expr(self.expr(0)?))
     }
 
+    /// Whether the `!` at the next token starts a chain (`!M`, `!1`, `!M(x)!N`) that ends in a name
+    /// and `::`, which SANY's parser rejects: a label is a plain name. After arguments
+    /// (`L!M(x) ::`) SANY's parser accepts it.
+    fn bang_label(&self) -> bool {
+        let mut k = 0;
+        let mut after_args = false;
+        while self.peek_at(k) == &Tok::Op("!") {
+            if !matches!(self.peek_at(k + 1), Tok::Ident(_) | Tok::Num(_)) {
+                return false;
+            }
+            k += 2;
+            after_args = false;
+            if self.peek_at(k) == &Tok::Op("(") {
+                let mut depth = 0usize;
+                loop {
+                    match self.peek_at(k) {
+                        Tok::Op("(") => depth += 1,
+                        Tok::Op(")") => depth -= 1,
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                    k += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                after_args = true;
+            }
+        }
+        !after_args && self.peek_at(k) == &Tok::Op("::")
+    }
+
     /// Whether a definition starts at the next token (see [`defbreaks`]).
     fn at_defbreak(&mut self) -> bool {
+        self.defbreak_at(0)
+    }
+
+    /// Whether a definition starts `k` tokens ahead.
+    fn defbreak_at(&mut self, k: usize) -> bool {
+        let at = self.pos.saturating_add(k);
         let starts = self.defbreaks.get_or_insert_with(|| defbreaks(&self.toks));
-        starts.binary_search(&self.pos).is_ok()
+        starts.binary_search(&at).is_ok()
     }
 
     // Expressions.
@@ -840,12 +891,18 @@ impl Parser {
                     return Ok(Expr::Label(name, Vec::new(), Box::new(self.expr(0)?)));
                 }
                 if self.is(&Tok::Op("!")) {
+                    if self.bang_label() {
+                        return self.fail("a label is a name, not `M!Op`: `L::`");
+                    }
                     return self.unsupported("an instance's operator `M!Op`");
                 }
                 if self.eat(&Tok::Op("(")) {
                     let args = self.comma_list(Self::arg)?;
                     self.expect(&Tok::Op(")"))?;
                     if self.is(&Tok::Op("!")) {
+                        if self.bang_label() {
+                            return self.fail("a label is a name, not `Op(x)!M`: `L::`");
+                        }
                         return self.unsupported("a part of a definition `Op(x)!1`");
                     }
                     if self.is(&Tok::Op("::")) {
@@ -999,12 +1056,13 @@ impl Parser {
 
     /// An argument of an operator, or what an instance's `WITH` puts in: an expression, which may
     /// be an operator's symbol (`F(+, 0)`). A symbol that can also start an expression (`-`, `~`,
-    /// `/\`) stands alone only where no expression follows it.
+    /// `/\`) stands alone only where no expression follows it: the next token can't start one, or
+    /// a definition starts there (`INSTANCE M WITH x <- -` then `Y == 1`).
     fn arg(&mut self) -> Result<Expr> {
         let tok = self.peek();
         if let Some(op) = op_symbol(tok)
             && (prefix_operator(tok) || matches!(tok, Tok::Op("/\\" | "\\/")))
-            && !starts_expr(self.peek_at(1))
+            && (!starts_expr(self.peek_at(1)) || self.defbreak_at(1))
         {
             self.pos += 1;
             return Ok(Expr::Op(op));
@@ -1382,6 +1440,41 @@ mod tests {
             assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
         }
         assert!(parse("---- MODULE M ----\nX == 1\n").is_err(), "a module ends with `====`");
+    }
+
+    /// A prefix symbol put in by `WITH` stands alone before a definition, as SANY reads it.
+    #[test]
+    fn instance_symbol_stands_alone_before_a_definition() {
+        for sym in ["-", "~", "[]", "<>", "/\\", "\\/", "-."] {
+            for next in ["Y == 1", "Y(a) == 1", "a ++ b == 1", "f[a \\in S] == 1"] {
+                for src in [format!("INSTANCE M WITH x <- {sym}\n{next}"), format!("I == INSTANCE M WITH x <- {sym}\n{next}")] {
+                    let m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+                    assert_eq!(m.units.len(), 2, "{src}");
+                }
+            }
+        }
+        for bad in ["INSTANCE M WITH x <- -\n== 1", "INSTANCE M WITH x <- - -\nY == 1", "INSTANCE M WITH x <- /\\\nY"] {
+            assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    /// SANY's parser rejects a named theorem right after a nested module, and a label written
+    /// `L!M::`.
+    #[test]
+    fn sany_rejects_these_neighbours() {
+        let inner = "---- MODULE Inner ----\nZ == 1\n====\n";
+        for kw in ["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY"] {
+            for (between, ok) in [("", false), ("\n", false), ("----\n", true), ("Y == 1\n", true)] {
+                let src = format!("---- MODULE M ----\n{inner}{between}{kw} T == TRUE\n====");
+                assert_eq!(parse(&src).is_ok(), ok, "{src}");
+            }
+            assert!(parse(&format!("---- MODULE M ----\n{inner}{kw} TRUE\n====")).is_ok(), "{kw}");
+        }
+        assert!(parse(&format!("---- MODULE M ----\n{inner}ASSUME A == TRUE\n====")).is_ok());
+        for bad in ["X == L!M:: 1", "X == L(x)!M:: 1", "X == L!M!N:: 1", "X == L!1:: 1"] {
+            let e = parse(&format!("---- MODULE M ----\n{bad}\n====")).unwrap_err();
+            assert!(!e.unsupported, "{bad}: {e:?}");
+        }
     }
 
     /// A proof step defines operator symbols as a module does (#42).

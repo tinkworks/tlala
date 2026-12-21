@@ -22,15 +22,15 @@ Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug b
 ## Compared with SANY in CI
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
-all files, the parser alone as tlala reads only the file it is given) on 509 files: `tests/specs`,
+all files, the parser alone as tlala reads only the file it is given) on 518 files: `tests/specs`,
 `sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's;
 in `sany/corpus/proofs` 45 proof probes: two that SANY accepts and 43 mistakes it rejects, such as
-a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 29 probes of
-operator symbols, labels, nested modules and instances: one that SANY accepts and 28 mistakes it
+a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 38 probes of
+operator symbols, labels, nested modules and instances: three that SANY accepts and 35 mistakes it
 rejects, such as a label before a definition or `LOCAL LOCAL`) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
 against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
-All 509 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is empty.
+All 518 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is empty.
 CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now: delete its
 line, so the list only shrinks.
 
