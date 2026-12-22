@@ -14,10 +14,13 @@
 # Fails when a file disagrees and isn't listed, when a listed file agrees now (delete its line), and
 # when a listed file's tlala exit code or path changed. The list can only shrink.
 #
+# Fails too when sany/trees.tsv, which holds tlala's trees to SANY's in `cargo t`, isn't what
+# sany/Tree.java prints.
+#
 # Needs git, curl and java 11+. Downloads go to $SANY_DIR (default target/sany), checked against
 # sany/pins.tsv, and are reused while they match it.
 set -euo pipefail
-[[ $# -eq 1 ]] || { sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $# -eq 1 ]] || { sed -n '2,21s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 tlala=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [[ -x "$tlala" ]] || { echo "sany-compare: $1 is not an executable" >&2; exit 2; }
@@ -80,6 +83,8 @@ wait
 cat "$work"/part.*.tsv >"$work/tlala.tsv"
 rm -f "$work"/part.*
 java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$jar" "$root/sany/Parse.java" <"$work/files.txt" >"$work/sany.tsv"
+java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$jar" "$root/sany/Tree.java" <"$root/sany/trees.tsv" >"$work/trees.tsv"
+diff -u "$root/sany/trees.tsv" "$work/trees.tsv" >&2 || { echo "sany-compare: sany/trees.tsv isn't what SANY says (+)" >&2; exit 1; }
 echo "sany-compare: $(wc -l <"$work/files.txt" | tr -d ' ') files, tlala and SANY in $(($(date +%s) - start)) s"
 
 awk -F'\t' -v gaps="sany/known-gaps.tsv" '

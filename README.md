@@ -9,8 +9,11 @@ SANY's table, defined, declared (`CONSTANT _**_`) or passed as an argument (`Fol
 nested modules and `INSTANCE`. Operators have SANY's precedence ranges and associativity
 (`sany/operators.txt`), and two whose ranges overlap need parentheses, as in SANY: `a /\ b \/ c`,
 `a => b => c`, `UNCHANGED x = y`, `[]x'` and `a * -b` are errors that name both operators. A
-bulleted list's items are expressions of their own, so `/\` bullets may hold `\/`. The plan is in
-[AGENTS.md](AGENTS.md#next).
+bulleted list's items are expressions of their own, so `/\` bullets may hold `\/`. `S \X T \X U` is one
+set of triples and `(S \X T) \X U` a set of pairs. A label takes all that follows it, so where that
+would change what the operator before it applies to (`a * L:: b + c`) it needs parentheses after it,
+and a subscript (`[A]_v`, `WF_v(A)`) is a name or in brackets, `[A]_(-v)`: both as in SANY. The plan
+is in [AGENTS.md](AGENTS.md#next).
 
 ```bash
 tlala parse tests/specs/*.tla
@@ -56,9 +59,15 @@ delete its line, so the list only shrinks. A tlala built from `8e03b66`, before 
 2,044 of the generated modules, each one SANY rejects (same machine and day as below, the script
 run on a release build of that commit).
 
+Whether both say yes isn't enough: `sany/trees.tsv` has 720 expressions (products, a label under each
+kind of operator, subscripts, bounds) with the tree SANY's parser makes of each, or `reject` for the 333 it
+rejects. `sany/Tree.java` writes it, `cargo t` holds tlala's trees to it and the script checks that it is
+still what SANY says.
+
 The script takes 25 s with nothing downloaded yet and 23 s with the jar and the corpus already there,
 running `tlala parse` on all 4 cores: measured 2026-12-22 on a 4-core Intel Xeon x86-64 Linux VM with
-OpenJDK 17, `time scripts/sany-compare.sh target/ci/tlala`.
+OpenJDK 17, `time scripts/sany-compare.sh target/ci/tlala`, before the script checked `sany/trees.tsv`,
+which is one more JVM run.
 
 ## What it is for
 

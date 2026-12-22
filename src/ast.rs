@@ -5,6 +5,11 @@
 //! by recursion: [`Expr`], [`Module`] and [`AssumeProve`] drop with a stack of their own, and no
 //! type that holds an expression derives `Debug`, `PartialEq` or `Clone`, which would recurse. A
 //! walk over the tree keeps its own stack too (#36).
+//!
+//! The tree has no node for parentheses: what they group is its shape. So text written from a tree
+//! needs them wherever a part would read differently without: around an operand by precedence, around
+//! a [`Expr::Times`] that is the first set of another, and after a label under an operator
+//! (`a * L:: (b + c)`), as the parser's tests do (#48).
 
 /// One module.
 pub(crate) struct Module {
@@ -193,7 +198,11 @@ pub(crate) enum Expr {
     Field(Box<Expr>, String),
     /// `~`, `-`, `SUBSET`, `UNION`, `DOMAIN`, `ENABLED`, `UNCHANGED`, `[]`, `<>`.
     Prefix(&'static str, Box<Expr>),
+    /// Two operands and the operator between them; `\X` is [`Expr::Times`].
     Infix(&'static str, Box<Expr>, Box<Expr>),
+    /// `S \X T \X U`: a set of triples, all in one, as in SANY. `(S \X T) \X U` is a set of pairs,
+    /// so its first set is a `Times` of its own.
+    Times(Vec<Expr>),
     Prime(Box<Expr>),
     /// `a^+`, `a^*`, `a^#`.
     Postfix(&'static str, Box<Expr>),
@@ -294,7 +303,7 @@ impl Expr {
         }
         match self {
             Expr::Name(_) | Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::At | Expr::Step(_) | Expr::Op(_) => {}
-            Expr::Call(_, es) | Expr::And(es) | Expr::Or(es) | Expr::SetEnum(es) | Expr::Tuple(es) => out.append(es),
+            Expr::Call(_, es) | Expr::Times(es) | Expr::And(es) | Expr::Or(es) | Expr::SetEnum(es) | Expr::Tuple(es) => out.append(es),
             Expr::Apply(e, es) => {
                 out.push(take(e));
                 out.append(es);
@@ -420,6 +429,7 @@ mod tests {
             38 => Expr::BoxAction(Box::new(e), Box::new(x())),
             39 => Expr::AngleAction(Box::new(x()), Box::new(e)),
             40 => Expr::Fair(false, Box::new(x()), Box::new(e)),
+            41 => Expr::Times(vec![e, x()]),
             _ => return None,
         })
     }

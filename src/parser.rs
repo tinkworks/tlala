@@ -52,7 +52,7 @@ type Job = (String, mpsc::Sender<std::thread::Result<Result<Module>>>);
 
 fn parse_here(src: &str) -> Result<Module> {
     let toks = lex(src).map_err(|e| ParseError { line: e.line, col: e.col, msg: e.msg, unsupported: false })?;
-    Parser { toks, pos: 0, fences: Vec::new(), levels: Vec::new(), defbreaks: None, depth: 0, too_deep: false }.module()
+    Parser { toks, pos: 0, fences: Vec::new(), levels: Vec::new(), defbreaks: None, depth: 0, last_op: VOID, open: false }.module()
 }
 
 /// How deep the parser goes: modules, `ASSUME`s, proofs and expressions, each a level, and in an
@@ -103,13 +103,14 @@ const VOID: Prec = prec("", 0, 0, Assoc::None);
 /// The prefix minus, `-` in an expression and `-.` where it is defined.
 const NEG: Prec = prec("-.", 120, 120, Assoc::None);
 
-/// What follows `[A]_` or `<<A>>_`. Not from SANY's table: as in SANY's grammar, what comes after
-/// the subscript (an infix or postfix operator, `[x]`, `.f`) applies to the whole action, so
-/// `[A]_v'` is `([A]_v)'`. SANY also rejects a subscript that starts with a prefix operator, which
-/// tlala reads (#46).
+/// What follows `[A]_`, `<<A>>_`, `WF_` or `SF_` (see [`Parser::subscript`]). Not from SANY's table.
 const SUBSCRIPT: Prec = prec("_", 180, 180, Assoc::None);
 
-/// An infix operator. `\X` is SANY's only `nfix` operator; it parses as an infix one.
+/// Function application, `f[x]`: SANY's `[`.
+const APPLY: Prec = prec("[", 160, 160, Assoc::Left);
+
+/// An infix operator. `\X` is SANY's only `nfix` operator: it binds as an infix one, and a chain of
+/// it is one node.
 fn infix(tok: &Tok) -> Option<Prec> {
     let Tok::Op(op) = tok else { return None };
     let (lo, hi, assoc) = match *op {
@@ -168,6 +169,13 @@ fn postfix_prec(op: &'static str) -> Prec {
     prec(op, 150, 150, Assoc::None)
 }
 
+/// Where an operator binds, by its symbol alone. `-` is the infix one, as SANY reads it even where it
+/// then turns out to be a prefix.
+fn symbol_prec(op: &'static str) -> Prec {
+    let tok = Tok::Op(op);
+    infix(&tok).or_else(|| postfix(&tok).map(postfix_prec)).unwrap_or_else(|| if op == "-." { NEG } else { prefix_prec(op) })
+}
+
 /// What happens when the operator `right` follows an operand of the operator `left`.
 #[derive(Debug, PartialEq, Eq)]
 enum Order {
@@ -223,8 +231,12 @@ struct Parser {
     defbreaks: Option<Vec<usize>>,
     /// How many levels deep the parser is (see [`MAX_DEPTH`]).
     depth: usize,
-    /// Whether it went past [`MAX_DEPTH`]: then no other reading is tried.
-    too_deep: bool,
+    /// The operator symbol read last, wherever it stood but on the left of a definition's `==`, or
+    /// [`APPLY`]: SANY's `lastOp`, which its rule for labels goes by (see [`Parser::labeled`]).
+    last_op: Prec,
+    /// Whether the expression read last is an infix (not `\X`) or postfix operator's with no
+    /// parentheses around it. The tree doesn't say, and only [`Parser::labeled`] asks.
+    open: bool,
 }
 
 /// Proofs nest at most this deep, as in SANY.
@@ -379,25 +391,9 @@ impl Parser {
         }
     }
 
-    /// Runs `f`, and on failure puts the position back: for the forms that start alike. Nesting
-    /// too deep fails every reading, so it isn't tried again.
-    fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<Option<T>> {
-        let (pos, fences) = (self.pos, self.fences.len());
-        match f(self) {
-            Ok(r) => Ok(Some(r)),
-            Err(e) if self.too_deep => Err(e),
-            Err(_) => {
-                self.pos = pos;
-                self.fences.truncate(fences);
-                Ok(None)
-            }
-        }
-    }
-
     /// Runs `f` a level deeper, or fails at the next token if that is past [`MAX_DEPTH`].
     fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth == MAX_DEPTH {
-            self.too_deep = true;
             return self.fail(format!("nesting more than {MAX_DEPTH} levels deep"));
         }
         self.depth += 1;
@@ -549,6 +545,7 @@ impl Parser {
             (definable_prefix(a).filter(|_| *b == blank)?, 1, 2)
         };
         self.pos += len;
+        self.last_op = symbol_prec(name);
         Some(Decl { name: name.to_owned(), arity })
     }
 
@@ -621,7 +618,10 @@ impl Parser {
                 let name = match p.peek() {
                     Tok::Ident(name) => name.clone(),
                     t => match op_symbol(t) {
-                        Some(op) => op.to_owned(),
+                        Some(op) => {
+                            p.last_op = symbol_prec(op);
+                            op.to_owned()
+                        }
                         None => return p.fail(format!("expected a name or an operator to replace, found {t}")),
                     },
                 };
@@ -997,14 +997,14 @@ impl Parser {
     fn operand_here(&mut self, left: Prec) -> Result<Expr> {
         // SANY compares a prefix minus with the operator right before it: after one whose range is
         // all above the minus's, it is a conflict, so `a * -b` is an error and `a + -b` isn't.
-        // After a subscript, SANY rejects every prefix operator, and tlala reads them (#46).
-        if self.is(&Tok::Op("-")) && left != SUBSCRIPT && order(left, NEG) == Order::Left {
+        if self.is(&Tok::Op("-")) && order(left, NEG) == Order::Left {
             return self.conflict(left, NEG);
         }
-        let mut e = self.prefix()?;
-        if left == SUBSCRIPT {
-            return Ok(e);
-        }
+        let mut e = self.prefix(left)?;
+        // Whether `e` is a `\X` read here, so that a further set joins it; one in parentheses comes
+        // from `prefix` and stays a set of its own.
+        let mut times = false;
+        let mut open = false;
         loop {
             e = match self.peek() {
                 Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => {
@@ -1016,16 +1016,24 @@ impl Parser {
                         Order::Right => {}
                     }
                     self.pos += 1;
+                    self.last_op = right;
+                    (times, open) = (false, true);
                     if op == "'" { Expr::Prime(Box::new(e)) } else { Expr::Postfix(op, Box::new(e)) }
                 }
                 Tok::Op("[") => {
                     self.pos += 1;
+                    if self.binds_next() {
+                        return self.fail("SANY can't read `f[x \\in S]`: add parentheses, `f[(x \\in S)]`");
+                    }
                     let args = self.comma_list(Self::expr)?;
                     self.expect(&Tok::Op("]"))?;
+                    self.last_op = APPLY;
+                    (times, open) = (false, false);
                     Expr::Apply(Box::new(e), args)
                 }
                 Tok::Op(".") if matches!(self.peek_at(1), Tok::Ident(_)) => {
                     self.pos += 1;
+                    (times, open) = (false, false);
                     Expr::Field(Box::new(e), self.ident()?)
                 }
                 tok => {
@@ -1036,11 +1044,105 @@ impl Parser {
                         Order::Right => {}
                     }
                     self.pos += 1;
-                    Expr::Infix(right.op, Box::new(e), Box::new(self.operand(right)?))
+                    self.last_op = right;
+                    let operand = self.operand(right)?;
+                    let joins = times;
+                    times = right.op == "\\X";
+                    open = !times;
+                    match &mut e {
+                        Expr::Times(sets) if times && joins => {
+                            sets.push(operand);
+                            continue;
+                        }
+                        _ if times => Expr::Times(vec![e, operand]),
+                        _ => Expr::Infix(right.op, Box::new(e), Box::new(operand)),
+                    }
                 }
             };
         }
+        self.open = open;
         Ok(e)
+    }
+
+    /// What may follow `[A]_`, `<<A>>_`, `WF_` or `SF_`, as in SANY's grammar (`ReducedExpression`): a
+    /// name, applied or not, or something in brackets of its own: `(e)`, `{…}`, `[…]`, `<<…>>`. What
+    /// comes after it (an infix or postfix operator, `[x]`, `.f`) applies to the whole action, so
+    /// `[A]_v'` is `([A]_v)'`. It is a level of its own.
+    ///
+    /// Where SANY's parser reads more, all of SANY gives an error or worse, so it is an error here:
+    /// `[A]_[x]`, a function application with no function; `WF_[A]_v(B)`, a condition on `[A]_v`;
+    /// and `<<A, B>>_v`, for which it takes `B` as the subscript. SANY's parser drops the arguments of
+    /// `[A]_F(x)`, and then says that `F` needs them; the tree has them here.
+    fn subscript(&mut self) -> Result<Expr> {
+        let ok =
+            matches!(self.peek(), Tok::Ident(_) | Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING") | Tok::Op("@" | "(" | "{" | "[" | "<<"));
+        if !ok {
+            return self.fail(format!("a subscript is a name or in brackets, found {}: add parentheses, `_(...)`", self.peek()));
+        }
+        self.deeper(|p| p.prefix(SUBSCRIPT))
+    }
+
+    /// `WF_v(A)` or, if `strong`, `SF_v(A)`. In `WF_f(x)(A)` the subscript is `f(x)`.
+    fn fair(&mut self, strong: bool) -> Result<Expr> {
+        self.pos += 1;
+        let named = matches!(self.peek(), Tok::Ident(_));
+        let mut sub = self.subscript()?;
+        let action = match &mut sub {
+            // The one pair of parentheses after a name holds the action.
+            Expr::Call(name, args) if named && !self.is(&Tok::Op("(")) => {
+                let (name, action) = (std::mem::take(name), args.pop());
+                let (Some(action), true) = (action, args.is_empty()) else {
+                    return self.fail("`WF_v(A)` and `SF_v(A)` take one action");
+                };
+                sub = Expr::Name(name);
+                action
+            }
+            _ => {
+                self.expect(&Tok::Op("("))?;
+                let action = self.expr()?;
+                self.expect(&Tok::Op(")"))?;
+                action
+            }
+        };
+        Ok(Expr::Fair(strong, Box::new(sub), Box::new(action)))
+    }
+
+    /// The expression after the label `name(args)`, which started at token `at`, with `::` next.
+    ///
+    /// A label takes all that follows, so under an operator it can change how the expression groups:
+    /// `a * b + c` is a sum, `a * L:: b + c` a product. SANY rejects that, and so does tlala. As in
+    /// SANY's `labelDoesNotChangeParse`, it is an error where the labeled expression is an infix
+    /// (not `\X`) or postfix operator's, without parentheses, and the range of the operator before
+    /// the label isn't all below that of the operator symbol *read last* in the expression. That is
+    /// mostly its own operator, but not in `a * L:: b + c ^ d`, which SANY and tlala read as
+    /// `a * (b + (c ^ d))`.
+    fn labeled(&mut self, name: String, args: &[Expr], at: usize, left: Prec) -> Result<Expr> {
+        if left == SUBSCRIPT {
+            return self.fail("a subscript takes no label: add parentheses, `_(L:: v)`");
+        }
+        let names: Option<Vec<String>> = args
+            .iter()
+            .map(|a| match a {
+                Expr::Name(n) | Expr::Step(n) => Some(n.clone()),
+                Expr::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_owned()),
+                Expr::At => Some("@".to_owned()),
+                _ => None,
+            })
+            .collect();
+        // A name each and nothing more, parentheses either: `L(x, y)` is one token, then two for each.
+        let Some(args) = names.filter(|n| n.is_empty() || self.pos - at == 2 * n.len() + 2) else {
+            return self.fail("a label's arguments are names: `P(x, y) ::`");
+        };
+        self.pos += 1;
+        let e = self.expr()?;
+        // SANY takes the operator before the label as it first read it, a prefix minus as infix.
+        let before = if left == NEG { symbol_prec("-") } else { left };
+        if self.open && before.hi >= self.last_op.lo {
+            self.pos = at;
+            let op = if left == NEG { "-" } else { left.op };
+            return self.fail(format!("the label `{name}` changes what `{op}` applies to: add parentheses after it, `{name}:: (...)`"));
+        }
+        Ok(Expr::Label(name, args, Box::new(e)))
     }
 
     /// The error for operators whose ranges overlap, at the second.
@@ -1051,14 +1153,14 @@ impl Parser {
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per form: TLA+ has many")]
-    fn prefix(&mut self) -> Result<Expr> {
+    fn prefix(&mut self, left: Prec) -> Result<Expr> {
         let tok = self.peek().clone();
-        let col = self.raw().col;
+        let (at, col) = (self.pos, self.raw().col);
         match tok {
             Tok::Ident(name) => {
                 self.pos += 1;
-                if self.eat(&Tok::Op("::")) {
-                    return Ok(Expr::Label(name, Vec::new(), Box::new(self.expr()?)));
+                if self.is(&Tok::Op("::")) {
+                    return self.labeled(name, &[], at, left);
                 }
                 if self.is(&Tok::Op("!")) {
                     if self.bang_label() {
@@ -1076,10 +1178,7 @@ impl Parser {
                         return self.unsupported("a part of a definition `Op(x)!1`");
                     }
                     if self.is(&Tok::Op("::")) {
-                        let names = args.iter().map(|a| if let Expr::Name(n) = a { Some(n.clone()) } else { None }).collect();
-                        let Some(names) = names else { return self.fail("a label's arguments are names: `P(x, y) ::`") };
-                        self.pos += 1;
-                        return Ok(Expr::Label(name, names, Box::new(self.expr()?)));
+                        return self.labeled(name, &args, at, left);
                     }
                     return Ok(Expr::Call(name, args));
                 }
@@ -1102,7 +1201,13 @@ impl Parser {
                     if self.is(&Tok::Op("!")) {
                         return self.unsupported("a part of a step `<1>2(x)!1`");
                     }
+                    if self.is(&Tok::Op("::")) {
+                        return self.labeled(name, &args, at, left);
+                    }
                     return Ok(Expr::Call(name, args));
+                }
+                if self.is(&Tok::Op("::")) {
+                    return self.labeled(name, &[], at, left);
                 }
                 Ok(Expr::Step(name))
             }
@@ -1113,6 +1218,12 @@ impl Parser {
             Tok::Str(s) => {
                 self.pos += 1;
                 Ok(Expr::Str(s))
+            }
+            // Names to SANY's parser, so a label may be one.
+            Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING") | Tok::Op("@") if self.peek_at(1) == &Tok::Op("::") => {
+                self.pos += 1;
+                let (Tok::Kw(name) | Tok::Op(name)) = tok else { unreachable!("{tok} is a word or a symbol") };
+                self.labeled(name.to_owned(), &[], at, left)
             }
             Tok::Kw(kw @ ("TRUE" | "FALSE")) => {
                 self.pos += 1;
@@ -1184,14 +1295,7 @@ impl Parser {
                 self.pos += 1;
                 Ok(Expr::Let(defs, Box::new(self.expr()?)))
             }
-            Tok::Kw(kw @ ("WF_" | "SF_")) => {
-                self.pos += 1;
-                let sub = if self.is(&Tok::Op("<<")) { self.angle()? } else { Expr::Name(self.ident()?) };
-                self.expect(&Tok::Op("("))?;
-                let action = self.expr()?;
-                self.expect(&Tok::Op(")"))?;
-                Ok(Expr::Fair(kw == "SF_", Box::new(sub), Box::new(action)))
-            }
+            Tok::Kw(kw @ ("WF_" | "SF_")) => self.fair(kw == "SF_"),
             Tok::Op("{") => self.braces(),
             Tok::Op("[") => self.brackets(),
             Tok::Op("<<") => self.angle(),
@@ -1200,19 +1304,22 @@ impl Parser {
             // alone (`F(+, 0)`) or applied (`+(a, b)`).
             Tok::Op(op) if op_symbol(&tok).is_some() && !matches!(op, "/\\" | "\\/") => {
                 self.pos += 1;
+                self.last_op = symbol_prec(op);
+                let mut args = Vec::new();
                 if self.eat(&Tok::Op("(")) {
-                    let args = self.comma_list(Self::arg)?;
+                    args = self.comma_list(Self::arg)?;
                     self.expect(&Tok::Op(")"))?;
-                    return Ok(Expr::Call(op.to_owned(), args));
                 }
-                Ok(Expr::Op(op))
+                if self.is(&Tok::Op("::")) {
+                    return self.labeled(op.to_owned(), &args, at, left);
+                }
+                Ok(if args.is_empty() { Expr::Op(op) } else { Expr::Call(op.to_owned(), args) })
             }
             t => self.fail(format!("expected an expression, found {t}")),
         }
     }
 
-    /// `<<a, b>>` or `<<A>>_v`. Not in [`Self::prefix`], so that `WF_<<...>>` doesn't take two of
-    /// its large frames for a level.
+    /// `<<a, b>>` or `<<A>>_v`.
     fn angle(&mut self) -> Result<Expr> {
         self.pos += 1;
         let items = if self.is(&Tok::Op(">>")) { Vec::new() } else { self.comma_list(Self::expr)? };
@@ -1221,7 +1328,7 @@ impl Parser {
             let Ok([action]) = <[Expr; 1]>::try_from(items) else {
                 return self.fail("`<<A>>_v` takes one action");
             };
-            return Ok(Expr::AngleAction(Box::new(action), Box::new(self.operand(SUBSCRIPT)?)));
+            return Ok(Expr::AngleAction(Box::new(action), Box::new(self.subscript()?)));
         }
         Ok(Expr::Tuple(items))
     }
@@ -1237,6 +1344,7 @@ impl Parser {
             && (!starts_expr(self.peek_at(1)) || self.defbreak_at(1))
         {
             self.pos += 1;
+            self.last_op = symbol_prec(op);
             return Ok(Expr::Op(op));
         }
         self.expr()
@@ -1244,6 +1352,7 @@ impl Parser {
 
     fn unary(&mut self, op: &'static str) -> Result<Expr> {
         self.pos += 1;
+        self.last_op = symbol_prec(op);
         Ok(Expr::Prefix(op, Box::new(self.operand(prefix_prec(op))?)))
     }
 
@@ -1316,24 +1425,54 @@ impl Parser {
         }
     }
 
+    /// Whether names or a tuple of names, and then `\in`, come next. After `{` or `[` SANY takes that
+    /// for the start of `{x \in S : p}` or `[x \in S |-> e]` whatever follows, and so does tlala.
+    fn binds_next(&self) -> bool {
+        let tuple = self.is(&Tok::Op("<<"));
+        let mut k = usize::from(tuple);
+        while matches!(self.peek_at(k), Tok::Ident(_)) {
+            k += 1;
+            if self.peek_at(k) != &Tok::Op(",") {
+                break;
+            }
+            k += 1;
+        }
+        if tuple {
+            if self.peek_at(k) != &Tok::Op(">>") {
+                return false;
+            }
+            k += 1;
+        }
+        k > 0 && self.peek_at(k) == &Tok::Op("\\in")
+    }
+
     fn braces(&mut self) -> Result<Expr> {
         self.pos += 1;
         if self.eat(&Tok::Op("}")) {
             return Ok(Expr::SetEnum(Vec::new()));
         }
-        let filter = self.attempt(|p| {
-            let vars = vec![p.pattern()?];
-            p.expect(&Tok::Op("\\in"))?;
-            let set = p.expr()?;
-            p.expect(&Tok::Op(":"))?;
-            Ok(Bound { vars, set: Some(set) })
-        })?;
-        if let Some(bound) = filter {
-            let pred = self.expr()?;
-            self.expect(&Tok::Op("}"))?;
-            return Ok(Expr::SetFilter(Box::new(bound), Box::new(pred)));
-        }
-        let first = self.expr()?;
+        // As in SANY, what follows `{x \in` is a set up to the `:`, `,` or `}`, whatever operators are in
+        // it: `{x \in S = T}` is `{x \in (S = T)}`. Read once, so nesting takes no more time (#44).
+        let first = if self.binds_next() {
+            let var = self.pattern()?;
+            if self.is(&Tok::Op(",")) {
+                return self.fail("SANY can't read `{a, x \\in S}`: add parentheses, `{a, (x \\in S)}`");
+            }
+            self.expect(&Tok::Op("\\in"))?;
+            let set = self.expr()?;
+            if self.eat(&Tok::Op(":")) {
+                let pred = self.expr()?;
+                self.expect(&Tok::Op("}"))?;
+                return Ok(Expr::SetFilter(Box::new(Bound { vars: vec![var], set: Some(set) }), Box::new(pred)));
+            }
+            let member = match var {
+                Pattern::Name(x) => Expr::Name(x),
+                Pattern::Tuple(xs) => Expr::Tuple(xs.into_iter().map(Expr::Name).collect()),
+            };
+            Expr::Infix("\\in", Box::new(member), Box::new(set))
+        } else {
+            self.expr()?
+        };
         if self.eat(&Tok::Op(":")) {
             let bounds = self.bounds(false)?;
             self.expect(&Tok::Op("}"))?;
@@ -1360,12 +1499,10 @@ impl Parser {
             self.expect(&Tok::Op("]"))?;
             return Ok(if set { Expr::RecordSet(fields) } else { Expr::Record(fields) });
         }
-        let function = self.attempt(|p| {
-            let b = p.bounds(false)?;
-            p.expect(&Tok::Op("|->"))?;
-            Ok(b)
-        })?;
-        if let Some(bounds) = function {
+        // So `[x \in S]_v` is an error, and `[(x \in S)]_v` isn't.
+        if self.binds_next() {
+            let bounds = self.bounds(false)?;
+            self.expect(&Tok::Op("|->"))?;
             let body = self.expr()?;
             self.expect(&Tok::Op("]"))?;
             return Ok(Expr::Function(bounds, Box::new(body)));
@@ -1383,7 +1520,7 @@ impl Parser {
         }
         self.expect(&Tok::Op("]"))?;
         if self.eat(&Tok::Op("_")) {
-            return Ok(Expr::BoxAction(Box::new(first), Box::new(self.operand(SUBSCRIPT)?)));
+            return Ok(Expr::BoxAction(Box::new(first), Box::new(self.subscript()?)));
         }
         self.fail("`[A]` needs a subscript: `[A]_vars`")
     }
@@ -1415,11 +1552,22 @@ mod tests {
     use super::*;
     use crate::ast::{NewDecl, Step};
 
-    /// An expression as a short s-expression, to compare shapes.
+    /// An expression as an s-expression with all it holds, but the names a `LET` defines: the
+    /// notation of `sany/Tree.java`.
     fn sx(e: &Expr) -> String {
         let all = |es: &[Expr]| es.iter().map(sx).collect::<Vec<_>>().join(" ");
+        let fields = |fs: &[(String, Expr)]| fs.iter().map(|(n, e)| format!("({n} {})", sx(e))).collect::<Vec<_>>().join(" ");
+        let var = |v: &Pattern| match v {
+            Pattern::Name(n) => n.clone(),
+            Pattern::Tuple(ns) => format!("<<{}>>", ns.join(" ")),
+        };
+        let bound = |b: &Bound| {
+            let vars = b.vars.iter().map(var).collect::<Vec<_>>().join(" ");
+            b.set.as_ref().map_or(format!("({vars})"), |s| format!("({vars} \\in {})", sx(s)))
+        };
+        let bounds = |bs: &[Bound]| bs.iter().map(bound).collect::<Vec<_>>().join(" ");
         match e {
-            Expr::Name(s) | Expr::Num(s) => s.clone(),
+            Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => s.clone(),
             Expr::Str(s) => format!("{s:?}"),
             Expr::Bool(b) => b.to_string(),
             Expr::At => "@".into(),
@@ -1428,27 +1576,44 @@ mod tests {
             Expr::Field(r, f) => format!("(. {} {f})", sx(r)),
             Expr::Prefix(op, a) | Expr::Postfix(op, a) => format!("({op} {})", sx(a)),
             Expr::Infix(op, a, b) => format!("({op} {} {})", sx(a), sx(b)),
+            Expr::Times(es) => format!("(\\X {})", all(es)),
             Expr::Prime(a) => format!("(' {})", sx(a)),
             Expr::Op(op) => format!("`{op}`"),
             Expr::Label(l, args, e) => format!("({l}{args:?}:: {})", sx(e)),
+            Expr::Instance(i) => format!("(instance {} {})", i.module, fields(&i.with)),
             Expr::And(es) => format!("(and {})", all(es)),
             Expr::Or(es) => format!("(or {})", all(es)),
-            Expr::Forall(_, b) => format!("(A {})", sx(b)),
-            Expr::Exists(_, b) => format!("(E {})", sx(b)),
+            Expr::Forall(bs, b) => format!("(A {} {})", bounds(bs), sx(b)),
+            Expr::Exists(bs, b) => format!("(E {} {})", bounds(bs), sx(b)),
+            Expr::Choose(v, None, p) => format!("(choose ({}) {})", var(v), sx(p)),
+            Expr::Choose(v, Some(s), p) => format!("(choose ({} \\in {}) {})", var(v), sx(s), sx(p)),
             Expr::If(c, t, f) => format!("(if {} {} {})", sx(c), sx(t), sx(f)),
+            Expr::Case(arms, other) => {
+                let mut arms: Vec<String> = arms.iter().map(|(c, v)| format!("({} {})", sx(c), sx(v))).collect();
+                arms.extend(other.as_ref().map(|o| format!("(other {})", sx(o))));
+                format!("(case {})", arms.join(" "))
+            }
             Expr::Tuple(es) => format!("(<< {})", all(es)),
             Expr::SetEnum(es) => format!("({{}} {})", all(es)),
-            Expr::SetFilter(_, p) => format!("(filter {})", sx(p)),
-            Expr::SetMap(e, _) => format!("(map {})", sx(e)),
-            Expr::Except(f, u) => format!("(except {} {})", sx(f), u.len()),
+            Expr::SetFilter(b, p) => format!("(filter {} {})", bound(b), sx(p)),
+            Expr::SetMap(e, bs) => format!("(map {} {})", sx(e), bounds(bs)),
+            Expr::Except(f, updates) => {
+                let sel = |s: &Sel| match s {
+                    Sel::Index(es) => format!("[{}]", all(es)),
+                    Sel::Field(f) => format!(".{f}"),
+                };
+                let update = |(path, e): &(Vec<Sel>, Expr)| format!("({} {})", path.iter().map(sel).collect::<String>(), sx(e));
+                format!("(except {} {})", sx(f), updates.iter().map(update).collect::<Vec<_>>().join(" "))
+            }
             Expr::BoxAction(a, v) => format!("([]_ {} {})", sx(a), sx(v)),
-            Expr::Let(d, b) => format!("(let {} {})", d.len(), sx(b)),
-            Expr::Function(..) => "Function".into(),
-            Expr::Record(_) => "Record".into(),
-            Expr::RecordSet(_) => "RecordSet".into(),
-            Expr::FunctionSet(..) => "FunctionSet".into(),
-            Expr::Case(..) => "Case".into(),
-            _ => "?".into(),
+            Expr::AngleAction(a, v) => format!("(<<>>_ {} {})", sx(a), sx(v)),
+            Expr::Fair(strong, v, a) => format!("({} {} {})", if *strong { "SF_" } else { "WF_" }, sx(v), sx(a)),
+            Expr::Let(ds, b) => format!("(let {} {})", ds.iter().map(|d| sx(&d.body)).collect::<Vec<_>>().join(" "), sx(b)),
+            Expr::Lambda(ps, b) => format!("(lambda ({}) {})", ps.join(" "), sx(b)),
+            Expr::Function(bs, b) => format!("(fn {} {})", bounds(bs), sx(b)),
+            Expr::Record(fs) => format!("(rec {})", fields(fs)),
+            Expr::RecordSet(fs) => format!("(recs {})", fields(fs)),
+            Expr::FunctionSet(a, b) => format!("(-> {} {})", sx(a), sx(b)),
         }
     }
 
@@ -1466,7 +1631,7 @@ mod tests {
         assert_eq!(body("a - b - c"), "(- (- a b) c)");
         assert_eq!(body("x' = f[i].g + 1"), "(= (' x) (+ (. ([] f i) g) 1))");
         assert_eq!(body("Len(s) > 0 => (s[1] = 0 => p)"), "(=> (> (Len s) 0) (=> (= ([] s 1) 0) p))");
-        assert_eq!(body("\\A x \\in S : x = 1 /\\ y"), "(A (/\\ (= x 1) y))");
+        assert_eq!(body("\\A x \\in S : x = 1 /\\ y"), "(A (x \\in S) (/\\ (= x 1) y))");
     }
 
     /// Asserts that `X == {src}` is a precedence conflict between `left` and `right`, at the start
@@ -1563,7 +1728,7 @@ mod tests {
             ("[]f[x]", "([] ([] f x))"),
             ("UNCHANGED r.a", "(UNCHANGED (. r a))"),
             ("a \\cdot b \\cdot c", "(\\cdot (\\cdot a b) c)"),
-            ("[A]_x' /\\ <<A>>_v", "(/\\ (' ([]_ A x)) ?)"),
+            ("[A]_x' /\\ <<A>>_v", "(/\\ (' ([]_ A x)) (<<>>_ A v))"),
             ("[A]_v[1]", "([] ([]_ A v) 1)"),
             ("[A]_v.f", "(. ([]_ A v) f)"),
             ("[A]_(v')", "([]_ A (' v))"),
@@ -1639,20 +1804,20 @@ mod tests {
         let src = "  /\\ a\n  /\\ \\/ b\n     \\/ c\n  /\\ d";
         assert_eq!(body(src), "(and a (or b c) d)");
         let src = "  \\/ p\n  \\/ \\E m \\in S :\n       \\/ q\n       \\/ r\n  \\/ s";
-        assert_eq!(body(src), "(or p (E (or q r)) s)");
+        assert_eq!(body(src), "(or p (E (m \\in S) (or q r)) s)");
         // A conjunction written inline in a bullet is an infix, not a new list.
         assert_eq!(body("  /\\ a /\\ b => c\n  /\\ d"), "(and (=> (/\\ a b) c) d)");
     }
 
     #[test]
     fn brackets_braces_and_actions() {
-        assert_eq!(body("[x \\in S |-> 0]"), "Function");
-        assert_eq!(body("[a |-> 1, b |-> 2]"), "Record");
-        assert_eq!(body("[a : S, b : T]"), "RecordSet");
-        assert_eq!(body("[S -> T]"), "FunctionSet");
-        assert_eq!(body("[f EXCEPT ![a] = @ + 1, !.b = 2]"), "(except f 2)");
-        assert_eq!(body("{x \\in S : x > 1}"), "(filter (> x 1))");
-        assert_eq!(body("{s.id : s \\in S}"), "(map (. s id))");
+        assert_eq!(body("[x \\in S |-> 0]"), "(fn (x \\in S) 0)");
+        assert_eq!(body("[a |-> 1, b |-> 2]"), "(rec (a 1) (b 2))");
+        assert_eq!(body("[a : S, b : T]"), "(recs (a S) (b T))");
+        assert_eq!(body("[S -> T]"), "(-> S T)");
+        assert_eq!(body("[f EXCEPT ![a] = @ + 1, !.b = 2]"), "(except f ([a] (+ @ 1)) (.b 2))");
+        assert_eq!(body("{x \\in S : x > 1}"), "(filter (x \\in S) (> x 1))");
+        assert_eq!(body("{s.id : s \\in S}"), "(map (. s id) (s \\in S))");
         assert_eq!(body("{x \\in S}"), "({} (\\in x S))");
         assert_eq!(body("Init /\\ [][Next]_vars"), "(/\\ Init ([] ([]_ Next vars)))");
         assert_eq!(body("<<>>"), "(<< )");
@@ -1660,8 +1825,8 @@ mod tests {
 
     #[test]
     fn let_case_and_if() {
-        assert_eq!(body("LET a == 1\n    b == 2\nIN a + b"), "(let 2 (+ a b))");
-        assert_eq!(body("CASE x = 1 -> a [] OTHER -> b"), "Case");
+        assert_eq!(body("LET a == 1\n    b == 2\nIN a + b"), "(let 1 2 (+ a b))");
+        assert_eq!(body("CASE x = 1 -> a [] OTHER -> b"), "(case ((= x 1) a) (other b))");
         assert_eq!(body("IF a THEN b ELSE c + 1"), "(if a b (+ c 1))");
     }
 
@@ -1740,11 +1905,215 @@ mod tests {
         }
     }
 
+    /// tlala makes of each expression in `sany/trees.tsv` the tree SANY makes of it, or rejects it as
+    /// SANY does; and that tree written back as TLA+, with parentheses only where [`text`] says they
+    /// are needed, is the same tree again (#48).
+    #[test]
+    fn trees_are_sanys() {
+        let module = |src: &str| parse(&format!("---- MODULE M ----\nX ==\n{src}\n===="));
+        let mut wrong = Vec::new();
+        let (mut trees, mut rejected) = (0, 0);
+        for line in include_str!("../sany/trees.tsv").lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let (src, want) = line.split_once('\t').unwrap_or_else(|| panic!("no tree: {line}"));
+            let got = match module(&src.replace('¶', "\n")) {
+                Err(e) if e.unsupported => format!("unsupported: {}", e.msg),
+                Err(_) => "reject".to_owned(),
+                Ok(m) => {
+                    let e = &m.defs().next().unwrap().body;
+                    let (tree, back) = (sx(e), text(e, VOID));
+                    let again = module(&back).map(|m| sx(&m.defs().next().unwrap().body));
+                    if again.as_ref() != Ok(&tree) {
+                        wrong.push(format!("{src}\n  tlala {tree}\n  as text {back}\n  again {again:?}"));
+                    }
+                    tree
+                }
+            };
+            *(if want == "reject" { &mut rejected } else { &mut trees }) += 1;
+            if got != want {
+                wrong.push(format!("{src}\n  tlala {got}\n  SANY  {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), trees + rejected, wrong[..wrong.len().min(40)].join("\n"));
+        assert!(trees > 100 && rejected > 100, "{trees} trees and {rejected} rejected");
+    }
+
+    /// `e` as TLA+, to the right of the operator `left` or on its own ([`VOID`]). A definition in a
+    /// `LET` is written `D == …`, as the tree notation leaves its name out.
+    fn text(e: &Expr, left: Prec) -> String {
+        let alone = |e: &Expr| text(e, VOID);
+        let all = |es: &[Expr]| es.iter().map(alone).collect::<Vec<_>>().join(", ");
+        // An operand is in parentheses unless it is a name or a number.
+        let atom = |e: &Expr| match e {
+            Expr::Name(_) | Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::At | Expr::Call(..) => alone(e),
+            _ => format!("({})", alone(e)),
+        };
+        // `f[(x \in S)]`: SANY reads `[x \in S` as the start of a function (see `binds_next`).
+        let atoms = |es: &[Expr]| es.iter().map(atom).collect::<Vec<_>>().join(", ");
+        let fields =
+            |fs: &[(String, Expr)], sep: &str| fs.iter().map(|(n, e)| format!("{n} {sep} {}", alone(e))).collect::<Vec<_>>().join(", ");
+        let var = |v: &Pattern| match v {
+            Pattern::Name(n) => n.clone(),
+            Pattern::Tuple(ns) => format!("<<{}>>", ns.join(", ")),
+        };
+        let bound = |b: &Bound| {
+            let vars = b.vars.iter().map(var).collect::<Vec<_>>().join(", ");
+            b.set.as_ref().map_or(vars.clone(), |s| format!("{vars} \\in {}", alone(s)))
+        };
+        let bounds = |bs: &[Bound]| bs.iter().map(bound).collect::<Vec<_>>().join(", ");
+        let list = |op: &str, es: &[Expr]| es.iter().map(|e| format!("\n{op} ({})", alone(e))).collect::<Vec<_>>().concat();
+        match e {
+            Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => s.clone(),
+            Expr::Str(s) => format!("{s:?}"),
+            Expr::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
+            Expr::At => "@".to_owned(),
+            // Spaced: `(+)` is an operator of its own, and `(*` starts a comment.
+            Expr::Op(op) => format!(" {op} "),
+            Expr::Call(f, a) => format!("{f} ({})", all(a)),
+            Expr::Apply(f, a) => format!("{}[{}]", atom(f), atoms(a)),
+            Expr::Field(r, f) => format!("{}.{f}", atom(r)),
+            Expr::Prefix(op, a) => format!("{op} {}", if matches!(**a, Expr::Label(..)) { text(a, symbol_prec(op)) } else { atom(a) }),
+            Expr::Prime(a) => format!("{}'", atom(a)),
+            Expr::Postfix(op, a) => format!("{}{op}", atom(a)),
+            Expr::Infix(op, a, b) => {
+                let b = if matches!(**b, Expr::Label(..)) { text(b, symbol_prec(op)) } else { atom(b) };
+                format!("{} {op} {b}", atom(a))
+            }
+            // A set that is itself a product gets its parentheses from `atom`.
+            Expr::Times(es) => es.iter().map(atom).collect::<Vec<_>>().join(" \\X "),
+            Expr::Label(l, args, e) => {
+                let args = if args.is_empty() { String::new() } else { format!("({})", args.join(", ")) };
+                // Under an operator, a label's expression needs its own.
+                format!("{l}{args} :: {}", if left == VOID { alone(e) } else { format!("({})", alone(e)) })
+            }
+            Expr::Instance(_) => unreachable!("not in an expression"),
+            Expr::And(es) => list("/\\", es),
+            Expr::Or(es) => list("\\/", es),
+            Expr::Forall(bs, b) => format!("\\A {} : {}", bounds(bs), alone(b)),
+            Expr::Exists(bs, b) => format!("\\E {} : {}", bounds(bs), alone(b)),
+            Expr::Choose(v, None, p) => format!("CHOOSE {} : {}", var(v), alone(p)),
+            Expr::Choose(v, Some(s), p) => format!("CHOOSE {} \\in {} : {}", var(v), alone(s), alone(p)),
+            Expr::If(c, t, f) => format!("IF {} THEN {} ELSE {}", alone(c), alone(t), alone(f)),
+            Expr::Case(arms, other) => {
+                let mut arms: Vec<String> = arms.iter().map(|(c, v)| format!("{} -> {}", atom(c), atom(v))).collect();
+                arms.extend(other.as_ref().map(|o| format!("OTHER -> {}", alone(o))));
+                format!("CASE {}", arms.join(" [] "))
+            }
+            Expr::Tuple(es) => format!("<<{}>>", all(es)),
+            Expr::SetEnum(es) => format!("{{{}}}", atoms(es)),
+            Expr::SetFilter(b, p) => format!("{{{} : {}}}", bound(b), alone(p)),
+            Expr::SetMap(e, bs) => format!("{{{} : {}}}", atom(e), bounds(bs)),
+            Expr::Except(f, updates) => {
+                let sel = |s: &Sel| match s {
+                    Sel::Index(es) => format!("[{}]", all(es)),
+                    Sel::Field(f) => format!(".{f}"),
+                };
+                let update = |(path, e): &(Vec<Sel>, Expr)| format!("!{} = {}", path.iter().map(sel).collect::<String>(), alone(e));
+                format!("[{} EXCEPT {}]", atom(f), updates.iter().map(update).collect::<Vec<_>>().join(", "))
+            }
+            Expr::BoxAction(a, v) => format!("[{}]_({})", atom(a), alone(v)),
+            Expr::AngleAction(a, v) => format!("<<{}>>_({})", alone(a), alone(v)),
+            Expr::Fair(strong, v, a) => format!("{}_({})({})", if *strong { "SF" } else { "WF" }, alone(v), alone(a)),
+            Expr::Let(ds, b) => {
+                let defs = ds.iter().map(|d| format!("D == {}\n", alone(&d.body))).collect::<Vec<_>>().concat();
+                format!("LET {defs}IN {}", alone(b))
+            }
+            Expr::Lambda(ps, b) => format!("LAMBDA {} : {}", ps.join(", "), alone(b)),
+            Expr::Function(bs, b) => format!("[{} |-> {}]", bounds(bs), alone(b)),
+            Expr::Record(fs) => format!("[{}]", fields(fs, "|->")),
+            Expr::RecordSet(fs) => format!("[{}]", fields(fs, ":")),
+            Expr::FunctionSet(a, b) => format!("[{} -> {}]", atom(a), alone(b)),
+        }
+    }
+
+    /// A chain of `\X` is one node, and a product in parentheses a set of its own (#48).
+    #[test]
+    fn a_chain_of_products_is_one_node() {
+        assert_eq!(body("a \\X b \\X c \\times d"), "(\\X a b c d)");
+        assert_eq!(body("(a \\X b) \\X c"), "(\\X (\\X a b) c)");
+        assert_eq!(body("a \\X (b \\X c)"), "(\\X a (\\X b c))");
+        assert_eq!(body("((a \\X b)) \\X (c)"), "(\\X (\\X a b) c)");
+        assert_eq!(body("(a \\X b \\X c) = d \\X e'"), "(= (\\X a b c) (\\X d (' e)))");
+        conflict("a \\X b + c", "\\X", "+", "+ c");
+    }
+
+    /// A label under an operator that would take in an operator the first one goes before is an error
+    /// at the label, which says to add parentheses; with them it is read (#48).
+    #[test]
+    fn labels_dont_change_the_grouping() {
+        for (before, label, op, after) in [
+            ("a * ", "L", "*", "b + c"),
+            ("a /\\ ", "L", "/\\", "b /\\ c"),
+            ("a => ", "L(x, y)", "=>", "b => c"),
+            ("[] ", "L", "[]", "a'"),
+            ("- ", "L", "-", "a - b"),
+            ("\\A x \\in S : a \\/ ", "L(x)", "\\/", "b \\/ c"),
+            ("a /\\ \\E x : b = ", "L(x)", "=", "c = d"),
+            ("/\\ a\n/\\ \\/ b\n   \\/ c /\\ ", "L", "/\\", "d => e"),
+            ("a + ", "TRUE", "+", "b + c"),
+            ("a + ", "+", "+", "b + c"),
+        ] {
+            let src = format!("---- MODULE M ----\nX ==\n{before}{label} :: {after}\n====");
+            let e = parse(&src).unwrap_err();
+            let last = before.rsplit('\n').next().unwrap();
+            assert_eq!((e.line, e.col), (3 + before.matches('\n').count(), last.chars().count() + 1), "{src}: {e:?}");
+            let name = label.split('(').next().unwrap();
+            assert_eq!(
+                (e.msg, e.unsupported),
+                (format!("the label `{name}` changes what `{op}` applies to: add parentheses after it, `{name}:: (...)`"), false)
+            );
+            let with = format!("---- MODULE M ----\nX ==\n{before}{label} :: ({after})\n====");
+            assert!(parse(&with).is_ok(), "{with}");
+        }
+    }
+
+    /// `[A]_`, `<<A>>_`, `WF_` and `SF_` take the same subscripts (#46, #48).
+    #[test]
+    fn subscripts_are_names_or_in_brackets() {
+        for sub in
+            ["-x", "~x", "SUBSET x", "[]x", "1", "\"s\"", "IF a THEN b ELSE c", "\\A x : x", "/\\ a", "+", "WF_v(A)", "LET a == 1 IN a", ""]
+        {
+            for (open, close) in [("[A]_", ""), ("<<A>>_", ""), ("WF_", "(A)"), ("SF_", "(A)")] {
+                let e = parse(&format!("---- MODULE M ----\nX ==\n{open}{sub}{close}\n====")).unwrap_err();
+                assert!(!e.unsupported, "{open}{sub}{close}: {e:?}");
+                // `WF_` before `(A)` alone has that as its subscript, and no action.
+                if !sub.is_empty() || close.is_empty() {
+                    assert!(e.msg.starts_with("a subscript is a name or in brackets, found"), "{open}{sub}{close}: {e:?}");
+                    assert_eq!((e.line, e.col), if sub.is_empty() { (4, 1) } else { (3, open.len() + 1) }, "{open}{sub}{close}: {e:?}");
+                }
+                if !sub.is_empty() && sub != "+" {
+                    let with = format!("---- MODULE M ----\nX ==\n{open}({sub}){close}\n====");
+                    assert!(parse(&with).is_ok(), "{with}");
+                }
+            }
+        }
+        // SANY's parser drops the `(x)` of the first, and all of SANY then rejects it.
+        assert_eq!(body("[A]_F(x)"), "([]_ A (F x))");
+        assert_eq!(body("WF_F(x)(A)"), "(WF_ (F x) A)");
+        for bad in [
+            "[A]_[x]",
+            "<<A, B>>_v",
+            "<<>>_v",
+            "WF_[A]_v(B)",
+            "WF_[x](A)",
+            "WF_v",
+            "WF_v(A, B)",
+            "WF_(v)",
+            "WF_(F(x))",
+            "[A]_v :: 1",
+            "[A]_L(x) :: 1",
+        ] {
+            assert!(parse(&format!("---- MODULE M ----\nX == {bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
     /// Labels, as in EWD840.tla (`\/ P0:: \A i \in Node : ...`): before an expression, never a
     /// definition.
     #[test]
     fn labels_name_expressions() {
-        assert_eq!(body("\\/ P0:: \\A i \\in S : i > 0\n\\/ P1(a, b):: a + b"), "(or (P0[]:: (A (> i 0))) (P1[\"a\", \"b\"]:: (+ a b)))");
+        assert_eq!(
+            body("\\/ P0:: \\A i \\in S : i > 0\n\\/ P1(a, b):: a + b"),
+            "(or (P0[]:: (A (i \\in S) (> i 0))) (P1[\"a\", \"b\"]:: (+ a b)))"
+        );
         assert_eq!(body("L:: M :: 1 + 2"), "(L[]:: (M[]:: (+ 1 2)))");
         for bad in ["L:: X == 1", "X == LET L:: Y == 1 IN Y", "X == L(1):: 1", "THEOREM L:: ASSUME TRUE PROVE TRUE"] {
             assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
@@ -2041,11 +2410,30 @@ mod tests {
     /// `tests/cli.rs` parses a million terms; 100,000 overflowed this stack before #36.
     #[test]
     fn long_chains_parse_and_drop() {
-        for (first, more) in
-            [("1", " + 1"), ("a", " /\\ a"), ("S", " \\cup S"), ("1", " - 1"), ("f", "[1]"), ("r", ".a"), ("x", "'"), ("x", "^+")]
-        {
+        for (first, more) in [
+            ("1", " + 1"),
+            ("a", " /\\ a"),
+            ("S", " \\cup S"),
+            ("S", " \\X S"),
+            ("1", " - 1"),
+            ("f", "[1]"),
+            ("r", ".a"),
+            ("x", "'"),
+            ("x", "^+"),
+        ] {
             let src = format!("---- MODULE M ----\nX == {first}{}\n====", more.repeat(100_000));
             assert!(on_2_mib(|| parse(&src).is_ok()), "{first}{more}…");
+        }
+    }
+
+    /// Nested sets and functions are read once, in time that grows with their length: 40 levels, cut
+    /// short or not, would take days if each level were read twice (#44).
+    #[test]
+    fn nested_bounds_are_read_once() {
+        for open in ["{y \\in ", "[y \\in ", "{<<y, z>> \\in ", "[<<y, z>> \\in "] {
+            let close = if open.starts_with('{') { " : TRUE}" } else { " |-> 1]" };
+            assert!(parse(&nested(open, close, 40).0).is_ok(), "{open}");
+            assert!(parse(&nested(open, "", 40).0).is_err(), "{open}");
         }
     }
 
@@ -2054,9 +2442,16 @@ mod tests {
     fn truncated_specs_never_panic() {
         let proofs = include_str!("../sany/corpus/proofs/ProofForms.tla");
         let operators = include_str!("../sany/corpus/operators/OperatorForms.tla");
-        for src in crate::SPECS.iter().chain([&proofs, &operators]) {
+        let trees = include_str!("../sany/trees.tsv")
+            .lines()
+            .filter_map(|l| l.split_once('\t').filter(|(_, tree)| *tree != "reject"))
+            .map(|(src, _)| format!("X == {}\n", src.replace('¶', "\n")))
+            .collect::<Vec<_>>()
+            .concat();
+        let trees = format!("---- MODULE M ----\n{trees}====");
+        for src in crate::SPECS.iter().chain([&proofs, &operators, &trees.as_str()]) {
             let chars: Vec<char> = src.chars().collect();
-            for end in (0..chars.len()).step_by(if crate::SPECS.contains(src) { 61 } else { 7 }) {
+            for end in (0..chars.len()).step_by(if [&proofs, &operators].contains(&src) { 7 } else { 61 }) {
                 let cut: String = chars[..end].iter().collect();
                 let _ = parse(&cut);
             }
