@@ -1,5 +1,6 @@
-//! Tokens to a [`Module`]. Expressions are parsed by precedence, as in the TLA+ book's table; a
-//! junction list ends where a token sits at or left of its bullets' column.
+//! Tokens to a [`Module`]. Expressions are parsed by precedence, with SANY's ranges and its rule
+//! that operators whose ranges overlap need parentheses (see [`order`]); a junction list ends where
+//! a token sits at or left of its bullets' column.
 
 use crate::ast::{
     AssumeProve, Assumption, Bound, Decl, Def, Expr, Fact, Instance, Module, NewDecl, Pattern, Proof, Sel, Step, StepBody, Stmt, Theorem,
@@ -71,42 +72,86 @@ const STACK: usize = (MAX_DEPTH * 32 + 1024) << 10;
 
 static EOF: Tok = Tok::Eof;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Assoc {
     Left,
-    Right,
     None,
 }
 
-/// The infix operators: precedence (higher binds tighter) and associativity. SANY's table
-/// (`tla2sany.configuration.ConfigConstants`) gives each a range, from 10 to 140; this is the low end
-/// over ten. Where an operator's range is wider, precedence conflicts aren't errors yet (#30).
-fn infix(tok: &Tok) -> Option<(&'static str, u8, Assoc)> {
+/// Where an operator binds: its precedence range, from `lo` to `hi` (higher binds tighter), and its
+/// associativity. The numbers are SANY 1.7.4's own (`defaultConfig` in
+/// `tla2sany/configuration/ConfigConstants.java`, copied to `sany/operators.txt`, which a test
+/// checks this table against). They are the "Precedence Ranges of Operators" table of Lamport's
+/// Summary of TLA+ at ten times its scale, but for `SUBSET` and `UNION` (8 to 8 there) and `DOMAIN`
+/// (9 to 9), which SANY puts at 100 to 130, and `\X`, which that table leaves out. Where they
+/// differ, tlala follows SANY: `SUBSET a + b` is a conflict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Prec {
+    op: &'static str,
+    lo: u8,
+    hi: u8,
+    assoc: Assoc,
+}
+
+const fn prec(op: &'static str, lo: u8, hi: u8, assoc: Assoc) -> Prec {
+    Prec { op, lo, hi, assoc }
+}
+
+/// What a whole expression's operand starts after: no operator, so every operator goes on.
+const VOID: Prec = prec("", 0, 0, Assoc::None);
+
+/// The prefix minus, `-` in an expression and `-.` where it is defined.
+const NEG: Prec = prec("-.", 120, 120, Assoc::None);
+
+/// What follows `[A]_` or `<<A>>_`. Not from SANY's table: as in SANY's grammar, what comes after
+/// the subscript (an infix or postfix operator, `[x]`, `.f`) applies to the whole action, so
+/// `[A]_v'` is `([A]_v)'`. SANY also rejects a subscript that starts with a prefix operator, which
+/// tlala reads (#46).
+const SUBSCRIPT: Prec = prec("_", 180, 180, Assoc::None);
+
+/// An infix operator. `\X` is SANY's only `nfix` operator; it parses as an infix one.
+fn infix(tok: &Tok) -> Option<Prec> {
     let Tok::Op(op) = tok else { return None };
-    let (prec, assoc) = match *op {
-        "=>" => (1, Assoc::Right),
-        "<=>" | "~>" | "-+->" => (2, Assoc::None),
-        "/\\" | "\\/" => (3, Assoc::Left),
+    let (lo, hi, assoc) = match *op {
+        "=>" => (10, 10, Assoc::None),
+        "<=>" | "~>" | "-+->" => (20, 20, Assoc::None),
+        "/\\" | "\\/" => (30, 30, Assoc::Left),
         "=" | "#" | "<" | ">" | "<=" | ">=" | "\\in" | "\\notin" | "\\subseteq" | "\\subset" | "\\supseteq" | "\\supset" | "\\prec"
         | "\\preceq" | "\\succ" | "\\succeq" | "\\sqsubseteq" | "\\sqsubset" | "\\sqsupset" | "\\sqsupseteq" | "\\sim" | "\\simeq"
         | "\\ll" | "\\gg" | "\\asymp" | "\\approx" | "\\cong" | "\\doteq" | "\\propto" | "|-" | "|=" | "-|" | "=|" | ":=" | "::=" => {
-            (5, Assoc::None)
+            (50, 50, Assoc::None)
         }
-        "@@" => (6, Assoc::Left),
-        ":>" | "<:" => (7, Assoc::None),
-        "\\cup" | "\\cap" | "\\" => (8, Assoc::Left),
-        ".." | "..." | "!!" | "\\wr" => (9, Assoc::None),
-        "$" | "$$" | "??" | "##" | "\\uplus" | "\\sqcap" | "\\sqcup" => (9, Assoc::Left),
-        "+" | "%" | "\\X" | "++" | "%%" | "|" | "||" | "(+)" => (10, Assoc::Left),
-        "-" | "--" | "(-)" => (11, Assoc::Left),
-        "*" | "/" | "\\div" | "\\o" | "\\cdot" | "&" | "&&" | "**" | "(.)" | "(\\X)" | "\\star" | "\\bigcirc" | "\\bullet" => {
-            (13, Assoc::Left)
-        }
-        "//" | "(/)" => (13, Assoc::None),
-        "^" | "^^" => (14, Assoc::None),
+        "\\cdot" => (50, 140, Assoc::Left),
+        "@@" => (60, 60, Assoc::Left),
+        ":>" | "<:" => (70, 70, Assoc::None),
+        "\\cup" | "\\cap" => (80, 80, Assoc::Left),
+        "\\" => (80, 80, Assoc::None),
+        ".." | "..." => (90, 90, Assoc::None),
+        "$" | "$$" | "??" | "##" | "\\uplus" | "\\sqcap" | "\\sqcup" => (90, 130, Assoc::Left),
+        "!!" => (90, 130, Assoc::None),
+        "\\wr" => (90, 140, Assoc::None),
+        "|" | "||" | "%%" => (100, 110, Assoc::Left),
+        "%" => (100, 110, Assoc::None),
+        "+" | "++" | "(+)" => (100, 100, Assoc::Left),
+        "\\X" => (100, 130, Assoc::Left),
+        "-" | "--" | "(-)" => (110, 110, Assoc::Left),
+        "*" | "**" | "&" | "&&" | "(.)" | "(\\X)" | "\\o" | "\\star" | "\\bigcirc" | "\\bullet" => (130, 130, Assoc::Left),
+        "/" | "//" | "(/)" | "\\div" => (130, 130, Assoc::None),
+        "^" | "^^" => (140, 140, Assoc::None),
         _ => return None,
     };
-    Some((op, prec, assoc))
+    Some(prec(op, lo, hi, assoc))
+}
+
+/// A prefix operator applied in an expression; `-` is [`NEG`].
+fn prefix_prec(op: &'static str) -> Prec {
+    match op {
+        "~" => prec(op, 40, 40, Assoc::Left),
+        "[]" | "<>" | "ENABLED" | "UNCHANGED" => prec(op, 40, 150, Assoc::None),
+        "SUBSET" | "UNION" | "DOMAIN" => prec(op, 100, 130, Assoc::None),
+        "-" => NEG,
+        _ => unreachable!("`{op}` is not a prefix operator"),
+    }
 }
 
 /// A postfix operator: `'`, `^+`, `^*`, `^#`.
@@ -114,6 +159,36 @@ fn postfix(tok: &Tok) -> Option<&'static str> {
     match tok {
         Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => Some(op),
         _ => None,
+    }
+}
+
+/// Every postfix operator is at 150. Function application (`f[x]`, SANY's 160) and a record's
+/// field (`r.a`, 170) bind tighter than any operator, so they always go first.
+fn postfix_prec(op: &'static str) -> Prec {
+    prec(op, 150, 150, Assoc::None)
+}
+
+/// What happens when the operator `right` follows an operand of the operator `left`.
+#[derive(Debug, PartialEq, Eq)]
+enum Order {
+    /// `left` takes the operand: `a * b + c` is `(a * b) + c`.
+    Left,
+    /// `right` does: `a + b * c` is `a + (b * c)`.
+    Right,
+    /// Neither: the ranges overlap and the operators aren't one left-associative operator, so
+    /// parentheses must say (SANY's "Precedence conflict").
+    Conflict,
+}
+
+/// SANY's rule (`OperatorStack.reduceStack`): `left` goes first if all its range is above all of
+/// `right`'s, or both are one left-associative operator; `right` does if all its range is above.
+fn order(left: Prec, right: Prec) -> Order {
+    if left.lo > right.hi || (left.op == right.op && left.assoc == Assoc::Left) {
+        Order::Left
+    } else if left.hi < right.lo {
+        Order::Right
+    } else {
+        Order::Conflict
     }
 }
 
@@ -132,12 +207,9 @@ fn op_symbol(tok: &Tok) -> Option<&'static str> {
     match tok {
         Tok::Op("\\X") => None,
         Tok::Op("-") => Some("-"),
-        _ => infix(tok).map(|(op, _, _)| op).or_else(|| postfix(tok)).or_else(|| definable_prefix(tok)),
+        _ => infix(tok).map(|p| p.op).or_else(|| postfix(tok)).or_else(|| definable_prefix(tok)),
     }
 }
-
-/// Binds tighter than every infix operator: application, fields, primes.
-const POSTFIX: u8 = 16;
 
 struct Parser {
     toks: Vec<Token>,
@@ -390,7 +462,7 @@ impl Parser {
             Tok::Kw("ASSUME" | "ASSUMPTION" | "AXIOM") => {
                 self.pos += 1;
                 self.label();
-                Ok(Unit::Assume(self.expr(0)?))
+                Ok(Unit::Assume(self.expr()?))
             }
             Tok::Kw("THEOREM" | "LEMMA" | "PROPOSITION" | "COROLLARY") => {
                 self.pos += 1;
@@ -469,7 +541,7 @@ impl Parser {
         let (a, b) = (self.peek(), self.peek_at(1));
         let (name, arity, len) = if *a == blank {
             match (infix(b), postfix(b)) {
-                (Some((op, _, _)), _) if self.peek_at(2) == &blank => (op, 2, 3),
+                (Some(p), _) if self.peek_at(2) == &blank => (p.op, 2, 3),
                 (_, Some(op)) => (op, 1, 2),
                 _ => return None,
             }
@@ -505,10 +577,10 @@ impl Parser {
         } else {
             let first = self.ident()?;
             let (op, next) = (self.peek(), self.peek_at(1));
-            if let (Some((op, _, _)), Tok::Ident(_)) = (infix(op), next) {
+            if let (Some(p), Tok::Ident(_)) = (infix(op), next) {
                 self.pos += 1;
                 params = vec![Decl { name: first, arity: 0 }, Decl { name: self.ident()?, arity: 0 }];
-                op.to_owned()
+                p.op.to_owned()
             } else if let Some(op) = postfix(op) {
                 self.pos += 1;
                 params.push(Decl { name: first, arity: 0 });
@@ -534,7 +606,7 @@ impl Parser {
             }
             Expr::Instance(self.instance()?)
         } else {
-            self.expr(0)?
+            self.expr()?
         };
         Ok(Def { name, params, fn_bounds, body, local: false, line })
     }
@@ -566,7 +638,7 @@ impl Parser {
 
     /// What a theorem or a step asserts: `ASSUME ... PROVE ...` or an expression.
     fn statement(&mut self) -> Result<Stmt> {
-        Ok(if assume_kw(self.peek()) { Stmt::AssumeProve(self.assume_prove()?) } else { Stmt::Expr(self.expr(0)?) })
+        Ok(if assume_kw(self.peek()) { Stmt::AssumeProve(self.assume_prove()?) } else { Stmt::Expr(self.expr()?) })
     }
 
     /// `L :: ASSUME a, NEW x, ASSUME b PROVE c PROVE e`.
@@ -591,14 +663,14 @@ impl Parser {
                 Tok::Kw(
                     "NEW" | "CONSTANT" | "CONSTANTS" | "VARIABLE" | "VARIABLES" | "STATE" | "ACTION" | "ACTIONS" | "TEMPORAL" | "TEMPORALS",
                 ) => Assumption::New(p.new_decl()?),
-                _ => Assumption::Expr(p.expr(0)?),
+                _ => Assumption::Expr(p.expr()?),
             })
         })?;
         if !matches!(self.peek(), Tok::Kw("PROVE" | "[]PROVE")) {
             return self.fail(format!("expected `PROVE` or `,`, found {}", self.peek()));
         }
         self.pos += 1;
-        Ok(AssumeProve { labels, assume, prove: self.expr(0)? })
+        Ok(AssumeProve { labels, assume, prove: self.expr()? })
     }
 
     /// `NEW x`, `NEW x \in S`, `CONSTANT F(_)`, `NEW VARIABLE v`, `STATE s`, `NEW ACTION A`, `TEMPORAL T`.
@@ -630,7 +702,7 @@ impl Parser {
                 return self.fail(format!("`{}` takes arguments, so it can't be in a set", decl.name));
             }
             self.pos += 1;
-            set = Some(self.expr(0)?);
+            set = Some(self.expr()?);
         }
         Ok(NewDecl { level, decl, set })
     }
@@ -782,18 +854,18 @@ impl Parser {
         self.pos += 1;
         Ok(match tok {
             Tok::Kw(kw @ ("USE" | "HIDE")) => (StepBody::Use(self.use_body(kw == "HIDE")?), false),
-            Tok::Kw("HAVE") => (StepBody::Have(self.expr(0)?), false),
+            Tok::Kw("HAVE") => (StepBody::Have(self.expr()?), false),
             Tok::Kw("TAKE") => {
                 let bounded = self.is(&Tok::Op("<<")) || self.names_then(&Tok::Op("\\in"));
                 (StepBody::Take(if bounded { self.quant_bounds()? } else { self.names()? }), false)
             }
-            Tok::Kw("WITNESS") => (StepBody::Witness(self.comma_list(|p| p.expr(0))?), false),
+            Tok::Kw("WITNESS") => (StepBody::Witness(self.comma_list(Self::expr)?), false),
             Tok::Kw("PICK") => {
                 let bounds = if self.names_then(&Tok::Op(":")) { self.names()? } else { self.quant_bounds()? };
                 self.expect(&Tok::Op(":"))?;
-                (StepBody::Pick(bounds, self.expr(0)?), true)
+                (StepBody::Pick(bounds, self.expr()?), true)
             }
-            _ => (StepBody::Case(self.expr(0)?), true),
+            _ => (StepBody::Case(self.expr()?), true),
         })
     }
 
@@ -828,7 +900,7 @@ impl Parser {
                 p.comma_list(Self::ident)?.into_iter().map(Pattern::Name).collect()
             };
             p.expect(&Tok::Op("\\in"))?;
-            Ok(Bound { vars, set: Some(p.expr(0)?) })
+            Ok(Bound { vars, set: Some(p.expr()?) })
         })
     }
 
@@ -862,7 +934,7 @@ impl Parser {
             self.pos += 1;
             return Ok(Fact::Op(op));
         }
-        Ok(Fact::Expr(self.expr(0)?))
+        Ok(Fact::Expr(self.expr()?))
     }
 
     /// Whether the `!` at the next token starts a chain (`!M`, `!1`, `!M(x)!N`) that ends in a name
@@ -911,49 +983,71 @@ impl Parser {
 
     // Expressions.
 
-    fn expr(&mut self, min: u8) -> Result<Expr> {
-        self.deeper(|p| p.expr_here(min))
+    /// An expression that stands alone: an operand of no operator.
+    fn expr(&mut self) -> Result<Expr> {
+        self.operand(VOID)
     }
 
-    fn expr_here(&mut self, min: u8) -> Result<Expr> {
-        let mut left = self.prefix()?;
+    /// The operand to the right of `left`: it ends at an operator that `left` takes first, and
+    /// overlapping ranges are an error (see [`order`]).
+    fn operand(&mut self, left: Prec) -> Result<Expr> {
+        self.deeper(|p| p.operand_here(left))
+    }
+
+    fn operand_here(&mut self, left: Prec) -> Result<Expr> {
+        // SANY compares a prefix minus with the operator right before it: after one whose range is
+        // all above the minus's, it is a conflict, so `a * -b` is an error and `a + -b` isn't.
+        // After a subscript, SANY rejects every prefix operator, and tlala reads them (#46).
+        if self.is(&Tok::Op("-")) && left != SUBSCRIPT && order(left, NEG) == Order::Left {
+            return self.conflict(left, NEG);
+        }
+        let mut e = self.prefix()?;
+        if left == SUBSCRIPT {
+            return Ok(e);
+        }
         loop {
-            left = match self.peek() {
-                Tok::Op("'") => {
-                    self.pos += 1;
-                    Expr::Prime(Box::new(left))
-                }
-                Tok::Op(op @ ("^+" | "^*" | "^#")) => {
+            e = match self.peek() {
+                Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => {
                     let op: &'static str = op;
+                    let right = postfix_prec(op);
+                    match order(left, right) {
+                        Order::Left => break,
+                        Order::Conflict => return self.conflict(left, right),
+                        Order::Right => {}
+                    }
                     self.pos += 1;
-                    Expr::Postfix(op, Box::new(left))
+                    if op == "'" { Expr::Prime(Box::new(e)) } else { Expr::Postfix(op, Box::new(e)) }
                 }
                 Tok::Op("[") => {
                     self.pos += 1;
-                    let args = self.comma_list(|p| p.expr(0))?;
+                    let args = self.comma_list(Self::expr)?;
                     self.expect(&Tok::Op("]"))?;
-                    Expr::Apply(Box::new(left), args)
+                    Expr::Apply(Box::new(e), args)
                 }
                 Tok::Op(".") if matches!(self.peek_at(1), Tok::Ident(_)) => {
                     self.pos += 1;
-                    Expr::Field(Box::new(left), self.ident()?)
+                    Expr::Field(Box::new(e), self.ident()?)
                 }
                 tok => {
-                    let Some((op, prec, assoc)) = infix(tok) else { break };
-                    if prec < min {
-                        break;
+                    let Some(right) = infix(tok) else { break };
+                    match order(left, right) {
+                        Order::Left => break,
+                        Order::Conflict => return self.conflict(left, right),
+                        Order::Right => {}
                     }
                     self.pos += 1;
-                    let right = self.expr(if assoc == Assoc::Right { prec } else { prec + 1 })?;
-                    let e = Expr::Infix(op, Box::new(left), Box::new(right));
-                    if assoc == Assoc::None && infix(self.peek()).is_some_and(|(_, p, _)| p == prec) {
-                        return self.fail(format!("`{op}` doesn't chain: add parentheses"));
-                    }
-                    e
+                    Expr::Infix(right.op, Box::new(e), Box::new(self.operand(right)?))
                 }
             };
         }
-        Ok(left)
+        Ok(e)
+    }
+
+    /// The error for operators whose ranges overlap, at the second.
+    fn conflict<T>(&self, left: Prec, right: Prec) -> Result<T> {
+        // The prefix minus is written `-` in an expression.
+        let name = |p: Prec| if p == NEG { "-" } else { p.op };
+        self.fail(format!("precedence conflict between `{}` and `{}`: add parentheses", name(left), name(right)))
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per form: TLA+ has many")]
@@ -964,7 +1058,7 @@ impl Parser {
             Tok::Ident(name) => {
                 self.pos += 1;
                 if self.eat(&Tok::Op("::")) {
-                    return Ok(Expr::Label(name, Vec::new(), Box::new(self.expr(0)?)));
+                    return Ok(Expr::Label(name, Vec::new(), Box::new(self.expr()?)));
                 }
                 if self.is(&Tok::Op("!")) {
                     if self.bang_label() {
@@ -985,7 +1079,7 @@ impl Parser {
                         let names = args.iter().map(|a| if let Expr::Name(n) = a { Some(n.clone()) } else { None }).collect();
                         let Some(names) = names else { return self.fail("a label's arguments are names: `P(x, y) ::`") };
                         self.pos += 1;
-                        return Ok(Expr::Label(name, names, Box::new(self.expr(0)?)));
+                        return Ok(Expr::Label(name, names, Box::new(self.expr()?)));
                     }
                     return Ok(Expr::Call(name, args));
                 }
@@ -1003,7 +1097,7 @@ impl Parser {
                     return self.unsupported("a part of a step `<1>2!1`");
                 }
                 if self.eat(&Tok::Op("(")) {
-                    let args = self.comma_list(|p| p.expr(0))?;
+                    let args = self.comma_list(Self::expr)?;
                     self.expect(&Tok::Op(")"))?;
                     if self.is(&Tok::Op("!")) {
                         return self.unsupported("a part of a step `<1>2(x)!1`");
@@ -1036,46 +1130,44 @@ impl Parser {
                 self.pos += 1;
                 // A parenthesis lifts the fence: what's inside may sit anywhere.
                 let saved = std::mem::take(&mut self.fences);
-                let e = self.expr(0);
+                let e = self.expr();
                 self.fences = saved;
                 let e = e?;
                 self.expect(&Tok::Op(")"))?;
                 Ok(e)
             }
             Tok::Op(op @ ("/\\" | "\\/")) => self.junction(op, col),
-            Tok::Op("~") => self.unary("~", 4),
-            Tok::Op("-") => self.unary("-", 12),
-            Tok::Op(op @ ("[]" | "<>")) => self.unary(op, 4),
-            Tok::Kw(kw @ ("SUBSET" | "UNION" | "DOMAIN")) => self.unary(kw, 9),
-            Tok::Kw(kw @ ("ENABLED" | "UNCHANGED")) => self.unary(kw, 4),
+            Tok::Op(op @ ("~" | "-" | "[]" | "<>")) | Tok::Kw(op @ ("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")) => {
+                self.unary(op)
+            }
             Tok::Op(q @ ("\\A" | "\\E")) => {
                 self.pos += 1;
                 let bounds = self.bounds(true)?;
                 self.expect(&Tok::Op(":"))?;
-                let body = Box::new(self.expr(0)?);
+                let body = Box::new(self.expr()?);
                 Ok(if q == "\\A" { Expr::Forall(bounds, body) } else { Expr::Exists(bounds, body) })
             }
             Tok::Op("\\AA" | "\\EE") => self.unsupported("temporal quantification"),
             Tok::Kw("CHOOSE") => {
                 self.pos += 1;
                 let var = self.pattern()?;
-                let set = if self.eat(&Tok::Op("\\in")) { Some(Box::new(self.expr(0)?)) } else { None };
+                let set = if self.eat(&Tok::Op("\\in")) { Some(Box::new(self.expr()?)) } else { None };
                 self.expect(&Tok::Op(":"))?;
-                Ok(Expr::Choose(var, set, Box::new(self.expr(0)?)))
+                Ok(Expr::Choose(var, set, Box::new(self.expr()?)))
             }
             Tok::Kw("LAMBDA") => {
                 self.pos += 1;
                 let params = self.comma_list(Self::ident)?;
                 self.expect(&Tok::Op(":"))?;
-                Ok(Expr::Lambda(params, Box::new(self.expr(0)?)))
+                Ok(Expr::Lambda(params, Box::new(self.expr()?)))
             }
             Tok::Kw("IF") => {
                 self.pos += 1;
-                let c = self.expr(0)?;
+                let c = self.expr()?;
                 self.expect(&Tok::Kw("THEN"))?;
-                let t = self.expr(0)?;
+                let t = self.expr()?;
                 self.expect(&Tok::Kw("ELSE"))?;
-                let e = self.expr(0)?;
+                let e = self.expr()?;
                 Ok(Expr::If(Box::new(c), Box::new(t), Box::new(e)))
             }
             Tok::Kw("CASE") => self.case(),
@@ -1090,13 +1182,13 @@ impl Parser {
                     }
                 }
                 self.pos += 1;
-                Ok(Expr::Let(defs, Box::new(self.expr(0)?)))
+                Ok(Expr::Let(defs, Box::new(self.expr()?)))
             }
             Tok::Kw(kw @ ("WF_" | "SF_")) => {
                 self.pos += 1;
                 let sub = if self.is(&Tok::Op("<<")) { self.angle()? } else { Expr::Name(self.ident()?) };
                 self.expect(&Tok::Op("("))?;
-                let action = self.expr(0)?;
+                let action = self.expr()?;
                 self.expect(&Tok::Op(")"))?;
                 Ok(Expr::Fair(kw == "SF_", Box::new(sub), Box::new(action)))
             }
@@ -1123,13 +1215,13 @@ impl Parser {
     /// its large frames for a level.
     fn angle(&mut self) -> Result<Expr> {
         self.pos += 1;
-        let items = if self.is(&Tok::Op(">>")) { Vec::new() } else { self.comma_list(|p| p.expr(0))? };
+        let items = if self.is(&Tok::Op(">>")) { Vec::new() } else { self.comma_list(Self::expr)? };
         self.expect(&Tok::Op(">>"))?;
         if self.eat(&Tok::Op("_")) {
             let Ok([action]) = <[Expr; 1]>::try_from(items) else {
                 return self.fail("`<<A>>_v` takes one action");
             };
-            return Ok(Expr::AngleAction(Box::new(action), Box::new(self.expr(POSTFIX)?)));
+            return Ok(Expr::AngleAction(Box::new(action), Box::new(self.operand(SUBSCRIPT)?)));
         }
         Ok(Expr::Tuple(items))
     }
@@ -1147,12 +1239,12 @@ impl Parser {
             self.pos += 1;
             return Ok(Expr::Op(op));
         }
-        self.expr(0)
+        self.expr()
     }
 
-    fn unary(&mut self, op: &'static str, prec: u8) -> Result<Expr> {
+    fn unary(&mut self, op: &'static str) -> Result<Expr> {
         self.pos += 1;
-        Ok(Expr::Prefix(op, Box::new(self.expr(prec)?)))
+        Ok(Expr::Prefix(op, Box::new(self.operand(prefix_prec(op))?)))
     }
 
     /// Bullets of `op` at column `col`: each item ends at a token at or left of that column.
@@ -1161,7 +1253,7 @@ impl Parser {
         loop {
             self.pos += 1;
             self.fences.push(col);
-            let item = self.expr(0);
+            let item = self.expr();
             self.fences.pop();
             items.push(item?);
             let t = self.raw();
@@ -1180,12 +1272,12 @@ impl Parser {
         loop {
             if self.eat(&Tok::Kw("OTHER")) {
                 self.expect(&Tok::Op("->"))?;
-                other = Some(Box::new(self.expr(0)?));
+                other = Some(Box::new(self.expr()?));
                 break;
             }
-            let cond = self.expr(0)?;
+            let cond = self.expr()?;
             self.expect(&Tok::Op("->"))?;
-            arms.push((cond, self.expr(0)?));
+            arms.push((cond, self.expr()?));
             if !self.eat(&Tok::Op("[]")) {
                 break;
             }
@@ -1211,7 +1303,7 @@ impl Parser {
                 vars.push(self.pattern()?);
             }
             if self.eat(&Tok::Op("\\in")) {
-                out.push(Bound { vars, set: Some(self.expr(0)?) });
+                out.push(Bound { vars, set: Some(self.expr()?) });
                 if self.eat(&Tok::Op(",")) {
                     continue;
                 }
@@ -1232,16 +1324,16 @@ impl Parser {
         let filter = self.attempt(|p| {
             let vars = vec![p.pattern()?];
             p.expect(&Tok::Op("\\in"))?;
-            let set = p.expr(0)?;
+            let set = p.expr()?;
             p.expect(&Tok::Op(":"))?;
             Ok(Bound { vars, set: Some(set) })
         })?;
         if let Some(bound) = filter {
-            let pred = self.expr(0)?;
+            let pred = self.expr()?;
             self.expect(&Tok::Op("}"))?;
             return Ok(Expr::SetFilter(Box::new(bound), Box::new(pred)));
         }
-        let first = self.expr(0)?;
+        let first = self.expr()?;
         if self.eat(&Tok::Op(":")) {
             let bounds = self.bounds(false)?;
             self.expect(&Tok::Op("}"))?;
@@ -1249,7 +1341,7 @@ impl Parser {
         }
         let mut items = vec![first];
         while self.eat(&Tok::Op(",")) {
-            items.push(self.expr(0)?);
+            items.push(self.expr()?);
         }
         self.expect(&Tok::Op("}"))?;
         Ok(Expr::SetEnum(items))
@@ -1263,7 +1355,7 @@ impl Parser {
             let fields = self.comma_list(|p| {
                 let name = p.ident()?;
                 p.expect(&sep)?;
-                Ok((name, p.expr(0)?))
+                Ok((name, p.expr()?))
             })?;
             self.expect(&Tok::Op("]"))?;
             return Ok(if set { Expr::RecordSet(fields) } else { Expr::Record(fields) });
@@ -1274,13 +1366,13 @@ impl Parser {
             Ok(b)
         })?;
         if let Some(bounds) = function {
-            let body = self.expr(0)?;
+            let body = self.expr()?;
             self.expect(&Tok::Op("]"))?;
             return Ok(Expr::Function(bounds, Box::new(body)));
         }
-        let first = self.expr(0)?;
+        let first = self.expr()?;
         if self.eat(&Tok::Op("->")) {
-            let range = self.expr(0)?;
+            let range = self.expr()?;
             self.expect(&Tok::Op("]"))?;
             return Ok(Expr::FunctionSet(Box::new(first), Box::new(range)));
         }
@@ -1291,7 +1383,7 @@ impl Parser {
         }
         self.expect(&Tok::Op("]"))?;
         if self.eat(&Tok::Op("_")) {
-            return Ok(Expr::BoxAction(Box::new(first), Box::new(self.expr(POSTFIX)?)));
+            return Ok(Expr::BoxAction(Box::new(first), Box::new(self.operand(SUBSCRIPT)?)));
         }
         self.fail("`[A]` needs a subscript: `[A]_vars`")
     }
@@ -1302,7 +1394,7 @@ impl Parser {
         let mut path = Vec::new();
         loop {
             if self.eat(&Tok::Op("[")) {
-                path.push(Sel::Index(self.comma_list(|p| p.expr(0))?));
+                path.push(Sel::Index(self.comma_list(Self::expr)?));
                 self.expect(&Tok::Op("]"))?;
             } else if self.eat(&Tok::Op(".")) {
                 path.push(Sel::Field(self.ident()?));
@@ -1314,7 +1406,7 @@ impl Parser {
             return self.fail("expected `[` or `.` after `!`");
         }
         self.expect(&Tok::Op("="))?;
-        Ok((path, self.expr(0)?))
+        Ok((path, self.expr()?))
     }
 }
 
@@ -1377,6 +1469,171 @@ mod tests {
         assert_eq!(body("\\A x \\in S : x = 1 /\\ y"), "(A (/\\ (= x 1) y))");
     }
 
+    /// Asserts that `X == {src}` is a precedence conflict between `left` and `right`, at the start
+    /// of `at`, the end of `src` from the second operator on.
+    fn conflict(src: &str, left: &str, right: &str, at: &str) {
+        let e = parse(&format!("---- MODULE M ----\nX == {src}\n====")).unwrap_err();
+        assert!(src.ends_with(at), "{src} ends with {at}");
+        let col = "X == ".len() + src.len() - at.len() + 1;
+        let msg = format!("precedence conflict between `{left}` and `{right}`: add parentheses");
+        assert_eq!((e.line, e.col, e.msg.as_str(), e.unsupported), (2, col, msg.as_str(), false), "{src}");
+    }
+
+    // The cases of #30, which SANY 1.7.4 rejects, each with the grouping parentheses make legal.
+
+    #[test]
+    fn conjunction_and_disjunction_conflict() {
+        conflict("TRUE /\\ FALSE \\/ TRUE", "/\\", "\\/", "\\/ TRUE");
+        conflict("TRUE \\/ FALSE /\\ TRUE", "\\/", "/\\", "/\\ TRUE");
+        assert_eq!(body("(TRUE /\\ FALSE) \\/ TRUE"), "(\\/ (/\\ true false) true)");
+        assert_eq!(body("a /\\ b \\land c"), "(/\\ (/\\ a b) c)");
+    }
+
+    #[test]
+    fn union_and_intersection_conflict() {
+        conflict("{1} \\cup {2} \\cap {3}", "\\cup", "\\cap", "\\cap {3}");
+        assert_eq!(body("{1} \\cup ({2} \\cap {3})"), "(\\cup ({} 1) (\\cap ({} 2) ({} 3)))");
+        assert_eq!(body("S \\cup T \\union U"), "(\\cup (\\cup S T) U)");
+    }
+
+    #[test]
+    fn set_difference_does_not_chain() {
+        conflict("{1} \\ {2} \\ {3}", "\\", "\\", "\\ {3}");
+        assert_eq!(body("({1} \\ {2}) \\ {3}"), "(\\ (\\ ({} 1) ({} 2)) ({} 3))");
+    }
+
+    #[test]
+    fn times_and_div_conflict() {
+        conflict("1 * 2 \\div 3", "*", "\\div", "\\div 3");
+        conflict("1 \\div 2 * 3", "\\div", "*", "* 3");
+        assert_eq!(body("1 * 2 * 3"), "(* (* 1 2) 3)");
+        assert_eq!(body("1 + 2 \\div 3"), "(+ 1 (\\div 2 3))");
+    }
+
+    #[test]
+    fn implication_does_not_chain() {
+        conflict("TRUE => FALSE => TRUE", "=>", "=>", "=> TRUE");
+        assert_eq!(body("TRUE => (FALSE => TRUE)"), "(=> true (=> false true))");
+        // However long the chain, the error is at the second `=>`.
+        let long = format!("---- MODULE M ----\nX == y{}\n====", " => y".repeat(100_000));
+        assert_eq!(on_2_mib(|| parse(&long).unwrap_err().col), 13);
+    }
+
+    #[test]
+    fn unchanged_and_equals_conflict() {
+        conflict("UNCHANGED a = a", "UNCHANGED", "=", "= a");
+        assert_eq!(body("UNCHANGED (a = a)"), "(UNCHANGED (= a a))");
+        assert_eq!(body("UNCHANGED a /\\ b"), "(/\\ (UNCHANGED a) b)");
+    }
+
+    /// A prefix operator's range is compared with the infix or postfix operator after its operand,
+    /// and the prefix minus with the operator before it, as in SANY.
+    #[test]
+    fn prefix_and_postfix_operators_have_ranges() {
+        for (src, left, right, at) in [
+            ("[]a = b", "[]", "=", "= b"),
+            ("SUBSET a + b", "SUBSET", "+", "+ b"),
+            ("DOMAIN f \\X S", "DOMAIN", "\\X", "\\X S"),
+            ("[]x'", "[]", "'", "'"),
+            ("ENABLED x^+", "ENABLED", "^+", "^+"),
+            ("a * -b", "*", "-", "-b"),
+            ("a ^ - - b", "^", "-", "- - b"),
+            ("- a ^ - b", "^", "-", "- b"),
+            ("a \\cdot b + c", "\\cdot", "+", "+ c"),
+            ("a + b \\cdot c", "+", "\\cdot", "\\cdot c"),
+            ("[][A]_v'", "[]", "'", "'"),
+            ("ENABLED <<A>>_v^+", "ENABLED", "^+", "^+"),
+        ] {
+            conflict(src, left, right, at);
+        }
+        for (src, sx) in [
+            ("~a = b /\\ c", "(/\\ (~ (= a b)) c)"),
+            ("~a + b", "(~ (+ a b))"),
+            ("[]a /\\ <>b", "(/\\ ([] a) (<> b))"),
+            ("SUBSET S \\cup T", "(\\cup (SUBSET S) T)"),
+            ("a + -b", "(+ a (- b))"),
+            ("- - a", "(- (- a))"),
+            ("-a^b", "(- (^ a b))"),
+            ("-a - b", "(- (- a) b)"),
+            ("a * ~b", "(* a (~ b))"),
+            ("-x' + ~y'", "(+ (- (' x)) (~ (' y)))"),
+            ("SUBSET x^+", "(SUBSET (^+ x))"),
+            ("[](x')", "([] (' x))"),
+            ("x^+' = f[1]'", "(= (' (^+ x)) (' ([] f 1)))"),
+            ("[]f[x]", "([] ([] f x))"),
+            ("UNCHANGED r.a", "(UNCHANGED (. r a))"),
+            ("a \\cdot b \\cdot c", "(\\cdot (\\cdot a b) c)"),
+            ("[A]_x' /\\ <<A>>_v", "(/\\ (' ([]_ A x)) ?)"),
+            ("[A]_v[1]", "([] ([]_ A v) 1)"),
+            ("[A]_v.f", "(. ([]_ A v) f)"),
+            ("[A]_(v')", "([]_ A (' v))"),
+        ] {
+            assert_eq!(body(src), sx, "{src}");
+        }
+    }
+
+    /// A bullet's item is an expression of its own, so a list of `/\` items holds `\/`; inside one
+    /// item, mixing them is a conflict.
+    #[test]
+    fn junction_lists_hold_the_other_junction() {
+        assert_eq!(body("  /\\ a \\/ b\n  /\\ c\n  /\\ \\/ d /\\ e\n     \\/ f"), "(and (\\/ a b) c (or (/\\ d e) f))");
+        assert_eq!(body("  \\/ a /\\ b\n  \\/ c => d"), "(or (/\\ a b) (=> c d))");
+        assert_eq!(body("a \\/ /\\ b\n     /\\ c"), "(\\/ a (and b c))");
+        let e = parse("---- MODULE M ----\nX ==\n  /\\ a\n  /\\ c \\/ d /\\ e\n====").unwrap_err();
+        assert_eq!((e.line, e.col), (4, 13), "{e:?}");
+        assert_eq!(e.msg, "precedence conflict between `\\/` and `/\\`: add parentheses");
+    }
+
+    /// The token the lexer makes of an operator's name.
+    fn token(name: &str) -> Tok {
+        let toks = lex(&format!("---- MODULE M ----\n{name}\n====")).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(toks.len(), 6, "{name} is one token: {toks:?}");
+        toks[3].tok.clone()
+    }
+
+    fn op_name(tok: &Tok) -> &'static str {
+        match tok {
+            Tok::Op(op) | Tok::Kw(op) => op,
+            t => panic!("not an operator: {t}"),
+        }
+    }
+
+    /// tlala's ranges and associativity are SANY's (`sany/operators.txt`), operator by operator
+    /// both ways, synonyms included.
+    #[test]
+    fn the_operator_table_is_sanys() {
+        let mut sany = Vec::new();
+        for line in include_str!("../sany/operators.txt").lines().filter(|l| !l.starts_with('#')) {
+            match line.split_whitespace().collect::<Vec<_>>()[..] {
+                // Application and fields bind tighter than any operator (see `postfix_prec`); SANY's
+                // lexer doesn't read `\mod`, which the table names (see the lexer's tests).
+                ["operator", "[" | ".", ..] | ["synonym", "\\mod", "%"] => {}
+                ["operator", name, lo, hi, assoc, fix] => {
+                    let assoc = if assoc == "Left" { Assoc::Left } else { Assoc::None };
+                    let want = (lo.parse::<u8>().unwrap(), hi.parse::<u8>().unwrap(), assoc);
+                    let tok = token(name);
+                    let got = match fix {
+                        "infix" | "nfix" => infix(&tok),
+                        "prefix" if name == "-." => Some(NEG),
+                        "prefix" => Some(prefix_prec(op_name(&tok))),
+                        _ => postfix(&tok).map(postfix_prec),
+                    };
+                    assert_eq!(got.map(|p| (p.lo, p.hi, p.assoc)), Some(want), "{line}");
+                    sany.push((tok, fix != "infix" && fix != "nfix"));
+                }
+                ["synonym", a, b] => assert_eq!(token(a), token(b), "{line}"),
+                _ => panic!("a line of sany/operators.txt that isn't an operator or a synonym: {line}"),
+            }
+        }
+        // Every infix operator tlala reads is in SANY's table.
+        let lexed = crate::lexer::SYMBOLS.iter().map(|&(_, op)| op).chain(crate::lexer::BACKSLASH.iter().map(|&(_, op)| op));
+        for op in lexed {
+            if infix(&Tok::Op(op)).is_some() {
+                assert!(sany.contains(&(Tok::Op(op), false)), "`{op}` is not an infix operator in SANY's table");
+            }
+        }
+    }
+
     #[test]
     fn junction_lists_end_at_their_column() {
         let src = "  /\\ a\n  /\\ \\/ b\n     \\/ c\n  /\\ d";
@@ -1415,7 +1672,7 @@ mod tests {
         let e = parse("---- MODULE M ----\nX == M!Op\n====").unwrap_err();
         assert!(e.unsupported, "{e:?}");
         let e = parse("---- MODULE M ----\nX == a = b = c\n====").unwrap_err();
-        assert!(e.msg.contains("doesn't chain"), "{e:?}");
+        assert_eq!((e.line, e.col, e.msg.as_str()), (2, 12, "precedence conflict between `=` and `=`: add parentheses"));
     }
 
     #[test]
@@ -1462,10 +1719,10 @@ mod tests {
         assert_eq!(body("a ++ b ** c = d"), "(= (++ a (** b c)) d)");
         assert_eq!(body("a & b \\oplus c"), "((+) (& a b) c)");
         assert_eq!(body("a | b .. c ^^ d"), "(.. (| a b) (^^ c d))");
-        assert_eq!(body("a $ b $$ c"), "($$ ($ a b) c)");
+        assert_eq!(body("a $ b $ c"), "($ ($ a b) c)");
         assert_eq!(body("a := b \\/ c |- d"), "(\\/ (:= a b) (|- c d))");
         assert_eq!(body("x^+^* ' = y^#"), "(= (' (^* (^+ x))) (^# y))");
-        assert!(parse("---- MODULE M ----\nX == a |- b |- c\n====").unwrap_err().msg.contains("doesn't chain"));
+        assert!(parse("---- MODULE M ----\nX == a |- b |- c\n====").unwrap_err().msg.contains("precedence conflict between `|-` and `|-`"));
         // `-.` names the prefix minus; it doesn't apply it.
         assert!(parse("---- MODULE M ----\nX == -. 1\n====").is_err());
     }
@@ -1708,7 +1965,6 @@ mod tests {
         ("SF_<<", ">>(A)"),
         ("L :: ", ""),
         ("P(y) :: ", ""),
-        ("y => ", ""),
         ("1 + (", ")"),
         ("y \\in (", ")"),
     ];

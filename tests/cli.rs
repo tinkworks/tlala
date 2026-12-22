@@ -67,3 +67,14 @@ fn parse_of_a_million_terms_succeeds() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("module Long, 0 constants, 0 variables, 1 definitions"));
 }
+
+/// Operators whose precedence ranges overlap need parentheses, as in SANY (#30): exit 1, at the
+/// second operator, naming both.
+#[test]
+fn parse_of_a_precedence_conflict_names_both_operators() {
+    let out = tlala_parse("Conflict.tla", "---- MODULE Conflict ----\nX == TRUE /\\ FALSE \\/ TRUE\n====\n");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Conflict.tla:2:20: precedence conflict between `/\\` and `\\/`: add parentheses"), "{err}");
+}

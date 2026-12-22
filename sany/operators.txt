@@ -1,0 +1,126 @@
+# The operator and synonym lines of SANY's built-in operator table, as tla2tools.jar 1.7.4 has it:
+# `defaultConfig` in tlatools/org.lamport.tlatools/src/tla2sany/configuration/ConfigConstants.java,
+# https://github.com/tlaplus/tlaplus/blob/v1.7.4/tlatools/org.lamport.tlatools/src/tla2sany/configuration/ConfigConstants.java
+# (MIT License), with the Java string quoting taken off and the comments left out. Read on 2026-12-22.
+# `operator <name> <low> <high> <associativity> <fixity>`: higher binds tighter. `synonym <a> <b>`: `a` is `b`.
+# The parser's tests check that tlala's operator table says the same (src/parser.rs).
+operator [ 160 160 Left postfix
+operator . 170 170 Left infix
+operator ' 150 150 None postfix
+operator ^ 140 140 None infix
+operator / 130 130 None infix
+operator * 130 130 Left infix
+operator - 110 110 Left infix
+operator -. 120 120 None prefix
+operator + 100 100 Left infix
+operator = 50 50 None infix
+operator \lnot 40 40 Left prefix
+synonym  ~ \lnot
+synonym \neg \lnot
+operator \land 30 30 Left infix
+synonym  /\ \land
+operator \lor 30 30 Left infix
+synonym  \/ \lor
+operator ~> 20 20 None infix
+operator => 10 10  None infix
+operator [] 40 150 None prefix
+operator <> 40 150 None prefix
+operator ENABLED 40 150 None prefix
+operator UNCHANGED 40 150 None prefix
+operator SUBSET 100 130 None prefix
+operator UNION 100 130 None prefix
+operator DOMAIN 100 130 None prefix
+operator ^+ 150 150 None postfix
+operator ^* 150 150 None postfix
+operator ^# 150 150 None postfix
+operator \cdot 50 140  Left infix
+operator \equiv 20 20  None infix
+synonym <=> \equiv
+operator -+-> 20 20 None infix
+operator /= 50 50 None infix
+synonym # /=
+operator \subseteq 50 50 None infix
+operator \in 50 50 None infix
+operator \notin 50 50 None infix
+operator < 50 50 None infix
+operator \leq 50 50 None infix
+synonym <= \leq
+synonym =< \leq
+operator > 50 50 None infix
+operator \geq 50 50 None infix
+synonym >= \geq
+operator \times 100 130 Left nfix
+synonym  \X \times
+operator \ 80 80 None infix
+operator \intersect 80 80 Left infix
+synonym \cap \intersect
+operator \union 80 80 Left infix
+synonym \cup \union
+operator ... 90 90 None infix
+operator .. 90 90 None infix
+operator | 100 110 Left infix
+operator || 100 110 Left infix
+operator && 130 130 Left infix
+operator & 130 130 Left infix
+operator $$ 90 130 Left infix
+operator $ 90 130 Left infix
+operator ?? 90 130 Left infix
+operator %% 100 110 Left infix
+operator % 100 110 None infix
+synonym \mod %
+operator ## 90 130 Left infix
+operator ++ 100 100 Left infix
+operator -- 110 110 Left infix
+operator ** 130 130 Left infix
+operator // 130 130 None infix
+operator ^^ 140 140 None infix
+operator @@ 60 60 Left infix
+operator !! 90 130 None infix
+operator |- 50 50 None infix
+operator |= 50 50 None infix
+operator -| 50 50 None infix
+operator =| 50 50 None infix
+operator <: 70 70 None infix
+operator :> 70 70 None infix
+operator := 50 50 None infix
+operator ::= 50 50 None infix
+operator \oplus 100 100 Left infix
+synonym (+) \oplus
+operator \ominus 110 110 Left infix
+synonym (-) \ominus
+operator \odot 130 130 Left infix
+synonym (.) \odot
+operator \oslash 130 130 None infix
+synonym (/) \oslash
+operator \otimes 130 130 Left infix
+synonym (\X) \otimes
+operator \uplus 90 130 Left infix
+operator \sqcap 90 130 Left infix
+operator \sqcup 90 130 Left infix
+operator \div 130 130 None infix
+operator \wr 90 140 None infix
+operator \star 130 130 Left infix
+operator \o 130 130 Left infix
+synonym  \circ \o
+operator \bigcirc 130 130 Left infix
+operator \bullet 130 130 Left infix
+operator \prec 50 50 None infix
+operator \succ 50 50 None infix
+operator \preceq 50 50 None infix
+operator \succeq 50 50 None infix
+operator \sim 50 50 None infix
+operator \simeq 50 50 None infix
+operator \ll 50 50 None infix
+operator \gg 50 50 None infix
+operator \asymp 50 50 None infix
+operator \subset 50 50 None infix
+operator \supset 50 50 None infix
+operator \supseteq 50 50 None infix
+operator \approx 50 50 None infix
+operator \cong 50 50 None infix
+operator \sqsubset 50 50 None infix
+operator \sqsubseteq 50 50 None infix
+operator \sqsupset 50 50 None infix
+operator \sqsupseteq 50 50 None infix
+operator \doteq 50 50 None infix
+operator \propto 50 50 None infix
