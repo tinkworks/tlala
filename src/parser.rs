@@ -6,6 +6,7 @@ use crate::ast::{
     Unit, Use,
 };
 use crate::lexer::{Tok, Token, lex, step_is_ref, step_level};
+use std::sync::{OnceLock, mpsc};
 
 /// Why a module didn't parse, and where.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,11 +20,54 @@ pub(crate) struct ParseError {
 
 type Result<T> = std::result::Result<T, ParseError>;
 
-/// Parses the first module in `src`.
+/// Parses the first module in `src`, on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
+/// whatever the caller's stack is. One thread serves every parse: a new thread for each made a
+/// parse of a target spec take twice as long (#36).
 pub(crate) fn parse(src: &str) -> Result<Module> {
-    let toks = lex(src).map_err(|e| ParseError { line: e.line, col: e.col, msg: e.msg, unsupported: false })?;
-    Parser { toks, pos: 0, fences: Vec::new(), levels: Vec::new(), defbreaks: None }.module()
+    static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (jobs, todo) = mpsc::channel::<Job>();
+        let parser = std::thread::Builder::new().name("parse".to_owned()).stack_size(STACK);
+        parser
+            .spawn(move || {
+                for (src, answer) in todo {
+                    // A caller that is gone wants no answer, and the next one still gets its own.
+                    let _ = answer.send(std::panic::catch_unwind(|| parse_here(&src)));
+                }
+            })
+            .unwrap_or_else(|e| panic!("start a thread with a {STACK}-byte stack to parse on: {e}"));
+        jobs
+    });
+    let (answer, answered) = mpsc::channel();
+    jobs.send((src.to_owned(), answer)).expect("the parser's thread runs as long as the program");
+    match answered.recv().expect("the parser's thread answers every parse") {
+        Ok(parsed) => parsed,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
+
+/// A text to parse, and where its module, its error or the parser's panic goes.
+type Job = (String, mpsc::Sender<std::thread::Result<Result<Module>>>);
+
+fn parse_here(src: &str) -> Result<Module> {
+    let toks = lex(src).map_err(|e| ParseError { line: e.line, col: e.col, msg: e.msg, unsupported: false })?;
+    Parser { toks, pos: 0, fences: Vec::new(), levels: Vec::new(), defbreaks: None, depth: 0, too_deep: false }.module()
+}
+
+/// How deep the parser goes: modules, `ASSUME`s, proofs and expressions, each a level, and in an
+/// expression each part that is an expression of its own (a parenthesis' inside, an operand, an
+/// argument, a quantifier's body). A definition holds 3,998 nested parentheses, as the module and
+/// the definition's body take a level each; SANY's limit is its JVM's stack, which gave out at
+/// 1,300 with the default and held 5,000 with `-Xss8m` (README). Deeper is a syntax error at the
+/// token that starts the level past this one (#36).
+const MAX_DEPTH: usize = 4_000;
+
+/// The parser's stack: [`MAX_DEPTH`] levels at 32 KiB each, and 1 MiB more. It is reserved, and
+/// takes memory only as deep as a parse goes; what one did take, it keeps. A level took 23 KiB at
+/// most in the debug build and 3 KiB in the release build (an `EXCEPT` path's index, measured for
+/// #36). The test that every kind of nesting stops at the limit goes that deep on this stack, so
+/// it fails if a level grows past 32 KiB.
+const STACK: usize = (MAX_DEPTH * 32 + 1024) << 10;
 
 static EOF: Tok = Tok::Eof;
 
@@ -105,6 +149,10 @@ struct Parser {
     levels: Vec<i64>,
     /// Where a definition starts, by token index, sorted; worked out the first time it is asked for.
     defbreaks: Option<Vec<usize>>,
+    /// How many levels deep the parser is (see [`MAX_DEPTH`]).
+    depth: usize,
+    /// Whether it went past [`MAX_DEPTH`]: then no other reading is tried.
+    too_deep: bool,
 }
 
 /// Proofs nest at most this deep, as in SANY.
@@ -259,14 +307,30 @@ impl Parser {
         }
     }
 
-    /// Runs `f`, and on failure puts the position back: for the forms that start alike.
-    fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Option<T> {
-        let (pos, depth) = (self.pos, self.fences.len());
-        let r = f(self).ok();
-        if r.is_none() {
-            self.pos = pos;
-            self.fences.truncate(depth);
+    /// Runs `f`, and on failure puts the position back: for the forms that start alike. Nesting
+    /// too deep fails every reading, so it isn't tried again.
+    fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<Option<T>> {
+        let (pos, fences) = (self.pos, self.fences.len());
+        match f(self) {
+            Ok(r) => Ok(Some(r)),
+            Err(e) if self.too_deep => Err(e),
+            Err(_) => {
+                self.pos = pos;
+                self.fences.truncate(fences);
+                Ok(None)
+            }
         }
+    }
+
+    /// Runs `f` a level deeper, or fails at the next token if that is past [`MAX_DEPTH`].
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth == MAX_DEPTH {
+            self.too_deep = true;
+            return self.fail(format!("nesting more than {MAX_DEPTH} levels deep"));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
         r
     }
 
@@ -274,6 +338,10 @@ impl Parser {
 
     /// A module, through the `====` that ends it; modules nested in it are among its units.
     fn module(&mut self) -> Result<Module> {
+        self.deeper(Self::module_here)
+    }
+
+    fn module_here(&mut self) -> Result<Module> {
         self.expect(&Tok::Begin)?;
         let name = self.ident()?;
         self.expect(&Tok::Dashes)?;
@@ -503,6 +571,10 @@ impl Parser {
 
     /// `L :: ASSUME a, NEW x, ASSUME b PROVE c PROVE e`.
     fn assume_prove(&mut self) -> Result<AssumeProve> {
+        self.deeper(Self::assume_prove_here)
+    }
+
+    fn assume_prove_here(&mut self) -> Result<AssumeProve> {
         let mut labels = Vec::new();
         while matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Op("::") {
             labels.push(self.ident()?);
@@ -628,7 +700,7 @@ impl Parser {
         let proof = if self.levels.len() > MAX_PROOF_DEPTH {
             self.fail(format!("proofs nest more than {MAX_PROOF_DEPTH} deep"))
         } else {
-            self.proof_body()
+            self.deeper(Self::proof_body)
         };
         self.levels.pop();
         proof
@@ -840,6 +912,10 @@ impl Parser {
     // Expressions.
 
     fn expr(&mut self, min: u8) -> Result<Expr> {
+        self.deeper(|p| p.expr_here(min))
+    }
+
+    fn expr_here(&mut self, min: u8) -> Result<Expr> {
         let mut left = self.prefix()?;
         loop {
             left = match self.peek() {
@@ -906,7 +982,7 @@ impl Parser {
                         return self.unsupported("a part of a definition `Op(x)!1`");
                     }
                     if self.is(&Tok::Op("::")) {
-                        let names = args.into_iter().map(|a| if let Expr::Name(n) = a { Some(n) } else { None }).collect();
+                        let names = args.iter().map(|a| if let Expr::Name(n) = a { Some(n.clone()) } else { None }).collect();
                         let Some(names) = names else { return self.fail("a label's arguments are names: `P(x, y) ::`") };
                         self.pos += 1;
                         return Ok(Expr::Label(name, names, Box::new(self.expr(0)?)));
@@ -1018,7 +1094,7 @@ impl Parser {
             }
             Tok::Kw(kw @ ("WF_" | "SF_")) => {
                 self.pos += 1;
-                let sub = if self.is(&Tok::Op("<<")) { self.prefix()? } else { Expr::Name(self.ident()?) };
+                let sub = if self.is(&Tok::Op("<<")) { self.angle()? } else { Expr::Name(self.ident()?) };
                 self.expect(&Tok::Op("("))?;
                 let action = self.expr(0)?;
                 self.expect(&Tok::Op(")"))?;
@@ -1026,18 +1102,7 @@ impl Parser {
             }
             Tok::Op("{") => self.braces(),
             Tok::Op("[") => self.brackets(),
-            Tok::Op("<<") => {
-                self.pos += 1;
-                let items = if self.is(&Tok::Op(">>")) { Vec::new() } else { self.comma_list(|p| p.expr(0))? };
-                self.expect(&Tok::Op(">>"))?;
-                if self.eat(&Tok::Op("_")) {
-                    let Ok([action]) = <[Expr; 1]>::try_from(items) else {
-                        return self.fail("`<<A>>_v` takes one action");
-                    };
-                    return Ok(Expr::AngleAction(Box::new(action), Box::new(self.expr(POSTFIX)?)));
-                }
-                Ok(Expr::Tuple(items))
-            }
+            Tok::Op("<<") => self.angle(),
             Tok::Kw("INSTANCE") => self.fail("`INSTANCE` is a definition's whole body (`I == INSTANCE M`), or a unit of its own"),
             // An infix or postfix operator's symbol, or `-.`, as SANY's parser reads it in an expression:
             // alone (`F(+, 0)`) or applied (`+(a, b)`).
@@ -1052,6 +1117,21 @@ impl Parser {
             }
             t => self.fail(format!("expected an expression, found {t}")),
         }
+    }
+
+    /// `<<a, b>>` or `<<A>>_v`. Not in [`Self::prefix`], so that `WF_<<...>>` doesn't take two of
+    /// its large frames for a level.
+    fn angle(&mut self) -> Result<Expr> {
+        self.pos += 1;
+        let items = if self.is(&Tok::Op(">>")) { Vec::new() } else { self.comma_list(|p| p.expr(0))? };
+        self.expect(&Tok::Op(">>"))?;
+        if self.eat(&Tok::Op("_")) {
+            let Ok([action]) = <[Expr; 1]>::try_from(items) else {
+                return self.fail("`<<A>>_v` takes one action");
+            };
+            return Ok(Expr::AngleAction(Box::new(action), Box::new(self.expr(POSTFIX)?)));
+        }
+        Ok(Expr::Tuple(items))
     }
 
     /// An argument of an operator, or what an instance's `WITH` puts in: an expression, which may
@@ -1155,7 +1235,7 @@ impl Parser {
             let set = p.expr(0)?;
             p.expect(&Tok::Op(":"))?;
             Ok(Bound { vars, set: Some(set) })
-        });
+        })?;
         if let Some(bound) = filter {
             let pred = self.expr(0)?;
             self.expect(&Tok::Op("}"))?;
@@ -1192,7 +1272,7 @@ impl Parser {
             let b = p.bounds(false)?;
             p.expect(&Tok::Op("|->"))?;
             Ok(b)
-        });
+        })?;
         if let Some(bounds) = function {
             let body = self.expr(0)?;
             self.expect(&Tok::Op("]"))?;
@@ -1271,7 +1351,12 @@ mod tests {
             Expr::Except(f, u) => format!("(except {} {})", sx(f), u.len()),
             Expr::BoxAction(a, v) => format!("([]_ {} {})", sx(a), sx(v)),
             Expr::Let(d, b) => format!("(let {} {})", d.len(), sx(b)),
-            other => format!("{other:?}").split(['(', ' ']).next().unwrap_or("?").to_owned(),
+            Expr::Function(..) => "Function".into(),
+            Expr::Record(_) => "Record".into(),
+            Expr::RecordSet(_) => "RecordSet".into(),
+            Expr::FunctionSet(..) => "FunctionSet".into(),
+            Expr::Case(..) => "Case".into(),
+            _ => "?".into(),
         }
     }
 
@@ -1424,7 +1509,7 @@ mod tests {
                 Unit::Instance { local, instance } => format!("{local} {} {}", instance.module, instance.with.len()),
                 Unit::Module(inner) => format!("module {} {}", inner.name, inner.units.len()),
                 Unit::Def(d) => format!("{} {} {}", d.name, d.local, matches!(d.body, Expr::Instance(_))),
-                other => format!("{other:?}"),
+                _ => "other".to_owned(),
             })
             .collect();
         assert_eq!(kinds, ["true Naturals 0", "false Seq 4", "module Inner 2", "I false true", "J true true"]);
@@ -1493,8 +1578,8 @@ mod tests {
     }
 
     fn theorems(src: &str) -> Vec<Theorem> {
-        let m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap();
-        m.units.into_iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(t) } else { None }).collect()
+        let mut m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap();
+        std::mem::take(&mut m.units).into_iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(t) } else { None }).collect()
     }
 
     fn steps(proof: Option<&Proof>) -> Vec<&Step> {
@@ -1517,7 +1602,7 @@ mod tests {
         let ts = theorems(src);
         assert_eq!(ts.len(), 2);
         assert_eq!(ts[0].name.as_deref(), Some("T"));
-        let Stmt::AssumeProve(ap) = &ts[0].stmt else { panic!("{:?}", ts[0].stmt) };
+        let Stmt::AssumeProve(ap) = &ts[0].stmt else { panic!("not ASSUME ... PROVE") };
         assert!(matches!(
             ap.assume[..],
             [
@@ -1561,6 +1646,151 @@ mod tests {
         assert!(parse("---- MODULE M ----\nTHEOREM TRUE\n<3>1. TRUE\n  <5>1. QED\n<3>2. QED\n====").is_ok());
         assert!(parse("---- MODULE M ----\nTHEOREM TRUE\n<+>1. TRUE\n  <+>1. QED\n<*>2. QED BY <*>1\n====").is_ok());
         assert!(parse("---- MODULE M ----\nTHEOREM TRUE\n<1>1. TRUE\n  <*>1. QED\n<1>2. QED\n====").is_err());
+    }
+
+    /// Runs `f` on a thread with the 2 MiB stack Rust gives a spawned thread, the test threads
+    /// among them, whatever `RUST_MIN_STACK` says.
+    fn on_2_mib<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| std::thread::Builder::new().stack_size(2 << 20).spawn_scoped(s, f).unwrap().join().unwrap())
+    }
+
+    /// Each way one expression holds another, as `open`, the inner expression, then `close`.
+    const NESTINGS: &[(&str, &str)] = &[
+        ("(", ")"),
+        ("F(", ")"),
+        ("+(1, ", ")"),
+        ("f[", "]"),
+        ("{", "}"),
+        ("<<", ">>"),
+        ("[a |-> ", "]"),
+        ("[a : ", "]"),
+        ("[y \\in S |-> ", "]"),
+        ("[y \\in ", " |-> 1]"),
+        ("[S -> ", "]"),
+        ("[", " -> S]"),
+        ("[", " EXCEPT ![1] = 1]"),
+        ("[f EXCEPT ![1] = ", "]"),
+        ("[f EXCEPT ![", "] = 1]"),
+        ("[", "]_v"),
+        ("[A]_", ""),
+        ("<<", ">>_v"),
+        ("<<A>>_", ""),
+        ("{y \\in S : ", "}"),
+        ("{y \\in ", " : TRUE}"),
+        ("{", " : y \\in S}"),
+        ("{y : y \\in ", "}"),
+        ("~", ""),
+        ("- ", ""),
+        ("[]", ""),
+        ("<>", ""),
+        ("SUBSET ", ""),
+        ("UNION ", ""),
+        ("DOMAIN ", ""),
+        ("ENABLED ", ""),
+        ("UNCHANGED ", ""),
+        ("/\\ ", ""),
+        ("\\/ ", ""),
+        ("\\A y : ", ""),
+        ("\\E y \\in S : ", ""),
+        ("\\A y \\in ", " : TRUE"),
+        ("CHOOSE y : ", ""),
+        ("CHOOSE y \\in ", " : TRUE"),
+        ("LAMBDA y : ", ""),
+        ("IF ", " THEN 1 ELSE 1"),
+        ("IF c THEN ", " ELSE 1"),
+        ("IF c THEN 1 ELSE ", ""),
+        ("CASE ", " -> 1"),
+        ("CASE c -> ", ""),
+        ("CASE OTHER -> ", ""),
+        ("LET a == ", " IN 1"),
+        ("LET a == 1 IN ", ""),
+        ("WF_v(", ")"),
+        ("SF_<<", ">>(A)"),
+        ("L :: ", ""),
+        ("P(y) :: ", ""),
+        ("y => ", ""),
+        ("1 + (", ")"),
+        ("y \\in (", ")"),
+    ];
+
+    /// `n` of a nesting around `x`, as a module, then what comes before the first `open`.
+    fn nested(open: &str, close: &str, n: usize) -> (String, usize) {
+        let before = "---- MODULE M ----\nX == ";
+        (format!("{before}{}x{}\n====", open.repeat(n), close.repeat(n)), before.len())
+    }
+
+    /// Nesting past [`MAX_DEPTH`] is an error at the token that passes it, whatever nests, and
+    /// nesting short of it parses, on a 2 MiB stack and in a debug build (#36). Past the limit
+    /// by 1,000 is enough: the parser stops there however long the input is.
+    #[test]
+    fn every_kind_of_nesting_stops_at_the_limit() {
+        for &(open, close) in NESTINGS {
+            for (n, ok) in [(MAX_DEPTH / 4, true), (MAX_DEPTH + 1_000, false)] {
+                let (src, _) = nested(open, close, n);
+                let r = on_2_mib(|| parse(&src).map(|m| m.name.len()));
+                match r {
+                    Ok(_) => assert!(ok, "{open}…{close} {n} deep parsed"),
+                    Err(e) => {
+                        assert!(!ok, "{open}…{close} {n} deep: {e:?}");
+                        assert!(e.msg.contains(&format!("more than {MAX_DEPTH} levels")), "{open}…{close}: {e:?}");
+                        assert_eq!((e.line, e.unsupported), (2, false), "{open}…{close}: {e:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The error names the token where the level past the limit starts: the module is one level,
+    /// the definition's body another, and each parenthesis one more.
+    #[test]
+    fn the_depth_error_is_at_the_token_that_passes_it() {
+        let (src, before) = nested("(", ")", 100_000);
+        let e = on_2_mib(|| parse(&src).unwrap_err());
+        let col = before - "---- MODULE M ----\n".len() + MAX_DEPTH;
+        assert_eq!((e.line, e.col), (2, col), "{e:?}");
+        assert_eq!(&src[before + MAX_DEPTH - 1..][..2], "((", "the column names a parenthesis");
+        // SANY parses 3,000 parentheses; so does tlala, the most a definition holds.
+        for n in [3_000, MAX_DEPTH - 2] {
+            let (src, _) = nested("(", ")", n);
+            assert!(on_2_mib(|| parse(&src).is_ok()), "{n} parentheses");
+        }
+        let (src, _) = nested("(", ")", MAX_DEPTH - 1);
+        assert!(on_2_mib(|| parse(&src).is_err()));
+    }
+
+    /// Modules, `ASSUME`s and proofs nest too.
+    #[test]
+    fn modules_assumptions_and_proofs_stop_at_the_limit() {
+        let modules = |n: usize| format!("{}X == 1\n{}", "---- MODULE M ----\n".repeat(n), "====\n".repeat(n));
+        let assume = |n: usize| format!("---- MODULE M ----\nTHEOREM {}x{}\n====", "ASSUME ".repeat(n), " PROVE x".repeat(n));
+        let step =
+            |n: usize| format!("---- MODULE M ----\nTHEOREM TRUE\n<1>1. TRUE\n<1>2. QED BY {}x{}\n====", "<1>1(".repeat(n), ")".repeat(n));
+        for make in [modules as fn(usize) -> String, assume, step] {
+            let (short, deep) = (make(MAX_DEPTH / 4), make(100_000));
+            assert!(on_2_mib(|| parse(&short).is_ok()), "{}", make(1));
+            let e = on_2_mib(|| parse(&deep).unwrap_err());
+            assert!(e.msg.contains(&format!("more than {MAX_DEPTH} levels")), "{}: {e:?}", make(1));
+        }
+        let proofs = |n: usize| {
+            let steps = (1..=n).map(|l| format!("<{l}>1. TRUE\n")).collect::<Vec<_>>().concat();
+            let qeds = (1..=n).rev().map(|l| format!("<{l}>2. QED\n")).collect::<Vec<_>>().concat();
+            format!("---- MODULE M ----\nTHEOREM TRUE\n{steps}{qeds}====")
+        };
+        let (short, deep) = (proofs(MAX_PROOF_DEPTH - 1), proofs(100_000));
+        assert!(on_2_mib(|| parse(&short).is_ok()));
+        assert!(on_2_mib(|| parse(&deep).unwrap_err().msg.contains("proofs nest more than")));
+    }
+
+    /// A chain written flat is as deep a tree as it is long; it parses and drops on a 2 MiB stack.
+    /// `tests/cli.rs` parses a million terms; 100,000 overflowed this stack before #36.
+    #[test]
+    fn long_chains_parse_and_drop() {
+        for (first, more) in
+            [("1", " + 1"), ("a", " /\\ a"), ("S", " \\cup S"), ("1", " - 1"), ("f", "[1]"), ("r", ".a"), ("x", "'"), ("x", "^+")]
+        {
+            let src = format!("---- MODULE M ----\nX == {first}{}\n====", more.repeat(100_000));
+            assert!(on_2_mib(|| parse(&src).is_ok()), "{first}{more}…");
+        }
     }
 
     /// Every prefix of a real spec is an error or a module, never a panic.

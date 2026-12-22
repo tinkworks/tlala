@@ -45,3 +45,25 @@ fn parse_of_a_missing_file_is_its_own_exit_code() {
     let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["parse", "no-such-file.tla"]).output().expect("run tlala");
     assert_eq!(out.status.code(), Some(3));
 }
+
+/// Past the parser's 4,000 levels, nesting is a syntax error at the token that passes them, and
+/// nothing is printed as parsed (#36).
+#[test]
+fn parse_of_too_deep_nesting_is_an_error_at_its_place() {
+    let n = 100_000;
+    let out = tlala_parse("Deep.tla", &format!("---- MODULE Deep ----\nX == {}1{}\n====\n", "(".repeat(n), ")".repeat(n)));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    // The module is one level and the body another, so the 4,000th parenthesis, at column 4,005,
+    // opens the 4,001st.
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Deep.tla:2:4005: nesting more than 4000 levels deep"), "{err}");
+}
+
+/// A flat chain is a tree as deep as it is long: it parses, and the tree drops (#36).
+#[test]
+fn parse_of_a_million_terms_succeeds() {
+    let out = tlala_parse("Long.tla", &format!("---- MODULE Long ----\nX == 1{}\n====\n", " + 1".repeat(1_000_000)));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("module Long, 0 constants, 0 variables, 1 definitions"));
+}

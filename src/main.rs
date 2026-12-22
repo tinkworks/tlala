@@ -10,8 +10,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// Exit codes: 0 every file parsed; 1 a spec has a syntax error; 2 the command line is wrong
-/// (clap's); 3 a file can't be read; 4 a spec uses TLA+ that tlala doesn't read yet.
+/// Exit codes: 0 every file parsed; 1 a spec has a syntax error or nests too deep; 2 the command
+/// line is wrong (clap's); 3 a file can't be read; 4 a spec uses TLA+ that tlala doesn't read yet.
 const SYNTAX: u8 = 1;
 const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
@@ -52,22 +52,24 @@ fn parse_one(file: &Path) -> u8 {
             return UNREADABLE;
         }
     };
-    match parser::parse(&src) {
-        Ok(m) => {
-            println!(
-                "{shown}: module {}, {} constants, {} variables, {} definitions",
-                m.name,
-                m.constants().count(),
-                m.variables().count(),
-                m.defs().count()
-            );
-            0
-        }
+    let m = match parser::parse(&src) {
+        Ok(m) => m,
         Err(e) => {
             eprintln!("{shown}:{}:{}: {}", e.line, e.col, e.msg);
-            if e.unsupported { UNSUPPORTED } else { SYNTAX }
+            return if e.unsupported { UNSUPPORTED } else { SYNTAX };
         }
-    }
+    };
+    let said = format!(
+        "{shown}: module {}, {} constants, {} variables, {} definitions",
+        m.name,
+        m.constants().count(),
+        m.variables().count(),
+        m.defs().count()
+    );
+    // Done with the tree before saying it parsed.
+    drop(m);
+    println!("{said}");
+    0
 }
 
 /// The specs tlala must read: copies of tinkworks' own (tests/specs/README.md).

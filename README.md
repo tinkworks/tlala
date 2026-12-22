@@ -13,8 +13,20 @@ nested modules and `INSTANCE`. The plan is in
 tlala parse tests/specs/*.tla
 ```
 
-Exit codes: 0 every file parsed; 1 a syntax error; 2 a wrong command line; 3 a file that can't be
-read; 4 valid TLA+ that tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`).
+Exit codes: 0 every file parsed; 1 a syntax error, or nesting too deep; 2 a wrong command line; 3 a
+file that can't be read; 4 valid TLA+ that tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`).
+
+Nesting more than 4,000 levels deep is exit 1, at the token that starts the level past them. A
+module, an `ASSUME`, a proof and each expression inside another (a parenthesis' inside, an operand,
+an argument, a quantifier's body) is a level, so a definition holds 3,998 nested parentheses. The
+parser runs on a thread of its own with a stack for that depth, whatever stack it is called from. A
+chain like `1 + 1 + …` is a tree as deep as it is long; it parses and drops without recursion. SANY
+has no fixed limit, only its JVM's stack: `sany/Parse.java` on tla2tools 1.7.4 gave
+`StackOverflowError` at 1,300 parentheses in a file of their own with the default stack, and at
+1,000 after the rest of the corpus below, and parsed 5,000 with `-Xss8m`: measured 2026-12-22 on a
+4-core Intel Xeon x86-64 Linux VM with OpenJDK 17 and
+`ls *.tla | java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp tla2tools.jar sany/Parse.java`
+(`-Xss8m` added for the last), and in `scripts/sany-compare.sh` for the corpus.
 
 Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug build: measured
 2026-12-19 on an Apple M3 Max with `time ./target/debug/tlala parse tests/specs/*.tla`.
@@ -22,15 +34,16 @@ Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug b
 ## Compared with SANY in CI
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
-all files, the parser alone as tlala reads only the file it is given) on 518 files: `tests/specs`,
+all files, the parser alone as tlala reads only the file it is given) on 519 files: `tests/specs`,
 `sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's;
 in `sany/corpus/proofs` 45 proof probes: two that SANY accepts and 43 mistakes it rejects, such as
 a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 38 probes of
 operator symbols, labels, nested modules and instances: three that SANY accepts and 35 mistakes it
-rejects, such as a label before a definition or `LOCAL LOCAL`) and the `specifications/` of
+rejects, such as a label before a definition or `LOCAL LOCAL`; in `sany/corpus/nesting` 300 nested
+parentheses, which both parse) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
 against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
-All 518 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is empty.
+All 519 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is empty.
 CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now: delete its
 line, so the list only shrinks.
 
