@@ -135,7 +135,7 @@ const KEYWORDS: &[&str] = &[
 
 /// Symbols, each with the spelling the parser matches: every operator symbol of SANY's table and
 /// the punctuation. Longest first: the lexer takes the first that matches.
-const SYMBOLS: &[(&str, &str)] = &[
+pub(crate) const SYMBOLS: &[(&str, &str)] = &[
     ("(\\X)", "(\\X)"),
     ("-+->", "-+->"),
     ("(+)", "(+)"),
@@ -216,7 +216,7 @@ const SYMBOLS: &[(&str, &str)] = &[
 ];
 
 /// `\word` operators, with the spelling the parser matches.
-const BACKSLASH: &[(&str, &str)] = &[
+pub(crate) const BACKSLASH: &[(&str, &str)] = &[
     ("A", "\\A"),
     ("AA", "\\AA"),
     ("E", "\\E"),
