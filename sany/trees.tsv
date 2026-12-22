@@ -729,3 +729,12 @@ f[y, (x \in S)]	([] f y (\in x S))
 [x : a, y : b]	(recs (x a) (y b))
 [x \in S = T |-> a]	(fn (x \in (= S T)) a)
 [x \in [y \in S |-> a] |-> b]	(fn (x \in (fn (y \in S) a)) b)
+# `\in` by its symbol after a comma binds nothing.
+{a, \in(x, S)}	({} a (\in x S))
+{a, x, \in(x, S)}	({} a x (\in x S))
+{\in(x, S), a}	({} (\in x S) a)
+f[a, \in(x, S)]	([] f a (\in x S))
+f[a, \in]	([] f a `\in`)
+# A field after a prime closes the expression a label holds.
+[] L :: b'.f	([] (L[]:: (. (' b) f)))
+[] L :: b'.f'	reject

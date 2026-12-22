@@ -59,8 +59,8 @@ delete its line, so the list only shrinks. A tlala built from `8e03b66`, before 
 2,044 of the generated modules, each one SANY rejects (same machine and day as below, the script
 run on a release build of that commit).
 
-Whether both say yes isn't enough: `sany/trees.tsv` has 720 expressions (products, a label under each
-kind of operator, subscripts, bounds) with the tree SANY's parser makes of each, or `reject` for the 333 it
+Whether both say yes isn't enough: `sany/trees.tsv` has 727 expressions (products, a label under each
+kind of operator, subscripts, bounds) with the tree SANY's parser makes of each, or `reject` for the 334 it
 rejects. `sany/Tree.java` writes it, `cargo t` holds tlala's trees to it and the script checks that it is
 still what SANY says.
 

@@ -8,7 +8,7 @@
 //!
 //! The tree has no node for parentheses: what they group is its shape. So text written from a tree
 //! needs them wherever a part would read differently without: around an operand by precedence, around
-//! a [`Expr::Times`] that is the first set of another, and after a label under an operator
+//! a [`Expr::Times`] that is a set of another, first or not, and after a label under an operator
 //! (`a * L:: (b + c)`), as the parser's tests do (#48).
 
 /// One module.

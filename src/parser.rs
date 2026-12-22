@@ -1072,7 +1072,8 @@ impl Parser {
     /// Where SANY's parser reads more, all of SANY gives an error or worse, so it is an error here:
     /// `[A]_[x]`, a function application with no function; `WF_[A]_v(B)`, a condition on `[A]_v`;
     /// and `<<A, B>>_v`, for which it takes `B` as the subscript. SANY's parser drops the arguments of
-    /// `[A]_F(x)`, and then says that `F` needs them; the tree has them here.
+    /// `[A]_F(x)`, and then says that `F` needs them; the tree has them here. It rejects
+    /// `WF_F(x)([A]_v)`, which is read here too; both read `WF_(F(x))([A]_v)`.
     fn subscript(&mut self) -> Result<Expr> {
         let ok =
             matches!(self.peek(), Tok::Ident(_) | Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING") | Tok::Op("@" | "(" | "{" | "[" | "<<"));
@@ -1220,22 +1221,16 @@ impl Parser {
                 Ok(Expr::Str(s))
             }
             // Names to SANY's parser, so a label may be one.
-            Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING") | Tok::Op("@") if self.peek_at(1) == &Tok::Op("::") => {
+            Tok::Kw(name @ ("TRUE" | "FALSE" | "BOOLEAN" | "STRING")) | Tok::Op(name @ "@") => {
                 self.pos += 1;
-                let (Tok::Kw(name) | Tok::Op(name)) = tok else { unreachable!("{tok} is a word or a symbol") };
-                self.labeled(name.to_owned(), &[], at, left)
-            }
-            Tok::Kw(kw @ ("TRUE" | "FALSE")) => {
-                self.pos += 1;
-                Ok(Expr::Bool(kw == "TRUE"))
-            }
-            Tok::Kw(kw @ ("BOOLEAN" | "STRING")) => {
-                self.pos += 1;
-                Ok(Expr::Name(kw.to_owned()))
-            }
-            Tok::Op("@") => {
-                self.pos += 1;
-                Ok(Expr::At)
+                if self.is(&Tok::Op("::")) {
+                    return self.labeled(name.to_owned(), &[], at, left);
+                }
+                Ok(match name {
+                    "@" => Expr::At,
+                    "BOOLEAN" | "STRING" => Expr::Name(name.to_owned()),
+                    _ => Expr::Bool(name == "TRUE"),
+                })
             }
             Tok::Op("(") => {
                 self.pos += 1;
@@ -1430,8 +1425,13 @@ impl Parser {
     fn binds_next(&self) -> bool {
         let tuple = self.is(&Tok::Op("<<"));
         let mut k = usize::from(tuple);
-        while matches!(self.peek_at(k), Tok::Ident(_)) {
-            k += 1;
+        loop {
+            // After a comma comes a name: `{a, \in(x, S)}` binds nothing. `<<>>` is a tuple too.
+            if matches!(self.peek_at(k), Tok::Ident(_)) {
+                k += 1;
+            } else if !tuple || k > 1 {
+                return false;
+            }
             if self.peek_at(k) != &Tok::Op(",") {
                 break;
             }
@@ -1443,7 +1443,7 @@ impl Parser {
             }
             k += 1;
         }
-        k > 0 && self.peek_at(k) == &Tok::Op("\\in")
+        self.peek_at(k) == &Tok::Op("\\in")
     }
 
     fn braces(&mut self) -> Result<Expr> {
@@ -2115,6 +2115,14 @@ mod tests {
             "(or (P0[]:: (A (i \\in S) (> i 0))) (P1[\"a\", \"b\"]:: (+ a b)))"
         );
         assert_eq!(body("L:: M :: 1 + 2"), "(L[]:: (M[]:: (+ 1 2)))");
+        // A symbol an `INSTANCE` replaces is one read too.
+        let with = |op| format!("---- MODULE M ----\nX == a * L :: b + LET q == INSTANCE M WITH {op} <- F IN c\n====");
+        assert!(parse(&with("^")).is_ok() && parse(&with("+")).is_err());
+        // A label's `::` is in the bullet its name is in, whatever the name.
+        for name in ["TRUE", "STRING", "@", "L"] {
+            assert_eq!(body(&format!("/\\ a = {name}\n :: b")), format!("(and (= a ({name}[]:: b)))"));
+            assert!(parse(&format!("---- MODULE M ----\nX ==\n/\\ a = {name}\n:: b\n====")).is_err(), "{name}");
+        }
         for bad in ["L:: X == 1", "X == LET L:: Y == 1 IN Y", "X == L(1):: 1", "THEOREM L:: ASSUME TRUE PROVE TRUE"] {
             assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
         }
