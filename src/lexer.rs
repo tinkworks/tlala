@@ -498,19 +498,18 @@ impl Lexer {
     }
 
     fn word(&mut self, line: usize, col: usize) {
+        // The subscript of `WF_v` is a token of its own, whatever it is: `WF_1` is `WF_` and a number.
+        if let Some(fair) = ["WF_", "SF_"].into_iter().find(|f| self.starts(f)) {
+            for _ in 0..fair.len() {
+                self.bump();
+            }
+            self.push(Tok::Kw(fair), line, col);
+            return;
+        }
         let mut w = String::new();
         while let Some(c) = self.at(0).filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
             w.push(c);
             self.bump();
-        }
-        for fair in ["WF_", "SF_"] {
-            if let Some(rest) = w.strip_prefix(fair) {
-                self.push(Tok::Kw(fair), line, col);
-                if !rest.is_empty() {
-                    self.push(Tok::Ident(rest.to_owned()), line, col + 3);
-                }
-                return;
-            }
         }
         let tok = if w == "_" {
             Tok::Op("_")

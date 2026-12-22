@@ -1,0 +1,740 @@
+# The tree SANY's parser (tla2tools.jar 1.7.4) makes of each expression, or `reject`: written by
+# sany/Tree.java, which says how to read it (`¶` is a line break). A test in src/parser.rs holds tlala's
+# trees to these, and scripts/sany-compare.sh holds these to SANY. To add a case, add a line with the
+# expression alone, then `java -cp tla2tools.jar sany/Tree.java < sany/trees.tsv` writes the file anew.
+# Products: a chain is one node, one in parentheses a set of its own.
+a \X b	(\X a b)
+a \X b \X c	(\X a b c)
+(a \X b) \X c	(\X (\X a b) c)
+a \X (b \X c)	(\X a (\X b c))
+(a \X b) \X (c \X d)	(\X (\X a b) (\X c d))
+a \X b \X c \X d	(\X a b c d)
+(a \X b \X c) \X d	(\X (\X a b c) d)
+((a \X b)) \X c	(\X (\X a b) c)
+a \X (b) \X c	(\X a b c)
+a \X b' \X c	(\X a (' b) c)
+a \X b[1] \X c	(\X a ([] b 1) c)
+(a \X b)[1] \X c	(\X ([] (\X a b) 1) c)
+a \X b * c \X d	reject
+(a \X b) * c \X d	reject
+a \cup b \X c \X d	(\cup a (\X b c d))
+a \X b = c \X d \X a	(= (\X a b) (\X c d a))
+a \X L :: b \X c	(\X a (L[]:: (\X b c)))
+a \X L :: (b \X c)	(\X a (L[]:: (\X b c)))
+L :: a \X b \X c	(L[]:: (\X a b c))
+(L :: a \X b) \X c	(\X (L[]:: (\X a b)) c)
+a \X \A x : b \X c	(\X a (A (x) (\X b c)))
+[a \X b \X c -> d \X a]	(-> (\X a b c) (\X d a))
+{x \in a \X b \X c : x}	(filter (x \in (\X a b c)) x)
+SUBSET (a \X b \X c)	(SUBSET (\X a b c))
+SUBSET a \X b	reject
+a \X b + c	reject
+a + b \X c	reject
+a \X -b	(\X a (- b))
+a \X b \X	reject
+a \X \X b	reject
+\A x \in a \X b, y \in (a \X b) \X c : x	(A (x \in (\X a b)) (y \in (\X (\X a b) c)) x)
+a \X IF b THEN c ELSE d \X a	(\X a (if b c (\X d a)))
+# Labels under each kind of operator, before each kind: accepted only where the first operator's range is below the second's.
+[] L :: b => c	reject
+[] L :: b /\ c	reject
+[] L :: b \/ c	reject
+[] L :: b = c	reject
+[] L :: b \cdot c	reject
+[] L :: b \cup c	reject
+[] L :: b .. c	reject
+[] L :: b $ c	reject
+[] L :: b + c	reject
+[] L :: b - c	reject
+[] L :: b \X c	([] (L[]:: (\X b c)))
+[] L :: b * c	reject
+[] L :: b ^ c	reject
+[] L :: b'	reject
+~ L :: b => c	reject
+~ L :: b /\ c	reject
+~ L :: b \/ c	reject
+~ L :: b = c	(~ (L[]:: (= b c)))
+~ L :: b \cdot c	(~ (L[]:: (\cdot b c)))
+~ L :: b \cup c	(~ (L[]:: (\cup b c)))
+~ L :: b .. c	(~ (L[]:: (.. b c)))
+~ L :: b $ c	(~ (L[]:: ($ b c)))
+~ L :: b + c	(~ (L[]:: (+ b c)))
+~ L :: b - c	(~ (L[]:: (- b c)))
+~ L :: b \X c	(~ (L[]:: (\X b c)))
+~ L :: b * c	(~ (L[]:: (* b c)))
+~ L :: b ^ c	(~ (L[]:: (^ b c)))
+~ L :: b'	(~ (L[]:: (' b)))
+SUBSET L :: b => c	reject
+SUBSET L :: b /\ c	reject
+SUBSET L :: b \/ c	reject
+SUBSET L :: b = c	reject
+SUBSET L :: b \cdot c	reject
+SUBSET L :: b \cup c	reject
+SUBSET L :: b .. c	reject
+SUBSET L :: b $ c	reject
+SUBSET L :: b + c	reject
+SUBSET L :: b - c	reject
+SUBSET L :: b \X c	(SUBSET (L[]:: (\X b c)))
+SUBSET L :: b * c	reject
+SUBSET L :: b ^ c	(SUBSET (L[]:: (^ b c)))
+SUBSET L :: b'	(SUBSET (L[]:: (' b)))
+- L :: b => c	reject
+- L :: b /\ c	reject
+- L :: b \/ c	reject
+- L :: b = c	reject
+- L :: b \cdot c	reject
+- L :: b \cup c	reject
+- L :: b .. c	reject
+- L :: b $ c	reject
+- L :: b + c	reject
+- L :: b - c	reject
+- L :: b \X c	(- (L[]:: (\X b c)))
+- L :: b * c	(- (L[]:: (* b c)))
+- L :: b ^ c	(- (L[]:: (^ b c)))
+- L :: b'	(- (L[]:: (' b)))
+UNCHANGED L :: b => c	reject
+UNCHANGED L :: b /\ c	reject
+UNCHANGED L :: b \/ c	reject
+UNCHANGED L :: b = c	reject
+UNCHANGED L :: b \cdot c	reject
+UNCHANGED L :: b \cup c	reject
+UNCHANGED L :: b .. c	reject
+UNCHANGED L :: b $ c	reject
+UNCHANGED L :: b + c	reject
+UNCHANGED L :: b - c	reject
+UNCHANGED L :: b \X c	(UNCHANGED (L[]:: (\X b c)))
+UNCHANGED L :: b * c	reject
+UNCHANGED L :: b ^ c	reject
+UNCHANGED L :: b'	reject
+a => L :: b => c	reject
+a => L :: b /\ c	(=> a (L[]:: (/\ b c)))
+a => L :: b \/ c	(=> a (L[]:: (\/ b c)))
+a => L :: b = c	(=> a (L[]:: (= b c)))
+a => L :: b \cdot c	(=> a (L[]:: (\cdot b c)))
+a => L :: b \cup c	(=> a (L[]:: (\cup b c)))
+a => L :: b .. c	(=> a (L[]:: (.. b c)))
+a => L :: b $ c	(=> a (L[]:: ($ b c)))
+a => L :: b + c	(=> a (L[]:: (+ b c)))
+a => L :: b - c	(=> a (L[]:: (- b c)))
+a => L :: b \X c	(=> a (L[]:: (\X b c)))
+a => L :: b * c	(=> a (L[]:: (* b c)))
+a => L :: b ^ c	(=> a (L[]:: (^ b c)))
+a => L :: b'	(=> a (L[]:: (' b)))
+a ~> L :: b => c	reject
+a ~> L :: b /\ c	(~> a (L[]:: (/\ b c)))
+a ~> L :: b \/ c	(~> a (L[]:: (\/ b c)))
+a ~> L :: b = c	(~> a (L[]:: (= b c)))
+a ~> L :: b \cdot c	(~> a (L[]:: (\cdot b c)))
+a ~> L :: b \cup c	(~> a (L[]:: (\cup b c)))
+a ~> L :: b .. c	(~> a (L[]:: (.. b c)))
+a ~> L :: b $ c	(~> a (L[]:: ($ b c)))
+a ~> L :: b + c	(~> a (L[]:: (+ b c)))
+a ~> L :: b - c	(~> a (L[]:: (- b c)))
+a ~> L :: b \X c	(~> a (L[]:: (\X b c)))
+a ~> L :: b * c	(~> a (L[]:: (* b c)))
+a ~> L :: b ^ c	(~> a (L[]:: (^ b c)))
+a ~> L :: b'	(~> a (L[]:: (' b)))
+a /\ L :: b => c	reject
+a /\ L :: b /\ c	reject
+a /\ L :: b \/ c	reject
+a /\ L :: b = c	(/\ a (L[]:: (= b c)))
+a /\ L :: b \cdot c	(/\ a (L[]:: (\cdot b c)))
+a /\ L :: b \cup c	(/\ a (L[]:: (\cup b c)))
+a /\ L :: b .. c	(/\ a (L[]:: (.. b c)))
+a /\ L :: b $ c	(/\ a (L[]:: ($ b c)))
+a /\ L :: b + c	(/\ a (L[]:: (+ b c)))
+a /\ L :: b - c	(/\ a (L[]:: (- b c)))
+a /\ L :: b \X c	(/\ a (L[]:: (\X b c)))
+a /\ L :: b * c	(/\ a (L[]:: (* b c)))
+a /\ L :: b ^ c	(/\ a (L[]:: (^ b c)))
+a /\ L :: b'	(/\ a (L[]:: (' b)))
+a \/ L :: b => c	reject
+a \/ L :: b /\ c	reject
+a \/ L :: b \/ c	reject
+a \/ L :: b = c	(\/ a (L[]:: (= b c)))
+a \/ L :: b \cdot c	(\/ a (L[]:: (\cdot b c)))
+a \/ L :: b \cup c	(\/ a (L[]:: (\cup b c)))
+a \/ L :: b .. c	(\/ a (L[]:: (.. b c)))
+a \/ L :: b $ c	(\/ a (L[]:: ($ b c)))
+a \/ L :: b + c	(\/ a (L[]:: (+ b c)))
+a \/ L :: b - c	(\/ a (L[]:: (- b c)))
+a \/ L :: b \X c	(\/ a (L[]:: (\X b c)))
+a \/ L :: b * c	(\/ a (L[]:: (* b c)))
+a \/ L :: b ^ c	(\/ a (L[]:: (^ b c)))
+a \/ L :: b'	(\/ a (L[]:: (' b)))
+a = L :: b => c	reject
+a = L :: b /\ c	reject
+a = L :: b \/ c	reject
+a = L :: b = c	reject
+a = L :: b \cdot c	reject
+a = L :: b \cup c	(= a (L[]:: (\cup b c)))
+a = L :: b .. c	(= a (L[]:: (.. b c)))
+a = L :: b $ c	(= a (L[]:: ($ b c)))
+a = L :: b + c	(= a (L[]:: (+ b c)))
+a = L :: b - c	(= a (L[]:: (- b c)))
+a = L :: b \X c	(= a (L[]:: (\X b c)))
+a = L :: b * c	(= a (L[]:: (* b c)))
+a = L :: b ^ c	(= a (L[]:: (^ b c)))
+a = L :: b'	(= a (L[]:: (' b)))
+a \in L :: b => c	reject
+a \in L :: b /\ c	reject
+a \in L :: b \/ c	reject
+a \in L :: b = c	reject
+a \in L :: b \cdot c	reject
+a \in L :: b \cup c	(\in a (L[]:: (\cup b c)))
+a \in L :: b .. c	(\in a (L[]:: (.. b c)))
+a \in L :: b $ c	(\in a (L[]:: ($ b c)))
+a \in L :: b + c	(\in a (L[]:: (+ b c)))
+a \in L :: b - c	(\in a (L[]:: (- b c)))
+a \in L :: b \X c	(\in a (L[]:: (\X b c)))
+a \in L :: b * c	(\in a (L[]:: (* b c)))
+a \in L :: b ^ c	(\in a (L[]:: (^ b c)))
+a \in L :: b'	(\in a (L[]:: (' b)))
+a \cdot L :: b => c	reject
+a \cdot L :: b /\ c	reject
+a \cdot L :: b \/ c	reject
+a \cdot L :: b = c	reject
+a \cdot L :: b \cdot c	reject
+a \cdot L :: b \cup c	reject
+a \cdot L :: b .. c	reject
+a \cdot L :: b $ c	reject
+a \cdot L :: b + c	reject
+a \cdot L :: b - c	reject
+a \cdot L :: b \X c	(\cdot a (L[]:: (\X b c)))
+a \cdot L :: b * c	reject
+a \cdot L :: b ^ c	reject
+a \cdot L :: b'	(\cdot a (L[]:: (' b)))
+a \cup L :: b => c	reject
+a \cup L :: b /\ c	reject
+a \cup L :: b \/ c	reject
+a \cup L :: b = c	reject
+a \cup L :: b \cdot c	reject
+a \cup L :: b \cup c	reject
+a \cup L :: b .. c	(\cup a (L[]:: (.. b c)))
+a \cup L :: b $ c	(\cup a (L[]:: ($ b c)))
+a \cup L :: b + c	(\cup a (L[]:: (+ b c)))
+a \cup L :: b - c	(\cup a (L[]:: (- b c)))
+a \cup L :: b \X c	(\cup a (L[]:: (\X b c)))
+a \cup L :: b * c	(\cup a (L[]:: (* b c)))
+a \cup L :: b ^ c	(\cup a (L[]:: (^ b c)))
+a \cup L :: b'	(\cup a (L[]:: (' b)))
+a .. L :: b => c	reject
+a .. L :: b /\ c	reject
+a .. L :: b \/ c	reject
+a .. L :: b = c	reject
+a .. L :: b \cdot c	reject
+a .. L :: b \cup c	reject
+a .. L :: b .. c	reject
+a .. L :: b $ c	reject
+a .. L :: b + c	(.. a (L[]:: (+ b c)))
+a .. L :: b - c	(.. a (L[]:: (- b c)))
+a .. L :: b \X c	(.. a (L[]:: (\X b c)))
+a .. L :: b * c	(.. a (L[]:: (* b c)))
+a .. L :: b ^ c	(.. a (L[]:: (^ b c)))
+a .. L :: b'	(.. a (L[]:: (' b)))
+a $ L :: b => c	reject
+a $ L :: b /\ c	reject
+a $ L :: b \/ c	reject
+a $ L :: b = c	reject
+a $ L :: b \cdot c	reject
+a $ L :: b \cup c	reject
+a $ L :: b .. c	reject
+a $ L :: b $ c	reject
+a $ L :: b + c	reject
+a $ L :: b - c	reject
+a $ L :: b \X c	($ a (L[]:: (\X b c)))
+a $ L :: b * c	reject
+a $ L :: b ^ c	($ a (L[]:: (^ b c)))
+a $ L :: b'	($ a (L[]:: (' b)))
+a % L :: b => c	reject
+a % L :: b /\ c	reject
+a % L :: b \/ c	reject
+a % L :: b = c	reject
+a % L :: b \cdot c	reject
+a % L :: b \cup c	reject
+a % L :: b .. c	reject
+a % L :: b $ c	reject
+a % L :: b + c	reject
+a % L :: b - c	reject
+a % L :: b \X c	(% a (L[]:: (\X b c)))
+a % L :: b * c	(% a (L[]:: (* b c)))
+a % L :: b ^ c	(% a (L[]:: (^ b c)))
+a % L :: b'	(% a (L[]:: (' b)))
+a + L :: b => c	reject
+a + L :: b /\ c	reject
+a + L :: b \/ c	reject
+a + L :: b = c	reject
+a + L :: b \cdot c	reject
+a + L :: b \cup c	reject
+a + L :: b .. c	reject
+a + L :: b $ c	reject
+a + L :: b + c	reject
+a + L :: b - c	(+ a (L[]:: (- b c)))
+a + L :: b \X c	(+ a (L[]:: (\X b c)))
+a + L :: b * c	(+ a (L[]:: (* b c)))
+a + L :: b ^ c	(+ a (L[]:: (^ b c)))
+a + L :: b'	(+ a (L[]:: (' b)))
+a - L :: b => c	reject
+a - L :: b /\ c	reject
+a - L :: b \/ c	reject
+a - L :: b = c	reject
+a - L :: b \cdot c	reject
+a - L :: b \cup c	reject
+a - L :: b .. c	reject
+a - L :: b $ c	reject
+a - L :: b + c	reject
+a - L :: b - c	reject
+a - L :: b \X c	(- a (L[]:: (\X b c)))
+a - L :: b * c	(- a (L[]:: (* b c)))
+a - L :: b ^ c	(- a (L[]:: (^ b c)))
+a - L :: b'	(- a (L[]:: (' b)))
+a \X L :: b => c	reject
+a \X L :: b /\ c	reject
+a \X L :: b \/ c	reject
+a \X L :: b = c	reject
+a \X L :: b \cdot c	reject
+a \X L :: b \cup c	reject
+a \X L :: b .. c	reject
+a \X L :: b $ c	reject
+a \X L :: b + c	reject
+a \X L :: b - c	reject
+a \X L :: b * c	reject
+a \X L :: b ^ c	(\X a (L[]:: (^ b c)))
+a \X L :: b'	(\X a (L[]:: (' b)))
+a * L :: b => c	reject
+a * L :: b /\ c	reject
+a * L :: b \/ c	reject
+a * L :: b = c	reject
+a * L :: b \cdot c	reject
+a * L :: b \cup c	reject
+a * L :: b .. c	reject
+a * L :: b $ c	reject
+a * L :: b + c	reject
+a * L :: b - c	reject
+a * L :: b \X c	(* a (L[]:: (\X b c)))
+a * L :: b * c	reject
+a * L :: b ^ c	(* a (L[]:: (^ b c)))
+a * L :: b'	(* a (L[]:: (' b)))
+a ^ L :: b => c	reject
+a ^ L :: b /\ c	reject
+a ^ L :: b \/ c	reject
+a ^ L :: b = c	reject
+a ^ L :: b \cdot c	reject
+a ^ L :: b \cup c	reject
+a ^ L :: b .. c	reject
+a ^ L :: b $ c	reject
+a ^ L :: b + c	reject
+a ^ L :: b - c	reject
+a ^ L :: b \X c	(^ a (L[]:: (\X b c)))
+a ^ L :: b * c	reject
+a ^ L :: b ^ c	reject
+a ^ L :: b'	(^ a (L[]:: (' b)))
+# Labels before what no operator of the expression's own ends: always accepted.
+a * L :: (b + c)	(* a (L[]:: (+ b c)))
+[] L :: (b + c)	([] (L[]:: (+ b c)))
+a * L :: b	(* a (L[]:: b))
+[] L :: b	([] (L[]:: b))
+a * L :: -b	(* a (L[]:: (- b)))
+[] L :: -b	([] (L[]:: (- b)))
+a * L :: ~b	(* a (L[]:: (~ b)))
+[] L :: ~b	([] (L[]:: (~ b)))
+a * L :: []b	(* a (L[]:: ([] b)))
+[] L :: []b	([] (L[]:: ([] b)))
+a * L :: b[1]	(* a (L[]:: ([] b 1)))
+[] L :: b[1]	([] (L[]:: ([] b 1)))
+a * L :: b.f	(* a (L[]:: (. b f)))
+[] L :: b.f	([] (L[]:: (. b f)))
+a * L :: f(b + c)	(* a (L[]:: (f (+ b c))))
+[] L :: f(b + c)	([] (L[]:: (f (+ b c))))
+a * L :: {b + c}	(* a (L[]:: ({} (+ b c))))
+[] L :: {b + c}	([] (L[]:: ({} (+ b c))))
+a * L :: M :: b + c	(* a (L[]:: (M[]:: (+ b c))))
+[] L :: M :: b + c	([] (L[]:: (M[]:: (+ b c))))
+a * L :: \A x : b + c	(* a (L[]:: (A (x) (+ b c))))
+[] L :: \A x : b + c	([] (L[]:: (A (x) (+ b c))))
+a * L :: IF b THEN c ELSE d + a	(* a (L[]:: (if b c (+ d a))))
+[] L :: IF b THEN c ELSE d + a	([] (L[]:: (if b c (+ d a))))
+a * L :: LET x == 1 IN x + b	(* a (L[]:: (let 1 (+ x b))))
+[] L :: LET x == 1 IN x + b	([] (L[]:: (let 1 (+ x b))))
+a * L :: [b]_c	(* a (L[]:: ([]_ b c)))
+[] L :: [b]_c	([] (L[]:: ([]_ b c)))
+a * L :: <<b>>_c	(* a (L[]:: (<<>>_ b c)))
+[] L :: <<b>>_c	([] (L[]:: (<<>>_ b c)))
+a * L :: WF_b(c)	(* a (L[]:: (WF_ b c)))
+[] L :: WF_b(c)	([] (L[]:: (WF_ b c)))
+a * L :: CASE a -> b + c	(* a (L[]:: (case (a (+ b c)))))
+[] L :: CASE a -> b + c	([] (L[]:: (case (a (+ b c)))))
+a * L :: CHOOSE x : x + b	(* a (L[]:: (choose (x) (+ x b))))
+[] L :: CHOOSE x : x + b	([] (L[]:: (choose (x) (+ x b))))
+a * L :: (b)'	(* a (L[]:: (' b)))
+[] L :: (b)'	reject
+# SANY goes by the operator it read last, which need not be the expression's own.
+a * L :: b + c ^ d	(* a (L[]:: (+ b (^ c d))))
+a * L :: b ^ c + d	reject
+a + L :: b * (c = d)	reject
+a + L :: b * f(c, d = a)	reject
+a /\ L :: b /\ f[x]	(/\ a (L[]:: (/\ b ([] f x))))
+a /\ L :: b /\ f[x = c]	(/\ a (L[]:: (/\ b ([] f (= x c)))))
+a /\ L :: f[x] /\ b	reject
+a /\ L :: b /\ c.d	reject
+a + L :: b * [f EXCEPT ![1] = 2]	(+ a (L[]:: (* b (except f ([1] 2)))))
+a + L :: b * [f EXCEPT ![1] = c = d]	reject
+a = L :: b + {x \in S}	(= a (L[]:: (+ b ({} (\in x S)))))
+a = L :: b + {(x) \in S}	reject
+a = L :: b + {x \in S : c}	(= a (L[]:: (+ b (filter (x \in S) c))))
+a = L :: b + {x \in S : c = d}	reject
+- L :: b + F(-.)	(- (L[]:: (+ b (F `-.`))))
+- L :: b + F(-)	reject
+- L :: b + F(<)	reject
+a = L :: b + F(~)	reject
+a = L :: b + F(~c)	reject
+a = L :: b + F(-c)	(= a (L[]:: (+ b (F (- c)))))
+a = L :: b + LET c = d == 1 IN 1	(= a (L[]:: (+ b (let 1 1))))
+a = L :: b + LET c ^ d == 1 IN 1	(= a (L[]:: (+ b (let 1 1))))
+a = L :: b + LET ~ d == 1 IN 1	(= a (L[]:: (+ b (let 1 1))))
+a = L :: b + LET F(_ < _) == 1 IN 1	reject
+a = L :: b + LET d ^+ == 1 IN 1	(= a (L[]:: (+ b (let 1 1))))
+a = L :: b + LET F(_<_) == 1 IN 1	reject
+a = L :: b + LET F(_^+) == 1 IN 1	(= a (L[]:: (+ b (let 1 1))))
+a = L :: b + CASE c -> d [] OTHER -> c	(= a (L[]:: (+ b (case (c d) (other c)))))
+a = L :: b + \A x \in S : c	(= a (L[]:: (+ b (A (x \in S) c))))
+a = L :: b + [x \in S |-> c]	(= a (L[]:: (+ b (fn (x \in S) c))))
+a = L :: b + =(c, d)	reject
+# Labels with arguments, in quantifiers and in nested junction lists.
+\E x \in S : L(x) :: a /\ b	(E (x \in S) (L["x"]:: (/\ a b)))
+a /\ \E x \in S : L(x) :: b /\ c	(/\ a (E (x \in S) (L["x"]:: (/\ b c))))
+\E x \in S : a /\ L(x) :: b /\ c	reject
+\E x \in S : a /\ L(x) :: (b /\ c)	(E (x \in S) (/\ a (L["x"]:: (/\ b c))))
+\A x, y \in S, <<z, w>> \in T : L(x, y, z, w) :: a = b	(A (x y \in S) (<<z w>> \in T) (L["x", "y", "z", "w"]:: (= a b)))
+\A x \in L :: a \cup b : c	(A (x \in (L[]:: (\cup a b))) c)
+\A x \in a \cup L :: b \cup c : d	reject
+CHOOSE x \in S : L(x) :: a	(choose (x \in S) (L["x"]:: a))
+F(LAMBDA x : L(x) :: a + b)	(F (lambda (x) (L["x"]:: (+ a b))))
+{L :: a + b, M :: c}	({} (L[]:: (+ a b)) (M[]:: c))
+{x \in S : L(x) :: a = b}	(filter (x \in S) (L["x"]:: (= a b)))
+{L(x) :: a : x \in S}	(map (L["x"]:: a) (x \in S))
+[x \in S |-> L(x) :: a + b]	(fn (x \in S) (L["x"]:: (+ a b)))
+<<L :: a, M :: b>>	(<< (L[]:: a) (M[]:: b))
+L :: M :: N :: a + b	(L[]:: (M[]:: (N[]:: (+ a b))))
+a + L :: M :: b + c	(+ a (L[]:: (M[]:: (+ b c))))
+(L :: a) + b	(+ (L[]:: a) b)
+(L :: a + b) * c	(* (L[]:: (+ a b)) c)
+L :: a + M :: b + c	reject
+L :: a + M :: (b + c)	(L[]:: (+ a (M[]:: (+ b c))))
+L :: (a + b)	(L[]:: (+ a b))
+L(x) + b	(+ (L x) b)
+/\ a¶/\ L :: b /\ c	(and a (L[]:: (/\ b c)))
+/\ L :: a¶/\ M :: \/ b¶        \/ N :: c => d	(and (L[]:: a) (M[]:: (or b (N[]:: (=> c d)))))
+/\ a /\ L :: b /\ c¶/\ d	reject
+/\ a /\ L :: b = c¶/\ d	(and (/\ a (L[]:: (= b c))) d)
+\/ L :: /\ a¶        /\ M(x) :: \/ b¶                    \/ \A y : N(y) :: c \/ d¶\/ d	(or (L[]:: (and a (M["x"]:: (or (\/ b (A (y) (N["y"]:: (\/ c d)))))))) d)
+a /\ L :: /\ b¶          /\ c	(/\ a (L[]:: (and b c)))
+a /\ L ::¶  /\ b¶  /\ c	(/\ a (L[]:: (and b c)))
+a \/ L :: \/ b \/ c¶          \/ d	(\/ a (L[]:: (or (\/ b c) d)))
+/\ L¶:: a	reject
+/\ L ::¶a	reject
+/\ a¶/\ [] L :: b	(and a ([] (L[]:: b)))
+/\ a¶/\ [] L :: b'	reject
+/\ a¶/\ [] L :: (b')	(and a ([] (L[]:: (' b))))
+L' :: a	reject
+L[1] :: a	reject
+L.a :: b	reject
+(L) :: a	reject
+1 :: a	reject
+"L" :: a	reject
+L() :: a	reject
+L((x)) :: a	reject
+L(x + y) :: a	reject
+L(f(x)) :: a	reject
+L(1) :: a	reject
+L(TRUE) :: a	(L["TRUE"]:: a)
+L(@) :: a	(L["@"]:: a)
+L(<) :: a	reject
+L(x)(y) :: a	reject
+L :: 	reject
+:: a	reject
+- :: a	reject
+~ :: a	reject
+TRUE :: a	(TRUE[]:: a)
+STRING :: a	(STRING[]:: a)
+@ :: a	(@[]:: a)
+a + TRUE :: b + c	reject
+= :: a	(=[]:: a)
+=(x) :: a	(=["x"]:: a)
+' :: a	('[]:: a)
+-. :: a	(-.[]:: a)
+a + < :: b + c	reject
+a + < :: b * c	(+ a (<[]:: (* b c)))
+f[L :: a]	([] f (L[]:: a))
+[f EXCEPT ![L :: a] = M :: b + c]	(except f ([(L[]:: a)] (M[]:: (+ b c))))
+IF L :: a THEN M :: b + c ELSE N :: d	(if (L[]:: a) (M[]:: (+ b c)) (N[]:: d))
+CASE L :: a -> M :: b [] OTHER -> N :: c	(case ((L[]:: a) (M[]:: b)) (other (N[]:: c)))
+LET x == L :: a + b IN M :: x	(let (L[]:: (+ a b)) (M[]:: x))
+[L :: a = b]_v	([]_ (L[]:: (= a b)) v)
+WF_v(L :: a = b)	(WF_ v (L[]:: (= a b)))
+# Subscripts: a name, applied or not, or something in brackets.
+[A]_v	([]_ A v)
+<<A>>_v	(<<>>_ A v)
+WF_v(A)	(WF_ v A)
+SF_v(A)	(SF_ v A)
+[A]_(v)	([]_ A v)
+<<A>>_(v)	(<<>>_ A v)
+WF_(v)(A)	(WF_ v A)
+SF_(v)(A)	(SF_ v A)
+[A]_(-v)	([]_ A (- v))
+<<A>>_(-v)	(<<>>_ A (- v))
+WF_(-v)(A)	(WF_ (- v) A)
+SF_(-v)(A)	(SF_ (- v) A)
+[A]_<<v, w>>	([]_ A (<< v w))
+<<A>>_<<v, w>>	(<<>>_ A (<< v w))
+WF_<<v, w>>(A)	(WF_ (<< v w) A)
+SF_<<v, w>>(A)	(SF_ (<< v w) A)
+[A]_<<v>>	([]_ A (<< v))
+<<A>>_<<v>>	(<<>>_ A (<< v))
+WF_<<v>>(A)	(WF_ (<< v) A)
+SF_<<v>>(A)	(SF_ (<< v) A)
+[A]_{v}	([]_ A ({} v))
+<<A>>_{v}	(<<>>_ A ({} v))
+WF_{v}(A)	(WF_ ({} v) A)
+SF_{v}(A)	(SF_ ({} v) A)
+[A]_{x \in S : v}	([]_ A (filter (x \in S) v))
+<<A>>_{x \in S : v}	(<<>>_ A (filter (x \in S) v))
+WF_{x \in S : v}(A)	(WF_ (filter (x \in S) v) A)
+SF_{x \in S : v}(A)	(SF_ (filter (x \in S) v) A)
+[A]_{v : x \in S}	([]_ A (map v (x \in S)))
+<<A>>_{v : x \in S}	(<<>>_ A (map v (x \in S)))
+WF_{v : x \in S}(A)	(WF_ (map v (x \in S)) A)
+SF_{v : x \in S}(A)	(SF_ (map v (x \in S)) A)
+[A]_{}	([]_ A ({} ))
+<<A>>_{}	(<<>>_ A ({} ))
+WF_{}(A)	(WF_ ({} ) A)
+SF_{}(A)	(SF_ ({} ) A)
+[A]_<<>>	([]_ A (<< ))
+<<A>>_<<>>	(<<>>_ A (<< ))
+WF_<<>>(A)	(WF_ (<< ) A)
+SF_<<>>(A)	(SF_ (<< ) A)
+[A]_[x \in S |-> v]	([]_ A (fn (x \in S) v))
+<<A>>_[x \in S |-> v]	(<<>>_ A (fn (x \in S) v))
+WF_[x \in S |-> v](A)	(WF_ (fn (x \in S) v) A)
+SF_[x \in S |-> v](A)	(SF_ (fn (x \in S) v) A)
+[A]_[a |-> v]	([]_ A (rec (a v)))
+<<A>>_[a |-> v]	(<<>>_ A (rec (a v)))
+WF_[a |-> v](A)	(WF_ (rec (a v)) A)
+SF_[a |-> v](A)	(SF_ (rec (a v)) A)
+[A]_[a : v]	([]_ A (recs (a v)))
+<<A>>_[a : v]	(<<>>_ A (recs (a v)))
+WF_[a : v](A)	(WF_ (recs (a v)) A)
+SF_[a : v](A)	(SF_ (recs (a v)) A)
+[A]_[S -> v]	([]_ A (-> S v))
+<<A>>_[S -> v]	(<<>>_ A (-> S v))
+WF_[S -> v](A)	(WF_ (-> S v) A)
+SF_[S -> v](A)	(SF_ (-> S v) A)
+[A]_[f EXCEPT ![1] = v]	([]_ A (except f ([1] v)))
+<<A>>_[f EXCEPT ![1] = v]	(<<>>_ A (except f ([1] v)))
+WF_[f EXCEPT ![1] = v](A)	(WF_ (except f ([1] v)) A)
+SF_[f EXCEPT ![1] = v](A)	(SF_ (except f ([1] v)) A)
+[A]_[B]_w	([]_ A ([]_ B w))
+<<A>>_[B]_w	(<<>>_ A ([]_ B w))
+[A]_<<B>>_w	([]_ A (<<>>_ B w))
+<<A>>_<<B>>_w	(<<>>_ A (<<>>_ B w))
+[A]_@	([]_ A @)
+<<A>>_@	(<<>>_ A @)
+WF_@(A)	(WF_ @ A)
+SF_@(A)	(SF_ @ A)
+[A]_TRUE	([]_ A true)
+<<A>>_TRUE	(<<>>_ A true)
+WF_TRUE(A)	(WF_ true A)
+SF_TRUE(A)	(SF_ true A)
+[A]_BOOLEAN	([]_ A BOOLEAN)
+<<A>>_BOOLEAN	(<<>>_ A BOOLEAN)
+WF_BOOLEAN(A)	(WF_ BOOLEAN A)
+SF_BOOLEAN(A)	(SF_ BOOLEAN A)
+[A]_1a	([]_ A 1a)
+<<A>>_1a	(<<>>_ A 1a)
+WF_1a(A)	(WF_ 1a A)
+SF_1a(A)	(SF_ 1a A)
+[A]_-v	reject
+<<A>>_-v	reject
+WF_-v(A)	reject
+SF_-v(A)	reject
+[A]_~v	reject
+<<A>>_~v	reject
+WF_~v(A)	reject
+SF_~v(A)	reject
+[A]_[]v	reject
+<<A>>_[]v	reject
+WF_[]v(A)	reject
+SF_[]v(A)	reject
+[A]_<>v	reject
+<<A>>_<>v	reject
+WF_<>v(A)	reject
+SF_<>v(A)	reject
+[A]_SUBSET v	reject
+<<A>>_SUBSET v	reject
+WF_SUBSET v(A)	reject
+SF_SUBSET v(A)	reject
+[A]_UNION v	reject
+<<A>>_UNION v	reject
+WF_UNION v(A)	reject
+SF_UNION v(A)	reject
+[A]_DOMAIN v	reject
+<<A>>_DOMAIN v	reject
+WF_DOMAIN v(A)	reject
+SF_DOMAIN v(A)	reject
+[A]_ENABLED v	reject
+<<A>>_ENABLED v	reject
+WF_ENABLED v(A)	reject
+SF_ENABLED v(A)	reject
+[A]_UNCHANGED v	reject
+<<A>>_UNCHANGED v	reject
+WF_UNCHANGED v(A)	reject
+SF_UNCHANGED v(A)	reject
+[A]_1	reject
+<<A>>_1	reject
+WF_1(A)	reject
+SF_1(A)	reject
+[A]_"s"	reject
+<<A>>_"s"	reject
+WF_"s"(A)	reject
+SF_"s"(A)	reject
+[A]_IF a THEN b ELSE c	reject
+<<A>>_IF a THEN b ELSE c	reject
+WF_IF a THEN b ELSE c(A)	reject
+SF_IF a THEN b ELSE c(A)	reject
+[A]_\A x : x	reject
+<<A>>_\A x : x	reject
+WF_\A x : x(A)	reject
+SF_\A x : x(A)	reject
+[A]_\E x \in S : x	reject
+<<A>>_\E x \in S : x	reject
+WF_\E x \in S : x(A)	reject
+SF_\E x \in S : x(A)	reject
+[A]_CHOOSE x : x	reject
+<<A>>_CHOOSE x : x	reject
+WF_CHOOSE x : x(A)	reject
+SF_CHOOSE x : x(A)	reject
+[A]_CASE a -> b	reject
+<<A>>_CASE a -> b	reject
+WF_CASE a -> b(A)	reject
+SF_CASE a -> b(A)	reject
+[A]_LET x == 1 IN x	reject
+<<A>>_LET x == 1 IN x	reject
+WF_LET x == 1 IN x(A)	reject
+SF_LET x == 1 IN x(A)	reject
+[A]_LAMBDA x : x	reject
+<<A>>_LAMBDA x : x	reject
+WF_LAMBDA x : x(A)	reject
+SF_LAMBDA x : x(A)	reject
+[A]_/\ v	reject
+<<A>>_/\ v	reject
+WF_/\ v(A)	reject
+SF_/\ v(A)	reject
+[A]_\/ v	reject
+<<A>>_\/ v	reject
+WF_\/ v(A)	reject
+SF_\/ v(A)	reject
+[A]_+	reject
+<<A>>_+	reject
+WF_+(A)	reject
+SF_+(A)	reject
+[A]_+(v, w)	reject
+<<A>>_+(v, w)	reject
+WF_+(v, w)(A)	reject
+SF_+(v, w)(A)	reject
+[A]_WF_v(w)	reject
+<<A>>_WF_v(w)	reject
+WF_WF_v(w)(A)	reject
+SF_WF_v(w)(A)	reject
+[A]_'	reject
+<<A>>_'	reject
+WF_'(A)	reject
+SF_'(A)	reject
+[A]_	reject
+<<A>>_	reject
+WF_(A)	reject
+SF_(A)	reject
+[A]_v'	(' ([]_ A v))
+[A]_v[1]	([] ([]_ A v) 1)
+[A]_v.f	(. ([]_ A v) f)
+[A]_(v)'	(' ([]_ A v))
+[A]_v^+	(^+ ([]_ A v))
+[A]_v = b	(= ([]_ A v) b)
+[A]_v /\ [B]_w	(/\ ([]_ A v) ([]_ B w))
+<<A>>_v'	(' (<<>>_ A v))
+[][A]_v	([] ([]_ A v))
+[][A]_v'	reject
+[]<<A>>_(v')	([] (<<>>_ A (' v)))
+[A]_v :: b	reject
+[A]_(L :: v)	([]_ A (L[]:: v))
+[L :: A]_v	([]_ (L[]:: A) v)
+WF_v	reject
+WF_(v)	reject
+WF_f(v)(A)	(WF_ (f v) A)
+WF_f(v, w)(A)	(WF_ (f v w) A)
+WF_v(A, B)	reject
+WF_v(A)(B)	(WF_ (v A) B)
+WF_v(A)[1]	([] (WF_ v A) 1)
+WF_v(A)'	(' (WF_ v A))
+WF_v(A) /\ SF_w(B)	(/\ (WF_ v A) (SF_ w B))
+[](WF_v(A))	([] (WF_ v A))
+WF_v (A)	(WF_ v A)
+WF_ v(A)	(WF_ v A)
+WF_v[1](A)	reject
+WF_f.g(A)	reject
+WF_v(WF_w(A))	(WF_ v (WF_ w A))
+WF_(WF_w(A))(B)	(WF_ (WF_ w A) B)
+WF_v()	reject
+WF_v(=)	(WF_ v `=`)
+WF_v(LAMBDA x : x)	(WF_ v (lambda (x) x))
+a + WF_v(A)	(+ a (WF_ v A))
+WF_v(a + b)	(WF_ v (+ a b))
+[a = b]_v	([]_ (= a b) v)
+<<a = b>>_v	(<<>>_ (= a b) v)
+\A x \in S : WF_v(f(x))	(A (x \in S) (WF_ v (f x)))
+\A x \in S : WF_v(f(x)) /\ SF_v(g(x))	(A (x \in S) (/\ (WF_ v (f x)) (SF_ v (g x))))
+# Bounds: what follows `x \in` is a set, whatever operators are in it.
+{x \in S}	({} (\in x S))
+{x \in S /\ y}	({} (\in x (/\ S y)))
+{x \in S = T}	({} (\in x (= S T)))
+{x \in S, y}	({} (\in x S) y)
+{x \in S => T, y, a = b}	({} (\in x (=> S T)) y (= a b))
+{(x) \in S /\ y}	({} (/\ (\in x S) y))
+{x \in S \X T : a}	(filter (x \in (\X S T)) a)
+{x \in S /\ y : a}	(filter (x \in (/\ S y)) a)
+{<<x, y>> \in S : a}	(filter (<<x y>> \in S) a)
+{x \in {y \in S : b} : c}	(filter (x \in (filter (y \in S) b)) c)
+{x \in {y \in S}}	({} (\in x ({} (\in y S))))
+{x \in S : y \in T}	(filter (x \in S) (\in y T))
+{x \in S : a, b}	reject
+{x \in }	reject
+{y, x \in S}	reject
+{<<x \in S, y>>}	({} (<< (\in x S) y))
+{<<x \in S>>_v : y \in T}	(map (<<>>_ (\in x S) v) (y \in T))
+[<<x \in S>>_v]_w	([]_ (<<>>_ (\in x S) v) w)
+f[<<x \in S>>]	([] f (<< (\in x S)))
+{y, (x \in S)}	({} y (\in x S))
+f[x \in S]	reject
+f[x, y \in S]	reject
+f[(x \in S)]	([] f (\in x S))
+f[y, (x \in S)]	([] f y (\in x S))
+[x \in S |-> a]	(fn (x \in S) a)
+[x, y \in S, z \in T |-> a]	(fn (x y \in S) (z \in T) a)
+[<<x, y>> \in S, z \in T |-> a]	(fn (<<x y>> \in S) (z \in T) a)
+[x \in S]_v	reject
+[(x) \in S]_v	([]_ (\in x S) v)
+[x \in S -> T]	reject
+[x \in S EXCEPT ![1] = 2]	reject
+[(x \in S) -> T]	(-> (\in x S) T)
+[x |-> a, y |-> b]	(rec (x a) (y b))
+[x : a, y : b]	(recs (x a) (y b))
+[x \in S = T |-> a]	(fn (x \in (= S T)) a)
+[x \in [y \in S |-> a] |-> b]	(fn (x \in (fn (y \in S) a)) b)
+# `\in` by its symbol after a comma binds nothing.
+{a, \in(x, S)}	({} a (\in x S))
+{a, x, \in(x, S)}	({} a x (\in x S))
+{\in(x, S), a}	({} (\in x S) a)
+f[a, \in(x, S)]	([] f a (\in x S))
+f[a, \in]	([] f a `\in`)
+# A field after a prime closes the expression a label holds.
+[] L :: b'.f	([] (L[]:: (. (' b) f)))
+[] L :: b'.f'	reject

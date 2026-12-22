@@ -27,6 +27,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column.
   It runs on its own thread, and nesting past `MAX_DEPTH` is an error. Nothing walks the tree by
   recursion, dropping it included: a chain like `1 + 1 + …` is as deep as it is long.
+  The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `tests/cli.rs`: runs the built binary.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser on a pinned corpus in CI;
@@ -34,7 +35,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   and `sany/corpus/operators/`: proofs, and operator symbols, labels, nested modules and instances,
   that SANY accepts and mistakes it rejects, one per file; `sany/corpus/nesting/`: nesting both parse;
   `sany/corpus/precedence/`: bulleted lists. `scripts/precedence-cases.sh` adds a module per mix of
-  two or three operators to the corpus.
+  two or three operators to the corpus. `sany/trees.tsv`: expressions with SANY's tree of each, from
+  `sany/Tree.java`; a parser test holds tlala's trees to them.
 
 ## Next
 
