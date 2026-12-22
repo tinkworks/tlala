@@ -103,10 +103,11 @@ const VOID: Prec = prec("", 0, 0, Assoc::None);
 /// The prefix minus, `-` in an expression and `-.` where it is defined.
 const NEG: Prec = prec("-.", 120, 120, Assoc::None);
 
-/// What follows `[A]_` or `<<A>>_`: postfix operators apply to it, infix ones to the whole action.
-/// Not from SANY's table: it keeps the reading tlala had before #30. SANY reads a subscript by its
-/// grammar, which rejects one that starts with a prefix operator (#46).
-const SUBSCRIPT: Prec = prec("_", 145, 145, Assoc::None);
+/// What follows `[A]_` or `<<A>>_`. Not from SANY's table: as in SANY's grammar, what comes after
+/// the subscript (an infix or postfix operator, `[x]`, `.f`) applies to the whole action, so
+/// `[A]_v'` is `([A]_v)'`. SANY also rejects a subscript that starts with a prefix operator, which
+/// tlala reads (#46).
+const SUBSCRIPT: Prec = prec("_", 180, 180, Assoc::None);
 
 /// An infix operator. `\X` is SANY's only `nfix` operator; it parses as an infix one.
 fn infix(tok: &Tok) -> Option<Prec> {
@@ -1001,6 +1002,9 @@ impl Parser {
             return self.conflict(left, NEG);
         }
         let mut e = self.prefix()?;
+        if left == SUBSCRIPT {
+            return Ok(e);
+        }
         loop {
             e = match self.peek() {
                 Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => {
@@ -1537,6 +1541,8 @@ mod tests {
             ("- a ^ - b", "^", "-", "- b"),
             ("a \\cdot b + c", "\\cdot", "+", "+ c"),
             ("a + b \\cdot c", "+", "\\cdot", "\\cdot c"),
+            ("[][A]_v'", "[]", "'", "'"),
+            ("ENABLED <<A>>_v^+", "ENABLED", "^+", "^+"),
         ] {
             conflict(src, left, right, at);
         }
@@ -1557,7 +1563,10 @@ mod tests {
             ("[]f[x]", "([] ([] f x))"),
             ("UNCHANGED r.a", "(UNCHANGED (. r a))"),
             ("a \\cdot b \\cdot c", "(\\cdot (\\cdot a b) c)"),
-            ("[A]_x' /\\ <<A>>_v", "(/\\ ([]_ A (' x)) ?)"),
+            ("[A]_x' /\\ <<A>>_v", "(/\\ (' ([]_ A x)) ?)"),
+            ("[A]_v[1]", "([] ([]_ A v) 1)"),
+            ("[A]_v.f", "(. ([]_ A v) f)"),
+            ("[A]_(v')", "([]_ A (' v))"),
         ] {
             assert_eq!(body(src), sx, "{src}");
         }
