@@ -1,0 +1,5 @@
+---- MODULE BadTabStops ----
+X ==
+	/\ ( TRUE
+       )
+====

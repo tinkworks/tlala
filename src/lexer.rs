@@ -1,6 +1,7 @@
 //! TLA+ text to tokens. Comments are dropped; each token keeps its line and column (from 1, in
 //! characters), which the parser needs: a junction list (`/\` or `\/` bullets) is laid out by column.
-//! Text before the first `---- MODULE` line and after the `====` that ends it is not read.
+//! Text before the first `---- MODULE`, wherever it stands on its line, and after the `====` that ends
+//! that module is not read.
 
 use std::fmt;
 
@@ -16,7 +17,7 @@ pub(crate) enum Tok {
     Kw(&'static str),
     /// The start of a proof step or a reference to one, as written: `<1>2.`, `<1>a`, `<*>`, `<+>.`.
     Step(String),
-    /// Four or more `-` then `MODULE` on the same line: the start of a module, nested ones included.
+    /// Four or more `-`, spaces or none, then `MODULE`: the start of a module, nested ones included.
     Begin,
     /// Four or more `-`: the end of a module's header, and its separators.
     Dashes,
@@ -45,6 +46,11 @@ pub(crate) struct Token {
     pub(crate) tok: Tok,
     pub(crate) line: usize,
     pub(crate) col: usize,
+    /// The column with tab stops every 8, as SANY counts: a junction list is laid out by these.
+    pub(crate) stop: usize,
+    /// Written `/\` or `\/`: only these can be a list's bullets. `\land` and `\lor` are the same
+    /// operators, but SANY reads them only between operands.
+    pub(crate) bullet: bool,
 }
 
 /// The level of a step token: its number, `-1` for `<*>` and `-2` for `<+>`, or `None` when the
@@ -275,27 +281,19 @@ pub(crate) const BACKSLASH: &[(&str, &str)] = &[
     ("wr", "\\wr"),
 ];
 
-/// The tokens of the first module in `src`, ending with `End` (or `Eof` if it has none) and `Eof`.
-pub(crate) fn lex(src: &str) -> Result<Vec<Token>, LexError> {
-    let Some(first) = header_line(src) else {
-        return Err(LexError { line: 1, col: 1, msg: "no `---- MODULE Name ----` line".into() });
+/// The tokens of the first module in `src`, ending with `End` (or `Eof` if it has none) and `Eof`, and
+/// the first text that is no token, if any: the tokens then stop there, with an `Eof` at its place. So
+/// the parser can say whether a syntax error comes before it.
+pub(crate) fn lex(src: &str) -> (Vec<Token>, Option<LexError>) {
+    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: 1, col: 1, stop: 1, begin: 1, out: Vec::new(), depth: 0 };
+    let bad = if lx.skip_to_module() {
+        lx.run().err()
+    } else {
+        Some(LexError { line: 1, col: 1, msg: "no module: start it with a `---- MODULE Name ----` line and end it with `====`".into() })
     };
-    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: 1, col: 1, out: Vec::new(), depth: 0 };
-    while lx.line < first {
-        lx.bump();
-    }
-    lx.run()?;
-    Ok(lx.out)
-}
-
-/// The line (from 1) of the module header: four dashes, then `MODULE`.
-fn header_line(src: &str) -> Option<usize> {
-    src.lines()
-        .position(|l| {
-            let t = l.trim_start();
-            t.starts_with("----") && t.trim_start_matches('-').trim_start().starts_with("MODULE")
-        })
-        .map(|i| i + 1)
+    let (line, col) = bad.as_ref().map_or((lx.line, lx.col), |e| (e.line, e.col));
+    lx.out.push(Token { tok: Tok::Eof, line, col, stop: lx.stop, bullet: false });
+    (lx.out, bad)
 }
 
 struct Lexer {
@@ -303,6 +301,10 @@ struct Lexer {
     pos: usize,
     line: usize,
     col: usize,
+    /// The column with tab stops (see [`Token::stop`]).
+    stop: usize,
+    /// Where the token being read began, with tab stops.
+    begin: usize,
     out: Vec<Token>,
     /// How many modules are open: a nested module's `====` doesn't end the text that is read.
     depth: usize,
@@ -322,9 +324,10 @@ impl Lexer {
         self.pos += 1;
         if c == '\n' {
             self.line += 1;
-            self.col = 1;
+            (self.col, self.stop) = (1, 1);
         } else {
             self.col += 1;
+            self.stop = if c == '\t' { (self.stop - 1) / 8 * 8 + 9 } else { self.stop + 1 };
         }
         Some(c)
     }
@@ -333,13 +336,30 @@ impl Lexer {
         Err(LexError { line, col, msg: msg.into() })
     }
 
+    /// Moves to the first `----` that `MODULE` follows, in a comment or a string too: SANY reads
+    /// nothing else of the text before a module.
+    fn skip_to_module(&mut self) -> bool {
+        while self.at(0).is_some() {
+            let dashes = self.run_of(0, |c| c == '-');
+            if dashes >= 4 && self.module_follows(dashes).is_some() {
+                return true;
+            }
+            for _ in 0..dashes.max(1) {
+                self.bump();
+            }
+        }
+        false
+    }
+
+    /// Adds the token that began at `line` and `col`, and at [`Lexer::begin`]'s tab stop.
     fn push(&mut self, tok: Tok, line: usize, col: usize) {
-        self.out.push(Token { tok, line, col });
+        self.out.push(Token { tok, line, col, stop: self.begin, bullet: false });
     }
 
     fn run(&mut self) -> Result<(), LexError> {
         while let Some(c) = self.at(0) {
             let (line, col) = (self.line, self.col);
+            self.begin = self.stop;
             if c.is_whitespace() {
                 self.bump();
             } else if self.starts("\\*") {
@@ -352,7 +372,7 @@ impl Lexer {
                 while self.at(0) == Some('-') {
                     self.bump();
                 }
-                if let Some(n) = self.module_follows() {
+                if let Some(n) = self.module_follows(0) {
                     for _ in 0..n {
                         self.bump();
                     }
@@ -397,6 +417,9 @@ impl Lexer {
                     self.bump();
                 }
                 self.push(Tok::Op(op), line, col);
+                if let Some(t) = self.out.last_mut() {
+                    t.bullet = matches!(op, "/\\" | "\\/");
+                }
             } else if c == '\\' {
                 self.bump();
                 self.push(Tok::Op("\\"), line, col);
@@ -404,18 +427,14 @@ impl Lexer {
                 return Self::err(line, col, format!("unexpected character `{c}`"));
             }
         }
-        let (line, col) = (self.line, self.col);
-        self.push(Tok::Eof, line, col);
         Ok(())
     }
 
-    /// After dashes, spaces and then the word `MODULE` on the same line: the start of a module (SANY's
-    /// `BEGIN_MODULE`). Their length.
-    fn module_follows(&self) -> Option<usize> {
-        let k = self.run_of(0, |c| c == ' ' || c == '\t');
-        let word = self.run_of(k, |c| c.is_ascii_alphanumeric() || c == '_');
-        let w = self.chars.get(self.pos + k..self.pos + k + word)?;
-        w.iter().copied().eq("MODULE".chars()).then_some(k + word)
+    /// After dashes, from `k` on, spaces (no tab) and then `MODULE`, whatever comes after it: the start of
+    /// a module (SANY's `BEGIN_MODULE`), so `---- MODULES` begins one named `S`. Their length.
+    fn module_follows(&self, k: usize) -> Option<usize> {
+        let spaces = self.run_of(k, |c| c == ' ');
+        "MODULE".chars().enumerate().all(|(i, c)| self.at(k + spaces + i) == Some(c)).then_some(spaces + "MODULE".len())
     }
 
     /// How many characters from `k` on are `f`.
@@ -543,6 +562,12 @@ impl Lexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tokens, or the text that is none.
+    fn lex(src: &str) -> Result<Vec<Token>, LexError> {
+        let (toks, bad) = super::lex(src);
+        bad.map_or(Ok(toks), Err)
+    }
 
     fn toks(src: &str) -> Vec<Tok> {
         lex(&format!("---- MODULE M ----\n{src}\n====")).unwrap().into_iter().map(|t| t.tok).skip(3).collect()
@@ -700,6 +725,47 @@ mod tests {
         assert_eq!(t[3].tok, Tok::Ident("x".into()));
         assert_eq!((t[3].line, t[3].col), (3, 1));
         assert_eq!(t.last().map(|t| &t.tok), Some(&Tok::Eof));
+    }
+
+    /// The first `----` that `MODULE` follows starts the module, wherever it stands: after text on its
+    /// line, in a comment, with a name right after it (#31). A tab after the dashes is no part of it.
+    #[test]
+    fn a_module_starts_at_the_first_dashes_and_module() {
+        for (src, line, col, name) in [
+            ("text ---- MODULE M ----\n====", 1, 6, "M"),
+            ("\u{feff}---- MODULE M ----\n====", 1, 2, "M"),
+            ("a ---- b -----MODULE M ----\n====", 1, 10, "M"),
+            ("(* ---- MODULE Fake *)\n---- MODULE M ----\n====", 1, 4, "Fake"),
+            ("---- MODULES are\n---- MODULE M ----\n====", 1, 1, "S"),
+            ("----\tMODULE N\n--- MODULE N\n----\nMODULE N\n  ---- MODULE M ----\n====", 5, 3, "M"),
+        ] {
+            let (t, _) = super::lex(src);
+            assert_eq!((&t[0].tok, t[0].line, t[0].col), (&Tok::Begin, line, col), "{src}");
+            assert_eq!(t[1].tok, Tok::Ident(name.into()), "{src}");
+        }
+        for src in ["", "----\tMODULE M ----\n====", "---- Module M ----\n===="] {
+            let e = lex(src).unwrap_err();
+            assert_eq!((e.line, e.col), (1, 1), "{src}");
+            assert!(e.msg.contains("---- MODULE Name ----"), "{e:?}");
+        }
+        assert_eq!(toks("----\tMODULE N"), [Tok::Dashes, Tok::Kw("MODULE"), Tok::Ident("N".into()), Tok::End, Tok::Eof]);
+    }
+
+    /// The tokens before text that is no token are kept, and an `Eof` stands in its place (#35).
+    #[test]
+    fn tokens_stop_at_bad_text() {
+        let (t, bad) = super::lex("---- MODULE M ----\nx == 1 (* open\n====\n");
+        let last = t.last().unwrap();
+        assert_eq!((&last.tok, last.line, last.col, t.len()), (&Tok::Eof, 2, 8, 7));
+        assert_eq!(bad.map(|e| (e.line, e.col)), Some((2, 8)));
+    }
+
+    /// Tabs reach to the next multiple of 8, as in SANY; the column to show counts characters.
+    #[test]
+    fn tab_stops_are_every_8_columns() {
+        let t = lex("---- MODULE M ----\n\ta\tb\n       \tc \t \td\n====").unwrap();
+        let at: Vec<(usize, usize)> = t[3..7].iter().map(|t| (t.col, t.stop)).collect();
+        assert_eq!(at, [(2, 9), (4, 17), (9, 9), (14, 25)]);
     }
 
     #[test]

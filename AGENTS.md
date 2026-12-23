@@ -24,13 +24,15 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/main.rs`: the command line, its exit codes, and the test that every target spec parses.
 - `src/lexer.rs`: text to tokens with line and column; one spelling per operator.
 - `src/parser.rs`: tokens to `src/ast.rs`, by SANY's precedence ranges (`sany/operators.txt`, which a
-  test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column.
+  test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column,
+  in brackets too. What tlala doesn't read yet is noted and parsed over, so a later syntax error wins.
   It runs on its own thread, and nesting past `MAX_DEPTH` is an error. Nothing walks the tree by
   recursion, dropping it included: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `tests/cli.rs`: runs the built binary.
 - `tests/specs/`: copies of the target specs, with where each came from.
-- `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser on a pinned corpus in CI;
+- `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
+  pinned corpus in CI;
   `sany/known-gaps.tsv` lists the files they disagree on, and only shrinks. `sany/corpus/proofs/`
   and `sany/corpus/operators/`: proofs, and operator symbols, labels, nested modules and instances,
   that SANY accepts and mistakes it rejects, one per file; `sany/corpus/nesting/`: nesting both parse;

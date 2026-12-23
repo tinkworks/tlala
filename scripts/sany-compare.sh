@@ -8,8 +8,8 @@
 # that SANY accepts or rejects, so a wrong accept fails too), the mixes of operators that
 # scripts/precedence-cases.sh writes, and tlaplus/Examples' specifications/ at the commit in
 # sany/pins.tsv. tlala exit 0 or 4 means valid, 1 invalid; any other exit fails. SANY's side is
-# sany/Parse.java, one JVM for every file: the parser alone, as `tlala parse` reads only the file
-# it is given.
+# sany/Parse.java, one JVM for every file: the parser and the check of the module's name against
+# the file's, as `tlala parse` reads only the file it is given.
 #
 # Fails when a file disagrees and isn't listed, when a listed file agrees now (delete its line), and
 # when a listed file's tlala exit code or path changed. The list can only shrink.

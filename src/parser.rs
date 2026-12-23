@@ -21,38 +21,81 @@ pub(crate) struct ParseError {
 
 type Result<T> = std::result::Result<T, ParseError>;
 
-/// Parses the first module in `src`, on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
+/// Parses the first module in `src`; a file's must be named `file`, its name without `.tla`.
+///
+/// The whole module is read before the answer: a syntax error anywhere in it comes before a wrong name,
+/// as in SANY, and both before TLA+ that tlala doesn't read yet (#35).
+///
+/// It runs on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
 /// whatever the caller's stack is. One thread serves every parse: a new thread for each made a
 /// parse of a target spec take twice as long (#36).
-pub(crate) fn parse(src: &str) -> Result<Module> {
+pub(crate) fn parse(src: &str, file: Option<&str>) -> Result<Module> {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
         let (jobs, todo) = mpsc::channel::<Job>();
         let parser = std::thread::Builder::new().name("parse".to_owned()).stack_size(STACK);
         parser
             .spawn(move || {
-                for (src, answer) in todo {
+                for (src, file, answer) in todo {
                     // A caller that is gone wants no answer, and the next one still gets its own.
-                    let _ = answer.send(std::panic::catch_unwind(|| parse_here(&src)));
+                    let _ = answer.send(std::panic::catch_unwind(|| parse_here(&src, file.as_deref())));
                 }
             })
             .unwrap_or_else(|e| panic!("start a thread with a {STACK}-byte stack to parse on: {e}"));
         jobs
     });
     let (answer, answered) = mpsc::channel();
-    jobs.send((src.to_owned(), answer)).expect("the parser's thread runs as long as the program");
+    jobs.send((src.to_owned(), file.map(str::to_owned), answer)).expect("the parser's thread runs as long as the program");
     match answered.recv().expect("the parser's thread answers every parse") {
         Ok(parsed) => parsed,
         Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
-/// A text to parse, and where its module, its error or the parser's panic goes.
-type Job = (String, mpsc::Sender<std::thread::Result<Result<Module>>>);
+/// A text to parse, the name its file gives it, and where its module, its error or the parser's panic goes.
+type Job = (String, Option<String>, mpsc::Sender<std::thread::Result<Result<Module>>>);
 
-fn parse_here(src: &str) -> Result<Module> {
-    let toks = lex(src).map_err(|e| ParseError { line: e.line, col: e.col, msg: e.msg, unsupported: false })?;
-    Parser { toks, pos: 0, fences: Vec::new(), levels: Vec::new(), defbreaks: None, depth: 0, last_op: VOID, open: false }.module()
+fn parse_here(src: &str, file: Option<&str>) -> Result<Module> {
+    let (toks, bad) = lex(src);
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        fences: Vec::new(),
+        levels: Vec::new(),
+        defbreaks: None,
+        depth: 0,
+        last_op: VOID,
+        open: false,
+        unread: None,
+    };
+    let parsed = p.module();
+    // The tokens stop at text that is no token, so a syntax error is before it or there.
+    if let Some(bad) = bad
+        && !parsed.as_ref().is_err_and(|e| (e.line, e.col) < (bad.line, bad.col))
+    {
+        return Err(ParseError { line: bad.line, col: bad.col, msg: bad.msg, unsupported: false });
+    }
+    let module = parsed?;
+    if let Some(file) = file
+        && file != module.name
+    {
+        let name = &module.name;
+        let case = if file.eq_ignore_ascii_case(name) { " (upper and lower case differ)" } else { "" };
+        // The name is the token after the module's first.
+        let at = &p.toks[1];
+        return Err(ParseError {
+            line: at.line,
+            col: at.col,
+            msg: format!(
+                "module `{name}` is in a file named `{file}.tla`{case}: rename the file to `{name}.tla`, or the module to `{file}`"
+            ),
+            unsupported: false,
+        });
+    }
+    match p.unread {
+        Some(e) => Err(e),
+        None => Ok(module),
+    }
 }
 
 /// How deep the parser goes: modules, `ASSUME`s, proofs and expressions, each a level, and in an
@@ -219,11 +262,21 @@ fn op_symbol(tok: &Tok) -> Option<&'static str> {
     }
 }
 
+/// A bullet of the junction list being read.
+struct Fence {
+    /// Its column with tab stops: the item ends at a token at or left of it.
+    stop: usize,
+    line: usize,
+    col: usize,
+}
+
 struct Parser {
     toks: Vec<Token>,
     pos: usize,
-    /// The columns of the junction lists being read, innermost last.
-    fences: Vec<usize>,
+    /// The bullets of the junction lists being read, innermost last. Brackets inside an item don't lift
+    /// its fence: SANY rejects a token of an item that isn't right of its bullet, a closing bracket
+    /// included (`checkIndentation`).
+    fences: Vec<Fence>,
     /// The levels of the proofs being read, innermost last: a proof's step number `<n>`, or `-1`
     /// before its first step (SANY's `proofLevelStack`).
     levels: Vec<i64>,
@@ -237,6 +290,10 @@ struct Parser {
     /// Whether the expression read last is an infix (not `\X`) or postfix operator's with no
     /// parentheses around it. The tree doesn't say, and only [`Parser::labeled`] asks.
     open: bool,
+    /// The first place with TLA+ that tlala doesn't read yet. The parser goes on after it, as SANY's
+    /// grammar has it, so that a syntax error later on is found; the tree holds something else there,
+    /// and nobody gets it.
+    unread: Option<ParseError>,
 }
 
 /// Proofs nest at most this deep, as in SANY.
@@ -336,15 +393,30 @@ impl Parser {
 
     /// The next token, or `Eof` when it sits at or left of the innermost junction list's bullets.
     fn peek(&self) -> &Tok {
-        let t = self.raw();
-        match self.fences.last() {
-            Some(&c) if t.col <= c => &EOF,
-            _ => &t.tok,
-        }
+        self.peek_at(0)
     }
 
+    /// The token `k` after the next, or `Eof` where [`Parser::peek`] would say so.
     fn peek_at(&self, k: usize) -> &Tok {
-        &self.toks[(self.pos + k).min(self.toks.len() - 1)].tok
+        let t = &self.toks[(self.pos + k).min(self.toks.len() - 1)];
+        if self.fenced(t) { &EOF } else { &t.tok }
+    }
+
+    /// Whether `t` can't belong to the junction item being read, for its column.
+    fn fenced(&self, t: &Token) -> bool {
+        self.fences.last().is_some_and(|f| t.stop <= f.stop)
+    }
+
+    /// The next token for an error message; one that its column keeps out of a junction item says so.
+    fn found(&self) -> String {
+        let t = self.raw();
+        match self.fences.last() {
+            Some(f) if self.fenced(t) && !matches!(t.tok, Tok::Begin | Tok::Dashes | Tok::End | Tok::Eof) => format!(
+                "{}, which isn't right of the bullet at {}:{}: finish that bullet's item before it, or indent it more",
+                t.tok, f.line, f.col
+            ),
+            _ => t.tok.to_string(),
+        }
     }
 
     fn next(&mut self) -> Tok {
@@ -372,23 +444,25 @@ impl Parser {
         Err(ParseError { line: t.line, col: t.col, msg: msg.into(), unsupported: false })
     }
 
-    fn unsupported<T>(&self, what: &str) -> Result<T> {
+    /// Notes that `what`, at the next token, isn't read yet, unless something before it wasn't.
+    fn unsupported(&mut self, what: &str) {
         let t = self.raw();
-        Err(ParseError { line: t.line, col: t.col, msg: format!("{what} is valid TLA+ that tlala doesn't read yet"), unsupported: true })
+        let e =
+            ParseError { line: t.line, col: t.col, msg: format!("{what} is valid TLA+ that tlala doesn't read yet"), unsupported: true };
+        self.unread.get_or_insert(e);
     }
 
     fn expect(&mut self, tok: &Tok) -> Result<()> {
-        if self.eat(tok) { Ok(()) } else { self.fail(format!("expected {tok}, found {}", self.peek())) }
+        if self.eat(tok) { Ok(()) } else { self.fail(format!("expected {tok}, found {}", self.found())) }
     }
 
     fn ident(&mut self) -> Result<String> {
-        match self.next() {
-            Tok::Ident(s) => Ok(s),
-            t => {
-                self.pos -= usize::from(t != Tok::Eof);
-                self.fail(format!("expected a name, found {t}"))
-            }
-        }
+        let Tok::Ident(s) = self.peek() else {
+            return self.fail(format!("expected a name, found {}", self.found()));
+        };
+        let s = s.clone();
+        self.pos += 1;
+        Ok(s)
     }
 
     /// Runs `f` a level deeper, or fails at the next token if that is past [`MAX_DEPTH`].
@@ -429,7 +503,7 @@ impl Parser {
                     self.pos += 1;
                     return Ok(Module { name, extends, units });
                 }
-                Tok::Eof => return self.fail(format!("expected the end of module `{name}`, `====`, found the end of the file")),
+                Tok::Eof => return self.fail(format!("module `{name}` has no end: add a `====` line after its last definition")),
                 Tok::Begin => {
                     units.push(Unit::Module(self.module()?));
                     after_module = true;
@@ -588,14 +662,14 @@ impl Parser {
                     params = self.comma_list(Self::param)?;
                     self.expect(&Tok::Op(")"))?;
                 } else if self.eat(&Tok::Op("[")) {
-                    fn_bounds = self.bounds(false)?;
+                    fn_bounds = self.quant_bounds()?;
                     self.expect(&Tok::Op("]"))?;
                 }
                 first
             }
         };
         if !self.eat(&Tok::Op("==")) {
-            return self.fail(format!("expected `==` after `{name}`, found {}", self.peek()));
+            return self.fail(format!("expected `==` after `{name}`, found {}", self.found()));
         }
         let body = if self.is(&Tok::Kw("INSTANCE")) {
             if symbol || !fn_bounds.is_empty() {
@@ -622,7 +696,7 @@ impl Parser {
                             p.last_op = symbol_prec(op);
                             op.to_owned()
                         }
-                        None => return p.fail(format!("expected a name or an operator to replace, found {t}")),
+                        None => return p.fail(format!("expected a name or an operator to replace, found {}", p.found())),
                     },
                 };
                 p.pos += 1;
@@ -653,7 +727,7 @@ impl Parser {
             self.pos += 1;
         }
         if !assume_kw(self.peek()) {
-            return self.fail(format!("expected `ASSUME`, found {}", self.peek()));
+            return self.fail(format!("expected `ASSUME`, found {}", self.found()));
         }
         self.pos += 1;
         let assume = self.comma_list(|p| {
@@ -667,7 +741,7 @@ impl Parser {
             })
         })?;
         if !matches!(self.peek(), Tok::Kw("PROVE" | "[]PROVE")) {
-            return self.fail(format!("expected `PROVE` or `,`, found {}", self.peek()));
+            return self.fail(format!("expected `PROVE` or `,`, found {}", self.found()));
         }
         self.pos += 1;
         Ok(AssumeProve { labels, assume, prove: self.expr()? })
@@ -686,7 +760,7 @@ impl Parser {
         };
         if level.is_empty() {
             if !new {
-                return self.fail(format!("expected `NEW`, found {}", self.peek()));
+                return self.fail(format!("expected `NEW`, found {}", self.found()));
             }
         } else {
             self.pos += 1;
@@ -806,7 +880,7 @@ impl Parser {
     fn step(&mut self, qed: bool) -> Result<Step> {
         let line = self.raw().line;
         let Tok::Step(name) = self.peek().clone() else {
-            let found = self.peek();
+            let found = self.found();
             return self.fail(format!("expected a step like `<1>2.`{}, found {found}", if qed { "" } else { " or the `QED` step" }));
         };
         if !self.correct_level(&name)? {
@@ -840,7 +914,7 @@ impl Parser {
                 defs.push(self.def()?);
             }
             if defs.is_empty() {
-                return self.fail(format!("expected a definition, found {}", self.peek()));
+                return self.fail(format!("expected a definition, found {}", self.found()));
             }
             return Ok((StepBody::Define(defs), false));
         }
@@ -861,7 +935,7 @@ impl Parser {
             }
             Tok::Kw("WITNESS") => (StepBody::Witness(self.comma_list(Self::expr)?), false),
             Tok::Kw("PICK") => {
-                let bounds = if self.names_then(&Tok::Op(":")) { self.names()? } else { self.quant_bounds()? };
+                let bounds = self.names_or_bounds()?;
                 self.expect(&Tok::Op(":"))?;
                 (StepBody::Pick(bounds, self.expr()?), true)
             }
@@ -887,6 +961,11 @@ impl Parser {
     fn names(&mut self) -> Result<Vec<Bound>> {
         let names = self.comma_list(Self::ident)?;
         Ok(vec![Bound { vars: names.into_iter().map(Pattern::Name).collect(), set: None }])
+    }
+
+    /// `x, y` before `:`, or bounds that each have a set, as SANY has it: `x \in S, y` is neither.
+    fn names_or_bounds(&mut self) -> Result<Vec<Bound>> {
+        if self.names_then(&Tok::Op(":")) { self.names() } else { self.quant_bounds() }
     }
 
     /// `x, y \in S, <<a, b>> \in T`: each bound a tuple or a list of names, then its set.
@@ -925,48 +1004,86 @@ impl Parser {
         if self.eat(&Tok::Kw("MODULE")) {
             return Ok(Fact::Module(self.ident()?));
         }
-        // An infix or postfix operator's symbol stands alone; a prefix one (`-`, `~`, `SUBSET`), a
-        // bullet or a quantifier starts an expression, as in SANY, so `DEF -` is an error.
-        let tok = self.peek().clone();
-        let alone = tok == Tok::Op("-.")
-            || (operator(&tok) && !prefix_operator(&tok) && !matches!(tok, Tok::Op("/\\" | "\\/" | "\\A" | "\\E" | "\\AA" | "\\EE")));
-        if let (true, Tok::Op(op)) = (alone, tok) {
-            self.pos += 1;
-            return Ok(Fact::Op(op));
+        // An infix or postfix operator's symbol is an expression of its own; a prefix one (`-`, `~`,
+        // `SUBSET`), a bullet or a quantifier starts one, as in SANY, so `DEF -` is an error.
+        if self.eat(&Tok::Op("\\X")) {
+            return Ok(Fact::Op("\\X"));
         }
-        Ok(Fact::Expr(self.expr()?))
+        Ok(match self.expr()? {
+            Expr::Op(op) => Fact::Op(op),
+            e => Fact::Expr(e),
+        })
     }
 
-    /// Whether the `!` at the next token starts a chain (`!M`, `!1`, `!M(x)!N`) that ends in a name
-    /// and `::`, which SANY's parser rejects: a label is a plain name. After arguments
-    /// (`L!M(x) ::`) SANY's parser accepts it.
-    fn bang_label(&self) -> bool {
-        let mut k = 0;
-        let mut after_args = false;
-        while self.peek_at(k) == &Tok::Op("!") {
-            if !matches!(self.peek_at(k + 1), Tok::Ident(_) | Tok::Num(_)) {
-                return false;
+    /// The arguments in parentheses after a name or an operator's symbol, or none.
+    fn op_args(&mut self) -> Result<Vec<Expr>> {
+        if !self.eat(&Tok::Op("(")) {
+            return Ok(Vec::new());
+        }
+        let args = self.comma_list(Self::arg)?;
+        self.expect(&Tok::Op(")"))?;
+        Ok(args)
+    }
+
+    /// What follows the name or operator's symbol `name` at token `at`, whose expression alone is
+    /// `alone`: arguments, then any number of `!` parts, then `::` if it is a label.
+    ///
+    /// The parts are SANY's `BangExt`: `!Op`, `!Op(x)` or `!+(x, y)`, `!(x)`, and `!1`, `!<<`, `!>>`,
+    /// `!:` or `!@`. `what` names them where they aren't read yet.
+    fn applied(&mut self, name: String, alone: Expr, at: usize, left: Prec, what: &str) -> Result<Expr> {
+        let mut args = self.op_args()?;
+        let mut label_at = Some(at);
+        while self.is(&Tok::Op("!")) {
+            self.unsupported(what);
+            self.pos += 1;
+            // SANY's parser takes `M!L(x) ::` for a label, but not `M!L ::`.
+            label_at = None;
+            let part = self.pos;
+            let tok = self.peek().clone();
+            let symbol = op_symbol(&tok).or((tok == Tok::Op("\\X")).then_some("\\X"));
+            args = Vec::new();
+            // A subscript takes only `!Op` and `!Op(x)`: SANY's `NoOpExtension`.
+            let named = matches!(tok, Tok::Ident(_) | Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING"));
+            if left == SUBSCRIPT && !named && tok != Tok::Op("@") {
+                let found = self.found();
+                return self.fail(format!("expected a name after `!` in a subscript, found {found}: add parentheses, `_(...)`"));
             }
-            k += 2;
-            after_args = false;
-            if self.peek_at(k) == &Tok::Op("(") {
-                let mut depth = 0usize;
-                loop {
-                    match self.peek_at(k) {
-                        Tok::Op("(") => depth += 1,
-                        Tok::Op(")") => depth -= 1,
-                        Tok::Eof => return false,
-                        _ => {}
-                    }
-                    k += 1;
-                    if depth == 0 {
-                        break;
-                    }
+            match tok {
+                Tok::Op("(") => args = self.op_args()?,
+                Tok::Num(_) | Tok::Op("<<" | ">>" | ":") => self.pos += 1,
+                Tok::Op("@") if left != SUBSCRIPT => self.pos += 1,
+                _ if named || left == SUBSCRIPT => {
+                    self.pos += 1;
+                    args = self.op_args()?;
+                    label_at = (!args.is_empty()).then_some(part);
                 }
-                after_args = true;
+                _ => {
+                    let Some(op) = symbol else {
+                        let found = self.found();
+                        return self.fail(format!(
+                            "expected what `!` picks (a name, an operator, a number, `(`, `<<`, `>>`, `:` or `@`), found {found}"
+                        ));
+                    };
+                    // `x == M!SUBSET` and then `y == 1`: SANY's lexer finds `SUBSET y ==`.
+                    if self.at_defbreak() {
+                        return self.fail(format!(
+                            "SANY reads `{op}` and the name after it as a definition's start: put `(...)` around the expression it ends"
+                        ));
+                    }
+                    self.pos += 1;
+                    self.last_op = symbol_prec(op);
+                    args = self.op_args()?;
+                    label_at = (!args.is_empty()).then_some(part);
+                }
             }
         }
-        !after_args && self.peek_at(k) == &Tok::Op("::")
+        if self.is(&Tok::Op("::")) {
+            return match label_at {
+                Some(at) => self.labeled(name, &args, at, left),
+                None => self.fail("a label is a name, not `M!Op`: `L::`"),
+            };
+        }
+        Ok(if args.is_empty() { alone } else { Expr::Call(name, args) })
     }
 
     /// Whether a definition starts at the next token (see [`defbreaks`]).
@@ -1086,7 +1203,7 @@ impl Parser {
     /// `WF_v(A)` or, if `strong`, `SF_v(A)`. In `WF_f(x)(A)` the subscript is `f(x)`.
     fn fair(&mut self, strong: bool) -> Result<Expr> {
         self.pos += 1;
-        let named = matches!(self.peek(), Tok::Ident(_));
+        let named = matches!(self.peek(), Tok::Ident(_) | Tok::Op("@") | Tok::Kw(_));
         let mut sub = self.subscript()?;
         let action = match &mut sub {
             // The one pair of parentheses after a name holds the action.
@@ -1095,7 +1212,12 @@ impl Parser {
                 let (Some(action), true) = (action, args.is_empty()) else {
                     return self.fail("`WF_v(A)` and `SF_v(A)` take one action");
                 };
-                sub = Expr::Name(name);
+                // As `prefix` reads these without arguments.
+                sub = match name.as_str() {
+                    "TRUE" | "FALSE" => Expr::Bool(name == "TRUE"),
+                    "@" => Expr::At,
+                    _ => Expr::Name(name),
+                };
                 action
             }
             _ => {
@@ -1156,34 +1278,11 @@ impl Parser {
     #[expect(clippy::too_many_lines, reason = "one arm per form: TLA+ has many")]
     fn prefix(&mut self, left: Prec) -> Result<Expr> {
         let tok = self.peek().clone();
-        let (at, col) = (self.pos, self.raw().col);
+        let at = self.pos;
         match tok {
             Tok::Ident(name) => {
                 self.pos += 1;
-                if self.is(&Tok::Op("::")) {
-                    return self.labeled(name, &[], at, left);
-                }
-                if self.is(&Tok::Op("!")) {
-                    if self.bang_label() {
-                        return self.fail("a label is a name, not `M!Op`: `L::`");
-                    }
-                    return self.unsupported("an instance's operator `M!Op`");
-                }
-                if self.eat(&Tok::Op("(")) {
-                    let args = self.comma_list(Self::arg)?;
-                    self.expect(&Tok::Op(")"))?;
-                    if self.is(&Tok::Op("!")) {
-                        if self.bang_label() {
-                            return self.fail("a label is a name, not `Op(x)!M`: `L::`");
-                        }
-                        return self.unsupported("a part of a definition `Op(x)!1`");
-                    }
-                    if self.is(&Tok::Op("::")) {
-                        return self.labeled(name, &args, at, left);
-                    }
-                    return Ok(Expr::Call(name, args));
-                }
-                Ok(Expr::Name(name))
+                self.applied(name.clone(), Expr::Name(name), at, left, "`!`, as in an instance's operator `M!Op`,")
             }
             Tok::Step(name) if step_is_ref(&name) => {
                 if !self.in_proof() {
@@ -1193,24 +1292,7 @@ impl Parser {
                     return self.fail("`<+>` can't name a step: write its level");
                 }
                 self.pos += 1;
-                if self.is(&Tok::Op("!")) {
-                    return self.unsupported("a part of a step `<1>2!1`");
-                }
-                if self.eat(&Tok::Op("(")) {
-                    let args = self.comma_list(Self::expr)?;
-                    self.expect(&Tok::Op(")"))?;
-                    if self.is(&Tok::Op("!")) {
-                        return self.unsupported("a part of a step `<1>2(x)!1`");
-                    }
-                    if self.is(&Tok::Op("::")) {
-                        return self.labeled(name, &args, at, left);
-                    }
-                    return Ok(Expr::Call(name, args));
-                }
-                if self.is(&Tok::Op("::")) {
-                    return self.labeled(name, &[], at, left);
-                }
-                Ok(Expr::Step(name))
+                self.applied(name.clone(), Expr::Step(name), at, left, "a part of a step `<1>2!1`")
             }
             Tok::Num(n) => {
                 self.pos += 1;
@@ -1223,37 +1305,40 @@ impl Parser {
             // Names to SANY's parser, so a label may be one.
             Tok::Kw(name @ ("TRUE" | "FALSE" | "BOOLEAN" | "STRING")) | Tok::Op(name @ "@") => {
                 self.pos += 1;
-                if self.is(&Tok::Op("::")) {
-                    return self.labeled(name.to_owned(), &[], at, left);
-                }
-                Ok(match name {
+                let alone = match name {
                     "@" => Expr::At,
                     "BOOLEAN" | "STRING" => Expr::Name(name.to_owned()),
                     _ => Expr::Bool(name == "TRUE"),
-                })
+                };
+                self.applied(name.to_owned(), alone, at, left, "`!`")
             }
             Tok::Op("(") => {
                 self.pos += 1;
-                // A parenthesis lifts the fence: what's inside may sit anywhere.
-                let saved = std::mem::take(&mut self.fences);
-                let e = self.expr();
-                self.fences = saved;
-                let e = e?;
+                let e = self.expr()?;
                 self.expect(&Tok::Op(")"))?;
                 Ok(e)
             }
-            Tok::Op(op @ ("/\\" | "\\/")) => self.junction(op, col),
+            Tok::Op(op @ ("/\\" | "\\/")) if self.raw().bullet => self.junction(op),
             Tok::Op(op @ ("~" | "-" | "[]" | "<>")) | Tok::Kw(op @ ("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")) => {
                 self.unary(op)
             }
             Tok::Op(q @ ("\\A" | "\\E")) => {
                 self.pos += 1;
-                let bounds = self.bounds(true)?;
+                let bounds = self.names_or_bounds()?;
                 self.expect(&Tok::Op(":"))?;
                 let body = Box::new(self.expr()?);
                 Ok(if q == "\\A" { Expr::Forall(bounds, body) } else { Expr::Exists(bounds, body) })
             }
-            Tok::Op("\\AA" | "\\EE") => self.unsupported("temporal quantification"),
+            Tok::Op(op @ ("\\AA" | "\\EE")) => {
+                self.unsupported("temporal quantification");
+                self.pos += 1;
+                let bounds = self.names()?;
+                if self.is(&Tok::Op("\\in")) {
+                    return self.fail(format!("`{op}` takes names without a set: `{op} x : P`"));
+                }
+                self.expect(&Tok::Op(":"))?;
+                Ok(Expr::Forall(bounds, Box::new(self.expr()?)))
+            }
             Tok::Kw("CHOOSE") => {
                 self.pos += 1;
                 let var = self.pattern()?;
@@ -1261,12 +1346,10 @@ impl Parser {
                 self.expect(&Tok::Op(":"))?;
                 Ok(Expr::Choose(var, set, Box::new(self.expr()?)))
             }
-            Tok::Kw("LAMBDA") => {
-                self.pos += 1;
-                let params = self.comma_list(Self::ident)?;
-                self.expect(&Tok::Op(":"))?;
-                Ok(Expr::Lambda(params, Box::new(self.expr()?)))
-            }
+            Tok::Kw("LAMBDA") => self.fail(
+                "`LAMBDA` can only be a whole argument of an operator, `F(LAMBDA x : e)`, or what an instance's `WITH` puts in: \
+                 define an operator instead, `Op(x) == e`",
+            ),
             Tok::Kw("IF") => {
                 self.pos += 1;
                 let c = self.expr()?;
@@ -1296,21 +1379,13 @@ impl Parser {
             Tok::Op("<<") => self.angle(),
             Tok::Kw("INSTANCE") => self.fail("`INSTANCE` is a definition's whole body (`I == INSTANCE M`), or a unit of its own"),
             // An infix or postfix operator's symbol, or `-.`, as SANY's parser reads it in an expression:
-            // alone (`F(+, 0)`) or applied (`+(a, b)`).
-            Tok::Op(op) if op_symbol(&tok).is_some() && !matches!(op, "/\\" | "\\/") => {
+            // alone (`F(+, 0)`) or applied (`+(a, b)`). So is `\\land` or `\\lor`, which is no bullet.
+            Tok::Op(op) if op_symbol(&tok).is_some() => {
                 self.pos += 1;
                 self.last_op = symbol_prec(op);
-                let mut args = Vec::new();
-                if self.eat(&Tok::Op("(")) {
-                    args = self.comma_list(Self::arg)?;
-                    self.expect(&Tok::Op(")"))?;
-                }
-                if self.is(&Tok::Op("::")) {
-                    return self.labeled(op.to_owned(), &args, at, left);
-                }
-                Ok(if args.is_empty() { Expr::Op(op) } else { Expr::Call(op.to_owned(), args) })
+                self.applied(op.to_owned(), Expr::Op(op), at, left, "`!`")
             }
-            t => self.fail(format!("expected an expression, found {t}")),
+            _ => self.fail(format!("expected an expression, found {}", self.found())),
         }
     }
 
@@ -1328,14 +1403,20 @@ impl Parser {
         Ok(Expr::Tuple(items))
     }
 
-    /// An argument of an operator, or what an instance's `WITH` puts in: an expression, which may
-    /// be an operator's symbol (`F(+, 0)`). A symbol that can also start an expression (`-`, `~`,
-    /// `/\`) stands alone only where no expression follows it: the next token can't start one, or
-    /// a definition starts there (`INSTANCE M WITH x <- -` then `Y == 1`).
+    /// An argument of an operator, or what an instance's `WITH` puts in: `LAMBDA x, y : e`, which can
+    /// stand nowhere else, or an expression, which may be an operator's symbol (`F(+, 0)`). A symbol
+    /// that can also start an expression (`-`, `~`, `/\`) stands alone only where no expression
+    /// follows it: the next token can't start one, or a definition starts there
+    /// (`INSTANCE M WITH x <- -` then `Y == 1`).
     fn arg(&mut self) -> Result<Expr> {
+        if self.eat(&Tok::Kw("LAMBDA")) {
+            let params = self.comma_list(Self::ident)?;
+            self.expect(&Tok::Op(":"))?;
+            return Ok(Expr::Lambda(params, Box::new(self.expr()?)));
+        }
         let tok = self.peek();
         if let Some(op) = op_symbol(tok)
-            && (prefix_operator(tok) || matches!(tok, Tok::Op("/\\" | "\\/")))
+            && (prefix_operator(tok) || self.raw().bullet)
             && (!starts_expr(self.peek_at(1)) || self.defbreak_at(1))
         {
             self.pos += 1;
@@ -1351,18 +1432,19 @@ impl Parser {
         Ok(Expr::Prefix(op, Box::new(self.operand(prefix_prec(op))?)))
     }
 
-    /// Bullets of `op` at column `col`: each item ends at a token at or left of that column.
-    fn junction(&mut self, op: &'static str, col: usize) -> Result<Expr> {
+    /// Bullets of `op`, all in the column of the next token: each item ends at a token at or left of it.
+    fn junction(&mut self, op: &'static str) -> Result<Expr> {
+        let stop = self.raw().stop;
         let mut items = Vec::new();
         loop {
+            let t = self.raw();
+            self.fences.push(Fence { stop, line: t.line, col: t.col });
             self.pos += 1;
-            self.fences.push(col);
             let item = self.expr();
             self.fences.pop();
             items.push(item?);
             let t = self.raw();
-            let outside = self.fences.last().is_some_and(|&c| t.col <= c);
-            if outside || t.col != col || t.tok != Tok::Op(op) {
+            if self.fenced(t) || t.stop != stop || !t.bullet || t.tok != Tok::Op(op) {
                 break;
             }
         }
@@ -1396,28 +1478,6 @@ impl Parser {
             return Ok(Pattern::Tuple(names));
         }
         Ok(Pattern::Name(self.ident()?))
-    }
-
-    /// `x, y \in S, z \in T`, or with `unbounded` also `x, y` alone.
-    fn bounds(&mut self, unbounded: bool) -> Result<Vec<Bound>> {
-        let mut out = Vec::new();
-        loop {
-            let mut vars = vec![self.pattern()?];
-            while self.eat(&Tok::Op(",")) {
-                vars.push(self.pattern()?);
-            }
-            if self.eat(&Tok::Op("\\in")) {
-                out.push(Bound { vars, set: Some(self.expr()?) });
-                if self.eat(&Tok::Op(",")) {
-                    continue;
-                }
-            } else if unbounded {
-                out.push(Bound { vars, set: None });
-            } else {
-                return self.fail(format!("expected `\\in`, found {}", self.peek()));
-            }
-            return Ok(out);
-        }
     }
 
     /// Whether names or a tuple of names, and then `\in`, come next. After `{` or `[` SANY takes that
@@ -1474,7 +1534,7 @@ impl Parser {
             self.expr()?
         };
         if self.eat(&Tok::Op(":")) {
-            let bounds = self.bounds(false)?;
+            let bounds = self.quant_bounds()?;
             self.expect(&Tok::Op("}"))?;
             return Ok(Expr::SetMap(Box::new(first), bounds));
         }
@@ -1501,7 +1561,7 @@ impl Parser {
         }
         // So `[x \in S]_v` is an error, and `[(x \in S)]_v` isn't.
         if self.binds_next() {
-            let bounds = self.bounds(false)?;
+            let bounds = self.quant_bounds()?;
             self.expect(&Tok::Op("|->"))?;
             let body = self.expr()?;
             self.expect(&Tok::Op("]"))?;
@@ -1551,6 +1611,10 @@ impl Parser {
 mod tests {
     use super::*;
     use crate::ast::{NewDecl, Step};
+
+    fn parse(src: &str) -> Result<Module> {
+        super::parse(src, None)
+    }
 
     /// An expression as an s-expression with all it holds, but the names a `LET` defines: the
     /// notation of `sany/Tree.java`.
@@ -1751,7 +1815,7 @@ mod tests {
 
     /// The token the lexer makes of an operator's name.
     fn token(name: &str) -> Tok {
-        let toks = lex(&format!("---- MODULE M ----\n{name}\n====")).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let (toks, _) = lex(&format!("---- MODULE M ----\n{name}\n===="));
         assert_eq!(toks.len(), 6, "{name} is one token: {toks:?}");
         toks[3].tok.clone()
     }
@@ -1838,6 +1902,126 @@ mod tests {
         assert!(e.unsupported, "{e:?}");
         let e = parse("---- MODULE M ----\nX == a = b = c\n====").unwrap_err();
         assert_eq!((e.line, e.col, e.msg.as_str()), (2, 12, "precedence conflict between `=` and `=`: add parentheses"));
+    }
+
+    /// The error in `src` after a module's header line: its place, and what it says.
+    fn error(src: &str) -> (usize, usize, String, bool) {
+        let e = parse(&format!("---- MODULE M ----\n{src}\n====")).expect_err(src);
+        (e.line, e.col, e.msg, e.unsupported)
+    }
+
+    /// Brackets don't lift a list's column: a token of an item at or left of its bullet is an error at
+    /// that token, which names the bullet (#33).
+    #[test]
+    fn a_list_in_brackets_stays_right_of_the_bullet_around_it() {
+        for (src, line, col, found, bullet) in [
+            // The three cases of #33.
+            ("x == /\\ ( TRUE\n   /\\ FALSE )", 3, 4, "`/\\`", "2:6"),
+            ("x == /\\ ( \\/ A\n  \\/ B )", 3, 3, "`\\/`", "2:6"),
+            ("x ==\n    /\\ a\n    /\\ (b\n  \\/ c)", 5, 3, "`\\/`", "4:5"),
+            // The bullet named is the item's own, and a closing bracket counts.
+            ("x ==\n  /\\ a\n  /\\ ( b\n  )", 5, 3, "`)`", "4:3"),
+            ("x == /\\ [y |-> 1\n].y", 3, 1, "`]`", "2:6"),
+            ("x == /\\ F(1,\n 2)", 3, 2, "`2`", "2:6"),
+            ("x == /\\ LET F(\n _+_) == 1 IN 1", 3, 2, "`_`", "2:6"),
+        ] {
+            let (l, c, msg, unsupported) = error(src);
+            assert_eq!((l, c, unsupported), (line, col, false), "{src}: {msg}");
+            assert!(msg.contains(&format!("found {found}, which isn't right of the bullet at {bullet}: ")), "{src}: {msg}");
+        }
+        // What ends the module isn't indented wrong.
+        assert_eq!(error("x == /\\ ( TRUE").2, "expected `)`, found the module's end `====`");
+    }
+
+    /// A list's column counts tab stops, as SANY does, and an error's place counts characters.
+    #[test]
+    fn a_list_is_laid_out_by_tab_stops() {
+        assert_eq!(body("\t/\\ a \\/ b\n        /\\ c"), "(and (\\/ a b) c)");
+        assert_eq!(body("        /\\ a \\/ b\n  \t/\\ c"), "(and (\\/ a b) c)");
+        let (line, col, msg, _) = error("x ==\n    \t/\\ (a\n       b)");
+        assert_eq!((line, col), (4, 8), "{msg}");
+        assert!(msg.contains("the bullet at 3:6"), "{msg}");
+    }
+
+    /// `LAMBDA` anywhere but as a whole argument says where it can be (#32); what SANY makes of each place
+    /// is in `sany/trees.tsv`.
+    #[test]
+    fn lambda_is_only_an_argument() {
+        for (src, line, col) in [
+            ("x == LAMBDA y : 2", 2, 6),
+            ("x == <<1, LAMBDA x : 2>>", 2, 11),
+            ("x == F(LAMBDA y : LAMBDA z : 1)", 2, 19),
+            ("THEOREM TRUE BY LAMBDA y : y", 2, 17),
+            ("THEOREM TRUE BY DEF LAMBDA y : y", 2, 21),
+        ] {
+            let (l, c, msg, unsupported) = error(src);
+            assert_eq!((l, c, unsupported), (line, col, false), "{src}: {msg}");
+            assert!(msg.starts_with("`LAMBDA` can only be a whole argument of an operator"), "{src}: {msg}");
+        }
+        let m = module("I == INSTANCE N WITH F <- LAMBDA y : y\nTHEOREM TRUE\n<1>1. TRUE\n<1> QED BY <1>1(LAMBDA y : y)");
+        assert_eq!(sx(&m.defs().next().unwrap().body), "(instance N (F (lambda (y) y)))");
+    }
+
+    /// What tlala doesn't read yet is reported only where the rest of the module has no syntax error
+    /// (#35), and then the first of it.
+    #[test]
+    fn a_syntax_error_wins_over_what_isnt_read_yet() {
+        assert_eq!(error("x = 1"), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false));
+        for unread in ["M!Op", "F(1)!2!<<", "M!+(1, 2)", "\\AA y, z : y", "M!F(LAMBDA y : y)!(1)", "[M!a]_M!v", "@!a", "+!1", "M!L(y) :: 1"]
+        {
+            let (line, col, msg, unsupported) = error(&format!("x == {unread}\ny == \\EE z : 1"));
+            assert!(unsupported && line == 2, "{unread}: {line}:{col}: {msg}");
+            for (bad, line, col) in
+                [("y == (1 +", 4, 1), ("y == \\foo", 3, 6), ("y == \"a", 3, 6), ("INSTANCE Naturals\ny == (1 +", 5, 1), ("y == 1 2", 3, 8)]
+            {
+                let (l, c, msg, unsupported) = error(&format!("x == {unread}\n{bad}"));
+                assert_eq!((l, c, unsupported), (line, col, false), "{unread}, {bad}: {msg}");
+            }
+        }
+        for (src, col) in [("x == M!Op +", 1), ("THEOREM TRUE\n<1>1. TRUE\n<1> QED BY <1>1!1 1", 19)] {
+            let (_, c, msg, unsupported) = error(src);
+            assert_eq!((c, unsupported), (col, false), "{src}: {msg}");
+        }
+        // `SUBSET y ==` is a definition to SANY's lexer.
+        assert!(!error("x == M!SUBSET\ny == 1").3);
+        assert!(error("x == (M!SUBSET)\ny == 1").3);
+    }
+
+    /// The first error in the text is the one to say, whether it is in a token or between tokens.
+    #[test]
+    fn a_syntax_error_wins_over_bad_text_after_it() {
+        assert_eq!(error("x = = 1\ny == \\foo"), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false));
+        let (line, col, msg, _) = error("x == 1 +\ny == \\foo z = ");
+        assert_eq!((line, col), (3, 3), "{msg}");
+        let (line, col, msg, _) = error("x == 1 + \\foo\ny = 2");
+        assert_eq!((line, col, msg.as_str()), (2, 10, "an operator tlala doesn't know: `\\foo`"));
+        assert_eq!(error("x == 1 (* a\n* b").2, "a `(*` comment that never ends");
+    }
+
+    /// A module is named as its file, as far as the file's module goes; a syntax error anywhere, and
+    /// nothing less, comes first (#31).
+    #[test]
+    fn a_module_is_named_as_its_file() {
+        let says = |src: &str, file: &str| {
+            super::parse(src, Some(file)).map(|m| m.name.clone()).map_err(|e| (e.line, e.col, e.unsupported, e.msg))
+        };
+        let src = "text\n---- MODULE Foo ----\n---- MODULE Inner ----\n====\n====\n---- MODULE Bar ----\n====";
+        assert_eq!(says(src, "Foo"), Ok("Foo".to_owned()));
+        for file in ["Bar", "Inner", "", "Foo.old", "Foo "] {
+            let (line, col, unsupported, msg) = says(src, file).unwrap_err();
+            assert_eq!((line, col, unsupported), (2, 13, false), "{msg}");
+            assert_eq!(
+                msg,
+                format!("module `Foo` is in a file named `{file}.tla`: rename the file to `Foo.tla`, or the module to `{file}`")
+            );
+        }
+        assert!(says(src, "foo").unwrap_err().3.contains("`foo.tla` (upper and lower case differ): "));
+        let e = says("---- MODULE Foo ----\nx = 1\n====", "Bar").unwrap_err();
+        assert_eq!((e.0, e.1), (2, 3), "{}", e.3);
+        let e = says("---- MODULE Foo ----\nx == M!a\n====", "Bar").unwrap_err();
+        assert_eq!((e.0, e.1, e.2), (1, 13, false), "{}", e.3);
+        let e = says("---- MODULE Foo ----\nx == 1\n", "Foo").unwrap_err();
+        assert_eq!((e.0, e.1, e.3.as_str()), (3, 1, "module `Foo` has no end: add a `====` line after its last definition"));
     }
 
     #[test]
@@ -1928,6 +2112,8 @@ mod tests {
                     tree
                 }
             };
+            // SANY's tree keeps the spelling; tlala has one name for each operator.
+            let want = want.replace("(\\land ", "(/\\ ").replace("(\\lor ", "(\\/ ");
             *(if want == "reject" { &mut rejected } else { &mut trees }) += 1;
             if got != want {
                 wrong.push(format!("{src}\n  tlala {got}\n  SANY  {want}"));
@@ -1960,7 +2146,9 @@ mod tests {
             b.set.as_ref().map_or(vars.clone(), |s| format!("{vars} \\in {}", alone(s)))
         };
         let bounds = |bs: &[Bound]| bs.iter().map(bound).collect::<Vec<_>>().join(", ");
-        let list = |op: &str, es: &[Expr]| es.iter().map(|e| format!("\n{op} ({})", alone(e))).collect::<Vec<_>>().concat();
+        // An item's lines are right of its bullet.
+        let item = |op: &str, e: &Expr| format!("\n{op} ({})", alone(e).replace('\n', "\n   "));
+        let list = |op: &str, es: &[Expr]| es.iter().map(|e| item(op, e)).collect::<Vec<_>>().concat();
         match e {
             Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => s.clone(),
             Expr::Str(s) => format!("{s:?}"),
@@ -1968,6 +2156,9 @@ mod tests {
             Expr::At => "@".to_owned(),
             // Spaced: `(+)` is an operator of its own, and `(*` starts a comment.
             Expr::Op(op) => format!(" {op} "),
+            // `/\ (a, b)` would start a list.
+            Expr::Call(f, a) if f == "/\\" => format!("\\land ({})", all(a)),
+            Expr::Call(f, a) if f == "\\/" => format!("\\lor ({})", all(a)),
             Expr::Call(f, a) => format!("{f} ({})", all(a)),
             Expr::Apply(f, a) => format!("{}[{}]", atom(f), atoms(a)),
             Expr::Field(r, f) => format!("{}.{f}", atom(r)),
@@ -2012,7 +2203,14 @@ mod tests {
             }
             Expr::BoxAction(a, v) => format!("[{}]_({})", atom(a), alone(v)),
             Expr::AngleAction(a, v) => format!("<<{}>>_({})", alone(a), alone(v)),
-            Expr::Fair(strong, v, a) => format!("{}_({})({})", if *strong { "SF" } else { "WF" }, alone(v), alone(a)),
+            Expr::Fair(strong, v, a) => {
+                let fair = if *strong { "SF" } else { "WF" };
+                // A `LAMBDA` can be the action only after a name's own parentheses, `WF_v(…)`.
+                match &**v {
+                    Expr::Name(v) => format!("{fair}_{v}({})", alone(a)),
+                    v => format!("{fair}_({})({})", alone(v), alone(a)),
+                }
+            }
             Expr::Let(ds, b) => {
                 let defs = ds.iter().map(|d| format!("D == {}\n", alone(&d.body))).collect::<Vec<_>>().concat();
                 format!("LET {defs}IN {}", alone(b))
@@ -2329,7 +2527,10 @@ mod tests {
         ("\\A y \\in ", " : TRUE"),
         ("CHOOSE y : ", ""),
         ("CHOOSE y \\in ", " : TRUE"),
-        ("LAMBDA y : ", ""),
+        ("F(LAMBDA y : ", ")"),
+        ("M!F(", ")"),
+        ("M!(", ")"),
+        ("\\AA y : ", ""),
         ("IF ", " THEN 1 ELSE 1"),
         ("IF c THEN ", " ELSE 1"),
         ("IF c THEN 1 ELSE ", ""),
@@ -2363,6 +2564,7 @@ mod tests {
                 let r = on_2_mib(|| parse(&src).map(|m| m.name.len()));
                 match r {
                     Ok(_) => assert!(ok, "{open}…{close} {n} deep parsed"),
+                    Err(e) if ok && e.unsupported => {}
                     Err(e) => {
                         assert!(!ok, "{open}…{close} {n} deep: {e:?}");
                         assert!(e.msg.contains(&format!("more than {MAX_DEPTH} levels")), "{open}…{close}: {e:?}");
@@ -2450,6 +2652,7 @@ mod tests {
     fn truncated_specs_never_panic() {
         let proofs = include_str!("../sany/corpus/proofs/ProofForms.tla");
         let operators = include_str!("../sany/corpus/operators/OperatorForms.tla");
+        let bangs = include_str!("../sany/corpus/operators/SelectorForms.tla");
         let trees = include_str!("../sany/trees.tsv")
             .lines()
             .filter_map(|l| l.split_once('\t').filter(|(_, tree)| *tree != "reject"))
@@ -2457,9 +2660,9 @@ mod tests {
             .collect::<Vec<_>>()
             .concat();
         let trees = format!("---- MODULE M ----\n{trees}====");
-        for src in crate::SPECS.iter().chain([&proofs, &operators, &trees.as_str()]) {
+        for src in crate::SPECS.iter().chain([&proofs, &operators, &bangs, &trees.as_str()]) {
             let chars: Vec<char> = src.chars().collect();
-            for end in (0..chars.len()).step_by(if [&proofs, &operators].contains(&src) { 7 } else { 61 }) {
+            for end in (0..chars.len()).step_by(if [&proofs, &operators, &bangs].contains(&src) { 7 } else { 61 }) {
                 let cut: String = chars[..end].iter().collect();
                 let _ = parse(&cut);
             }
