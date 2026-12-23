@@ -128,3 +128,11 @@ fn parse_of_a_precedence_conflict_names_both_operators() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("Conflict.tla:2:20: precedence conflict between `/\\` and `\\/`: add parentheses"), "{err}");
 }
+
+#[test]
+fn parse_reads_number_forms_and_closure_postfixes() {
+    for e in [r"\b101", r"\o17", r"\hFF", "1.5", "S^+", "S^*", "S^#", r"S^+ \cup T^*"] {
+        let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
+        assert_eq!(out.status.code(), Some(0), "{e}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
