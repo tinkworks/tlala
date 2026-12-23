@@ -329,7 +329,7 @@ fn defbreaks(toks: &[Token]) -> Vec<usize> {
             Tok::Ident(_) => {
                 if t > 0
                     && is(t - 1, operator)
-                    && toks[t - 1].tok != Tok::Op("'")
+                    && postfix(&toks[t - 1].tok).is_none()
                     && (infix(&toks[t - 1].tok).is_none() || (t > 1 && is(t - 2, ident)))
                 {
                     let name = t;
@@ -1148,7 +1148,7 @@ impl Parser {
                     (times, open) = (false, false);
                     Expr::Apply(Box::new(e), args)
                 }
-                Tok::Op(".") if matches!(self.peek_at(1), Tok::Ident(_)) => {
+                Tok::Op(".") => {
                     self.pos += 1;
                     (times, open) = (false, false);
                     Expr::Field(Box::new(e), self.ident()?)
@@ -1924,6 +1924,7 @@ mod tests {
             ("x == /\\ [y |-> 1\n].y", 3, 1, "`]`", "2:6"),
             ("x == /\\ F(1,\n 2)", 3, 2, "`2`", "2:6"),
             ("x == /\\ LET F(\n _+_) == 1 IN 1", 3, 2, "`_`", "2:6"),
+            ("x == /\\ r.\nf = 1", 3, 1, "`f`", "2:6"),
         ] {
             let (l, c, msg, unsupported) = error(src);
             assert_eq!((l, c, unsupported), (line, col, false), "{src}: {msg}");
@@ -1985,6 +1986,11 @@ mod tests {
         // `SUBSET y ==` is a definition to SANY's lexer.
         assert!(!error("x == M!SUBSET\ny == 1").3);
         assert!(error("x == (M!SUBSET)\ny == 1").3);
+        // But a postfix operator's symbol starts none: `a^+` ends there.
+        for op in ["^+", "^*", "^#"] {
+            assert!(error(&format!("x == M!{op}\ny == 1")).3, "{op}");
+            module(&format!("THEOREM TRUE\n<1>1. DEFINE D0 == a{op}\n D1 == b\n<1> QED"));
+        }
     }
 
     /// The first error in the text is the one to say, whether it is in a token or between tokens.

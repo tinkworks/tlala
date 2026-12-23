@@ -743,6 +743,7 @@ f[a, \in]	([] f a `\in`)
   /\ ( \/ a¶ \/ b )	reject
  /\ ( /\ a¶    /\ b¶  )	(and (/\ (and a) b))
 /\ ( a¶)	reject
+/\ r.¶a	reject
 /\ ( a¶ )	(and a)
 /\ { a,¶b }	reject
 /\ F( a,¶b )	reject
