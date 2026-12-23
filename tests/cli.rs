@@ -131,8 +131,14 @@ fn parse_of_a_precedence_conflict_names_both_operators() {
 
 #[test]
 fn parse_reads_number_forms_and_closure_postfixes() {
-    for e in [r"\b101", r"\o17", r"\hFF", "1.5", "S^+", "S^*", "S^#", r"S^+ \cup T^*"] {
+    let forms =
+        [r"\b101", r"\o17", r"\hFF", "1.5", "1 .5", "1. 5", r"\b1.5", "1..5", "r.1a", "1.5e3", "S^+", "S^*", "S^#", r"S^+ \cup T^*"];
+    for e in forms {
         let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
         assert_eq!(out.status.code(), Some(0), "{e}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    for e in [".5", "1.", "1.5.6", "r.1", r"\b102"] {
+        let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
+        assert_eq!(out.status.code(), Some(1), "{e}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }

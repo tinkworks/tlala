@@ -34,7 +34,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
   pinned corpus in CI;
   `sany/known-gaps.tsv` lists the files they disagree on, and only shrinks. `sany/corpus/proofs/`
-  and `sany/corpus/operators/`: proofs, and operator symbols, labels, nested modules and instances,
+  and `sany/corpus/operators/`: proofs, and operator symbols, numbers, labels, nested modules and instances,
   that SANY accepts and mistakes it rejects, one per file; `sany/corpus/nesting/`: nesting both parse;
   `sany/corpus/precedence/`: bulleted lists. `scripts/precedence-cases.sh` adds a module per mix of
   two or three operators to the corpus. `sany/trees.tsv`: expressions with SANY's tree of each, from

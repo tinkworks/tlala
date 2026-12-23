@@ -1296,6 +1296,12 @@ impl Parser {
             }
             Tok::Num(n) => {
                 self.pos += 1;
+                // A decimal, which SANY reads here and not in its lexer: `1 . 5` is one, `.5` isn't.
+                if let (Tok::Op("."), Tok::Num(after)) = (self.peek(), self.peek_at(1)) {
+                    let decimal = format!("{n}.{after}");
+                    self.pos += 2;
+                    return Ok(Expr::Num(decimal));
+                }
                 Ok(Expr::Num(n))
             }
             Tok::Str(s) => {

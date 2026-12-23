@@ -477,15 +477,10 @@ impl Lexer {
         })
     }
 
-    /// The length of a number that isn't plain digits, as SANY's lexer takes the longest: digits, `.`
-    /// and digits (the digits before the dot may be none: `.5`), or `\b`, `\o` or `\h` (either case)
-    /// and binary, octal or hexadecimal digits. `\o` with no digit after it is the operator.
+    /// The length of a number in another base, as SANY's lexer takes the longest: `\b`, `\o` or `\h`
+    /// (either case) and binary, octal or hexadecimal digits. `\o` with no digit after it is the
+    /// operator. A decimal like `1.5` is three tokens, which the parser puts together.
     fn number_len(&self) -> Option<usize> {
-        let digits = |k: usize| self.run_of(k, |c| c.is_ascii_digit());
-        let before = digits(0);
-        if self.at(before) == Some('.') && digits(before + 1) > 0 {
-            return Some(before + 1 + digits(before + 1));
-        }
         if self.at(0) != Some('\\') {
             return None;
         }
@@ -600,17 +595,18 @@ mod tests {
         lex(&format!("---- MODULE M ----\n{src}\n====")).unwrap().into_iter().map(|t| t.tok).skip(3).collect()
     }
 
-    /// SANY's number literals: `\b101`, `\o17`, `\hFF` in either case, and `1.5`, `.5`; but `\o` alone
-    /// and `1..5` are operators.
+    /// SANY's numbers in another base are one token: `\b101`, `\o17`, `\hFF` in either case; but `\o`
+    /// alone and `1..5` are operators, and a decimal is a number, `.` and a number.
     #[test]
-    fn number_forms_are_one_token() {
+    fn numbers_in_another_base_are_one_token() {
         let num = |s: &str| Tok::Num(s.into());
-        for n in [r"\b101", r"\B101", r"\o17", r"\O17", r"\hFF", r"\H1f", "1.5", ".5", "10.25"] {
+        for n in [r"\b101", r"\B101", r"\o17", r"\O17", r"\hFF", r"\H1f"] {
             assert_eq!(toks(n)[..2], [num(n), Tok::End], "{n}");
         }
         assert_eq!(toks(r"\b102")[..3], [num(r"\b10"), num("2"), Tok::End]);
         assert_eq!(toks(r"a \o b")[1], Tok::Op("\\o"));
         assert_eq!(toks("1..5")[..3], [num("1"), Tok::Op(".."), num("5")]);
+        assert_eq!(toks("1.5")[..4], [num("1"), Tok::Op("."), num("5"), Tok::End]);
     }
 
     #[test]
