@@ -10,8 +10,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// Exit codes: 0 every file parsed; 1 a spec has a syntax error or nests too deep; 2 the command
-/// line is wrong (clap's); 3 a file can't be read; 4 a spec uses TLA+ that tlala doesn't read yet.
+/// Exit codes: 0 every file parsed; 1 a spec has a syntax error, nests too deep or isn't named as its
+/// file; 2 the command line is wrong (clap's); 3 a file can't be read; 4 a spec uses TLA+ that tlala
+/// doesn't read yet, and has no error.
 const SYNTAX: u8 = 1;
 const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
@@ -42,6 +43,15 @@ fn main() -> ExitCode {
     ExitCode::from(worst)
 }
 
+/// What the module in `file` must be named, as SANY has it: the file's name as given, without its
+/// `.tla`. A file with another ending, or standard input as `/dev/stdin`, may hold a module of any name:
+/// SANY reads neither.
+fn module_name(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_string_lossy();
+    let stem = name.len().checked_sub(".tla".len())?;
+    name.get(stem..)?.eq_ignore_ascii_case(".tla").then(|| name[..stem].to_owned())
+}
+
 /// Parses one file and prints what it holds; returns its exit code.
 fn parse_one(file: &Path) -> u8 {
     let shown = file.display();
@@ -52,7 +62,7 @@ fn parse_one(file: &Path) -> u8 {
             return UNREADABLE;
         }
     };
-    let m = match parser::parse(&src) {
+    let m = match parser::parse(&src, module_name(file).as_deref()) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{shown}:{}:{}: {}", e.line, e.col, e.msg);
@@ -86,7 +96,7 @@ mod tests {
     #[test]
     fn every_target_spec_parses() {
         for src in super::SPECS {
-            if let Err(e) = super::parser::parse(src) {
+            if let Err(e) = super::parser::parse(src, None) {
                 let line = src.lines().nth(e.line - 1).unwrap_or("");
                 panic!("{}:{}: {}\n{line}", e.line, e.col, e.msg);
             }

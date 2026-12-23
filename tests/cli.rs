@@ -40,6 +40,56 @@ fn parse_says_when_tla_is_valid_but_not_read_yet() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't read yet"));
 }
 
+/// An error after what tlala doesn't read yet is still an error (#35).
+#[test]
+fn parse_reports_a_syntax_error_after_what_it_doesnt_read_yet() {
+    let out = tlala_parse("Late.tla", "---- MODULE Late ----\nX == I!Y\nY == (1 +\n====\n");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Late.tla:4:1: expected an expression") && !err.contains("read yet"), "{err}");
+}
+
+/// A module is named as its `.tla` file, letter case too, and ends with `====` (#31).
+#[test]
+fn parse_holds_a_module_to_its_file() {
+    for (file, module, code) in [
+        ("Name.tla", "Name", 0),
+        ("NameUpper.TLA", "NameUpper", 0),
+        ("Other.tla", "Name", 1),
+        ("lower.tla", "Lower", 1),
+        ("Name.old.tla", "Name", 1),
+        (".tla", "Name", 1),
+        ("Name.txt", "Other", 0),
+        ("tla", "Other", 0),
+    ] {
+        let out = tlala_parse(file, &format!("---- MODULE {module} ----\nx == 1\n====\n"));
+        assert_eq!(out.status.code(), Some(code), "{file}: {out:?}");
+        assert_eq!(out.stdout.is_empty(), code == 1, "{file}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(err.contains(&format!(":1:13: module `{module}` is in a file named `{file}`")), code == 1, "{file}: {err}");
+    }
+    let out = tlala_parse("Cut.tla", "---- MODULE Cut ----\nx == 1\n");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Cut.tla:3:1: module `Cut` has no end"), "{out:?}");
+}
+
+/// Standard input has no name to hold the module to.
+#[cfg(unix)]
+#[test]
+fn parse_of_standard_input_takes_any_module_name() {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tlala"))
+        .args(["parse", "/dev/stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run tlala");
+    child.stdin.take().expect("its stdin").write_all(b"---- MODULE Any ----\n====\n").expect("write the spec");
+    let out = child.wait_with_output().expect("wait for tlala");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("module Any"), "{out:?}");
+}
+
 #[test]
 fn parse_of_a_missing_file_is_its_own_exit_code() {
     let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["parse", "no-such-file.tla"]).output().expect("run tlala");

@@ -9,7 +9,9 @@ SANY's table, defined, declared (`CONSTANT _**_`) or passed as an argument (`Fol
 nested modules and `INSTANCE`. Operators have SANY's precedence ranges and associativity
 (`sany/operators.txt`), and two whose ranges overlap need parentheses, as in SANY: `a /\ b \/ c`,
 `a => b => c`, `UNCHANGED x = y`, `[]x'` and `a * -b` are errors that name both operators. A
-bulleted list's items are expressions of their own, so `/\` bullets may hold `\/`. `S \X T \X U` is one
+bulleted list's items are expressions of their own, so `/\` bullets may hold `\/`; all of an item is right
+of its bullet, what is in brackets too, with tab stops every 8 columns. `LAMBDA` is only a whole argument
+of an operator or what an instance's `WITH` puts in. `S \X T \X U` is one
 set of triples and `(S \X T) \X U` a set of pairs. A label takes all that follows it, so where that
 would change what the operator before it applies to (`a * L:: b + c`) it needs parentheses after it,
 and a subscript (`[A]_v`, `WF_v(A)`) is a name or in brackets, `[A]_(-v)`: both as in SANY. The plan
@@ -19,8 +21,10 @@ is in [AGENTS.md](AGENTS.md#next).
 tlala parse tests/specs/*.tla
 ```
 
-Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, or nesting too deep; 2 a wrong command line; 3 a
-file that can't be read; 4 valid TLA+ that tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`).
+Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, nesting too deep, or a module
+that isn't named as its `.tla` file; 2 a wrong command line; 3 a file that can't be read; 4 valid TLA+ that
+tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`): the rest of the module is parsed first, and an
+error in it is exit 1.
 
 Nesting more than 4,000 levels deep is exit 1, at the token that starts the level past them. A
 module, an `ASSUME`, a proof and each expression inside another (a parenthesis' inside, an operand,
@@ -40,27 +44,28 @@ Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug b
 ## Compared with SANY in CI
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
-all files, the parser alone as tlala reads only the file it is given) on 11,670 files: `tests/specs`,
+all files: the parser, and SANY's rule that a module is named as its file, as tlala reads only the file it
+is given) on 11,682 files: `tests/specs`,
 `sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's;
 in `sany/corpus/proofs` 45 proof probes: two that SANY accepts and 43 mistakes it rejects, such as
-a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 38 probes of
-operator symbols, labels, nested modules and instances: three that SANY accepts and 35 mistakes it
-rejects, such as a label before a definition or `LOCAL LOCAL`; in `sany/corpus/nesting` 300 nested
-parentheses, which both parse; in `sany/corpus/precedence` a bulleted list that both parse and a
-conflict inside one bullet), the 11,149 modules `scripts/precedence-cases.sh` writes (every pair
+a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 48 probes of
+operator symbols, labels, `!`, `LAMBDA`, module headers and names, nested modules and instances: four that
+SANY accepts and 44 mistakes it rejects, such as a label before a definition or `LOCAL LOCAL`; in `sany/corpus/nesting` 300 nested
+parentheses, which both parse; in `sany/corpus/precedence` two files of bulleted lists that both parse, a
+conflict inside one bullet and a bracket left of its bullet), the 11,149 modules `scripts/precedence-cases.sh` writes (every pair
 of infix operators, each prefix operator before and after each infix one, each postfix operator
 after each infix and prefix one, each prefix operator before each, each synonym after its twin,
 and every triple of a dozen operators from across the table: SANY rejects 3,420 of them) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
 against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
-All 11,670 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
+All 11,682 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
 empty. CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now:
 delete its line, so the list only shrinks. A tlala built from `8e03b66`, before #30, disagreed on
 2,044 of the generated modules, each one SANY rejects (same machine and day as below, the script
 run on a release build of that commit).
 
-Whether both say yes isn't enough: `sany/trees.tsv` has 727 expressions (products, a label under each
-kind of operator, subscripts, bounds) with the tree SANY's parser makes of each, or `reject` for the 334 it
+Whether both say yes isn't enough: `sany/trees.tsv` has 785 expressions (products, lists in brackets, `LAMBDA`, a label under each
+kind of operator, subscripts, bounds) with the tree SANY's parser makes of each, or `reject` for the 375 it
 rejects. `sany/Tree.java` writes it, `cargo t` holds tlala's trees to it and the script checks that it is
 still what SANY says.
 

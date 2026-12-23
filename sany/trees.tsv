@@ -738,3 +738,66 @@ f[a, \in]	([] f a `\in`)
 # A field after a prime closes the expression a label holds.
 [] L :: b'.f	([] (L[]:: (. (' b) f)))
 [] L :: b'.f'	reject
+# A list in brackets, inside a list: all of an item is right of its bullet, a closing bracket too.
+/\ ( a¶/\ b )	reject
+  /\ ( \/ a¶ \/ b )	reject
+ /\ ( /\ a¶    /\ b¶  )	(and (/\ (and a) b))
+/\ ( a¶)	reject
+/\ r.¶a	reject
+/\ ( a¶ )	(and a)
+/\ { a,¶b }	reject
+/\ F( a,¶b )	reject
+/\ [y |-> a¶].y	reject
+/\ LET z == a¶IN z	reject
+/\ LET F(¶_+_) == a IN z	reject
+  ( /\ a¶    /\ b )	(and a b)
+  ( /\ a¶ )	(and a)
+\/ a /\ ( b¶  \/ c )	(or (/\ a (\/ b c)))
+\/ a /\ ( b¶\/ c )	reject
+  /\ ( \/ ( /\ a¶            /\ b )¶       \/ c )¶  /\ d	(and (or (and a b) c) d)
+  /\ ( \/ ( /\ a¶            /\ b )¶     \/ c )¶ /\ d	(/\ (and (\/ (or (and a b)) c)) d)
+# `\land` and `\lor` are infix only: a list's bullets are symbols.
+\land a	reject
+\lor a	reject
+  \land a¶  \land b	reject
+  \lor a¶  \lor b	reject
+  /\ a¶  \land b	(\land (and a) b)
+  /\ a \/ b¶  \land c	(\land (and (\/ a b)) c)
+\land(a, b)	(\land a b)
+F(\land a)	reject
+# `LAMBDA` is a whole argument of an operator, and nothing else.
+LAMBDA y : a	reject
+<<b, LAMBDA y : a>>	reject
+F(LAMBDA y : a)	(F (lambda (y) a))
+F(LAMBDA y, z : a, b)	(F (lambda (y z) a) b)
++(LAMBDA y : a, b)	(+ (lambda (y) a) b)
+F((LAMBDA y : a))	reject
+F(L:: LAMBDA y : a)	reject
+F(b + LAMBDA y : a)	reject
+F(LAMBDA y : LAMBDA z : a)	reject
+F(LAMBDA y : G(LAMBDA z : a))	(F (lambda (y) (G (lambda (z) a))))
+f[LAMBDA y : a]	reject
+WF_v(LAMBDA y : a)	(WF_ v (lambda (y) a))
+F(LAMBDA y \in S : a)	reject
+F(LAMBDA <<y, z>> : a)	reject
+# A quantifier's names have no sets, or each has one.
+\A x, y : a	(A (x y) a)
+\A x \in S, y : a	reject
+\E <<x, y>> : a	reject
+\E x, <<y, z>> \in S : a	reject
+\E <<x, y>> \in S, z \in T : a	(E (<<x y>> \in S) (z \in T) a)
+[<<x, y>>, z \in S |-> a]	reject
+{a : <<x, y>>, z \in S}	reject
+# Temporal quantifiers and selectors that no parser reads.
+\AA x \in S : a	reject
+\EE <<x, y>> : a	reject
+\AA : a	reject
+M!	reject
+M!a!	reject
+M!\A	reject
+M!()	reject
+M!1(a)	reject
+M!a ::b	reject
+M!"a"	reject
+WF_M!+(a)	reject
+[a]_M!1	reject
