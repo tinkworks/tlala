@@ -408,6 +408,12 @@ impl Lexer {
             } else if c == '_' && self.after_bracket() {
                 self.bump();
                 self.push(Tok::Op("_"), line, col);
+            } else if let Some(n) = self.number_len() {
+                let image: String = self.chars[self.pos..self.pos + n].iter().collect();
+                for _ in 0..n {
+                    self.bump();
+                }
+                self.push(Tok::Num(image), line, col);
             } else if c.is_ascii_alphanumeric() || c == '_' {
                 self.word(line, col);
             } else if c == '\\' && self.at(1).is_some_and(|c| c.is_ascii_alphabetic()) {
@@ -469,6 +475,22 @@ impl Lexer {
         } else {
             k + dots(k)
         })
+    }
+
+    /// The length of a number in another base, as SANY's lexer takes the longest: `\b`, `\o` or `\h`
+    /// (either case) and binary, octal or hexadecimal digits. `\o` with no digit after it is the
+    /// operator. A decimal like `1.5` is three tokens, which the parser puts together.
+    fn number_len(&self) -> Option<usize> {
+        if self.at(0) != Some('\\') {
+            return None;
+        }
+        let n = match self.at(1)? {
+            'b' | 'B' => self.run_of(2, |c| matches!(c, '0' | '1')),
+            'o' | 'O' => self.run_of(2, |c| matches!(c, '0'..='7')),
+            'h' | 'H' => self.run_of(2, |c| c.is_ascii_hexdigit()),
+            _ => 0,
+        };
+        (n > 0).then_some(2 + n)
     }
 
     /// `_` right after `]` or `>>`: the subscript of `[A]_v` or `<<A>>_v`.
@@ -571,6 +593,20 @@ mod tests {
 
     fn toks(src: &str) -> Vec<Tok> {
         lex(&format!("---- MODULE M ----\n{src}\n====")).unwrap().into_iter().map(|t| t.tok).skip(3).collect()
+    }
+
+    /// SANY's numbers in another base are one token: `\b101`, `\o17`, `\hFF` in either case; but `\o`
+    /// alone and `1..5` are operators, and a decimal is a number, `.` and a number.
+    #[test]
+    fn numbers_in_another_base_are_one_token() {
+        let num = |s: &str| Tok::Num(s.into());
+        for n in [r"\b101", r"\B101", r"\o17", r"\O17", r"\hFF", r"\H1f"] {
+            assert_eq!(toks(n)[..2], [num(n), Tok::End], "{n}");
+        }
+        assert_eq!(toks(r"\b102")[..3], [num(r"\b10"), num("2"), Tok::End]);
+        assert_eq!(toks(r"a \o b")[1], Tok::Op("\\o"));
+        assert_eq!(toks("1..5")[..3], [num("1"), Tok::Op(".."), num("5")]);
+        assert_eq!(toks("1.5")[..4], [num("1"), Tok::Op("."), num("5"), Tok::End]);
     }
 
     #[test]
