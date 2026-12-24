@@ -38,8 +38,16 @@ has no fixed limit, only its JVM's stack: `sany/Parse.java` on tla2tools 1.7.4 g
 `ls *.tla | java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp tla2tools.jar sany/Parse.java`
 (`-Xss8m` added for the last), and in `scripts/sany-compare.sh` for the corpus.
 
-Parsing all four specs in `tests/specs` (1,250 lines) takes 15 ms with a debug build: measured
-2026-12-19 on an Apple M3 Max with `time ./target/debug/tlala parse tests/specs/*.tla`.
+A module of 57,202 lines (2 MB) takes 9 ms and 16 MB of memory at most, process start included. Before
+the tree was flat, at `9042d50`, it took 45 ms and 50 MB. Measured 2026-12-24 on an Apple M3 Max, on
+release builds, the median of 15 runs of each in turn:
+
+```bash
+{ echo '---- MODULE Big ----'
+  for _ in $(seq 400); do sed '1,/^EXTENDS/d;/^====/,$d' tests/specs/JobLease.tla; done
+  echo ====; } > target/Big.tla
+/usr/bin/time -l target/release/tlala parse target/Big.tla # GNU time: -v
+```
 
 ## Compared with SANY in CI
 

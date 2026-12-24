@@ -71,13 +71,11 @@ fn parse_one(file: &Path) -> u8 {
     };
     let said = format!(
         "{shown}: module {}, {} constants, {} variables, {} definitions",
-        m.name,
+        m.text(m.module().name),
         m.constants().count(),
         m.variables().count(),
         m.defs().count()
     );
-    // Done with the tree before saying it parsed.
-    drop(m);
     println!("{said}");
     0
 }

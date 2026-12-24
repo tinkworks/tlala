@@ -1,56 +1,339 @@
-//! TLA+ text to tokens. Comments are dropped; each token keeps its line and column (from 1, in
-//! characters), which the parser needs: a junction list (`/\` or `\/` bullets) is laid out by column.
+//! TLA+ text to tokens. Comments are dropped; each token keeps its column, which the parser needs:
+//! a junction list (`/\` or `\/` bullets) is laid out by it.
 //! Text before the first `---- MODULE`, wherever it stands on its line, and after the `====` that ends
 //! that module is not read.
+//!
+//! A token is 16 bytes and names a place in the text: nothing is copied out of it, and a line and column
+//! are counted only for an error ([`place`]). The text is read as bytes; a symbol or word is looked up
+//! among those with its first byte.
 
-use std::fmt;
+use std::borrow::Cow;
 
-/// One token.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Tok {
-    Ident(String),
-    Num(String),
-    Str(String),
-    /// An operator or punctuation, in one spelling: `\land` is `/\`, `=<` is `<=`, `/=` is `#`.
-    Op(&'static str),
-    /// A reserved word, `WF_`, `SF_`, `[]ASSUME` and `[]PROVE` included.
-    Kw(&'static str),
-    /// The start of a proof step or a reference to one, as written: `<1>2.`, `<1>a`, `<*>`, `<+>.`.
-    Step(String),
-    /// Four or more `-`, spaces or none, then `MODULE`: the start of a module, nested ones included.
-    Begin,
-    /// Four or more `-`: the end of a module's header, and its separators.
-    Dashes,
-    /// Four or more `=`: the end of the module.
-    End,
-    Eof,
+macro_rules! tokens {
+    (symbols { $($(#[$doc:meta])* $symbol:ident $spelling:literal)* } keywords { $($keyword:ident $word:literal)* }) => {
+        /// What a token is. An operator or punctuation has one name for all its spellings: `\land` is
+        /// [`Tok::And`], `=<` is [`Tok::Le`], `/=` is [`Tok::Ne`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub(crate) enum Tok {
+            Ident,
+            Num,
+            Str,
+            /// The start of a proof step or a reference to one, as written: `<1>2.`, `<1>a`, `<*>`, `<+>.`.
+            Step,
+            /// Four or more `-`, spaces or none, then `MODULE`: the start of a module, nested ones included.
+            Begin,
+            /// Four or more `-`: the end of a module's header, and its separators.
+            Dashes,
+            /// Four or more `=`: the end of the module.
+            End,
+            Eof,
+            $($(#[$doc])* $symbol,)*
+            $($keyword,)*
+        }
+
+        impl Tok {
+            /// The one spelling of an operator, punctuation or a reserved word; for a token whose text
+            /// varies, or that is a line, what it is.
+            pub(crate) const fn text(self) -> &'static str {
+                match self {
+                    Tok::Ident => "a name",
+                    Tok::Num => "a number",
+                    Tok::Str => "a string",
+                    Tok::Step => "a step",
+                    Tok::Begin => "a `---- MODULE` line",
+                    Tok::Dashes => "a `----` line",
+                    Tok::End => "the module's end `====`",
+                    Tok::Eof => "the end of the file",
+                    $(Tok::$symbol => $spelling,)*
+                    $(Tok::$keyword => $word,)*
+                }
+            }
+        }
+
+        /// Reserved words, by first letter.
+        const KEYWORDS: &[(&str, Tok)] = &[$(($word, Tok::$keyword),)*];
+    };
 }
 
-impl fmt::Display for Tok {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+tokens! {
+symbols {
+    OTimes "(\\X)"
+    PlusArrow "-+->"
+    OPlus "(+)"
+    OMinus "(-)"
+    ODot "(.)"
+    OSlash "(/)"
+    Ellipsis "..."
+    ColonColonEq "::="
+    Iff "<=>"
+    MapsTo "|->"
+    BangBang "!!"
+    HashHash "##"
+    DollarDollar "$$"
+    PercentPercent "%%"
+    AmpAmp "&&"
+    StarStar "**"
+    PlusPlus "++"
+    MinusMinus "--"
+    DashBar "-|"
+    SlashSlash "//"
+    ColonEq ":="
+    LtColon "<:"
+    EqBar "=|"
+    QuestionQuestion "??"
+    HatHash "^#"
+    HatStar "^*"
+    HatPlus "^+"
+    HatHat "^^"
+    BarDash "|-"
+    BarEq "|="
+    BarBar "||"
+    Implies "=>"
+    DefEq "=="
+    Le "<="
+    Ge ">="
+    Ne "#"
+    And "/\\"
+    Or "\\/"
+    Arrow "->"
+    LeftArrow "<-"
+    LAngle "<<"
+    RAngle ">>"
+    Eventually "<>"
+    Always "[]"
+    DotDot ".."
+    ColonColon "::"
+    ColonGt ":>"
+    AtAt "@@"
+    LeadsTo "~>"
+    NegDot "-."
+    Dollar "$"
+    Amp "&"
+    Eq "="
+    Lt "<"
+    Gt ">"
+    Plus "+"
+    Minus "-"
+    Star "*"
+    Slash "/"
+    Percent "%"
+    Hat "^"
+    Not "~"
+    LBracket "["
+    RBracket "]"
+    LParen "("
+    RParen ")"
+    LBrace "{"
+    RBrace "}"
+    Comma ","
+    Colon ":"
+    Bang "!"
+    At "@"
+    Prime "'"
+    Dot "."
+    Bar "|"
+    Underscore "_"
+    Setminus "\\"
+    Forall "\\A"
+    ForallTemporal "\\AA"
+    Exists "\\E"
+    ExistsTemporal "\\EE"
+    Times "\\X"
+    Approx "\\approx"
+    Asymp "\\asymp"
+    BigCirc "\\bigcirc"
+    Bullet "\\bullet"
+    Cap "\\cap"
+    Cdot "\\cdot"
+    Circ "\\o"
+    Cong "\\cong"
+    Cup "\\cup"
+    Div "\\div"
+    DotEq "\\doteq"
+    MuchGt "\\gg"
+    In "\\in"
+    MuchLt "\\ll"
+    NotIn "\\notin"
+    Prec "\\prec"
+    PrecEq "\\preceq"
+    PropTo "\\propto"
+    Sim "\\sim"
+    SimEq "\\simeq"
+    SqCap "\\sqcap"
+    SqCup "\\sqcup"
+    SqSubset "\\sqsubset"
+    SqSubsetEq "\\sqsubseteq"
+    SqSupset "\\sqsupset"
+    SqSupsetEq "\\sqsupseteq"
+    BigStar "\\star"
+    ProperSubset "\\subset"
+    SubsetEq "\\subseteq"
+    Succ "\\succ"
+    SuccEq "\\succeq"
+    ProperSupset "\\supset"
+    SupsetEq "\\supseteq"
+    UPlus "\\uplus"
+    Wr "\\wr"
+    /// `WF_` and `SF_`, whose subscript is a token of its own.
+    WeakFair "WF_"
+    StrongFair "SF_"
+    BoxAssume "[]ASSUME"
+    BoxProve "[]PROVE"
+}
+keywords {
+    Action "ACTION"
+    Actions "ACTIONS"
+    Assume "ASSUME"
+    Assumption "ASSUMPTION"
+    Axiom "AXIOM"
+    Boolean "BOOLEAN"
+    By "BY"
+    Case "CASE"
+    Choose "CHOOSE"
+    Constant "CONSTANT"
+    Constants "CONSTANTS"
+    Corollary "COROLLARY"
+    Def "DEF"
+    Define "DEFINE"
+    Defs "DEFS"
+    Domain "DOMAIN"
+    Else "ELSE"
+    Enabled "ENABLED"
+    Except "EXCEPT"
+    Extends "EXTENDS"
+    False "FALSE"
+    Have "HAVE"
+    Hide "HIDE"
+    If "IF"
+    LetIn "IN"
+    Instance "INSTANCE"
+    Lambda "LAMBDA"
+    Lemma "LEMMA"
+    Let "LET"
+    Local "LOCAL"
+    Module "MODULE"
+    New "NEW"
+    Obvious "OBVIOUS"
+    Omitted "OMITTED"
+    Only "ONLY"
+    Other "OTHER"
+    Pick "PICK"
+    Proof "PROOF"
+    Proposition "PROPOSITION"
+    Prove "PROVE"
+    Qed "QED"
+    Recursive "RECURSIVE"
+    State "STATE"
+    String "STRING"
+    Subset "SUBSET"
+    Suffices "SUFFICES"
+    Take "TAKE"
+    Temporal "TEMPORAL"
+    Temporals "TEMPORALS"
+    Then "THEN"
+    Theorem "THEOREM"
+    True "TRUE"
+    Unchanged "UNCHANGED"
+    Union "UNION"
+    Use "USE"
+    Variable "VARIABLE"
+    Variables "VARIABLES"
+    With "WITH"
+    Witness "WITNESS"
+}
+}
+
+impl Tok {
+    /// The token in an error message.
+    pub(crate) fn shown(self, text: &str) -> String {
         match self {
-            Tok::Ident(s) | Tok::Num(s) => write!(f, "`{s}`"),
-            Tok::Str(s) => write!(f, "the string \"{s}\""),
-            Tok::Op(s) | Tok::Kw(s) => write!(f, "`{s}`"),
-            Tok::Step(s) => write!(f, "the step `{s}`"),
-            Tok::Begin => f.write_str("a `---- MODULE` line"),
-            Tok::Dashes => f.write_str("a `----` line"),
-            Tok::End => f.write_str("the module's end `====`"),
-            Tok::Eof => f.write_str("the end of the file"),
+            Tok::Ident | Tok::Num => format!("`{text}`"),
+            Tok::Str => format!("the string \"{}\"", unescaped(text)),
+            Tok::Step => format!("the step `{text}`"),
+            Tok::Begin | Tok::Dashes | Tok::End | Tok::Eof => self.text().to_owned(),
+            _ => format!("`{}`", self.text()),
         }
     }
 }
 
-#[derive(Clone, Debug)]
+/// A part of the source: byte `from` up to byte `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub(crate) from: u32,
+    pub(crate) to: u32,
+}
+
+impl Span {
+    pub(crate) fn of(self, src: &str) -> &str {
+        &src[self.from as usize..self.to as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Token {
-    pub(crate) tok: Tok,
-    pub(crate) line: usize,
-    pub(crate) col: usize,
+    /// Its text; a string's is what is inside the quotes, escapes as written (see [`unescaped`]).
+    pub(crate) span: Span,
     /// The column with tab stops every 8, as SANY counts: a junction list is laid out by these.
-    pub(crate) stop: usize,
+    pub(crate) stop: u32,
+    pub(crate) tok: Tok,
     /// Written `/\` or `\/`: only these can be a list's bullets. `\land` and `\lor` are the same
     /// operators, but SANY reads them only between operands.
     pub(crate) bullet: bool,
+}
+
+impl Token {
+    /// Where it starts; a string starts at its quote.
+    pub(crate) fn at(&self) -> u32 {
+        self.span.from - u32::from(self.tok == Tok::Str)
+    }
+
+    /// A name, a number or a step as written, and any other token's one spelling.
+    pub(crate) fn text<'a>(&self, src: &'a str) -> &'a str {
+        if matches!(self.tok, Tok::Ident | Tok::Num | Tok::Step) { self.span.of(src) } else { self.tok.text() }
+    }
+}
+
+const _: () = assert!(size_of::<Token>() == 16);
+
+/// The longest text that is read. Places in it, and the parser's tables, whose entries are at most two for
+/// each token, are then counted in 32 bits.
+const MAX_TEXT: usize = 1 << 30;
+
+/// `n` as the 32 bits a place takes.
+#[expect(clippy::cast_possible_truncation, reason = "a place in the text or in a table: see MAX_TEXT")]
+pub(crate) const fn small(n: usize) -> u32 {
+    n as u32
+}
+
+/// The line and column of byte `at`, from 1, in characters.
+pub(crate) fn place(src: &str, at: u32) -> (usize, usize) {
+    let before = &src[..at as usize];
+    let line = before.rfind('\n').map_or(0, |i| i + 1);
+    (before.bytes().filter(|&b| b == b'\n').count() + 1, before[line..].chars().count() + 1)
+}
+
+/// A string's text, from what is inside its quotes.
+pub(crate) fn unescaped(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('\\') {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        out.push(match (c, chars.as_str().chars().next()) {
+            ('\\', Some(e)) => {
+                chars.next();
+                match e {
+                    'n' => '\n',
+                    't' => '\t',
+                    e => e,
+                }
+            }
+            _ => c,
+        });
+    }
+    Cow::Owned(out)
 }
 
 /// The level of a step token: its number, `-1` for `<*>` and `-2` for `<+>`, or `None` when the
@@ -72,512 +355,516 @@ pub(crate) fn step_is_ref(image: &str) -> bool {
 /// Where the text can't be read as tokens.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LexError {
-    pub(crate) line: usize,
-    pub(crate) col: usize,
+    pub(crate) at: u32,
     pub(crate) msg: String,
 }
 
-const KEYWORDS: &[&str] = &[
-    "ACTION",
-    "ACTIONS",
-    "ASSUME",
-    "ASSUMPTION",
-    "AXIOM",
-    "BOOLEAN",
-    "BY",
-    "CASE",
-    "CHOOSE",
-    "CONSTANT",
-    "CONSTANTS",
-    "COROLLARY",
-    "DEF",
-    "DEFINE",
-    "DEFS",
-    "DOMAIN",
-    "ELSE",
-    "ENABLED",
-    "EXCEPT",
-    "EXTENDS",
-    "FALSE",
-    "HAVE",
-    "HIDE",
-    "IF",
-    "IN",
-    "INSTANCE",
-    "LAMBDA",
-    "LEMMA",
-    "LET",
-    "LOCAL",
-    "MODULE",
-    "NEW",
-    "OBVIOUS",
-    "OMITTED",
-    "ONLY",
-    "OTHER",
-    "PICK",
-    "PROOF",
-    "PROPOSITION",
-    "PROVE",
-    "QED",
-    "RECURSIVE",
-    "STATE",
-    "STRING",
-    "SUBSET",
-    "SUFFICES",
-    "TAKE",
-    "TEMPORAL",
-    "TEMPORALS",
-    "THEN",
-    "THEOREM",
-    "TRUE",
-    "UNCHANGED",
-    "UNION",
-    "USE",
-    "VARIABLE",
-    "VARIABLES",
-    "WITH",
-    "WITNESS",
+/// Symbols: every operator symbol of SANY's table and the punctuation. By first byte, and there the
+/// longest first: the lexer takes the first that matches.
+pub(crate) const SYMBOLS: &[(&str, Tok)] = &[
+    ("!!", Tok::BangBang),
+    ("!", Tok::Bang),
+    ("##", Tok::HashHash),
+    ("#", Tok::Ne),
+    ("$$", Tok::DollarDollar),
+    ("$", Tok::Dollar),
+    ("%%", Tok::PercentPercent),
+    ("%", Tok::Percent),
+    ("&&", Tok::AmpAmp),
+    ("&", Tok::Amp),
+    ("'", Tok::Prime),
+    ("(\\X)", Tok::OTimes),
+    ("(+)", Tok::OPlus),
+    ("(-)", Tok::OMinus),
+    ("(.)", Tok::ODot),
+    ("(/)", Tok::OSlash),
+    ("(", Tok::LParen),
+    (")", Tok::RParen),
+    ("**", Tok::StarStar),
+    ("*", Tok::Star),
+    ("++", Tok::PlusPlus),
+    ("+", Tok::Plus),
+    (",", Tok::Comma),
+    ("-+->", Tok::PlusArrow),
+    ("--", Tok::MinusMinus),
+    ("-.", Tok::NegDot),
+    ("->", Tok::Arrow),
+    ("-|", Tok::DashBar),
+    ("-", Tok::Minus),
+    ("...", Tok::Ellipsis),
+    ("..", Tok::DotDot),
+    (".", Tok::Dot),
+    ("//", Tok::SlashSlash),
+    ("/=", Tok::Ne),
+    ("/\\", Tok::And),
+    ("/", Tok::Slash),
+    ("::=", Tok::ColonColonEq),
+    ("::", Tok::ColonColon),
+    (":=", Tok::ColonEq),
+    (":>", Tok::ColonGt),
+    (":", Tok::Colon),
+    ("<=>", Tok::Iff),
+    ("<-", Tok::LeftArrow),
+    ("<:", Tok::LtColon),
+    ("<<", Tok::LAngle),
+    ("<=", Tok::Le),
+    ("<>", Tok::Eventually),
+    ("<", Tok::Lt),
+    ("=<", Tok::Le),
+    ("==", Tok::DefEq),
+    ("=>", Tok::Implies),
+    ("=|", Tok::EqBar),
+    ("=", Tok::Eq),
+    (">=", Tok::Ge),
+    (">>", Tok::RAngle),
+    (">", Tok::Gt),
+    ("??", Tok::QuestionQuestion),
+    ("@@", Tok::AtAt),
+    ("@", Tok::At),
+    ("[]", Tok::Always),
+    ("[", Tok::LBracket),
+    ("\\/", Tok::Or),
+    ("]", Tok::RBracket),
+    ("^#", Tok::HatHash),
+    ("^*", Tok::HatStar),
+    ("^+", Tok::HatPlus),
+    ("^^", Tok::HatHat),
+    ("^", Tok::Hat),
+    ("{", Tok::LBrace),
+    ("|->", Tok::MapsTo),
+    ("|-", Tok::BarDash),
+    ("|=", Tok::BarEq),
+    ("||", Tok::BarBar),
+    ("|", Tok::Bar),
+    ("}", Tok::RBrace),
+    ("~>", Tok::LeadsTo),
+    ("~", Tok::Not),
 ];
 
-/// Symbols, each with the spelling the parser matches: every operator symbol of SANY's table and
-/// the punctuation. Longest first: the lexer takes the first that matches.
-pub(crate) const SYMBOLS: &[(&str, &str)] = &[
-    ("(\\X)", "(\\X)"),
-    ("-+->", "-+->"),
-    ("(+)", "(+)"),
-    ("(-)", "(-)"),
-    ("(.)", "(.)"),
-    ("(/)", "(/)"),
-    ("...", "..."),
-    ("::=", "::="),
-    ("<=>", "<=>"),
-    ("|->", "|->"),
-    ("!!", "!!"),
-    ("##", "##"),
-    ("$$", "$$"),
-    ("%%", "%%"),
-    ("&&", "&&"),
-    ("**", "**"),
-    ("++", "++"),
-    ("--", "--"),
-    ("-|", "-|"),
-    ("//", "//"),
-    (":=", ":="),
-    ("<:", "<:"),
-    ("=|", "=|"),
-    ("??", "??"),
-    ("^#", "^#"),
-    ("^*", "^*"),
-    ("^+", "^+"),
-    ("^^", "^^"),
-    ("|-", "|-"),
-    ("|=", "|="),
-    ("||", "||"),
-    ("=>", "=>"),
-    ("==", "=="),
-    ("=<", "<="),
-    ("<=", "<="),
-    (">=", ">="),
-    ("/=", "#"),
-    ("/\\", "/\\"),
-    ("\\/", "\\/"),
-    ("->", "->"),
-    ("<-", "<-"),
-    ("<<", "<<"),
-    (">>", ">>"),
-    ("<>", "<>"),
-    ("[]", "[]"),
-    ("..", ".."),
-    ("::", "::"),
-    (":>", ":>"),
-    ("@@", "@@"),
-    ("~>", "~>"),
-    ("-.", "-."),
-    ("$", "$"),
-    ("&", "&"),
-    ("=", "="),
-    ("#", "#"),
-    ("<", "<"),
-    (">", ">"),
-    ("+", "+"),
-    ("-", "-"),
-    ("*", "*"),
-    ("/", "/"),
-    ("%", "%"),
-    ("^", "^"),
-    ("~", "~"),
-    ("[", "["),
-    ("]", "]"),
-    ("(", "("),
-    (")", ")"),
-    ("{", "{"),
-    ("}", "}"),
-    (",", ","),
-    (":", ":"),
-    ("!", "!"),
-    ("@", "@"),
-    ("'", "'"),
-    (".", "."),
-    ("|", "|"),
+/// `\word` operators, by first letter.
+pub(crate) const BACKSLASH: &[(&str, Tok)] = &[
+    ("A", Tok::Forall),
+    ("AA", Tok::ForallTemporal),
+    ("E", Tok::Exists),
+    ("EE", Tok::ExistsTemporal),
+    ("X", Tok::Times),
+    ("approx", Tok::Approx),
+    ("asymp", Tok::Asymp),
+    ("bigcirc", Tok::BigCirc),
+    ("bullet", Tok::Bullet),
+    ("cap", Tok::Cap),
+    ("cdot", Tok::Cdot),
+    ("circ", Tok::Circ),
+    ("cong", Tok::Cong),
+    ("cup", Tok::Cup),
+    ("div", Tok::Div),
+    ("doteq", Tok::DotEq),
+    ("equiv", Tok::Iff),
+    ("geq", Tok::Ge),
+    ("gg", Tok::MuchGt),
+    ("in", Tok::In),
+    ("intersect", Tok::Cap),
+    ("land", Tok::And),
+    ("leq", Tok::Le),
+    ("ll", Tok::MuchLt),
+    ("lnot", Tok::Not),
+    ("lor", Tok::Or),
+    ("neg", Tok::Not),
+    ("notin", Tok::NotIn),
+    ("o", Tok::Circ),
+    ("odot", Tok::ODot),
+    ("ominus", Tok::OMinus),
+    ("oplus", Tok::OPlus),
+    ("oslash", Tok::OSlash),
+    ("otimes", Tok::OTimes),
+    ("prec", Tok::Prec),
+    ("preceq", Tok::PrecEq),
+    ("propto", Tok::PropTo),
+    ("sim", Tok::Sim),
+    ("simeq", Tok::SimEq),
+    ("sqcap", Tok::SqCap),
+    ("sqcup", Tok::SqCup),
+    ("sqsubset", Tok::SqSubset),
+    ("sqsubseteq", Tok::SqSubsetEq),
+    ("sqsupset", Tok::SqSupset),
+    ("sqsupseteq", Tok::SqSupsetEq),
+    ("star", Tok::BigStar),
+    ("subset", Tok::ProperSubset),
+    ("subseteq", Tok::SubsetEq),
+    ("succ", Tok::Succ),
+    ("succeq", Tok::SuccEq),
+    ("supset", Tok::ProperSupset),
+    ("supseteq", Tok::SupsetEq),
+    ("times", Tok::Times),
+    ("union", Tok::Cup),
+    ("uplus", Tok::UPlus),
+    ("wr", Tok::Wr),
 ];
 
-/// `\word` operators, with the spelling the parser matches.
-pub(crate) const BACKSLASH: &[(&str, &str)] = &[
-    ("A", "\\A"),
-    ("AA", "\\AA"),
-    ("E", "\\E"),
-    ("EE", "\\EE"),
-    ("X", "\\X"),
-    ("approx", "\\approx"),
-    ("asymp", "\\asymp"),
-    ("bigcirc", "\\bigcirc"),
-    ("bullet", "\\bullet"),
-    ("cap", "\\cap"),
-    ("cdot", "\\cdot"),
-    ("circ", "\\o"),
-    ("cong", "\\cong"),
-    ("cup", "\\cup"),
-    ("div", "\\div"),
-    ("doteq", "\\doteq"),
-    ("equiv", "<=>"),
-    ("geq", ">="),
-    ("gg", "\\gg"),
-    ("in", "\\in"),
-    ("intersect", "\\cap"),
-    ("land", "/\\"),
-    ("leq", "<="),
-    ("ll", "\\ll"),
-    ("lnot", "~"),
-    ("lor", "\\/"),
-    ("neg", "~"),
-    ("notin", "\\notin"),
-    ("o", "\\o"),
-    ("odot", "(.)"),
-    ("ominus", "(-)"),
-    ("oplus", "(+)"),
-    ("oslash", "(/)"),
-    ("otimes", "(\\X)"),
-    ("prec", "\\prec"),
-    ("preceq", "\\preceq"),
-    ("propto", "\\propto"),
-    ("sim", "\\sim"),
-    ("simeq", "\\simeq"),
-    ("sqcap", "\\sqcap"),
-    ("sqcup", "\\sqcup"),
-    ("sqsubset", "\\sqsubset"),
-    ("sqsubseteq", "\\sqsubseteq"),
-    ("sqsupset", "\\sqsupset"),
-    ("sqsupseteq", "\\sqsupseteq"),
-    ("star", "\\star"),
-    ("subset", "\\subset"),
-    ("subseteq", "\\subseteq"),
-    ("succ", "\\succ"),
-    ("succeq", "\\succeq"),
-    ("supset", "\\supset"),
-    ("supseteq", "\\supseteq"),
-    ("times", "\\X"),
-    ("union", "\\cup"),
-    ("uplus", "\\uplus"),
-    ("wr", "\\wr"),
-];
+/// Where the entries that start with each ASCII byte are in a table sorted by it: those of `c` are from
+/// `[c]` up to `[c + 1]`. Checked when tlala is compiled, the longest first too.
+const fn by_first_byte(table: &[(&str, Tok)], longest_first: bool) -> [u8; 129] {
+    let mut first = [0; 129];
+    let (mut c, mut i) = (0, 0);
+    while c < 128 {
+        first[c] = small(i).to_le_bytes()[0];
+        let mut len = usize::MAX;
+        while i < table.len() && table[i].0.as_bytes()[0] as usize == c {
+            assert!(!longest_first || table[i].0.len() <= len);
+            len = table[i].0.len();
+            i += 1;
+        }
+        c += 1;
+    }
+    assert!(i == table.len() && i < 256);
+    first[128] = small(i).to_le_bytes()[0];
+    first
+}
+
+static SYMBOLS_BY: [u8; 129] = by_first_byte(SYMBOLS, true);
+static BACKSLASH_BY: [u8; 129] = by_first_byte(BACKSLASH, false);
+static KEYWORDS_BY: [u8; 129] = by_first_byte(KEYWORDS, false);
+
+/// The entries of `table` that start with the ASCII byte `c`.
+fn starting(table: &'static [(&'static str, Tok)], by: &[u8; 129], c: u8) -> &'static [(&'static str, Tok)] {
+    &table[usize::from(by[usize::from(c)])..usize::from(by[usize::from(c) + 1])]
+}
+
+/// Whether two texts of a few bytes are the same: a loop is quicker here than the call to `memcmp` that
+/// `==` makes (1.5 times for the whole lexer).
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b)
+}
+
+const DIGIT: u8 = 1;
+const LETTER: u8 = 2;
+const UNDER: u8 = 4;
+const WORD: u8 = DIGIT | LETTER | UNDER;
+
+/// What each byte can be part of.
+static CLASS: [u8; 256] = {
+    let mut class = [0; 256];
+    let mut c = 0u8;
+    while c < 128 {
+        class[c as usize] = match c {
+            b'0'..=b'9' => DIGIT,
+            b'a'..=b'z' | b'A'..=b'Z' => LETTER,
+            b'_' => UNDER,
+            _ => 0,
+        };
+        c += 1;
+    }
+    class
+};
 
 /// The tokens of the first module in `src`, ending with `End` (or `Eof` if it has none) and `Eof`, and
 /// the first text that is no token, if any: the tokens then stop there, with an `Eof` at its place. So
 /// the parser can say whether a syntax error comes before it.
 pub(crate) fn lex(src: &str) -> (Vec<Token>, Option<LexError>) {
-    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: 1, col: 1, stop: 1, begin: 1, out: Vec::new(), depth: 0 };
-    let bad = if lx.skip_to_module() {
+    // Room for the tokens of most specs, without taking much for a long text that has few.
+    let room = (src.len() / 4 + 8).min(1 << 20);
+    let mut lx = Lexer { src, b: src.as_bytes(), pos: 0, stop: 1, out: Vec::with_capacity(room) };
+    let bad = if src.len() > MAX_TEXT {
+        Some(LexError { at: 0, msg: "a text of more than 1 GiB is too long".into() })
+    } else if lx.skip_to_module() {
         lx.run().err()
     } else {
-        Some(LexError { line: 1, col: 1, msg: "no module: start it with a `---- MODULE Name ----` line and end it with `====`".into() })
+        Some(LexError { at: 0, msg: "no module: start it with a `---- MODULE Name ----` line and end it with `====`".into() })
     };
-    let (line, col) = bad.as_ref().map_or((lx.line, lx.col), |e| (e.line, e.col));
-    lx.out.push(Token { tok: Tok::Eof, line, col, stop: lx.stop, bullet: false });
+    let at = bad.as_ref().map_or(small(lx.pos), |e| e.at);
+    lx.out.push(Token { span: Span { from: at, to: at }, stop: lx.stop, tok: Tok::Eof, bullet: false });
     (lx.out, bad)
 }
 
-struct Lexer {
-    chars: Vec<char>,
+struct Lexer<'a> {
+    src: &'a str,
+    b: &'a [u8],
     pos: usize,
-    line: usize,
-    col: usize,
-    /// The column with tab stops (see [`Token::stop`]).
-    stop: usize,
-    /// Where the token being read began, with tab stops.
-    begin: usize,
+    stop: u32,
     out: Vec<Token>,
-    /// How many modules are open: a nested module's `====` doesn't end the text that is read.
-    depth: usize,
 }
 
-impl Lexer {
-    fn at(&self, k: usize) -> Option<char> {
-        self.chars.get(self.pos + k).copied()
+impl Lexer<'_> {
+    /// The byte `k` after the next, or 0 past the end: no token and no comment has one in it.
+    fn at(&self, k: usize) -> u8 {
+        self.b.get(self.pos + k).copied().unwrap_or(0)
     }
 
     fn starts(&self, s: &str) -> bool {
-        s.chars().enumerate().all(|(k, c)| self.at(k) == Some(c))
+        self.b.get(self.pos..self.pos + s.len()).is_some_and(|b| same(b, s.as_bytes()))
     }
 
-    fn bump(&mut self) -> Option<char> {
-        let c = self.at(0)?;
-        self.pos += 1;
-        if c == '\n' {
-            self.line += 1;
-            (self.col, self.stop) = (1, 1);
-        } else {
-            self.col += 1;
-            self.stop = if c == '\t' { (self.stop - 1) / 8 * 8 + 9 } else { self.stop + 1 };
+    /// Moves over `n` ASCII characters that are no tab and no line break.
+    fn plain(&mut self, n: usize) {
+        self.pos += n;
+        self.stop += small(n);
+    }
+
+    /// Moves over one byte of any text.
+    fn any(&mut self) {
+        match self.b[self.pos] {
+            b'\n' => self.stop = 1,
+            b'\t' => self.stop = (self.stop - 1) / 8 * 8 + 9,
+            // The bytes of a character after its first.
+            0x80..=0xBF => {}
+            _ => self.stop += 1,
         }
-        Some(c)
+        self.pos += 1;
     }
 
-    fn err<T>(line: usize, col: usize, msg: impl Into<String>) -> Result<T, LexError> {
-        Err(LexError { line, col, msg: msg.into() })
+    /// How many of the bytes from the `k`th on are `c`.
+    fn run_of(&self, k: usize, c: u8) -> usize {
+        self.b[(self.pos + k).min(self.b.len())..].iter().take_while(|&&b| b == c).count()
+    }
+
+    /// How many of the bytes from the `k`th on are in one of the `classes`.
+    fn class_run(&self, k: usize, classes: u8) -> usize {
+        self.b[(self.pos + k).min(self.b.len())..].iter().take_while(|&&b| CLASS[usize::from(b)] & classes != 0).count()
+    }
+
+    /// After dashes, from the `k`th byte on, spaces (no tab) and then `MODULE`, whatever comes after it: the
+    /// start of a module (SANY's `BEGIN_MODULE`), so `---- MODULES` begins one named `S`. Their length, or 0.
+    fn module_follows(&self, k: usize) -> usize {
+        let spaces = self.run_of(k, b' ');
+        if self.b[self.pos + k + spaces..].starts_with(b"MODULE") { spaces + 6 } else { 0 }
     }
 
     /// Moves to the first `----` that `MODULE` follows, in a comment or a string too: SANY reads
     /// nothing else of the text before a module.
     fn skip_to_module(&mut self) -> bool {
-        while self.at(0).is_some() {
-            let dashes = self.run_of(0, |c| c == '-');
-            if dashes >= 4 && self.module_follows(dashes).is_some() {
+        while self.pos < self.b.len() {
+            let dashes = self.run_of(0, b'-');
+            if dashes == 0 {
+                self.any();
+            } else if dashes >= 4 && self.module_follows(dashes) > 0 {
                 return true;
-            }
-            for _ in 0..dashes.max(1) {
-                self.bump();
+            } else {
+                self.plain(dashes);
             }
         }
         false
     }
 
-    /// Adds the token that began at `line` and `col`, and at [`Lexer::begin`]'s tab stop.
-    fn push(&mut self, tok: Tok, line: usize, col: usize) {
-        self.out.push(Token { tok, line, col, stop: self.begin, bullet: false });
+    /// Adds the token of `n` plain characters that starts here, and moves over it.
+    fn take(&mut self, n: usize, tok: Tok) {
+        let from = small(self.pos);
+        self.out.push(Token { span: Span { from, to: from + small(n) }, stop: self.stop, tok, bullet: false });
+        self.plain(n);
+    }
+
+    fn bad<T>(at: usize, msg: impl Into<String>) -> Result<T, LexError> {
+        Err(LexError { at: small(at), msg: msg.into() })
     }
 
     fn run(&mut self) -> Result<(), LexError> {
-        while let Some(c) = self.at(0) {
-            let (line, col) = (self.line, self.col);
-            self.begin = self.stop;
-            if c.is_whitespace() {
-                self.bump();
-            } else if self.starts("\\*") {
-                while self.at(0).is_some_and(|c| c != '\n') {
-                    self.bump();
+        // How many modules are open: a nested module's `====` doesn't end the text that is read.
+        let mut depth = 0_u32;
+        while let Some(&c) = self.b.get(self.pos) {
+            match c {
+                b' ' => self.plain(self.run_of(0, b' ')),
+                b'\t'..=b'\r' => self.any(),
+                b'_' if self.after_bracket() => self.take(1, Tok::Underscore),
+                b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.word(c),
+                b'\\' => self.backslash()?,
+                b'(' if self.at(1) == b'*' => self.block_comment()?,
+                b'"' => self.string()?,
+                b'-' if self.starts("----") => {
+                    let dashes = self.run_of(0, b'-');
+                    let module = self.module_follows(dashes);
+                    depth += u32::from(module > 0);
+                    self.take(dashes + module, if module > 0 { Tok::Begin } else { Tok::Dashes });
                 }
-            } else if self.starts("(*") {
-                self.block_comment(line, col)?;
-            } else if self.starts("----") {
-                while self.at(0) == Some('-') {
-                    self.bump();
-                }
-                if let Some(n) = self.module_follows(0) {
-                    for _ in 0..n {
-                        self.bump();
+                b'=' if self.starts("====") => {
+                    self.take(self.run_of(0, b'='), Tok::End);
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Ok(());
                     }
-                    self.depth += 1;
-                    self.push(Tok::Begin, line, col);
-                } else {
-                    self.push(Tok::Dashes, line, col);
                 }
-            } else if self.starts("====") {
-                while self.at(0) == Some('=') {
-                    self.bump();
-                }
-                self.push(Tok::End, line, col);
-                // A nested module's end; the outer module's ends the text that is read.
-                self.depth = self.depth.saturating_sub(1);
-                if self.depth == 0 {
-                    break;
-                }
-            } else if let Some(n) = self.step_len() {
-                let image: String = self.chars[self.pos..self.pos + n].iter().collect();
-                for _ in 0..n {
-                    self.bump();
-                }
-                self.push(Tok::Step(image), line, col);
-            } else if let Some(kw) = ["[]ASSUME", "[]PROVE"].into_iter().find(|kw| self.starts(kw)) {
-                for _ in 0..kw.len() {
-                    self.bump();
-                }
-                self.push(Tok::Kw(kw), line, col);
-            } else if c == '"' {
-                let s = self.string(line, col)?;
-                self.push(Tok::Str(s), line, col);
-            } else if c == '_' && self.after_bracket() {
-                self.bump();
-                self.push(Tok::Op("_"), line, col);
-            } else if let Some(n) = self.number_len() {
-                let image: String = self.chars[self.pos..self.pos + n].iter().collect();
-                for _ in 0..n {
-                    self.bump();
-                }
-                self.push(Tok::Num(image), line, col);
-            } else if c.is_ascii_alphanumeric() || c == '_' {
-                self.word(line, col);
-            } else if c == '\\' && self.at(1).is_some_and(|c| c.is_ascii_alphabetic()) {
-                self.backslash(line, col)?;
-            } else if let Some(&(text, op)) = SYMBOLS.iter().find(|(text, _)| self.starts(text)) {
-                for _ in 0..text.chars().count() {
-                    self.bump();
-                }
-                self.push(Tok::Op(op), line, col);
-                if let Some(t) = self.out.last_mut() {
-                    t.bullet = matches!(op, "/\\" | "\\/");
-                }
-            } else if c == '\\' {
-                self.bump();
-                self.push(Tok::Op("\\"), line, col);
-            } else {
-                return Self::err(line, col, format!("unexpected character `{c}`"));
+                0..=0x7F => self.symbol(c)?,
+                _ => self.wide()?,
             }
         }
         Ok(())
     }
 
-    /// After dashes, from `k` on, spaces (no tab) and then `MODULE`, whatever comes after it: the start of
-    /// a module (SANY's `BEGIN_MODULE`), so `---- MODULES` begins one named `S`. Their length.
-    fn module_follows(&self, k: usize) -> Option<usize> {
-        let spaces = self.run_of(k, |c| c == ' ');
-        "MODULE".chars().enumerate().all(|(i, c)| self.at(k + spaces + i) == Some(c)).then_some(spaces + "MODULE".len())
-    }
-
-    /// How many characters from `k` on are `f`.
-    fn run_of(&self, k: usize, f: impl Fn(char) -> bool) -> usize {
-        self.chars.get(self.pos + k..).map_or(0, |rest| rest.iter().take_while(|&&c| f(c)).count())
-    }
-
-    /// The length of the proof step token here, as SANY's lexer takes the longest: `<` then digits,
-    /// `+` or `*`, then `>`; then a name of letters, digits and `_` (only letters and digits after `<+>`
-    /// or `<*>`, unless dots follow), then dots; or `*` or `-` then dots; or dots alone; or nothing.
-    fn step_len(&self) -> Option<usize> {
-        let word = |k: usize, under: bool| self.run_of(k, |c| c.is_ascii_alphanumeric() || (under && c == '_'));
-        let dots = |k: usize| self.run_of(k, |c| c == '.');
-        if self.at(0) != Some('<') {
-            return None;
-        }
-        let digits = self.run_of(1, |c| c.is_ascii_digit());
-        let level = if digits > 0 { digits } else { usize::from(matches!(self.at(1), Some('+' | '*'))) };
-        if level == 0 || self.at(1 + level) != Some('>') {
-            return None;
-        }
-        let k = level + 2;
-        let name = word(k, true);
-        Some(if name > 0 {
-            match dots(k + name) {
-                0 if digits > 0 => k + name,
-                0 => k + word(k, false),
-                d => k + name + d,
+    fn symbol(&mut self, c: u8) -> Result<(), LexError> {
+        if c == b'<' {
+            let n = self.step_len();
+            if n > 0 {
+                self.take(n, Tok::Step);
+                return Ok(());
             }
-        } else if matches!(self.at(k), Some('*' | '-')) {
-            k + 1 + dots(k + 1)
-        } else {
-            k + dots(k)
-        })
+        }
+        if c == b'[' && self.at(1) == b']' {
+            for tok in [Tok::BoxAssume, Tok::BoxProve] {
+                if self.starts(tok.text()) {
+                    self.take(tok.text().len(), tok);
+                    return Ok(());
+                }
+            }
+        }
+        let Some(&(text, tok)) = starting(SYMBOLS, &SYMBOLS_BY, c).iter().find(|(s, _)| self.starts(s)) else {
+            return Self::bad(self.pos, format!("unexpected character `{}`", char::from(c)));
+        };
+        self.take(text.len(), tok);
+        if tok == Tok::And || tok == Tok::Or {
+            self.bullet();
+        }
+        Ok(())
     }
 
-    /// The length of a number in another base, as SANY's lexer takes the longest: `\b`, `\o` or `\h`
-    /// (either case) and binary, octal or hexadecimal digits. `\o` with no digit after it is the
-    /// operator. A decimal like `1.5` is three tokens, which the parser puts together.
-    fn number_len(&self) -> Option<usize> {
-        if self.at(0) != Some('\\') {
-            return None;
+    /// The token read last is written as a bullet.
+    fn bullet(&mut self) {
+        if let Some(t) = self.out.last_mut() {
+            t.bullet = true;
         }
-        let n = match self.at(1)? {
-            'b' | 'B' => self.run_of(2, |c| matches!(c, '0' | '1')),
-            'o' | 'O' => self.run_of(2, |c| matches!(c, '0'..='7')),
-            'h' | 'H' => self.run_of(2, |c| c.is_ascii_hexdigit()),
-            _ => 0,
-        };
-        (n > 0).then_some(2 + n)
+    }
+
+    /// What starts with a backslash: a comment, a number, a named operator, `\/` or `\` itself.
+    fn backslash(&mut self) -> Result<(), LexError> {
+        let next = self.at(1);
+        if next == b'*' {
+            while self.b.get(self.pos).is_some_and(|&c| c != b'\n') {
+                self.any();
+            }
+            return Ok(());
+        }
+        let number = self.number_len(next);
+        if number > 0 {
+            self.take(number, Tok::Num);
+        } else if CLASS[usize::from(next)] & LETTER != 0 {
+            let n = self.class_run(1, LETTER);
+            let word = &self.b[self.pos + 1..][..n];
+            let Some(&(_, tok)) = starting(BACKSLASH, &BACKSLASH_BY, next).iter().find(|(w, _)| same(w.as_bytes(), word)) else {
+                return Self::bad(self.pos, format!("an operator tlala doesn't know: `\\{}`", &self.src[self.pos + 1..][..n]));
+            };
+            self.take(1 + n, tok);
+        } else if next == b'/' {
+            self.take(2, Tok::Or);
+            self.bullet();
+        } else {
+            self.take(1, Tok::Setminus);
+        }
+        Ok(())
+    }
+
+    /// A character that isn't ASCII: white space, or no part of TLA+.
+    fn wide(&mut self) -> Result<(), LexError> {
+        let c = self.src[self.pos..].chars().next().unwrap_or_default();
+        if !c.is_whitespace() {
+            return Self::bad(self.pos, format!("unexpected character `{c}`"));
+        }
+        self.pos += c.len_utf8();
+        self.stop += 1;
+        Ok(())
     }
 
     /// `_` right after `]` or `>>`: the subscript of `[A]_v` or `<<A>>_v`.
     fn after_bracket(&self) -> bool {
-        self.pos > 0
-            && matches!(self.chars[self.pos - 1], ']' | '>')
-            && self.out.last().is_some_and(|t| matches!(t.tok, Tok::Op("]" | ">>")))
+        self.out.last().is_some_and(|t| t.span.to as usize == self.pos && matches!(t.tok, Tok::RBracket | Tok::RAngle))
     }
 
-    fn block_comment(&mut self, line: usize, col: usize) -> Result<(), LexError> {
-        let mut depth = 0usize;
-        loop {
-            if self.starts("(*") {
-                self.bump();
-                self.bump();
-                depth += 1;
-            } else if self.starts("*)") {
-                self.bump();
-                self.bump();
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(());
-                }
-            } else if self.bump().is_none() {
-                return Self::err(line, col, "a `(*` comment that never ends");
-            }
-        }
-    }
-
-    fn string(&mut self, line: usize, col: usize) -> Result<String, LexError> {
-        self.bump();
-        let mut s = String::new();
-        loop {
-            match self.bump() {
-                Some('"') => return Ok(s),
-                Some('\\') => match self.bump() {
-                    Some('n') => s.push('\n'),
-                    Some('t') => s.push('\t'),
-                    Some(c @ ('"' | '\\')) => s.push(c),
-                    _ => return Self::err(line, col, "an unknown escape in a string"),
-                },
-                Some('\n') | None => return Self::err(line, col, "a string that never ends"),
-                Some(c) => s.push(c),
-            }
-        }
-    }
-
-    fn word(&mut self, line: usize, col: usize) {
-        // The subscript of `WF_v` is a token of its own, whatever it is: `WF_1` is `WF_` and a number.
-        if let Some(fair) = ["WF_", "SF_"].into_iter().find(|f| self.starts(f)) {
-            for _ in 0..fair.len() {
-                self.bump();
-            }
-            self.push(Tok::Kw(fair), line, col);
+    /// A name, a number, a reserved word, or `_` alone.
+    fn word(&mut self, c: u8) {
+        if matches!(c, b'W' | b'S') && self.at(1) == b'F' && self.at(2) == b'_' {
+            // The subscript of `WF_v` is a token of its own, whatever it is: `WF_1` is `WF_` and a number.
+            self.take(3, if c == b'W' { Tok::WeakFair } else { Tok::StrongFair });
             return;
         }
-        let mut w = String::new();
-        while let Some(c) = self.at(0).filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
-            w.push(c);
-            self.bump();
-        }
-        let tok = if w == "_" {
-            Tok::Op("_")
-        } else if w.chars().all(|c| c.is_ascii_digit()) {
-            Tok::Num(w)
-        } else if let Some(kw) = KEYWORDS.iter().find(|k| **k == w) {
-            Tok::Kw(kw)
+        let n = self.class_run(0, WORD);
+        let word = &self.b[self.pos..][..n];
+        let tok = if c == b'_' && n == 1 {
+            Tok::Underscore
+        } else if c.is_ascii_digit() && self.class_run(0, DIGIT) == n {
+            Tok::Num
+        } else if c.is_ascii_uppercase() {
+            starting(KEYWORDS, &KEYWORDS_BY, c).iter().find(|(w, _)| same(w.as_bytes(), word)).map_or(Tok::Ident, |&(_, tok)| tok)
         } else {
-            Tok::Ident(w)
+            Tok::Ident
         };
-        self.push(tok, line, col);
+        self.take(n, tok);
     }
 
-    fn backslash(&mut self, line: usize, col: usize) -> Result<(), LexError> {
-        self.bump();
-        let mut w = String::new();
-        while let Some(c) = self.at(0).filter(char::is_ascii_alphabetic) {
-            w.push(c);
-            self.bump();
-        }
-        match BACKSLASH.iter().find(|(name, _)| *name == w) {
-            Some(&(_, op)) => {
-                self.push(Tok::Op(op), line, col);
-                Ok(())
+    /// `(* ... *)`, which nests.
+    fn block_comment(&mut self) -> Result<(), LexError> {
+        let from = self.pos;
+        let mut depth = 0_u32;
+        while let Some(&c) = self.b.get(self.pos) {
+            match (c, self.at(1)) {
+                (b'(', b'*') => {
+                    self.plain(2);
+                    depth += 1;
+                }
+                (b'*', b')') => {
+                    self.plain(2);
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(());
+                    }
+                }
+                _ => self.any(),
             }
-            None => Self::err(line, col, format!("an operator tlala doesn't know: `\\{w}`")),
         }
+        Self::bad(from, "a `(*` comment that never ends")
+    }
+
+    fn string(&mut self) -> Result<(), LexError> {
+        let (from, stop) = (self.pos, self.stop);
+        self.plain(1);
+        while let Some(&c) = self.b.get(self.pos) {
+            self.any();
+            match c {
+                b'"' => {
+                    let span = Span { from: small(from + 1), to: small(self.pos - 1) };
+                    self.out.push(Token { span, stop, tok: Tok::Str, bullet: false });
+                    return Ok(());
+                }
+                b'\n' => break,
+                b'\\' if matches!(self.at(0), b'n' | b't' | b'"' | b'\\') => self.any(),
+                b'\\' => return Self::bad(from, "an unknown escape in a string"),
+                _ => {}
+            }
+        }
+        Self::bad(from, "a string that never ends")
+    }
+
+    /// The length of the proof step token here, as SANY's lexer takes the longest, or 0: `<` then digits,
+    /// `+` or `*`, then `>`; then a name of letters, digits and `_` (only letters and digits after `<+>`
+    /// or `<*>`, unless dots follow), then dots; or `*` or `-` then dots; or dots alone; or nothing.
+    fn step_len(&self) -> usize {
+        let digits = self.class_run(1, DIGIT);
+        let level = if digits > 0 { digits } else { usize::from(matches!(self.at(1), b'+' | b'*')) };
+        if level == 0 || self.at(1 + level) != b'>' {
+            return 0;
+        }
+        let k = level + 2;
+        let name = self.class_run(k, WORD);
+        if name > 0 {
+            match self.run_of(k + name, b'.') {
+                0 if digits > 0 => k + name,
+                0 => k + self.class_run(k, DIGIT | LETTER),
+                dots => k + name + dots,
+            }
+        } else if matches!(self.at(k), b'*' | b'-') {
+            k + 1 + self.run_of(k + 1, b'.')
+        } else {
+            k + self.run_of(k, b'.')
+        }
+    }
+
+    /// The length of a number in another base, whose letter is `base`, or 0. As SANY's lexer takes the
+    /// longest: `\b`, `\o` or `\h` (either case) and binary, octal or hexadecimal digits. `\o` with no digit
+    /// after it is the operator. A decimal like `1.5` is three tokens, which the parser puts together.
+    fn number_len(&self, base: u8) -> usize {
+        let digit = |b: &&u8| match base {
+            b'b' | b'B' => matches!(b, b'0' | b'1'),
+            b'o' | b'O' => matches!(b, b'0'..=b'7'),
+            b'h' | b'H' => b.is_ascii_hexdigit(),
+            _ => false,
+        };
+        let digits = self.b[(self.pos + 2).min(self.b.len())..].iter().take_while(digit).count();
+        if digits > 0 { 2 + digits } else { 0 }
     }
 }
 
@@ -591,102 +878,71 @@ mod tests {
         bad.map_or(Ok(toks), Err)
     }
 
-    fn toks(src: &str) -> Vec<Tok> {
-        lex(&format!("---- MODULE M ----\n{src}\n====")).unwrap().into_iter().map(|t| t.tok).skip(3).collect()
+    /// Tokens with a space between: a name, a number and a step by its kind and text, any other by its
+    /// spelling.
+    fn shown(src: &str, toks: &[Token]) -> String {
+        let one = |t: &Token| match t.tok {
+            Tok::Ident => format!("id:{}", t.span.of(src)),
+            Tok::Num => format!("num:{}", t.span.of(src)),
+            Tok::Str => format!("str:{}", unescaped(t.span.of(src))),
+            Tok::Step => format!("step:{}", t.span.of(src)),
+            Tok::Begin => "BEGIN".to_owned(),
+            Tok::Dashes => "----".to_owned(),
+            Tok::End => "====".to_owned(),
+            Tok::Eof => "EOF".to_owned(),
+            t => t.text().to_owned(),
+        };
+        toks.iter().map(one).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The tokens of a module's body, without what every module has around it.
+    fn toks(body: &str) -> String {
+        let src = format!("---- MODULE M ----\n{body}\n====");
+        let toks = lex(&src).unwrap();
+        let all = shown(&src, &toks);
+        all.strip_prefix("BEGIN id:M ---- ").and_then(|s| s.strip_suffix(" ==== EOF")).unwrap_or_else(|| panic!("{all}")).to_owned()
+    }
+
+    /// Where the text is no token, and why.
+    fn error(src: &str) -> (usize, usize, String) {
+        let e = lex(src).unwrap_err();
+        let (line, col) = place(src, e.at);
+        (line, col, e.msg)
     }
 
     /// SANY's numbers in another base are one token: `\b101`, `\o17`, `\hFF` in either case; but `\o`
     /// alone and `1..5` are operators, and a decimal is a number, `.` and a number.
     #[test]
     fn numbers_in_another_base_are_one_token() {
-        let num = |s: &str| Tok::Num(s.into());
         for n in [r"\b101", r"\B101", r"\o17", r"\O17", r"\hFF", r"\H1f"] {
-            assert_eq!(toks(n)[..2], [num(n), Tok::End], "{n}");
+            assert_eq!(toks(n), format!("num:{n}"));
         }
-        assert_eq!(toks(r"\b102")[..3], [num(r"\b10"), num("2"), Tok::End]);
-        assert_eq!(toks(r"a \o b")[1], Tok::Op("\\o"));
-        assert_eq!(toks("1..5")[..3], [num("1"), Tok::Op(".."), num("5")]);
-        assert_eq!(toks("1.5")[..4], [num("1"), Tok::Op("."), num("5"), Tok::End]);
+        assert_eq!(toks(r"\b102"), r"num:\b10 num:2");
+        assert_eq!(toks(r"a \o b"), r"id:a \o id:b");
+        assert_eq!(toks("1..5"), "num:1 .. num:5");
+        assert_eq!(toks("1.5"), "num:1 . num:5");
     }
 
     #[test]
     fn spellings_are_one_each() {
-        assert_eq!(
-            toks(r"a \land b \lor ~c /= d =< e \union f"),
-            [
-                Tok::Ident("a".into()),
-                Tok::Op("/\\"),
-                Tok::Ident("b".into()),
-                Tok::Op("\\/"),
-                Tok::Op("~"),
-                Tok::Ident("c".into()),
-                Tok::Op("#"),
-                Tok::Ident("d".into()),
-                Tok::Op("<="),
-                Tok::Ident("e".into()),
-                Tok::Op("\\cup"),
-                Tok::Ident("f".into()),
-                Tok::End,
-                Tok::Eof,
-            ]
-        );
+        assert_eq!(toks(r"a \land b \lor ~c /= d =< e \union f"), r"id:a /\ id:b \/ ~ id:c # id:d <= id:e \cup id:f");
     }
 
     #[test]
     fn comments_nest_and_subscripts_split() {
         assert_eq!(
             toks("(* a (* b *) c *) [][N]_vars WF_vars(N) 1..2 S \\ T"),
-            [
-                Tok::Op("[]"),
-                Tok::Op("["),
-                Tok::Ident("N".into()),
-                Tok::Op("]"),
-                Tok::Op("_"),
-                Tok::Ident("vars".into()),
-                Tok::Kw("WF_"),
-                Tok::Ident("vars".into()),
-                Tok::Op("("),
-                Tok::Ident("N".into()),
-                Tok::Op(")"),
-                Tok::Num("1".into()),
-                Tok::Op(".."),
-                Tok::Num("2".into()),
-                Tok::Ident("S".into()),
-                Tok::Op("\\"),
-                Tok::Ident("T".into()),
-                Tok::End,
-                Tok::Eof,
-            ]
+            r"[] [ id:N ] _ id:vars WF_ id:vars ( id:N ) num:1 .. num:2 id:S \ id:T"
         );
+        assert_eq!(toks("WF_1 SF__a ]_ a_ _"), "WF_ num:1 SF_ id:_a ] _ id:a_ _");
     }
 
     #[test]
     fn step_numbers_are_one_token_each_as_sany_lexes_them() {
-        let step = |s: &str| Tok::Step(s.into());
         assert_eq!(
             toks("<1>2. <1>a_b <*>a_b <+>x.. <1>-.. <1>* <1> <<1>> a < 1 > b []ASSUME []PROVE"),
-            [
-                step("<1>2."),
-                step("<1>a_b"),
-                step("<*>a"),
-                Tok::Ident("_b".into()),
-                step("<+>x.."),
-                step("<1>-.."),
-                step("<1>*"),
-                step("<1>"),
-                Tok::Op("<<"),
-                Tok::Num("1".into()),
-                Tok::Op(">>"),
-                Tok::Ident("a".into()),
-                Tok::Op("<"),
-                Tok::Num("1".into()),
-                Tok::Op(">"),
-                Tok::Ident("b".into()),
-                Tok::Kw("[]ASSUME"),
-                Tok::Kw("[]PROVE"),
-                Tok::End,
-                Tok::Eof,
-            ]
+            "step:<1>2. step:<1>a_b step:<*>a id:_b step:<+>x.. step:<1>-.. step:<1>* step:<1> << num:1 >> id:a < num:1 > id:b \
+             []ASSUME []PROVE"
         );
         assert_eq!(step_level("<007>1."), Some(7));
         assert_eq!(step_level("<*>"), Some(-1));
@@ -700,67 +956,64 @@ mod tests {
     #[test]
     fn every_operator_symbol_lexes() {
         for &(text, op) in SYMBOLS {
-            assert_eq!(
-                toks(&format!("a {text} b")),
-                [Tok::Ident("a".into()), Tok::Op(op), Tok::Ident("b".into()), Tok::End, Tok::Eof],
-                "{text}"
-            );
+            assert_eq!(toks(&format!("a {text} b")), format!("id:a {} id:b", op.text()), "{text}");
         }
         for &(name, op) in BACKSLASH {
-            assert_eq!(toks(&format!("a \\{name} b"))[1], Tok::Op(op), "\\{name}");
+            assert_eq!(toks(&format!("a \\{name} b")), format!("id:a {} id:b", op.text()), "\\{name}");
         }
-        assert_eq!(
-            toks(r"\oplus \ominus \odot \oslash \otimes")[..5],
-            [Tok::Op("(+)"), Tok::Op("(-)"), Tok::Op("(.)"), Tok::Op("(/)"), Tok::Op("(\\X)")]
-        );
-        assert_eq!(
-            toks("x^+^*' F(-) a---b")[..9],
-            [
-                Tok::Ident("x".into()),
-                Tok::Op("^+"),
-                Tok::Op("^*"),
-                Tok::Op("'"),
-                Tok::Ident("F".into()),
-                Tok::Op("(-)"),
-                Tok::Ident("a".into()),
-                Tok::Op("--"),
-                Tok::Op("-"),
-            ]
-        );
+        assert_eq!(toks(r"\oplus \ominus \odot \oslash \otimes"), r"(+) (-) (.) (/) (\X)");
+        assert_eq!(toks("x^+^*' F(-) a---b"), "id:x ^+ ^* ' id:F (-) id:a -- - id:b");
         assert!(lex("---- MODULE M ----\nx \\mod y\n====").is_err(), "SANY's lexer doesn't know `\\mod`");
+    }
+
+    /// Each reserved word is a token of its own, and a name that only starts with one is a name.
+    #[test]
+    fn every_reserved_word_lexes() {
+        for &(word, tok) in KEYWORDS {
+            assert_eq!(tok.text(), word);
+            assert_eq!(toks(word), word);
+            assert_eq!(toks(&format!("{word}S1 {word}_")), format!("id:{word}S1 id:{word}_"));
+        }
+    }
+
+    /// A string's text is without its escapes; the token is at the quote.
+    #[test]
+    fn strings_hold_escapes() {
+        assert_eq!(toks(r#""a\"b\\c" """#), r#"str:a"b\c str:"#);
+        assert_eq!(unescaped(r"\n\t\\n"), "\n\t\\n");
+        let src = "---- MODULE M ----\n  \"é\" x\n====";
+        let t = lex(src).unwrap();
+        assert_eq!((place(src, t[3].at()), t[3].stop), ((2, 3), 3));
+        assert_eq!((place(src, t[4].at()), t[4].stop), ((2, 7), 7));
+        for (bad, msg) in [("\"a\\q\"", "an unknown escape in a string"), ("\"a\nb\"", "a string that never ends")] {
+            assert_eq!(error(&format!("---- MODULE M ----\n {bad}")), (2, 2, msg.to_owned()));
+        }
+    }
+
+    /// White space that isn't ASCII is a character of its line; any other such character is an error.
+    #[test]
+    fn text_that_is_not_ascii() {
+        let src = "---- MODULE M ----\n\u{a0}\u{3000}x (* é→ *) y\n====";
+        let t = lex(src).unwrap();
+        assert_eq!((place(src, t[3].at()), t[3].stop), ((2, 3), 3));
+        assert_eq!((place(src, t[4].at()), t[4].stop), ((2, 14), 14));
+        assert_eq!(error("---- MODULE M ----\nx é y"), (2, 3, "unexpected character `é`".to_owned()));
+        assert_eq!(error("---- MODULE M ----\nx ; y"), (2, 3, "unexpected character `;`".to_owned()));
+        assert_eq!(error("---- MODULE M ----\nx \0"), (2, 3, "unexpected character `\0`".to_owned()));
     }
 
     #[test]
     fn a_nested_module_doesnt_end_the_text() {
         let src = "---- MODULE M ----\n  ---- MODULE Inner ----\n  x\n  ======\ny\n----\nMODULE\n====\nz";
-        let t: Vec<Tok> = lex(src).unwrap().into_iter().map(|t| t.tok).collect();
-        let module = Tok::Kw("MODULE");
-        assert_eq!(
-            t,
-            [
-                Tok::Begin,
-                Tok::Ident("M".into()),
-                Tok::Dashes,
-                Tok::Begin,
-                Tok::Ident("Inner".into()),
-                Tok::Dashes,
-                Tok::Ident("x".into()),
-                Tok::End,
-                Tok::Ident("y".into()),
-                Tok::Dashes,
-                module,
-                Tok::End,
-                Tok::Eof,
-            ]
-        );
+        assert_eq!(shown(src, &lex(src).unwrap()), "BEGIN id:M ---- BEGIN id:Inner ---- id:x ==== id:y ---- MODULE ==== EOF");
     }
 
     #[test]
     fn text_outside_the_module_is_not_read() {
-        let t = lex("notes ` here\n---- MODULE M ----\nx\n====\n` more").unwrap();
-        assert_eq!(t[3].tok, Tok::Ident("x".into()));
-        assert_eq!((t[3].line, t[3].col), (3, 1));
-        assert_eq!(t.last().map(|t| &t.tok), Some(&Tok::Eof));
+        let src = "notes ` here\n---- MODULE M ----\nx\n====\n` more";
+        let t = lex(src).unwrap();
+        assert_eq!(shown(src, &t), "BEGIN id:M ---- id:x ==== EOF");
+        assert_eq!(place(src, t[3].at()), (3, 1));
     }
 
     /// The first `----` that `MODULE` follows starts the module, wherever it stands: after text on its
@@ -776,40 +1029,40 @@ mod tests {
             ("----\tMODULE N\n--- MODULE N\n----\nMODULE N\n  ---- MODULE M ----\n====", 5, 3, "M"),
         ] {
             let (t, _) = super::lex(src);
-            assert_eq!((&t[0].tok, t[0].line, t[0].col), (&Tok::Begin, line, col), "{src}");
-            assert_eq!(t[1].tok, Tok::Ident(name.into()), "{src}");
+            assert_eq!((t[0].tok, place(src, t[0].at())), (Tok::Begin, (line, col)), "{src}");
+            assert_eq!(shown(src, &t[1..2]), format!("id:{name}"), "{src}");
         }
         for src in ["", "----\tMODULE M ----\n====", "---- Module M ----\n===="] {
-            let e = lex(src).unwrap_err();
-            assert_eq!((e.line, e.col), (1, 1), "{src}");
-            assert!(e.msg.contains("---- MODULE Name ----"), "{e:?}");
+            let (line, col, msg) = error(src);
+            assert_eq!((line, col), (1, 1), "{src}");
+            assert!(msg.contains("---- MODULE Name ----"), "{msg}");
         }
-        assert_eq!(toks("----\tMODULE N"), [Tok::Dashes, Tok::Kw("MODULE"), Tok::Ident("N".into()), Tok::End, Tok::Eof]);
+        assert_eq!(toks("----\tMODULE N"), "---- MODULE id:N");
     }
 
     /// The tokens before text that is no token are kept, and an `Eof` stands in its place (#35).
     #[test]
     fn tokens_stop_at_bad_text() {
-        let (t, bad) = super::lex("---- MODULE M ----\nx == 1 (* open\n====\n");
-        let last = t.last().unwrap();
-        assert_eq!((&last.tok, last.line, last.col, t.len()), (&Tok::Eof, 2, 8, 7));
-        assert_eq!(bad.map(|e| (e.line, e.col)), Some((2, 8)));
+        let src = "---- MODULE M ----\nx == 1 (* open\n====\n";
+        let (t, bad) = super::lex(src);
+        assert_eq!(shown(src, &t), "BEGIN id:M ---- id:x == num:1 EOF");
+        assert_eq!(t.last().map(|t| place(src, t.at())), Some((2, 8)));
+        assert_eq!(bad.map(|e| place(src, e.at)), Some((2, 8)));
     }
 
     /// Tabs reach to the next multiple of 8, as in SANY; the column to show counts characters.
     #[test]
     fn tab_stops_are_every_8_columns() {
-        let t = lex("---- MODULE M ----\n\ta\tb\n       \tc \t \td\n====").unwrap();
-        let at: Vec<(usize, usize)> = t[3..7].iter().map(|t| (t.col, t.stop)).collect();
+        let src = "---- MODULE M ----\n\ta\tb\n       \tc \t \td\n====";
+        let t = lex(src).unwrap();
+        let at: Vec<(usize, u32)> = t[3..7].iter().map(|t| (place(src, t.at()).1, t.stop)).collect();
         assert_eq!(at, [(2, 9), (4, 17), (9, 9), (14, 25)]);
     }
 
     #[test]
     fn errors_say_where() {
-        let e = lex("---- MODULE M ----\n  (* open").unwrap_err();
-        assert_eq!((e.line, e.col), (2, 3));
+        assert_eq!(error("---- MODULE M ----\n  (* open"), (2, 3, "a `(*` comment that never ends".to_owned()));
+        assert_eq!(error("---- MODULE M ----\n x \\foo y"), (2, 4, "an operator tlala doesn't know: `\\foo`".to_owned()));
         assert!(lex("no module").is_err());
-        let e = lex("---- MODULE M ----\n x \\foo y").unwrap_err();
-        assert_eq!((e.line, e.col), (2, 4));
     }
 }
