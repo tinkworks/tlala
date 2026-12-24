@@ -1,12 +1,13 @@
-//! Tokens to a [`Module`]. Expressions are parsed by precedence, with SANY's ranges and its rule
+//! Tokens to a [`Tree`]. Expressions are parsed by precedence, with SANY's ranges and its rule
 //! that operators whose ranges overlap need parentheses (see [`order`]); a junction list ends where
 //! a token sits at or left of its bullets' column.
 
 use crate::ast::{
-    AssumeProve, Assumption, Bound, Decl, Def, Expr, Fact, Instance, Module, NewDecl, Pattern, Proof, Sel, Step, StepBody, Stmt, Theorem,
-    Unit, Use,
+    AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, List, Module,
+    ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
 };
-use crate::lexer::{Tok, Token, lex, step_is_ref, step_level};
+use crate::lexer::{Span, Tok, Token, lex, place, step_is_ref, step_level};
+use std::num::NonZeroU32;
 use std::sync::{OnceLock, mpsc};
 
 /// Why a module didn't parse, and where.
@@ -19,7 +20,15 @@ pub(crate) struct ParseError {
     pub(crate) unsupported: bool,
 }
 
-type Result<T> = std::result::Result<T, ParseError>;
+/// A [`ParseError`] at a byte of the text.
+struct Fail {
+    at: u32,
+    msg: String,
+    unsupported: bool,
+}
+
+/// In a box, so that what every step of the parser returns fits in two registers.
+type Result<T> = std::result::Result<T, Box<Fail>>;
 
 /// Parses the first module in `src`; a file's must be named `file`, its name without `.tla`.
 ///
@@ -29,7 +38,7 @@ type Result<T> = std::result::Result<T, ParseError>;
 /// It runs on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
 /// whatever the caller's stack is. One thread serves every parse: a new thread for each made a
 /// parse of a target spec take twice as long (#36).
-pub(crate) fn parse(src: &str, file: Option<&str>) -> Result<Module> {
+pub(crate) fn parse(src: &str, file: Option<&str>) -> std::result::Result<Tree, ParseError> {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
         let (jobs, todo) = mpsc::channel::<Job>();
@@ -38,7 +47,7 @@ pub(crate) fn parse(src: &str, file: Option<&str>) -> Result<Module> {
             .spawn(move || {
                 for (src, file, answer) in todo {
                     // A caller that is gone wants no answer, and the next one still gets its own.
-                    let _ = answer.send(std::panic::catch_unwind(|| parse_here(&src, file.as_deref())));
+                    let _ = answer.send(std::panic::catch_unwind(move || parse_here(src, file.as_deref())));
                 }
             })
             .unwrap_or_else(|e| panic!("start a thread with a {STACK}-byte stack to parse on: {e}"));
@@ -53,48 +62,55 @@ pub(crate) fn parse(src: &str, file: Option<&str>) -> Result<Module> {
 }
 
 /// A text to parse, the name its file gives it, and where its module, its error or the parser's panic goes.
-type Job = (String, Option<String>, mpsc::Sender<std::thread::Result<Result<Module>>>);
+type Job = (String, Option<String>, mpsc::Sender<std::thread::Result<std::result::Result<Tree, ParseError>>>);
 
-fn parse_here(src: &str, file: Option<&str>) -> Result<Module> {
+fn parse_here(src: String, file: Option<&str>) -> std::result::Result<Tree, ParseError> {
+    match parse_text(&src, file) {
+        Ok(tree) => Ok(tree.with_text(src)),
+        Err(e) => {
+            let (line, col) = place(&src, e.at);
+            Err(ParseError { line, col, msg: e.msg, unsupported: e.unsupported })
+        }
+    }
+}
+
+/// The tree of `src`, but for its text.
+fn parse_text(src: &str, file: Option<&str>) -> Result<Tree> {
     let (toks, bad) = lex(src);
     let mut p = Parser {
-        toks,
+        src,
         pos: 0,
-        fences: Vec::new(),
+        fence: NO_FENCE,
         levels: Vec::new(),
         defbreaks: None,
         depth: 0,
         last_op: VOID,
-        open: false,
+        bare: false,
         unread: None,
+        tree: Tree::new(toks.len()),
+        pending: Vec::new(),
+        toks,
     };
     let parsed = p.module();
     // The tokens stop at text that is no token, so a syntax error is before it or there.
     if let Some(bad) = bad
-        && !parsed.as_ref().is_err_and(|e| (e.line, e.col) < (bad.line, bad.col))
+        && !parsed.as_ref().is_err_and(|e| e.at < bad.at)
     {
-        return Err(ParseError { line: bad.line, col: bad.col, msg: bad.msg, unsupported: false });
+        return Err(Box::new(Fail { at: bad.at, msg: bad.msg, unsupported: false }));
     }
-    let module = parsed?;
+    let name = p.tree[parsed?].name;
     if let Some(file) = file
-        && file != module.name
+        && file != name.of(src)
     {
-        let name = &module.name;
+        let (at, name) = (name.from, name.of(src));
         let case = if file.eq_ignore_ascii_case(name) { " (upper and lower case differ)" } else { "" };
-        // The name is the token after the module's first.
-        let at = &p.toks[1];
-        return Err(ParseError {
-            line: at.line,
-            col: at.col,
-            msg: format!(
-                "module `{name}` is in a file named `{file}.tla`{case}: rename the file to `{name}.tla`, or the module to `{file}`"
-            ),
-            unsupported: false,
-        });
+        let msg =
+            format!("module `{name}` is in a file named `{file}.tla`{case}: rename the file to `{name}.tla`, or the module to `{file}`");
+        return Err(Box::new(Fail { at, msg, unsupported: false }));
     }
     match p.unread {
         Some(e) => Err(e),
-        None => Ok(module),
+        None => Ok(p.tree),
     }
 }
 
@@ -106,14 +122,12 @@ fn parse_here(src: &str, file: Option<&str>) -> Result<Module> {
 /// token that starts the level past this one (#36).
 const MAX_DEPTH: usize = 4_000;
 
-/// The parser's stack: [`MAX_DEPTH`] levels at 32 KiB each, and 1 MiB more. It is reserved, and
-/// takes memory only as deep as a parse goes; what one did take, it keeps. A level took 23 KiB at
-/// most in the debug build and 3 KiB in the release build (an `EXCEPT` path's index, measured for
-/// #36). The test that every kind of nesting stops at the limit goes that deep on this stack, so
-/// it fails if a level grows past 32 KiB.
-const STACK: usize = (MAX_DEPTH * 32 + 1024) << 10;
-
-static EOF: Tok = Tok::Eof;
+/// The parser's stack: [`MAX_DEPTH`] levels at 8 KiB each, and 1 MiB more. It is reserved, and
+/// takes memory only as deep as a parse goes; what one did take, it keeps. A level took 2.5 KiB at
+/// most in the debug build and 0.4 KiB in the release build (measured 2026-12-24 on an Apple M3 Max: the
+/// least with which the tests of the limit passed). The test that every kind of nesting stops at the
+/// limit goes that deep on this stack, so it fails if a level grows past 8 KiB.
+const STACK: usize = (MAX_DEPTH * 8 + 1024) << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Assoc {
@@ -130,93 +144,134 @@ enum Assoc {
 /// differ, tlala follows SANY: `SUBSET a + b` is a conflict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Prec {
-    op: &'static str,
+    op: Tok,
     lo: u8,
     hi: u8,
     assoc: Assoc,
 }
 
-const fn prec(op: &'static str, lo: u8, hi: u8, assoc: Assoc) -> Prec {
+const fn prec(op: Tok, lo: u8, hi: u8, assoc: Assoc) -> Prec {
     Prec { op, lo, hi, assoc }
 }
 
 /// What a whole expression's operand starts after: no operator, so every operator goes on.
-const VOID: Prec = prec("", 0, 0, Assoc::None);
+const VOID: Prec = prec(Tok::Eof, 0, 0, Assoc::None);
 
 /// The prefix minus, `-` in an expression and `-.` where it is defined.
-const NEG: Prec = prec("-.", 120, 120, Assoc::None);
+const NEG: Prec = prec(Tok::NegDot, 120, 120, Assoc::None);
 
 /// What follows `[A]_`, `<<A>>_`, `WF_` or `SF_` (see [`Parser::subscript`]). Not from SANY's table.
-const SUBSCRIPT: Prec = prec("_", 180, 180, Assoc::None);
+const SUBSCRIPT: Prec = prec(Tok::Underscore, 180, 180, Assoc::None);
 
 /// Function application, `f[x]`: SANY's `[`.
-const APPLY: Prec = prec("[", 160, 160, Assoc::Left);
+const APPLY: Prec = prec(Tok::LBracket, 160, 160, Assoc::Left);
 
 /// An infix operator. `\X` is SANY's only `nfix` operator: it binds as an infix one, and a chain of
 /// it is one node.
-fn infix(tok: &Tok) -> Option<Prec> {
-    let Tok::Op(op) = tok else { return None };
-    let (lo, hi, assoc) = match *op {
-        "=>" => (10, 10, Assoc::None),
-        "<=>" | "~>" | "-+->" => (20, 20, Assoc::None),
-        "/\\" | "\\/" => (30, 30, Assoc::Left),
-        "=" | "#" | "<" | ">" | "<=" | ">=" | "\\in" | "\\notin" | "\\subseteq" | "\\subset" | "\\supseteq" | "\\supset" | "\\prec"
-        | "\\preceq" | "\\succ" | "\\succeq" | "\\sqsubseteq" | "\\sqsubset" | "\\sqsupset" | "\\sqsupseteq" | "\\sim" | "\\simeq"
-        | "\\ll" | "\\gg" | "\\asymp" | "\\approx" | "\\cong" | "\\doteq" | "\\propto" | "|-" | "|=" | "-|" | "=|" | ":=" | "::=" => {
-            (50, 50, Assoc::None)
+fn infix(tok: Tok) -> Option<Prec> {
+    let (lo, hi, assoc) = match tok {
+        Tok::Implies => (10, 10, Assoc::None),
+        Tok::Iff | Tok::LeadsTo | Tok::PlusArrow => (20, 20, Assoc::None),
+        Tok::And | Tok::Or => (30, 30, Assoc::Left),
+        Tok::Eq
+        | Tok::Ne
+        | Tok::Lt
+        | Tok::Gt
+        | Tok::Le
+        | Tok::Ge
+        | Tok::In
+        | Tok::NotIn
+        | Tok::SubsetEq
+        | Tok::ProperSubset
+        | Tok::SupsetEq
+        | Tok::ProperSupset
+        | Tok::Prec
+        | Tok::PrecEq
+        | Tok::Succ
+        | Tok::SuccEq
+        | Tok::SqSubsetEq
+        | Tok::SqSubset
+        | Tok::SqSupset
+        | Tok::SqSupsetEq
+        | Tok::Sim
+        | Tok::SimEq
+        | Tok::MuchLt
+        | Tok::MuchGt
+        | Tok::Asymp
+        | Tok::Approx
+        | Tok::Cong
+        | Tok::DotEq
+        | Tok::PropTo
+        | Tok::BarDash
+        | Tok::BarEq
+        | Tok::DashBar
+        | Tok::EqBar
+        | Tok::ColonEq
+        | Tok::ColonColonEq => (50, 50, Assoc::None),
+        Tok::Cdot => (50, 140, Assoc::Left),
+        Tok::AtAt => (60, 60, Assoc::Left),
+        Tok::ColonGt | Tok::LtColon => (70, 70, Assoc::None),
+        Tok::Cup | Tok::Cap => (80, 80, Assoc::Left),
+        Tok::Setminus => (80, 80, Assoc::None),
+        Tok::DotDot | Tok::Ellipsis => (90, 90, Assoc::None),
+        Tok::Dollar | Tok::DollarDollar | Tok::QuestionQuestion | Tok::HashHash | Tok::UPlus | Tok::SqCap | Tok::SqCup => {
+            (90, 130, Assoc::Left)
         }
-        "\\cdot" => (50, 140, Assoc::Left),
-        "@@" => (60, 60, Assoc::Left),
-        ":>" | "<:" => (70, 70, Assoc::None),
-        "\\cup" | "\\cap" => (80, 80, Assoc::Left),
-        "\\" => (80, 80, Assoc::None),
-        ".." | "..." => (90, 90, Assoc::None),
-        "$" | "$$" | "??" | "##" | "\\uplus" | "\\sqcap" | "\\sqcup" => (90, 130, Assoc::Left),
-        "!!" => (90, 130, Assoc::None),
-        "\\wr" => (90, 140, Assoc::None),
-        "|" | "||" | "%%" => (100, 110, Assoc::Left),
-        "%" => (100, 110, Assoc::None),
-        "+" | "++" | "(+)" => (100, 100, Assoc::Left),
-        "\\X" => (100, 130, Assoc::Left),
-        "-" | "--" | "(-)" => (110, 110, Assoc::Left),
-        "*" | "**" | "&" | "&&" | "(.)" | "(\\X)" | "\\o" | "\\star" | "\\bigcirc" | "\\bullet" => (130, 130, Assoc::Left),
-        "/" | "//" | "(/)" | "\\div" => (130, 130, Assoc::None),
-        "^" | "^^" => (140, 140, Assoc::None),
+        Tok::BangBang => (90, 130, Assoc::None),
+        Tok::Wr => (90, 140, Assoc::None),
+        Tok::Bar | Tok::BarBar | Tok::PercentPercent => (100, 110, Assoc::Left),
+        Tok::Percent => (100, 110, Assoc::None),
+        Tok::Plus | Tok::PlusPlus | Tok::OPlus => (100, 100, Assoc::Left),
+        Tok::Times => (100, 130, Assoc::Left),
+        Tok::Minus | Tok::MinusMinus | Tok::OMinus => (110, 110, Assoc::Left),
+        Tok::Star
+        | Tok::StarStar
+        | Tok::Amp
+        | Tok::AmpAmp
+        | Tok::ODot
+        | Tok::OTimes
+        | Tok::Circ
+        | Tok::BigStar
+        | Tok::BigCirc
+        | Tok::Bullet => (130, 130, Assoc::Left),
+        Tok::Slash | Tok::SlashSlash | Tok::OSlash | Tok::Div => (130, 130, Assoc::None),
+        Tok::Hat | Tok::HatHat => (140, 140, Assoc::None),
         _ => return None,
     };
-    Some(prec(op, lo, hi, assoc))
+    Some(prec(tok, lo, hi, assoc))
 }
 
 /// A prefix operator applied in an expression; `-` is [`NEG`].
-fn prefix_prec(op: &'static str) -> Prec {
+fn prefix_prec(op: Tok) -> Prec {
     match op {
-        "~" => prec(op, 40, 40, Assoc::Left),
-        "[]" | "<>" | "ENABLED" | "UNCHANGED" => prec(op, 40, 150, Assoc::None),
-        "SUBSET" | "UNION" | "DOMAIN" => prec(op, 100, 130, Assoc::None),
-        "-" => NEG,
-        _ => unreachable!("`{op}` is not a prefix operator"),
+        Tok::Not => prec(op, 40, 40, Assoc::Left),
+        Tok::Always | Tok::Eventually | Tok::Enabled | Tok::Unchanged => prec(op, 40, 150, Assoc::None),
+        Tok::Subset | Tok::Union | Tok::Domain => prec(op, 100, 130, Assoc::None),
+        Tok::Minus => NEG,
+        _ => unreachable!("`{}` is not a prefix operator", op.text()),
     }
 }
 
 /// A postfix operator: `'`, `^+`, `^*`, `^#`.
-fn postfix(tok: &Tok) -> Option<&'static str> {
-    match tok {
-        Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => Some(op),
-        _ => None,
-    }
+fn postfix(tok: Tok) -> bool {
+    matches!(tok, Tok::Prime | Tok::HatPlus | Tok::HatStar | Tok::HatHash)
 }
 
 /// Every postfix operator is at 150. Function application (`f[x]`, SANY's 160) and a record's
 /// field (`r.a`, 170) bind tighter than any operator, so they always go first.
-fn postfix_prec(op: &'static str) -> Prec {
+fn postfix_prec(op: Tok) -> Prec {
     prec(op, 150, 150, Assoc::None)
 }
 
 /// Where an operator binds, by its symbol alone. `-` is the infix one, as SANY reads it even where it
 /// then turns out to be a prefix.
-fn symbol_prec(op: &'static str) -> Prec {
-    let tok = Tok::Op(op);
-    infix(&tok).or_else(|| postfix(&tok).map(postfix_prec)).unwrap_or_else(|| if op == "-." { NEG } else { prefix_prec(op) })
+fn symbol_prec(op: Tok) -> Prec {
+    match infix(op) {
+        Some(p) => p,
+        None if postfix(op) => postfix_prec(op),
+        None if op == Tok::NegDot => NEG,
+        None => prefix_prec(op),
+    }
 }
 
 /// What happens when the operator `right` follows an operand of the operator `left`.
@@ -245,38 +300,36 @@ fn order(left: Prec, right: Prec) -> Order {
 
 /// A prefix operator a definition, a parameter or a declaration can name: every one but `-`, which
 /// is written `-.` there.
-fn definable_prefix(tok: &Tok) -> Option<&'static str> {
-    match tok {
-        Tok::Op(op @ ("-." | "~" | "[]" | "<>")) | Tok::Kw(op @ ("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")) => Some(op),
-        _ => None,
-    }
+fn definable_prefix(tok: Tok) -> bool {
+    tok == Tok::NegDot || (tok != Tok::Minus && prefix_operator(tok))
 }
 
 /// An operator's symbol where it stands alone, as an argument (`F(+, 0)`) or in an instance's
 /// `WITH`: infix (but `\X`), prefix (`-` too) or postfix.
-fn op_symbol(tok: &Tok) -> Option<&'static str> {
-    match tok {
-        Tok::Op("\\X") => None,
-        Tok::Op("-") => Some("-"),
-        _ => infix(tok).map(|p| p.op).or_else(|| postfix(tok)).or_else(|| definable_prefix(tok)),
-    }
+fn op_symbol(tok: Tok) -> bool {
+    tok != Tok::Times && (infix(tok).is_some() || postfix(tok) || prefix_operator(tok) || tok == Tok::NegDot)
 }
 
 /// A bullet of the junction list being read.
+#[derive(Clone, Copy)]
 struct Fence {
     /// Its column with tab stops: the item ends at a token at or left of it.
-    stop: usize,
-    line: usize,
-    col: usize,
+    stop: u32,
+    /// The byte it is at.
+    at: u32,
 }
 
-struct Parser {
+/// Outside every list: no token is at column 0.
+const NO_FENCE: Fence = Fence { stop: 0, at: 0 };
+
+struct Parser<'a> {
+    src: &'a str,
     toks: Vec<Token>,
     pos: usize,
-    /// The bullets of the junction lists being read, innermost last. Brackets inside an item don't lift
-    /// its fence: SANY rejects a token of an item that isn't right of its bullet, a closing bracket
+    /// The bullet of the innermost junction list being read. Brackets inside an item don't lift its
+    /// fence: SANY rejects a token of an item that isn't right of its bullet, a closing bracket
     /// included (`checkIndentation`).
-    fences: Vec<Fence>,
+    fence: Fence,
     /// The levels of the proofs being read, innermost last: a proof's step number `<n>`, or `-1`
     /// before its first step (SANY's `proofLevelStack`).
     levels: Vec<i64>,
@@ -289,11 +342,14 @@ struct Parser {
     last_op: Prec,
     /// Whether the expression read last is an infix (not `\X`) or postfix operator's with no
     /// parentheses around it. The tree doesn't say, and only [`Parser::labeled`] asks.
-    open: bool,
+    bare: bool,
     /// The first place with TLA+ that tlala doesn't read yet. The parser goes on after it, as SANY's
     /// grammar has it, so that a syntax error later on is found; the tree holds something else there,
     /// and nobody gets it.
-    unread: Option<ParseError>,
+    unread: Option<Box<Fail>>,
+    tree: Tree,
+    /// The items of the lists being read, by their numbers; a list goes to the tree when it ends.
+    pending: Vec<NonZeroU32>,
 }
 
 /// Proofs nest at most this deep, as in SANY.
@@ -302,23 +358,23 @@ const MAX_PROOF_DEPTH: usize = 100;
 /// Where each definition starts: the token before which SANY's lexer puts its `DEFBREAK`, worked
 /// back from each `==` as SANY's `belchDEF` does. A proof step that starts there is a definition.
 fn defbreaks(toks: &[Token]) -> Vec<usize> {
-    let is = |i: usize, f: fn(&Tok) -> bool| toks.get(i).is_some_and(|t| f(&t.tok));
-    let ident = |t: &Tok| matches!(t, Tok::Ident(_));
+    let is = |i: usize, f: fn(Tok) -> bool| toks.get(i).is_some_and(|t| f(t.tok));
+    let ident = |t: Tok| t == Tok::Ident;
     let mut out = Vec::new();
     for eq in 1..toks.len() {
-        if toks[eq].tok != Tok::Op("==") {
+        if toks[eq].tok != Tok::DefEq {
             continue;
         }
         let mut t = eq - 1;
-        match &toks[t].tok {
-            Tok::Op(")" | "]") => {
+        match toks[t].tok {
+            Tok::RParen | Tok::RBracket => {
                 let mut depth = 1;
                 while let Some(prev) = t.checked_sub(1) {
                     t = prev;
                     match toks[t].tok {
-                        Tok::Op("(" | "[") if depth == 1 => break,
-                        Tok::Op("(" | "[") => depth -= 1,
-                        Tok::Op(")" | "]") => depth += 1,
+                        Tok::LParen | Tok::LBracket if depth == 1 => break,
+                        Tok::LParen | Tok::LBracket => depth -= 1,
+                        Tok::RParen | Tok::RBracket => depth += 1,
                         _ => {}
                     }
                 }
@@ -326,17 +382,17 @@ fn defbreaks(toks: &[Token]) -> Vec<usize> {
                     t -= 1;
                 }
             }
-            Tok::Ident(_) => {
+            Tok::Ident => {
                 if t > 0
                     && is(t - 1, operator)
-                    && postfix(&toks[t - 1].tok).is_none()
-                    && (infix(&toks[t - 1].tok).is_none() || (t > 1 && is(t - 2, ident)))
+                    && !postfix(toks[t - 1].tok)
+                    && (infix(toks[t - 1].tok).is_none() || (t > 1 && is(t - 2, ident)))
                 {
                     let name = t;
                     t -= 1;
-                    if t > 0 && toks[t - 1].tok == Tok::Op("<-") {
+                    if t > 0 && toks[t - 1].tok == Tok::LeftArrow {
                         t = name;
-                    } else if infix(&toks[t].tok).is_some() {
+                    } else if infix(toks[t].tok).is_some() {
                         t -= 1;
                     }
                 }
@@ -351,118 +407,115 @@ fn defbreaks(toks: &[Token]) -> Vec<usize> {
     out
 }
 
-/// An operator symbol, as opposed to punctuation.
-fn operator(tok: &Tok) -> bool {
-    match tok {
-        Tok::Op(op) => !matches!(
-            *op,
-            "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | "::" | "." | "!" | "@" | "_" | "==" | "<<" | ">>" | "->" | "|->" | "<-"
-        ),
-        Tok::Kw(kw) => matches!(*kw, "SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"),
-        _ => false,
-    }
+/// An operator symbol, as opposed to punctuation: any that binds, and `\A` and its like.
+fn operator(tok: Tok) -> bool {
+    infix(tok).is_some()
+        || postfix(tok)
+        || prefix_operator(tok)
+        || matches!(tok, Tok::NegDot | Tok::Forall | Tok::Exists | Tok::ForallTemporal | Tok::ExistsTemporal)
 }
 
 /// An operator that can be applied as a prefix: `-x`, `~p`, `[]p`, `SUBSET S`.
-fn prefix_operator(tok: &Tok) -> bool {
-    matches!(tok, Tok::Op("-" | "~" | "[]" | "<>") | Tok::Kw("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED"))
+fn prefix_operator(tok: Tok) -> bool {
+    matches!(
+        tok,
+        Tok::Minus | Tok::Not | Tok::Always | Tok::Eventually | Tok::Subset | Tok::Union | Tok::Domain | Tok::Enabled | Tok::Unchanged
+    )
 }
 
-/// What can start an expression, as SANY's parser decides whether a list of facts follows `BY`.
-fn starts_expr(tok: &Tok) -> bool {
-    match tok {
-        Tok::Ident(_) | Tok::Num(_) | Tok::Str(_) => true,
-        Tok::Step(s) => step_is_ref(s),
-        Tok::Op(op) => operator(tok) || matches!(*op, "(" | "[" | "{" | "<<" | "@"),
-        Tok::Kw(kw) => {
-            operator(tok)
-                || matches!(*kw, "TRUE" | "FALSE" | "BOOLEAN" | "STRING" | "CHOOSE" | "LAMBDA" | "IF" | "CASE" | "LET" | "WF_" | "SF_")
-        }
-        _ => false,
-    }
+/// A reserved word that is a name to SANY's parser.
+fn name_kw(tok: Tok) -> bool {
+    matches!(tok, Tok::True | Tok::False | Tok::Boolean | Tok::String)
 }
 
-fn assume_kw(tok: &Tok) -> bool {
-    matches!(tok, Tok::Kw("ASSUME" | "[]ASSUME"))
+/// A reserved word that starts a form of expression.
+fn form_kw(tok: Tok) -> bool {
+    matches!(tok, Tok::Choose | Tok::Lambda | Tok::If | Tok::Case | Tok::Let | Tok::WeakFair | Tok::StrongFair)
 }
 
-impl Parser {
+fn assume_kw(tok: Tok) -> bool {
+    matches!(tok, Tok::Assume | Tok::BoxAssume)
+}
+
+impl<'a> Parser<'a> {
     fn raw(&self) -> &Token {
         &self.toks[self.pos.min(self.toks.len() - 1)]
     }
 
+    /// The byte the next token is at.
+    fn at(&self) -> u32 {
+        self.raw().at()
+    }
+
     /// The next token, or `Eof` when it sits at or left of the innermost junction list's bullets.
-    fn peek(&self) -> &Tok {
+    fn peek(&self) -> Tok {
         self.peek_at(0)
     }
 
     /// The token `k` after the next, or `Eof` where [`Parser::peek`] would say so.
-    fn peek_at(&self, k: usize) -> &Tok {
+    fn peek_at(&self, k: usize) -> Tok {
         let t = &self.toks[(self.pos + k).min(self.toks.len() - 1)];
-        if self.fenced(t) { &EOF } else { &t.tok }
+        if self.fenced(t) { Tok::Eof } else { t.tok }
     }
 
     /// Whether `t` can't belong to the junction item being read, for its column.
     fn fenced(&self, t: &Token) -> bool {
-        self.fences.last().is_some_and(|f| t.stop <= f.stop)
+        t.stop <= self.fence.stop
     }
 
     /// The next token for an error message; one that its column keeps out of a junction item says so.
     fn found(&self) -> String {
         let t = self.raw();
-        match self.fences.last() {
-            Some(f) if self.fenced(t) && !matches!(t.tok, Tok::Begin | Tok::Dashes | Tok::End | Tok::Eof) => format!(
-                "{}, which isn't right of the bullet at {}:{}: finish that bullet's item before it, or indent it more",
-                t.tok, f.line, f.col
-            ),
-            _ => t.tok.to_string(),
+        let shown = t.tok.shown(t.span.of(self.src));
+        if !self.fenced(t) || matches!(t.tok, Tok::Begin | Tok::Dashes | Tok::End | Tok::Eof) {
+            return shown;
         }
+        let (line, col) = place(self.src, self.fence.at);
+        format!("{shown}, which isn't right of the bullet at {line}:{col}: finish that bullet's item before it, or indent it more")
     }
 
-    fn next(&mut self) -> Tok {
-        let t = self.peek().clone();
-        if t != Tok::Eof {
-            self.pos += 1;
-        }
-        t
-    }
-
-    fn is(&self, tok: &Tok) -> bool {
+    fn is(&self, tok: Tok) -> bool {
         self.peek() == tok
     }
 
-    fn eat(&mut self, tok: &Tok) -> bool {
+    fn eat(&mut self, tok: Tok) -> bool {
         let yes = self.is(tok);
-        if yes {
-            self.pos += 1;
-        }
+        self.pos += usize::from(yes);
         yes
     }
 
+    #[cold]
     fn fail<T>(&self, msg: impl Into<String>) -> Result<T> {
-        let t = self.raw();
-        Err(ParseError { line: t.line, col: t.col, msg: msg.into(), unsupported: false })
+        Err(Box::new(Fail { at: self.at(), msg: msg.into(), unsupported: false }))
     }
 
     /// Notes that `what`, at the next token, isn't read yet, unless something before it wasn't.
     fn unsupported(&mut self, what: &str) {
-        let t = self.raw();
-        let e =
-            ParseError { line: t.line, col: t.col, msg: format!("{what} is valid TLA+ that tlala doesn't read yet"), unsupported: true };
-        self.unread.get_or_insert(e);
+        let at = self.at();
+        self.unread.get_or_insert_with(|| {
+            Box::new(Fail { at, msg: format!("{what} is valid TLA+ that tlala doesn't read yet"), unsupported: true })
+        });
     }
 
-    fn expect(&mut self, tok: &Tok) -> Result<()> {
-        if self.eat(tok) { Ok(()) } else { self.fail(format!("expected {tok}, found {}", self.found())) }
+    fn expect(&mut self, tok: Tok) -> Result<()> {
+        if self.eat(tok) { Ok(()) } else { self.fail(format!("expected {}, found {}", tok.shown(""), self.found())) }
     }
 
-    fn ident(&mut self) -> Result<String> {
-        let Tok::Ident(s) = self.peek() else {
+    fn ident(&mut self) -> Result<Span> {
+        if !self.is(Tok::Ident) {
             return self.fail(format!("expected a name, found {}", self.found()));
-        };
-        let s = s.clone();
+        }
+        let name = self.raw().span;
         self.pos += 1;
-        Ok(s)
+        Ok(name)
+    }
+
+    /// The text of a [`Name`], while the tree has none yet.
+    fn name(&self, name: Name) -> &str {
+        match name {
+            Name::Word(span) => span.of(self.src),
+            Name::Op(op) => op.text(),
+        }
     }
 
     /// Runs `f` a level deeper, or fails at the next token if that is past [`MAX_DEPTH`].
@@ -476,19 +529,36 @@ impl Parser {
         r
     }
 
+    /// Items with a `,` between, as a list of the tree.
+    fn listed<T: Id>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<List<T>> {
+        let mark = self.pending.len();
+        loop {
+            let item = item(self)?;
+            self.pending.push(item.number());
+            if !self.eat(Tok::Comma) {
+                return Ok(self.close(mark));
+            }
+        }
+    }
+
+    /// Ends the list whose items are pending from the `mark`th on.
+    fn close<T: Id>(&mut self, mark: usize) -> List<T> {
+        self.tree.add_list(self.pending.drain(mark..))
+    }
+
     // Module and units.
 
     /// A module, through the `====` that ends it; modules nested in it are among its units.
-    fn module(&mut self) -> Result<Module> {
+    fn module(&mut self) -> Result<ModuleId> {
         self.deeper(Self::module_here)
     }
 
-    fn module_here(&mut self) -> Result<Module> {
-        self.expect(&Tok::Begin)?;
+    fn module_here(&mut self) -> Result<ModuleId> {
+        self.expect(Tok::Begin)?;
         let name = self.ident()?;
-        self.expect(&Tok::Dashes)?;
+        self.expect(Tok::Dashes)?;
         let mut extends = Vec::new();
-        if self.eat(&Tok::Kw("EXTENDS")) {
+        if self.eat(Tok::Extends) {
             extends = self.comma_list(Self::ident)?;
         }
         let mut units = Vec::new();
@@ -501,16 +571,19 @@ impl Parser {
             match self.peek() {
                 Tok::End => {
                     self.pos += 1;
-                    return Ok(Module { name, extends, units });
+                    return Ok(self.tree.add(Module { name, extends, units }));
                 }
-                Tok::Eof => return self.fail(format!("module `{name}` has no end: add a `====` line after its last definition")),
+                Tok::Eof => {
+                    let name = name.of(self.src);
+                    return self.fail(format!("module `{name}` has no end: add a `====` line after its last definition"));
+                }
                 Tok::Begin => {
                     units.push(Unit::Module(self.module()?));
                     after_module = true;
                 }
                 Tok::Dashes => self.pos += 1,
-                Tok::Kw("THEOREM" | "LEMMA" | "PROPOSITION" | "COROLLARY")
-                    if nested && matches!(self.peek_at(1), Tok::Ident(_)) && self.peek_at(2) == &Tok::Op("==") =>
+                Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary
+                    if nested && self.peek_at(1) == Tok::Ident && self.peek_at(2) == Tok::DefEq =>
                 {
                     return self.fail("a named theorem right after a nested module's `====`: put `----` between, as SANY needs");
                 }
@@ -520,66 +593,63 @@ impl Parser {
     }
 
     fn unit(&mut self) -> Result<Unit> {
-        match self.peek().clone() {
-            Tok::Kw("CONSTANT" | "CONSTANTS") => {
+        match self.peek() {
+            Tok::Constant | Tok::Constants => {
                 self.pos += 1;
                 Ok(Unit::Constants(self.comma_list(Self::decl)?))
             }
-            Tok::Kw("VARIABLE" | "VARIABLES") => {
+            Tok::Variable | Tok::Variables => {
                 self.pos += 1;
                 Ok(Unit::Variables(self.comma_list(Self::ident)?))
             }
-            Tok::Kw("ASSUME" | "ASSUMPTION" | "AXIOM") => {
+            Tok::Assume | Tok::Assumption | Tok::Axiom => {
                 self.pos += 1;
                 self.label();
                 Ok(Unit::Assume(self.expr()?))
             }
-            Tok::Kw("THEOREM" | "LEMMA" | "PROPOSITION" | "COROLLARY") => {
+            Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary => {
                 self.pos += 1;
                 let name = self.label();
                 let stmt = self.statement()?;
                 let proof = if self.begins_proof()? { Some(self.proof()?) } else { None };
                 Ok(Unit::Theorem(Theorem { name, stmt, proof }))
             }
-            Tok::Kw("USE") if self.peek_at(1) == &Tok::Kw("ONLY") => self.fail("`USE ONLY` is only for a step of a proof"),
-            Tok::Kw(kw @ ("USE" | "HIDE")) => {
+            Tok::Use if self.peek_at(1) == Tok::Only => self.fail("`USE ONLY` is only for a step of a proof"),
+            kw @ (Tok::Use | Tok::Hide) => {
                 self.pos += 1;
-                Ok(Unit::Use(self.use_body(kw == "HIDE")?))
+                Ok(Unit::Use(self.use_body(kw == Tok::Hide)?))
             }
-            Tok::Kw("RECURSIVE") => {
+            Tok::Recursive => {
                 self.pos += 1;
                 Ok(Unit::Recursive(self.comma_list(Self::decl)?))
             }
-            Tok::Kw("LOCAL") => {
+            Tok::Local => {
                 self.pos += 1;
-                if self.is(&Tok::Kw("INSTANCE")) {
+                if self.is(Tok::Instance) {
                     return Ok(Unit::Instance { local: true, instance: self.instance()? });
                 }
-                let mut d = self.def()?;
-                d.local = true;
-                Ok(Unit::Def(d))
+                Ok(Unit::Def(self.def(true)?))
             }
-            Tok::Kw("INSTANCE") => Ok(Unit::Instance { local: false, instance: self.instance()? }),
-            Tok::Ident(_) => Ok(Unit::Def(self.def()?)),
-            t if definable_prefix(&t).is_some() && matches!(self.peek_at(1), Tok::Ident(_)) => Ok(Unit::Def(self.def()?)),
-            t => self.fail(format!("expected a definition or a declaration, found {t}")),
+            Tok::Instance => Ok(Unit::Instance { local: false, instance: self.instance()? }),
+            Tok::Ident => Ok(Unit::Def(self.def(false)?)),
+            t if definable_prefix(t) && self.peek_at(1) == Tok::Ident => Ok(Unit::Def(self.def(false)?)),
+            t => self.fail(format!("expected a definition or a declaration, found {}", t.shown(self.raw().span.of(self.src)))),
         }
     }
 
     /// `Name ==` before an assumption or a theorem.
-    fn label(&mut self) -> Option<String> {
-        if let Tok::Ident(name) = self.peek().clone()
-            && self.peek_at(1) == &Tok::Op("==")
-        {
-            self.pos += 2;
-            return Some(name);
+    fn label(&mut self) -> Option<Span> {
+        if !self.is(Tok::Ident) || self.peek_at(1) != Tok::DefEq {
+            return None;
         }
-        None
+        let name = self.raw().span;
+        self.pos += 2;
+        Some(name)
     }
 
     fn comma_list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
         let mut out = vec![item(self)?];
-        while self.eat(&Tok::Op(",")) {
+        while self.eat(Tok::Comma) {
             out.push(item(self)?);
         }
         Ok(out)
@@ -590,37 +660,40 @@ impl Parser {
         if let Some(d) = self.op_decl() {
             return Ok(d);
         }
-        let name = self.ident()?;
+        let name = Name::Word(self.ident()?);
         let mut arity = 0;
-        if self.eat(&Tok::Op("(")) {
+        if self.eat(Tok::LParen) {
             loop {
-                self.expect(&Tok::Op("_"))?;
+                self.expect(Tok::Underscore)?;
                 arity += 1;
-                if !self.eat(&Tok::Op(",")) {
+                if !self.eat(Tok::Comma) {
                     break;
                 }
             }
-            self.expect(&Tok::Op(")"))?;
+            self.expect(Tok::RParen)?;
         }
         Ok(Decl { name, arity })
     }
 
     /// An operator symbol declared with `_` for its operands: `_+_`, `-. _`, `_^+`.
     fn op_decl(&mut self) -> Option<Decl> {
-        let blank = Tok::Op("_");
         let (a, b) = (self.peek(), self.peek_at(1));
-        let (name, arity, len) = if *a == blank {
-            match (infix(b), postfix(b)) {
-                (Some(p), _) if self.peek_at(2) == &blank => (p.op, 2, 3),
-                (_, Some(op)) => (op, 1, 2),
-                _ => return None,
+        let (op, arity, len) = if a == Tok::Underscore {
+            if infix(b).is_some() && self.peek_at(2) == Tok::Underscore {
+                (b, 2, 3)
+            } else if postfix(b) {
+                (b, 1, 2)
+            } else {
+                return None;
             }
+        } else if definable_prefix(a) && b == Tok::Underscore {
+            (a, 1, 2)
         } else {
-            (definable_prefix(a).filter(|_| *b == blank)?, 1, 2)
+            return None;
         };
         self.pos += len;
-        self.last_op = symbol_prec(name);
-        Some(Decl { name: name.to_owned(), arity })
+        self.last_op = symbol_prec(op);
+        Some(Decl { name: Name::Op(op), arity })
     }
 
     /// A parameter of a definition: `x`, `F(_, _)` or an operator symbol (`_+_`).
@@ -628,83 +701,87 @@ impl Parser {
         if let Some(d) = self.op_decl() {
             return Ok(d);
         }
-        if matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Op("(") {
+        if self.is(Tok::Ident) && self.peek_at(1) == Tok::LParen {
             return self.decl();
         }
-        Ok(Decl { name: self.ident()?, arity: 0 })
+        self.word()
+    }
+
+    /// A name that takes no arguments.
+    fn word(&mut self) -> Result<Decl> {
+        Ok(Decl { name: Name::Word(self.ident()?), arity: 0 })
     }
 
     /// `Name == e`, `Name(p, q) == e`, `f[x \in S] == e`, `Name == INSTANCE M`, or an operator
     /// symbol's definition: `a ++ b == e`, `-. a == e`, `a ^+ == e`.
-    fn def(&mut self) -> Result<Def> {
-        let line = self.raw().line;
+    fn def(&mut self, local: bool) -> Result<DefId> {
+        let at = self.at();
         let mut params = Vec::new();
-        let mut fn_bounds = Vec::new();
-        let mut symbol = true;
-        let name = if let Some(op) = definable_prefix(self.peek()) {
+        let mut fn_bounds = List::EMPTY;
+        let first = self.peek();
+        let name = if definable_prefix(first) {
             self.pos += 1;
-            params.push(Decl { name: self.ident()?, arity: 0 });
-            op.to_owned()
+            params.push(self.word()?);
+            Name::Op(first)
         } else {
-            let first = self.ident()?;
-            let (op, next) = (self.peek(), self.peek_at(1));
-            if let (Some(p), Tok::Ident(_)) = (infix(op), next) {
+            let first = self.word()?;
+            let op = self.peek();
+            if infix(op).is_some() && self.peek_at(1) == Tok::Ident {
                 self.pos += 1;
-                params = vec![Decl { name: first, arity: 0 }, Decl { name: self.ident()?, arity: 0 }];
-                p.op.to_owned()
-            } else if let Some(op) = postfix(op) {
+                params = vec![first, self.word()?];
+                Name::Op(op)
+            } else if postfix(op) {
                 self.pos += 1;
-                params.push(Decl { name: first, arity: 0 });
-                op.to_owned()
+                params.push(first);
+                Name::Op(op)
             } else {
-                symbol = false;
-                if self.eat(&Tok::Op("(")) {
+                if self.eat(Tok::LParen) {
                     params = self.comma_list(Self::param)?;
-                    self.expect(&Tok::Op(")"))?;
-                } else if self.eat(&Tok::Op("[")) {
+                    self.expect(Tok::RParen)?;
+                } else if self.eat(Tok::LBracket) {
                     fn_bounds = self.quant_bounds()?;
-                    self.expect(&Tok::Op("]"))?;
+                    self.expect(Tok::RBracket)?;
                 }
-                first
+                first.name
             }
         };
-        if !self.eat(&Tok::Op("==")) {
-            return self.fail(format!("expected `==` after `{name}`, found {}", self.found()));
+        if !self.eat(Tok::DefEq) {
+            return self.fail(format!("expected `==` after `{}`, found {}", self.name(name), self.found()));
         }
-        let body = if self.is(&Tok::Kw("INSTANCE")) {
-            if symbol || !fn_bounds.is_empty() {
+        let body = if self.is(Tok::Instance) {
+            if matches!(name, Name::Op(_)) || !fn_bounds.is_empty() {
                 return self.fail("only a name, with or without parameters, can be defined as an `INSTANCE`");
             }
-            Expr::Instance(self.instance()?)
+            let at = self.at();
+            let instance = self.instance()?;
+            self.tree.node(at, Expr::Instance(instance))
         } else {
             self.expr()?
         };
-        Ok(Def { name, params, fn_bounds, body, local: false, line })
+        Ok(self.tree.add(Def { name, params, fn_bounds, body, local, at }))
     }
 
     /// `INSTANCE M WITH a <- e, + <- F`.
-    fn instance(&mut self) -> Result<Instance> {
-        self.expect(&Tok::Kw("INSTANCE"))?;
+    fn instance(&mut self) -> Result<InstanceId> {
+        self.expect(Tok::Instance)?;
         let module = self.ident()?;
         let mut with = Vec::new();
-        if self.eat(&Tok::Kw("WITH")) {
+        if self.eat(Tok::With) {
             with = self.comma_list(|p| {
                 let name = match p.peek() {
-                    Tok::Ident(name) => name.clone(),
-                    t => match op_symbol(t) {
-                        Some(op) => {
-                            p.last_op = symbol_prec(op);
-                            op.to_owned()
-                        }
-                        None => return p.fail(format!("expected a name or an operator to replace, found {}", p.found())),
-                    },
+                    Tok::Ident => Name::Word(p.raw().span),
+                    op if op_symbol(op) => {
+                        p.last_op = symbol_prec(op);
+                        Name::Op(op)
+                    }
+                    _ => return p.fail(format!("expected a name or an operator to replace, found {}", p.found())),
                 };
                 p.pos += 1;
-                p.expect(&Tok::Op("<-"))?;
+                p.expect(Tok::LeftArrow)?;
                 Ok((name, p.arg()?))
             })?;
         }
-        Ok(Instance { module, with })
+        Ok(self.tree.add(Instance { module, with }))
     }
 
     // Theorems and proofs, as SANY 1.7.4's parser reads them (`Theorem`, `Proof` and `Step` in its
@@ -716,13 +793,13 @@ impl Parser {
     }
 
     /// `L :: ASSUME a, NEW x, ASSUME b PROVE c PROVE e`.
-    fn assume_prove(&mut self) -> Result<AssumeProve> {
+    fn assume_prove(&mut self) -> Result<AssumeId> {
         self.deeper(Self::assume_prove_here)
     }
 
-    fn assume_prove_here(&mut self) -> Result<AssumeProve> {
+    fn assume_prove_here(&mut self) -> Result<AssumeId> {
         let mut labels = Vec::new();
-        while matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Op("::") {
+        while self.is(Tok::Ident) && self.peek_at(1) == Tok::ColonColon {
             labels.push(self.ident()?);
             self.pos += 1;
         }
@@ -731,31 +808,39 @@ impl Parser {
         }
         self.pos += 1;
         let assume = self.comma_list(|p| {
-            let nested = assume_kw(p.peek()) || (p.peek_at(1) == &Tok::Op("::") && assume_kw(p.peek_at(2)));
+            let nested = assume_kw(p.peek()) || (p.peek_at(1) == Tok::ColonColon && assume_kw(p.peek_at(2)));
             Ok(match p.peek() {
                 _ if nested => Assumption::Nested(p.assume_prove()?),
-                Tok::Kw(
-                    "NEW" | "CONSTANT" | "CONSTANTS" | "VARIABLE" | "VARIABLES" | "STATE" | "ACTION" | "ACTIONS" | "TEMPORAL" | "TEMPORALS",
-                ) => Assumption::New(p.new_decl()?),
+                Tok::New
+                | Tok::Constant
+                | Tok::Constants
+                | Tok::Variable
+                | Tok::Variables
+                | Tok::State
+                | Tok::Action
+                | Tok::Actions
+                | Tok::Temporal
+                | Tok::Temporals => Assumption::New(p.new_decl()?),
                 _ => Assumption::Expr(p.expr()?),
             })
         })?;
-        if !matches!(self.peek(), Tok::Kw("PROVE" | "[]PROVE")) {
+        if !matches!(self.peek(), Tok::Prove | Tok::BoxProve) {
             return self.fail(format!("expected `PROVE` or `,`, found {}", self.found()));
         }
         self.pos += 1;
-        Ok(AssumeProve { labels, assume, prove: self.expr()? })
+        let prove = self.expr()?;
+        Ok(self.tree.add(AssumeProve { labels, assume, prove }))
     }
 
     /// `NEW x`, `NEW x \in S`, `CONSTANT F(_)`, `NEW VARIABLE v`, `STATE s`, `NEW ACTION A`, `TEMPORAL T`.
     fn new_decl(&mut self) -> Result<NewDecl> {
-        let new = self.eat(&Tok::Kw("NEW"));
+        let new = self.eat(Tok::New);
         let level = match self.peek() {
-            Tok::Kw("CONSTANT" | "CONSTANTS") => "CONSTANT",
-            Tok::Kw("VARIABLE" | "VARIABLES") => "VARIABLE",
-            Tok::Kw("STATE") => "STATE",
-            Tok::Kw("ACTION" | "ACTIONS") => "ACTION",
-            Tok::Kw("TEMPORAL" | "TEMPORALS") => "TEMPORAL",
+            Tok::Constant | Tok::Constants => "CONSTANT",
+            Tok::Variable | Tok::Variables => "VARIABLE",
+            Tok::State => "STATE",
+            Tok::Action | Tok::Actions => "ACTION",
+            Tok::Temporal | Tok::Temporals => "TEMPORAL",
             _ => "",
         };
         if level.is_empty() {
@@ -767,18 +852,23 @@ impl Parser {
         }
         let level = if level.is_empty() { "CONSTANT" } else { level };
         if level == "VARIABLE" {
-            return Ok(NewDecl { level, decl: Decl { name: self.ident()?, arity: 0 }, set: None });
+            return Ok(NewDecl { level, decl: self.word()?, set: None });
         }
         let decl = self.decl()?;
         let mut set = None;
-        if level == "CONSTANT" && self.is(&Tok::Op("\\in")) {
+        if level == "CONSTANT" && self.is(Tok::In) {
             if decl.arity > 0 {
-                return self.fail(format!("`{}` takes arguments, so it can't be in a set", decl.name));
+                return self.fail(format!("`{}` takes arguments, so it can't be in a set", self.name(decl.name)));
             }
             self.pos += 1;
             set = Some(self.expr()?);
         }
         Ok(NewDecl { level, decl, set })
+    }
+
+    /// The text of the next token, a step's number.
+    fn step_name(&self) -> &'a str {
+        self.raw().span.of(self.src)
     }
 
     /// The level of a step number: `<3>` is 3, `<*>` -1, `<+>` -2.
@@ -798,14 +888,14 @@ impl Parser {
     /// `OMITTED`, `<+>`, `<*>` outside a proof, or a step whose level is above the current proof's.
     fn begins_proof(&self) -> Result<bool> {
         Ok(match self.peek() {
-            Tok::Kw("BY" | "PROOF" | "OBVIOUS" | "OMITTED") => true,
-            Tok::Step(image) => match image.as_bytes()[1] {
+            Tok::By | Tok::Proof | Tok::Obvious | Tok::Omitted => true,
+            Tok::Step => match self.step_name().as_bytes()[1] {
                 b'*' => self.levels.is_empty(),
                 b'+' => true,
                 _ => match self.levels.last() {
                     None => true,
                     Some(&level) => {
-                        let mine = self.level(image)?;
+                        let mine = self.level(self.step_name())?;
                         level >= 0 && mine > level
                     }
                 },
@@ -854,21 +944,23 @@ impl Parser {
 
     /// `BY ...`, `OBVIOUS`, `OMITTED` (each after an optional `PROOF`), or steps that end with `QED`.
     fn proof_body(&mut self) -> Result<Proof> {
-        let terminal = |t: &Tok| matches!(t, Tok::Kw("OBVIOUS" | "OMITTED"));
-        let (first, second) = (self.peek().clone(), self.peek_at(1).clone());
-        if first == Tok::Kw("BY") || second == Tok::Kw("BY") {
-            self.eat(&Tok::Kw("PROOF"));
-            self.expect(&Tok::Kw("BY"))?;
+        let terminal = |t: Tok| matches!(t, Tok::Obvious | Tok::Omitted);
+        let (first, second) = (self.peek(), self.peek_at(1));
+        if first == Tok::By || second == Tok::By {
+            self.eat(Tok::Proof);
+            self.expect(Tok::By)?;
             return Ok(Proof::By(self.use_body(false)?));
         }
-        if terminal(&first) || (first == Tok::Kw("PROOF") && terminal(&second)) {
-            self.eat(&Tok::Kw("PROOF"));
-            return Ok(if self.next() == Tok::Kw("OBVIOUS") { Proof::Obvious } else { Proof::Omitted });
+        if terminal(first) || (first == Tok::Proof && terminal(second)) {
+            self.eat(Tok::Proof);
+            let obvious = self.is(Tok::Obvious);
+            self.pos += 1;
+            return Ok(if obvious { Proof::Obvious } else { Proof::Omitted });
         }
-        self.eat(&Tok::Kw("PROOF"));
+        self.eat(Tok::Proof);
         let mut steps = Vec::new();
         loop {
-            let qed = self.peek_at(1) == &Tok::Kw("QED");
+            let qed = self.peek_at(1) == Tok::Qed;
             steps.push(self.step(qed)?);
             if qed {
                 return Ok(Proof::Steps(steps));
@@ -878,18 +970,18 @@ impl Parser {
 
     /// One step, or with `qed` the `QED` step that ends a proof.
     fn step(&mut self, qed: bool) -> Result<Step> {
-        let line = self.raw().line;
-        let Tok::Step(name) = self.peek().clone() else {
+        if !self.is(Tok::Step) {
             let found = self.found();
             return self.fail(format!("expected a step like `<1>2.`{}, found {found}", if qed { "" } else { " or the `QED` step" }));
-        };
-        if !self.correct_level(&name)? {
+        }
+        let (span, name) = (self.raw().span, self.step_name());
+        if !self.correct_level(name)? {
             let what = if qed { "the `QED` step" } else { "this step" };
             return self.fail(format!("{what} has the wrong level for its proof: `{name}`"));
         }
         self.pos += 1;
         let (body, takes_proof) = if qed {
-            self.expect(&Tok::Kw("QED"))?;
+            self.expect(Tok::Qed)?;
             (StepBody::Qed, true)
         } else {
             self.step_body()?
@@ -901,42 +993,42 @@ impl Parser {
             }
             proof = Some(self.proof()?);
         }
-        Ok(Step { name, line, body, proof })
+        Ok(Step { name: span, body, proof })
     }
 
     /// What a step says, and whether it may have a proof.
     fn step_body(&mut self) -> Result<(StepBody, bool)> {
-        let tok = self.peek().clone();
-        if tok == Tok::Kw("DEFINE") || self.at_defbreak() {
-            self.eat(&Tok::Kw("DEFINE"));
+        let tok = self.peek();
+        if tok == Tok::Define || self.at_defbreak() {
+            self.eat(Tok::Define);
             let mut defs = Vec::new();
             while self.at_defbreak() {
-                defs.push(self.def()?);
+                defs.push(self.def(false)?);
             }
             if defs.is_empty() {
                 return self.fail(format!("expected a definition, found {}", self.found()));
             }
             return Ok((StepBody::Define(defs), false));
         }
-        if !matches!(tok, Tok::Kw("USE" | "HIDE" | "INSTANCE" | "HAVE" | "TAKE" | "WITNESS" | "PICK" | "CASE")) {
-            let suffices = self.eat(&Tok::Kw("SUFFICES"));
+        if !matches!(tok, Tok::Use | Tok::Hide | Tok::Instance | Tok::Have | Tok::Take | Tok::Witness | Tok::Pick | Tok::Case) {
+            let suffices = self.eat(Tok::Suffices);
             return Ok((StepBody::Assert { suffices, stmt: self.statement()? }, true));
         }
-        if tok == Tok::Kw("INSTANCE") {
+        if tok == Tok::Instance {
             return Ok((StepBody::Instance(self.instance()?), false));
         }
         self.pos += 1;
         Ok(match tok {
-            Tok::Kw(kw @ ("USE" | "HIDE")) => (StepBody::Use(self.use_body(kw == "HIDE")?), false),
-            Tok::Kw("HAVE") => (StepBody::Have(self.expr()?), false),
-            Tok::Kw("TAKE") => {
-                let bounded = self.is(&Tok::Op("<<")) || self.names_then(&Tok::Op("\\in"));
+            kw @ (Tok::Use | Tok::Hide) => (StepBody::Use(self.use_body(kw == Tok::Hide)?), false),
+            Tok::Have => (StepBody::Have(self.expr()?), false),
+            Tok::Take => {
+                let bounded = self.is(Tok::LAngle) || self.names_then(Tok::In);
                 (StepBody::Take(if bounded { self.quant_bounds()? } else { self.names()? }), false)
             }
-            Tok::Kw("WITNESS") => (StepBody::Witness(self.comma_list(Self::expr)?), false),
-            Tok::Kw("PICK") => {
+            Tok::Witness => (StepBody::Witness(self.listed(Self::expr)?), false),
+            Tok::Pick => {
                 let bounds = self.names_or_bounds()?;
-                self.expect(&Tok::Op(":"))?;
+                self.expect(Tok::Colon)?;
                 (StepBody::Pick(bounds, self.expr()?), true)
             }
             _ => (StepBody::Case(self.expr()?), true),
@@ -944,54 +1036,58 @@ impl Parser {
     }
 
     /// Whether `x, y, z` and then `tok` come next.
-    fn names_then(&self, tok: &Tok) -> bool {
+    fn names_then(&self, tok: Tok) -> bool {
         let mut k = 0;
         loop {
-            if !matches!(self.peek_at(k), Tok::Ident(_)) {
+            if self.peek_at(k) != Tok::Ident {
                 return false;
             }
             match self.peek_at(k + 1) {
-                Tok::Op(",") => k += 2,
+                Tok::Comma => k += 2,
                 t => return t == tok,
             }
         }
     }
 
     /// `x, y` as bounds without a set.
-    fn names(&mut self) -> Result<Vec<Bound>> {
-        let names = self.comma_list(Self::ident)?;
-        Ok(vec![Bound { vars: names.into_iter().map(Pattern::Name).collect(), set: None }])
+    fn names(&mut self) -> Result<List<BoundId>> {
+        let vars = self.listed(Self::named)?;
+        let bound = self.tree.add(Bound { vars, set: None });
+        Ok(self.tree.add_list([bound.number()].into_iter()))
     }
 
     /// `x, y` before `:`, or bounds that each have a set, as SANY has it: `x \in S, y` is neither.
-    fn names_or_bounds(&mut self) -> Result<Vec<Bound>> {
-        if self.names_then(&Tok::Op(":")) { self.names() } else { self.quant_bounds() }
+    fn names_or_bounds(&mut self) -> Result<List<BoundId>> {
+        if self.names_then(Tok::Colon) { self.names() } else { self.quant_bounds() }
     }
 
     /// `x, y \in S, <<a, b>> \in T`: each bound a tuple or a list of names, then its set.
-    fn quant_bounds(&mut self) -> Result<Vec<Bound>> {
-        self.comma_list(|p| {
-            let vars = if p.eat(&Tok::Op("<<")) {
-                let names = if p.is(&Tok::Op(">>")) { Vec::new() } else { p.comma_list(Self::ident)? };
-                p.expect(&Tok::Op(">>"))?;
-                vec![Pattern::Tuple(names)]
+    fn quant_bounds(&mut self) -> Result<List<BoundId>> {
+        self.listed(|p| {
+            let at = p.at();
+            let vars = if p.eat(Tok::LAngle) {
+                let names = if p.is(Tok::RAngle) { List::EMPTY } else { p.listed(Self::named)? };
+                p.expect(Tok::RAngle)?;
+                let tuple = p.tree.node(at, Expr::Tuple(names));
+                p.tree.add_list([tuple.number()].into_iter())
             } else {
-                p.comma_list(Self::ident)?.into_iter().map(Pattern::Name).collect()
+                p.listed(Self::named)?
             };
-            p.expect(&Tok::Op("\\in"))?;
-            Ok(Bound { vars, set: Some(p.expr()?) })
+            p.expect(Tok::In)?;
+            let set = Some(p.expr()?);
+            Ok(p.tree.add(Bound { vars, set }))
         })
     }
 
     /// What follows `BY`, `USE` or `HIDE`: `ONLY` (not after `HIDE`), facts, then `DEF` and names.
     fn use_body(&mut self, hide: bool) -> Result<Use> {
-        let only = !hide && self.eat(&Tok::Kw("ONLY"));
+        let only = !hide && self.eat(Tok::Only);
         let mut facts = Vec::new();
-        if self.is(&Tok::Kw("MODULE")) || (starts_expr(self.peek()) && !self.at_defbreak()) {
+        if self.is(Tok::Module) || (self.starts_expr(0) && !self.at_defbreak()) {
             facts = self.comma_list(Self::fact)?;
         }
         let mut defs = Vec::new();
-        if matches!(self.peek(), Tok::Kw("DEF" | "DEFS")) {
+        if matches!(self.peek(), Tok::Def | Tok::Defs) {
             self.pos += 1;
             defs = self.comma_list(Self::fact)?;
         }
@@ -1001,89 +1097,106 @@ impl Parser {
     /// A fact or a definition named in `BY`, `USE` or `HIDE`: an expression, `MODULE M`, or an
     /// operator's symbol.
     fn fact(&mut self) -> Result<Fact> {
-        if self.eat(&Tok::Kw("MODULE")) {
+        if self.eat(Tok::Module) {
             return Ok(Fact::Module(self.ident()?));
         }
         // An infix or postfix operator's symbol is an expression of its own; a prefix one (`-`, `~`,
         // `SUBSET`), a bullet or a quantifier starts one, as in SANY, so `DEF -` is an error.
-        if self.eat(&Tok::Op("\\X")) {
-            return Ok(Fact::Op("\\X"));
+        if self.eat(Tok::Times) {
+            return Ok(Fact::Op(Tok::Times));
         }
-        Ok(match self.expr()? {
-            Expr::Op(op) => Fact::Op(op),
-            e => Fact::Expr(e),
-        })
+        let e = self.expr()?;
+        Ok(if let Expr::Op(op) = self.tree[e] { Fact::Op(op) } else { Fact::Expr(e) })
     }
 
     /// The arguments in parentheses after a name or an operator's symbol, or none.
-    fn op_args(&mut self) -> Result<Vec<Expr>> {
-        if !self.eat(&Tok::Op("(")) {
-            return Ok(Vec::new());
+    fn op_args(&mut self) -> Result<List<ExprId>> {
+        if !self.eat(Tok::LParen) {
+            return Ok(List::EMPTY);
         }
-        let args = self.comma_list(Self::arg)?;
-        self.expect(&Tok::Op(")"))?;
+        let args = self.listed(Self::arg)?;
+        self.expect(Tok::RParen)?;
         Ok(args)
     }
 
-    /// What follows the name or operator's symbol `name` at token `at`, whose expression alone is
-    /// `alone`: arguments, then any number of `!` parts, then `::` if it is a label.
+    /// What follows the name or operator's symbol `head`, the token `first`: arguments, then any number of
+    /// `!` parts, then `::` if it is a label.
     ///
     /// The parts are SANY's `BangExt`: `!Op`, `!Op(x)` or `!+(x, y)`, `!(x)`, and `!1`, `!<<`, `!>>`,
     /// `!:` or `!@`. `what` names them where they aren't read yet.
-    fn applied(&mut self, name: String, alone: Expr, at: usize, left: Prec, what: &str) -> Result<Expr> {
+    fn applied(&mut self, head: ExprId, first: usize, left: Prec, what: &str) -> Result<ExprId> {
         let mut args = self.op_args()?;
-        let mut label_at = Some(at);
-        while self.is(&Tok::Op("!")) {
+        let mut label_at = Some(first);
+        while self.is(Tok::Bang) {
             self.unsupported(what);
             self.pos += 1;
-            // SANY's parser takes `M!L(x) ::` for a label, but not `M!L ::`.
-            label_at = None;
             let part = self.pos;
-            let tok = self.peek().clone();
-            let symbol = op_symbol(&tok).or((tok == Tok::Op("\\X")).then_some("\\X"));
-            args = Vec::new();
-            // A subscript takes only `!Op` and `!Op(x)`: SANY's `NoOpExtension`.
-            let named = matches!(tok, Tok::Ident(_) | Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING"));
-            if left == SUBSCRIPT && !named && tok != Tok::Op("@") {
-                let found = self.found();
-                return self.fail(format!("expected a name after `!` in a subscript, found {found}: add parentheses, `_(...)`"));
-            }
-            match tok {
-                Tok::Op("(") => args = self.op_args()?,
-                Tok::Num(_) | Tok::Op("<<" | ">>" | ":") => self.pos += 1,
-                Tok::Op("@") if left != SUBSCRIPT => self.pos += 1,
-                _ if named || left == SUBSCRIPT => {
-                    self.pos += 1;
-                    args = self.op_args()?;
-                    label_at = (!args.is_empty()).then_some(part);
-                }
-                _ => {
-                    let Some(op) = symbol else {
-                        let found = self.found();
-                        return self.fail(format!(
-                            "expected what `!` picks (a name, an operator, a number, `(`, `<<`, `>>`, `:` or `@`), found {found}"
-                        ));
-                    };
-                    // `x == M!SUBSET` and then `y == 1`: SANY's lexer finds `SUBSET y ==`.
-                    if self.at_defbreak() {
-                        return self.fail(format!(
-                            "SANY reads `{op}` and the name after it as a definition's start: put `(...)` around the expression it ends"
-                        ));
-                    }
-                    self.pos += 1;
-                    self.last_op = symbol_prec(op);
-                    args = self.op_args()?;
-                    label_at = (!args.is_empty()).then_some(part);
-                }
-            }
+            args = self.bang_part(left)?;
+            // SANY's parser takes `M!L(x) ::` for a label, but not `M!L ::`.
+            label_at = (!args.is_empty() && self.toks[part].tok != Tok::LParen).then_some(part);
         }
-        if self.is(&Tok::Op("::")) {
+        if self.is(Tok::ColonColon) {
             return match label_at {
-                Some(at) => self.labeled(name, &args, at, left),
+                Some(at) => self.labeled(head, args, first, at, left),
                 None => self.fail("a label is a name, not `M!Op`: `L::`"),
             };
         }
-        Ok(if args.is_empty() { alone } else { Expr::Call(name, args) })
+        if args.is_empty() {
+            return Ok(head);
+        }
+        Ok(self.tree.node(self.toks[first].at(), Expr::Call(head, args)))
+    }
+
+    /// What `!` picks, and the arguments after it.
+    fn bang_part(&mut self, left: Prec) -> Result<List<ExprId>> {
+        let tok = self.peek();
+        // A subscript takes only `!Op` and `!Op(x)`: SANY's `NoOpExtension`.
+        let named = tok == Tok::Ident || name_kw(tok);
+        if left == SUBSCRIPT && !named && tok != Tok::At {
+            let found = self.found();
+            return self.fail(format!("expected a name after `!` in a subscript, found {found}: add parentheses, `_(...)`"));
+        }
+        match tok {
+            Tok::LParen => return self.op_args(),
+            Tok::Num | Tok::LAngle | Tok::RAngle | Tok::Colon => {
+                self.pos += 1;
+                return Ok(List::EMPTY);
+            }
+            Tok::At if left != SUBSCRIPT => {
+                self.pos += 1;
+                return Ok(List::EMPTY);
+            }
+            _ if named || left == SUBSCRIPT => self.pos += 1,
+            _ => {
+                if !op_symbol(tok) && tok != Tok::Times {
+                    let found = self.found();
+                    return self.fail(format!(
+                        "expected what `!` picks (a name, an operator, a number, `(`, `<<`, `>>`, `:` or `@`), found {found}"
+                    ));
+                }
+                // `x == M!SUBSET` and then `y == 1`: SANY's lexer finds `SUBSET y ==`.
+                if self.at_defbreak() {
+                    return self.fail(format!(
+                        "SANY reads `{}` and the name after it as a definition's start: put `(...)` around the expression it ends",
+                        tok.text()
+                    ));
+                }
+                self.pos += 1;
+                self.last_op = symbol_prec(tok);
+            }
+        }
+        self.op_args()
+    }
+
+    /// Whether the token `k` ahead can start an expression, as SANY's parser decides whether a list of
+    /// facts follows `BY`.
+    fn starts_expr(&self, k: usize) -> bool {
+        let tok = self.peek_at(k);
+        match tok {
+            Tok::Step => step_is_ref(self.toks[self.pos + k].span.of(self.src)),
+            Tok::Ident | Tok::Num | Tok::Str | Tok::At | Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::LAngle => true,
+            _ => name_kw(tok) || form_kw(tok) || operator(tok),
+        }
     }
 
     /// Whether a definition starts at the next token (see [`defbreaks`]).
@@ -1101,84 +1214,90 @@ impl Parser {
     // Expressions.
 
     /// An expression that stands alone: an operand of no operator.
-    fn expr(&mut self) -> Result<Expr> {
+    fn expr(&mut self) -> Result<ExprId> {
         self.operand(VOID)
     }
 
     /// The operand to the right of `left`: it ends at an operator that `left` takes first, and
     /// overlapping ranges are an error (see [`order`]).
-    fn operand(&mut self, left: Prec) -> Result<Expr> {
+    fn operand(&mut self, left: Prec) -> Result<ExprId> {
         self.deeper(|p| p.operand_here(left))
     }
 
-    fn operand_here(&mut self, left: Prec) -> Result<Expr> {
+    fn operand_here(&mut self, left: Prec) -> Result<ExprId> {
         // SANY compares a prefix minus with the operator right before it: after one whose range is
         // all above the minus's, it is a conflict, so `a * -b` is an error and `a + -b` isn't.
-        if self.is(&Tok::Op("-")) && order(left, NEG) == Order::Left {
+        if self.is(Tok::Minus) && order(left, NEG) == Order::Left {
             return self.conflict(left, NEG);
         }
         let mut e = self.prefix(left)?;
-        // Whether `e` is a `\X` read here, so that a further set joins it; one in parentheses comes
-        // from `prefix` and stays a set of its own.
-        let mut times = false;
-        let mut open = false;
+        let mut bare = false;
         loop {
-            e = match self.peek() {
-                Tok::Op(op @ ("'" | "^+" | "^*" | "^#")) => {
-                    let op: &'static str = op;
-                    let right = postfix_prec(op);
-                    match order(left, right) {
-                        Order::Left => break,
-                        Order::Conflict => return self.conflict(left, right),
-                        Order::Right => {}
-                    }
-                    self.pos += 1;
-                    self.last_op = right;
-                    (times, open) = (false, true);
-                    if op == "'" { Expr::Prime(Box::new(e)) } else { Expr::Postfix(op, Box::new(e)) }
+            let (tok, at) = (self.peek(), self.at());
+            let right = match tok {
+                Tok::LBracket => {
+                    e = self.apply(e, at)?;
+                    bare = false;
+                    continue;
                 }
-                Tok::Op("[") => {
+                Tok::Dot => {
                     self.pos += 1;
-                    if self.binds_next() {
-                        return self.fail("SANY can't read `f[x \\in S]`: add parentheses, `f[(x \\in S)]`");
-                    }
-                    let args = self.comma_list(Self::expr)?;
-                    self.expect(&Tok::Op("]"))?;
-                    self.last_op = APPLY;
-                    (times, open) = (false, false);
-                    Expr::Apply(Box::new(e), args)
+                    let field = self.named()?;
+                    e = self.tree.node(at, Expr::Field(e, field));
+                    bare = false;
+                    continue;
                 }
-                Tok::Op(".") => {
-                    self.pos += 1;
-                    (times, open) = (false, false);
-                    Expr::Field(Box::new(e), self.ident()?)
-                }
-                tok => {
-                    let Some(right) = infix(tok) else { break };
-                    match order(left, right) {
-                        Order::Left => break,
-                        Order::Conflict => return self.conflict(left, right),
-                        Order::Right => {}
-                    }
-                    self.pos += 1;
-                    self.last_op = right;
-                    let operand = self.operand(right)?;
-                    let joins = times;
-                    times = right.op == "\\X";
-                    open = !times;
-                    match &mut e {
-                        Expr::Times(sets) if times && joins => {
-                            sets.push(operand);
-                            continue;
-                        }
-                        _ if times => Expr::Times(vec![e, operand]),
-                        _ => Expr::Infix(right.op, Box::new(e), Box::new(operand)),
-                    }
-                }
+                _ => match infix(tok) {
+                    Some(right) => right,
+                    None if postfix(tok) => postfix_prec(tok),
+                    None => break,
+                },
             };
+            match order(left, right) {
+                Order::Left => break,
+                Order::Conflict => return self.conflict(left, right),
+                Order::Right => {}
+            }
+            self.pos += 1;
+            self.last_op = right;
+            bare = tok != Tok::Times;
+            let expr = match tok {
+                Tok::Prime => Expr::Prime(e),
+                Tok::HatPlus | Tok::HatStar | Tok::HatHash => Expr::Postfix(tok, e),
+                Tok::Times => Expr::Times(self.times(e, right)?),
+                _ => Expr::Infix(tok, e, self.operand(right)?),
+            };
+            e = self.tree.node(at, expr);
         }
-        self.open = open;
+        self.bare = bare;
         Ok(e)
+    }
+
+    /// The sets of a chain of `\X`, all in one list, after `first` and its `\X`. A set that is a product in
+    /// parentheses stays one of its own.
+    fn times(&mut self, first: ExprId, times: Prec) -> Result<List<ExprId>> {
+        let mark = self.pending.len();
+        self.pending.push(first.number());
+        loop {
+            let set = self.operand(times)?;
+            self.pending.push(set.number());
+            if !self.eat(Tok::Times) {
+                return Ok(self.close(mark));
+            }
+            self.last_op = times;
+        }
+    }
+
+    /// `f[a, b]`, from its `[`.
+    fn apply(&mut self, f: ExprId, at: u32) -> Result<ExprId> {
+        self.pos += 1;
+        if self.binds_next() {
+            return self.fail("SANY can't read `f[x \\in S]`: add parentheses, `f[(x \\in S)]`");
+        }
+        let args = self.listed(Self::expr)?;
+        self.expect(Tok::RBracket)?;
+        self.last_op = APPLY;
+        Ok(self.tree.node(at, Expr::Apply(f, args)))
     }
 
     /// What may follow `[A]_`, `<<A>>_`, `WF_` or `SF_`, as in SANY's grammar (`ReducedExpression`): a
@@ -1191,46 +1310,41 @@ impl Parser {
     /// and `<<A, B>>_v`, for which it takes `B` as the subscript. SANY's parser drops the arguments of
     /// `[A]_F(x)`, and then says that `F` needs them; the tree has them here. It rejects
     /// `WF_F(x)([A]_v)`, which is read here too; both read `WF_(F(x))([A]_v)`.
-    fn subscript(&mut self) -> Result<Expr> {
-        let ok =
-            matches!(self.peek(), Tok::Ident(_) | Tok::Kw("TRUE" | "FALSE" | "BOOLEAN" | "STRING") | Tok::Op("@" | "(" | "{" | "[" | "<<"));
-        if !ok {
-            return self.fail(format!("a subscript is a name or in brackets, found {}: add parentheses, `_(...)`", self.peek()));
+    fn subscript(&mut self) -> Result<ExprId> {
+        let tok = self.peek();
+        if !(name_kw(tok) || matches!(tok, Tok::Ident | Tok::At | Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::LAngle)) {
+            let found = tok.shown(self.raw().span.of(self.src));
+            return self.fail(format!("a subscript is a name or in brackets, found {found}: add parentheses, `_(...)`"));
         }
         self.deeper(|p| p.prefix(SUBSCRIPT))
     }
 
     /// `WF_v(A)` or, if `strong`, `SF_v(A)`. In `WF_f(x)(A)` the subscript is `f(x)`.
-    fn fair(&mut self, strong: bool) -> Result<Expr> {
+    fn fair(&mut self, strong: bool) -> Result<ExprId> {
+        let at = self.at();
         self.pos += 1;
-        let named = matches!(self.peek(), Tok::Ident(_) | Tok::Op("@") | Tok::Kw(_));
-        let mut sub = self.subscript()?;
-        let action = match &mut sub {
+        let named = !matches!(self.peek(), Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::LAngle);
+        let sub = self.subscript()?;
+        let (sub, action) = match self.tree[sub] {
             // The one pair of parentheses after a name holds the action.
-            Expr::Call(name, args) if named && !self.is(&Tok::Op("(")) => {
-                let (name, action) = (std::mem::take(name), args.pop());
-                let (Some(action), true) = (action, args.is_empty()) else {
+            Expr::Call(name, args) if named && !self.is(Tok::LParen) => {
+                let Some(action) = self.tree.only(args) else {
                     return self.fail("`WF_v(A)` and `SF_v(A)` take one action");
                 };
-                // As `prefix` reads these without arguments.
-                sub = match name.as_str() {
-                    "TRUE" | "FALSE" => Expr::Bool(name == "TRUE"),
-                    "@" => Expr::At,
-                    _ => Expr::Name(name),
-                };
-                action
+                (name, action)
             }
             _ => {
-                self.expect(&Tok::Op("("))?;
+                self.expect(Tok::LParen)?;
                 let action = self.expr()?;
-                self.expect(&Tok::Op(")"))?;
-                action
+                self.expect(Tok::RParen)?;
+                (sub, action)
             }
         };
-        Ok(Expr::Fair(strong, Box::new(sub), Box::new(action)))
+        Ok(self.tree.node(at, Expr::Fair(strong, sub, action)))
     }
 
-    /// The expression after the label `name(args)`, which started at token `at`, with `::` next.
+    /// The expression after the label `head(args)`, with `::` next. `head` is the token `first`; the label
+    /// starts at the token `at`, the same but after a `!`.
     ///
     /// A label takes all that follows, so under an operator it can change how the expression groups:
     /// `a * b + c` is a sum, `a * L:: b + c` a product. SANY rejects that, and so does tlala. As in
@@ -1239,174 +1353,206 @@ impl Parser {
     /// the label isn't all below that of the operator symbol *read last* in the expression. That is
     /// mostly its own operator, but not in `a * L:: b + c ^ d`, which SANY and tlala read as
     /// `a * (b + (c ^ d))`.
-    fn labeled(&mut self, name: String, args: &[Expr], at: usize, left: Prec) -> Result<Expr> {
+    fn labeled(&mut self, head: ExprId, args: List<ExprId>, first: usize, at: usize, left: Prec) -> Result<ExprId> {
         if left == SUBSCRIPT {
             return self.fail("a subscript takes no label: add parentheses, `_(L:: v)`");
         }
-        let names: Option<Vec<String>> = args
-            .iter()
-            .map(|a| match a {
-                Expr::Name(n) | Expr::Step(n) => Some(n.clone()),
-                Expr::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_owned()),
-                Expr::At => Some("@".to_owned()),
-                _ => None,
-            })
-            .collect();
         // A name each and nothing more, parentheses either: `L(x, y)` is one token, then two for each.
-        let Some(args) = names.filter(|n| n.is_empty() || self.pos - at == 2 * n.len() + 2) else {
+        let names = self.tree.list(args).all(|a| matches!(self.tree[a], Expr::Name(_) | Expr::Step(_) | Expr::Bool(_) | Expr::At));
+        if !names || (!args.is_empty() && self.pos - at != 2 * self.tree.list(args).len() + 2) {
             return self.fail("a label's arguments are names: `P(x, y) ::`");
-        };
+        }
         self.pos += 1;
         let e = self.expr()?;
         // SANY takes the operator before the label as it first read it, a prefix minus as infix.
-        let before = if left == NEG { symbol_prec("-") } else { left };
-        if self.open && before.hi >= self.last_op.lo {
+        let before = if left == NEG { symbol_prec(Tok::Minus) } else { left };
+        if self.bare && before.hi >= self.last_op.lo {
             self.pos = at;
-            let op = if left == NEG { "-" } else { left.op };
+            let (name, op) = (self.toks[first].text(self.src), if left == NEG { Tok::Minus } else { left.op }.text());
             return self.fail(format!("the label `{name}` changes what `{op}` applies to: add parentheses after it, `{name}:: (...)`"));
         }
-        Ok(Expr::Label(name, args, Box::new(e)))
+        let first = self.toks[first].at();
+        let label = if args.is_empty() { head } else { self.tree.node(first, Expr::Call(head, args)) };
+        Ok(self.tree.node(first, Expr::Label(label, e)))
     }
 
     /// The error for operators whose ranges overlap, at the second.
     fn conflict<T>(&self, left: Prec, right: Prec) -> Result<T> {
         // The prefix minus is written `-` in an expression.
-        let name = |p: Prec| if p == NEG { "-" } else { p.op };
+        let name = |p: Prec| if p == NEG { Tok::Minus } else { p.op }.text();
         self.fail(format!("precedence conflict between `{}` and `{}`: add parentheses", name(left), name(right)))
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per form: TLA+ has many")]
-    fn prefix(&mut self, left: Prec) -> Result<Expr> {
-        let tok = self.peek().clone();
-        let at = self.pos;
+    /// What starts an expression: all of it, but for the operators, `[...]` and `.field` after it.
+    fn prefix(&mut self, left: Prec) -> Result<ExprId> {
+        let (tok, at, first) = (self.peek(), self.at(), self.pos);
+        let span = self.raw().span;
         match tok {
-            Tok::Ident(name) => {
+            Tok::Ident => {
                 self.pos += 1;
-                self.applied(name.clone(), Expr::Name(name), at, left, "`!`, as in an instance's operator `M!Op`,")
+                let name = self.tree.node(at, Expr::Name(span));
+                // Most names stand alone.
+                if !matches!(self.peek(), Tok::LParen | Tok::Bang | Tok::ColonColon) {
+                    return Ok(name);
+                }
+                self.applied(name, first, left, "`!`, as in an instance's operator `M!Op`,")
             }
-            Tok::Step(name) if step_is_ref(&name) => {
+            Tok::Num => Ok(self.number()),
+            Tok::Str => {
+                self.pos += 1;
+                Ok(self.tree.node(at, Expr::Str(span)))
+            }
+            Tok::LParen => {
+                self.pos += 1;
+                let e = self.expr()?;
+                self.expect(Tok::RParen)?;
+                Ok(e)
+            }
+            Tok::And | Tok::Or if self.raw().bullet => self.junction(tok),
+            _ if prefix_operator(tok) => {
+                self.pos += 1;
+                self.last_op = symbol_prec(tok);
+                let operand = self.operand(prefix_prec(tok))?;
+                Ok(self.tree.node(at, Expr::Prefix(tok, operand)))
+            }
+            Tok::LBrace => self.braces(),
+            Tok::LBracket => self.brackets(),
+            Tok::LAngle => self.angle(),
+            Tok::Forall | Tok::Exists | Tok::ForallTemporal | Tok::ExistsTemporal => self.quantifier(tok),
+            Tok::If => self.if_then_else(),
+            Tok::Let => self.let_in(),
+            Tok::Choose => self.choose(),
+            Tok::Case => self.case(),
+            Tok::WeakFair | Tok::StrongFair => self.fair(tok == Tok::StrongFair),
+            Tok::Step if step_is_ref(span.of(self.src)) => {
                 if !self.in_proof() {
                     return self.fail("a step number outside a proof");
                 }
-                if name.as_bytes()[1] == b'+' {
+                if span.of(self.src).as_bytes()[1] == b'+' {
                     return self.fail("`<+>` can't name a step: write its level");
                 }
                 self.pos += 1;
-                self.applied(name.clone(), Expr::Step(name), at, left, "a part of a step `<1>2!1`")
+                let step = self.tree.node(at, Expr::Step(span));
+                self.applied(step, first, left, "a part of a step `<1>2!1`")
             }
-            Tok::Num(n) => {
-                self.pos += 1;
-                // A decimal, which SANY reads here and not in its lexer: `1 . 5` is one, `.5` isn't.
-                if let (Tok::Op("."), Tok::Num(after)) = (self.peek(), self.peek_at(1)) {
-                    let decimal = format!("{n}.{after}");
-                    self.pos += 2;
-                    return Ok(Expr::Num(decimal));
-                }
-                Ok(Expr::Num(n))
-            }
-            Tok::Str(s) => {
-                self.pos += 1;
-                Ok(Expr::Str(s))
-            }
-            // Names to SANY's parser, so a label may be one.
-            Tok::Kw(name @ ("TRUE" | "FALSE" | "BOOLEAN" | "STRING")) | Tok::Op(name @ "@") => {
-                self.pos += 1;
-                let alone = match name {
-                    "@" => Expr::At,
-                    "BOOLEAN" | "STRING" => Expr::Name(name.to_owned()),
-                    _ => Expr::Bool(name == "TRUE"),
-                };
-                self.applied(name.to_owned(), alone, at, left, "`!`")
-            }
-            Tok::Op("(") => {
-                self.pos += 1;
-                let e = self.expr()?;
-                self.expect(&Tok::Op(")"))?;
-                Ok(e)
-            }
-            Tok::Op(op @ ("/\\" | "\\/")) if self.raw().bullet => self.junction(op),
-            Tok::Op(op @ ("~" | "-" | "[]" | "<>")) | Tok::Kw(op @ ("SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")) => {
-                self.unary(op)
-            }
-            Tok::Op(q @ ("\\A" | "\\E")) => {
-                self.pos += 1;
-                let bounds = self.names_or_bounds()?;
-                self.expect(&Tok::Op(":"))?;
-                let body = Box::new(self.expr()?);
-                Ok(if q == "\\A" { Expr::Forall(bounds, body) } else { Expr::Exists(bounds, body) })
-            }
-            Tok::Op(op @ ("\\AA" | "\\EE")) => {
-                self.unsupported("temporal quantification");
-                self.pos += 1;
-                let bounds = self.names()?;
-                if self.is(&Tok::Op("\\in")) {
-                    return self.fail(format!("`{op}` takes names without a set: `{op} x : P`"));
-                }
-                self.expect(&Tok::Op(":"))?;
-                Ok(Expr::Forall(bounds, Box::new(self.expr()?)))
-            }
-            Tok::Kw("CHOOSE") => {
-                self.pos += 1;
-                let var = self.pattern()?;
-                let set = if self.eat(&Tok::Op("\\in")) { Some(Box::new(self.expr()?)) } else { None };
-                self.expect(&Tok::Op(":"))?;
-                Ok(Expr::Choose(var, set, Box::new(self.expr()?)))
-            }
-            Tok::Kw("LAMBDA") => self.fail(
+            Tok::Lambda => self.fail(
                 "`LAMBDA` can only be a whole argument of an operator, `F(LAMBDA x : e)`, or what an instance's `WITH` puts in: \
                  define an operator instead, `Op(x) == e`",
             ),
-            Tok::Kw("IF") => {
-                self.pos += 1;
-                let c = self.expr()?;
-                self.expect(&Tok::Kw("THEN"))?;
-                let t = self.expr()?;
-                self.expect(&Tok::Kw("ELSE"))?;
-                let e = self.expr()?;
-                Ok(Expr::If(Box::new(c), Box::new(t), Box::new(e)))
-            }
-            Tok::Kw("CASE") => self.case(),
-            Tok::Kw("LET") => {
-                self.pos += 1;
-                let mut defs = Vec::new();
-                while !self.is(&Tok::Kw("IN")) {
-                    if self.eat(&Tok::Kw("RECURSIVE")) {
-                        self.comma_list(Self::decl)?;
-                    } else {
-                        defs.push(self.def()?);
+            Tok::Instance => self.fail("`INSTANCE` is a definition's whole body (`I == INSTANCE M`), or a unit of its own"),
+            _ => {
+                let alone = match tok {
+                    // Names to SANY's parser, so a label may be one.
+                    Tok::At => Expr::At,
+                    Tok::True | Tok::False => Expr::Bool(tok == Tok::True),
+                    Tok::Boolean | Tok::String => Expr::Name(span),
+                    // An infix or postfix operator's symbol, or `-.`, as SANY's parser reads it in an
+                    // expression: alone (`F(+, 0)`) or applied (`+(a, b)`). So is `\land` or `\lor`, which
+                    // is no bullet.
+                    _ if op_symbol(tok) => {
+                        self.last_op = symbol_prec(tok);
+                        Expr::Op(tok)
                     }
-                }
+                    _ => return self.fail(format!("expected an expression, found {}", self.found())),
+                };
                 self.pos += 1;
-                Ok(Expr::Let(defs, Box::new(self.expr()?)))
+                let head = self.tree.node(at, alone);
+                self.applied(head, first, left, "`!`")
             }
-            Tok::Kw(kw @ ("WF_" | "SF_")) => self.fair(kw == "SF_"),
-            Tok::Op("{") => self.braces(),
-            Tok::Op("[") => self.brackets(),
-            Tok::Op("<<") => self.angle(),
-            Tok::Kw("INSTANCE") => self.fail("`INSTANCE` is a definition's whole body (`I == INSTANCE M`), or a unit of its own"),
-            // An infix or postfix operator's symbol, or `-.`, as SANY's parser reads it in an expression:
-            // alone (`F(+, 0)`) or applied (`+(a, b)`). So is `\\land` or `\\lor`, which is no bullet.
-            Tok::Op(op) if op_symbol(&tok).is_some() => {
-                self.pos += 1;
-                self.last_op = symbol_prec(op);
-                self.applied(op.to_owned(), Expr::Op(op), at, left, "`!`")
-            }
-            _ => self.fail(format!("expected an expression, found {}", self.found())),
         }
     }
 
-    /// `<<a, b>>` or `<<A>>_v`.
-    fn angle(&mut self) -> Result<Expr> {
+    /// `12` or `1.5`.
+    fn number(&mut self) -> ExprId {
+        let one = |p: &mut Self| {
+            let (at, span) = (p.at(), p.raw().span);
+            p.pos += 1;
+            p.tree.node(at, Expr::Num(span))
+        };
+        let at = self.at();
+        let whole = one(self);
+        // A decimal, which SANY reads here and not in its lexer: `1 . 5` is one, `.5` isn't.
+        if self.is(Tok::Dot) && self.peek_at(1) == Tok::Num {
+            self.pos += 1;
+            let after = one(self);
+            return self.tree.node(at, Expr::Decimal(whole, after));
+        }
+        whole
+    }
+
+    /// `\A x \in S : p`, `\E x, y : p`, and `\AA` and `\EE`, which aren't read yet.
+    fn quantifier(&mut self, tok: Tok) -> Result<ExprId> {
+        let at = self.at();
+        let temporal = matches!(tok, Tok::ForallTemporal | Tok::ExistsTemporal);
+        if temporal {
+            self.unsupported("temporal quantification");
+        }
         self.pos += 1;
-        let items = if self.is(&Tok::Op(">>")) { Vec::new() } else { self.comma_list(Self::expr)? };
-        self.expect(&Tok::Op(">>"))?;
-        if self.eat(&Tok::Op("_")) {
-            let Ok([action]) = <[Expr; 1]>::try_from(items) else {
+        let bounds = if temporal { self.names()? } else { self.names_or_bounds()? };
+        if temporal && self.is(Tok::In) {
+            let op = tok.text();
+            return self.fail(format!("`{op}` takes names without a set: `{op} x : P`"));
+        }
+        self.expect(Tok::Colon)?;
+        let body = self.expr()?;
+        Ok(self.tree.node(at, if tok == Tok::Exists { Expr::Exists(bounds, body) } else { Expr::Forall(bounds, body) }))
+    }
+
+    fn choose(&mut self) -> Result<ExprId> {
+        let at = self.at();
+        self.pos += 1;
+        let var = self.pattern()?;
+        let set = if self.eat(Tok::In) { Some(self.expr()?) } else { None };
+        self.expect(Tok::Colon)?;
+        let bound = self.bound_one(var, set);
+        let body = self.expr()?;
+        Ok(self.tree.node(at, Expr::Choose(bound, body)))
+    }
+
+    fn if_then_else(&mut self) -> Result<ExprId> {
+        let at = self.at();
+        self.pos += 1;
+        let condition = self.expr()?;
+        self.expect(Tok::Then)?;
+        let then = self.expr()?;
+        self.expect(Tok::Else)?;
+        let other = self.expr()?;
+        let parts = self.tree.add_list([condition, then, other].into_iter().map(Id::number));
+        Ok(self.tree.node(at, Expr::If(parts)))
+    }
+
+    fn let_in(&mut self) -> Result<ExprId> {
+        let at = self.at();
+        self.pos += 1;
+        let mark = self.pending.len();
+        while !self.is(Tok::LetIn) {
+            if self.eat(Tok::Recursive) {
+                self.comma_list(Self::decl)?;
+            } else {
+                let def = self.def(false)?;
+                self.pending.push(def.number());
+            }
+        }
+        self.pos += 1;
+        let defs = self.close(mark);
+        let body = self.expr()?;
+        Ok(self.tree.node(at, Expr::Let(defs, body)))
+    }
+
+    /// `<<a, b>>` or `<<A>>_v`.
+    fn angle(&mut self) -> Result<ExprId> {
+        let at = self.at();
+        self.pos += 1;
+        let items = if self.is(Tok::RAngle) { List::EMPTY } else { self.listed(Self::expr)? };
+        self.expect(Tok::RAngle)?;
+        if self.eat(Tok::Underscore) {
+            let Some(action) = self.tree.only(items) else {
                 return self.fail("`<<A>>_v` takes one action");
             };
-            return Ok(Expr::AngleAction(Box::new(action), Box::new(self.subscript()?)));
+            let sub = self.subscript()?;
+            return Ok(self.tree.node(at, Expr::AngleAction(action, sub)));
         }
-        Ok(Expr::Tuple(items))
+        Ok(self.tree.node(at, Expr::Tuple(items)))
     }
 
     /// An argument of an operator, or what an instance's `WITH` puts in: `LAMBDA x, y : e`, which can
@@ -1414,282 +1560,357 @@ impl Parser {
     /// that can also start an expression (`-`, `~`, `/\`) stands alone only where no expression
     /// follows it: the next token can't start one, or a definition starts there
     /// (`INSTANCE M WITH x <- -` then `Y == 1`).
-    fn arg(&mut self) -> Result<Expr> {
-        if self.eat(&Tok::Kw("LAMBDA")) {
-            let params = self.comma_list(Self::ident)?;
-            self.expect(&Tok::Op(":"))?;
-            return Ok(Expr::Lambda(params, Box::new(self.expr()?)));
+    fn arg(&mut self) -> Result<ExprId> {
+        let (tok, at) = (self.peek(), self.at());
+        if self.eat(Tok::Lambda) {
+            let params = self.listed(Self::named)?;
+            self.expect(Tok::Colon)?;
+            let body = self.expr()?;
+            return Ok(self.tree.node(at, Expr::Lambda(params, body)));
         }
-        let tok = self.peek();
-        if let Some(op) = op_symbol(tok)
-            && (prefix_operator(tok) || self.raw().bullet)
-            && (!starts_expr(self.peek_at(1)) || self.defbreak_at(1))
-        {
+        if op_symbol(tok) && (prefix_operator(tok) || self.raw().bullet) && (!self.starts_expr(1) || self.defbreak_at(1)) {
             self.pos += 1;
-            self.last_op = symbol_prec(op);
-            return Ok(Expr::Op(op));
+            self.last_op = symbol_prec(tok);
+            return Ok(self.tree.node(at, Expr::Op(tok)));
         }
         self.expr()
     }
 
-    fn unary(&mut self, op: &'static str) -> Result<Expr> {
-        self.pos += 1;
-        self.last_op = symbol_prec(op);
-        Ok(Expr::Prefix(op, Box::new(self.operand(prefix_prec(op))?)))
-    }
-
     /// Bullets of `op`, all in the column of the next token: each item ends at a token at or left of it.
-    fn junction(&mut self, op: &'static str) -> Result<Expr> {
-        let stop = self.raw().stop;
-        let mut items = Vec::new();
+    fn junction(&mut self, op: Tok) -> Result<ExprId> {
+        let (at, stop, around) = (self.at(), self.raw().stop, self.fence);
+        let mark = self.pending.len();
         loop {
-            let t = self.raw();
-            self.fences.push(Fence { stop, line: t.line, col: t.col });
+            self.fence = Fence { stop, at: self.at() };
             self.pos += 1;
-            let item = self.expr();
-            self.fences.pop();
-            items.push(item?);
+            let item = self.expr()?;
+            self.fence = around;
+            self.pending.push(item.number());
             let t = self.raw();
-            if self.fenced(t) || t.stop != stop || !t.bullet || t.tok != Tok::Op(op) {
+            if self.fenced(t) || t.stop != stop || !t.bullet || t.tok != op {
                 break;
             }
         }
-        Ok(if op == "/\\" { Expr::And(items) } else { Expr::Or(items) })
+        let items = self.close(mark);
+        Ok(self.tree.node(at, if op == Tok::And { Expr::And(items) } else { Expr::Or(items) }))
     }
 
-    fn case(&mut self) -> Result<Expr> {
+    fn case(&mut self) -> Result<ExprId> {
+        let at = self.at();
         self.pos += 1;
-        let mut arms = Vec::new();
+        let mark = self.pending.len();
         let mut other = None;
         loop {
-            if self.eat(&Tok::Kw("OTHER")) {
-                self.expect(&Tok::Op("->"))?;
-                other = Some(Box::new(self.expr()?));
+            if self.eat(Tok::Other) {
+                self.expect(Tok::Arrow)?;
+                other = Some(self.expr()?);
                 break;
             }
-            let cond = self.expr()?;
-            self.expect(&Tok::Op("->"))?;
-            arms.push((cond, self.expr()?));
-            if !self.eat(&Tok::Op("[]")) {
+            let condition = self.expr()?;
+            self.pending.push(condition.number());
+            self.expect(Tok::Arrow)?;
+            let value = self.expr()?;
+            self.pending.push(value.number());
+            if !self.eat(Tok::Always) {
                 break;
             }
         }
-        Ok(Expr::Case(arms, other))
+        let arms = self.close(mark);
+        Ok(self.tree.node(at, Expr::Case(arms, other)))
     }
 
-    fn pattern(&mut self) -> Result<Pattern> {
-        if self.eat(&Tok::Op("<<")) {
-            let names = self.comma_list(Self::ident)?;
-            self.expect(&Tok::Op(">>"))?;
-            return Ok(Pattern::Tuple(names));
+    /// A name as a node of its own.
+    fn named(&mut self) -> Result<ExprId> {
+        let at = self.at();
+        let name = self.ident()?;
+        Ok(self.tree.node(at, Expr::Name(name)))
+    }
+
+    /// `x` or `<<x, y>>`.
+    fn pattern(&mut self) -> Result<ExprId> {
+        let at = self.at();
+        if self.eat(Tok::LAngle) {
+            let names = self.listed(Self::named)?;
+            self.expect(Tok::RAngle)?;
+            return Ok(self.tree.node(at, Expr::Tuple(names)));
         }
-        Ok(Pattern::Name(self.ident()?))
+        self.named()
+    }
+
+    /// A bound of one name or tuple.
+    fn bound_one(&mut self, var: ExprId, set: Option<ExprId>) -> BoundId {
+        let vars = self.tree.add_list([var.number()].into_iter());
+        self.tree.add(Bound { vars, set })
     }
 
     /// Whether names or a tuple of names, and then `\in`, come next. After `{` or `[` SANY takes that
     /// for the start of `{x \in S : p}` or `[x \in S |-> e]` whatever follows, and so does tlala.
     fn binds_next(&self) -> bool {
-        let tuple = self.is(&Tok::Op("<<"));
+        let tuple = self.is(Tok::LAngle);
         let mut k = usize::from(tuple);
         loop {
             // After a comma comes a name: `{a, \in(x, S)}` binds nothing. `<<>>` is a tuple too.
-            if matches!(self.peek_at(k), Tok::Ident(_)) {
+            if self.peek_at(k) == Tok::Ident {
                 k += 1;
             } else if !tuple || k > 1 {
                 return false;
             }
-            if self.peek_at(k) != &Tok::Op(",") {
+            if self.peek_at(k) != Tok::Comma {
                 break;
             }
             k += 1;
         }
         if tuple {
-            if self.peek_at(k) != &Tok::Op(">>") {
+            if self.peek_at(k) != Tok::RAngle {
                 return false;
             }
             k += 1;
         }
-        self.peek_at(k) == &Tok::Op("\\in")
+        self.peek_at(k) == Tok::In
     }
 
-    fn braces(&mut self) -> Result<Expr> {
+    fn braces(&mut self) -> Result<ExprId> {
+        let at = self.at();
         self.pos += 1;
-        if self.eat(&Tok::Op("}")) {
-            return Ok(Expr::SetEnum(Vec::new()));
+        if self.eat(Tok::RBrace) {
+            return Ok(self.tree.node(at, Expr::SetEnum(List::EMPTY)));
         }
         // As in SANY, what follows `{x \in` is a set up to the `:`, `,` or `}`, whatever operators are in
         // it: `{x \in S = T}` is `{x \in (S = T)}`. Read once, so nesting takes no more time (#44).
         let first = if self.binds_next() {
             let var = self.pattern()?;
-            if self.is(&Tok::Op(",")) {
+            if self.is(Tok::Comma) {
                 return self.fail("SANY can't read `{a, x \\in S}`: add parentheses, `{a, (x \\in S)}`");
             }
-            self.expect(&Tok::Op("\\in"))?;
+            let member_at = self.at();
+            self.expect(Tok::In)?;
             let set = self.expr()?;
-            if self.eat(&Tok::Op(":")) {
+            if self.eat(Tok::Colon) {
+                let bound = self.bound_one(var, Some(set));
                 let pred = self.expr()?;
-                self.expect(&Tok::Op("}"))?;
-                return Ok(Expr::SetFilter(Box::new(Bound { vars: vec![var], set: Some(set) }), Box::new(pred)));
+                self.expect(Tok::RBrace)?;
+                return Ok(self.tree.node(at, Expr::SetFilter(bound, pred)));
             }
-            let member = match var {
-                Pattern::Name(x) => Expr::Name(x),
-                Pattern::Tuple(xs) => Expr::Tuple(xs.into_iter().map(Expr::Name).collect()),
-            };
-            Expr::Infix("\\in", Box::new(member), Box::new(set))
+            self.tree.node(member_at, Expr::Infix(Tok::In, var, set))
         } else {
             self.expr()?
         };
-        if self.eat(&Tok::Op(":")) {
+        if self.eat(Tok::Colon) {
             let bounds = self.quant_bounds()?;
-            self.expect(&Tok::Op("}"))?;
-            return Ok(Expr::SetMap(Box::new(first), bounds));
+            self.expect(Tok::RBrace)?;
+            return Ok(self.tree.node(at, Expr::SetMap(first, bounds)));
         }
-        let mut items = vec![first];
-        while self.eat(&Tok::Op(",")) {
-            items.push(self.expr()?);
+        let mark = self.pending.len();
+        self.pending.push(first.number());
+        while self.eat(Tok::Comma) {
+            let item = self.expr()?;
+            self.pending.push(item.number());
         }
-        self.expect(&Tok::Op("}"))?;
-        Ok(Expr::SetEnum(items))
+        self.expect(Tok::RBrace)?;
+        let items = self.close(mark);
+        Ok(self.tree.node(at, Expr::SetEnum(items)))
     }
 
-    fn brackets(&mut self) -> Result<Expr> {
+    fn brackets(&mut self) -> Result<ExprId> {
+        let at = self.at();
         self.pos += 1;
-        if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Op("|->" | ":")) {
-            let set = self.peek_at(1) == &Tok::Op(":");
-            let sep = Tok::Op(if set { ":" } else { "|->" });
-            let fields = self.comma_list(|p| {
-                let name = p.ident()?;
-                p.expect(&sep)?;
-                Ok((name, p.expr()?))
-            })?;
-            self.expect(&Tok::Op("]"))?;
-            return Ok(if set { Expr::RecordSet(fields) } else { Expr::Record(fields) });
+        let sep = self.peek_at(1);
+        if self.is(Tok::Ident) && matches!(sep, Tok::MapsTo | Tok::Colon) {
+            let fields = self.fields(sep)?;
+            self.expect(Tok::RBracket)?;
+            return Ok(self.tree.node(at, if sep == Tok::Colon { Expr::RecordSet(fields) } else { Expr::Record(fields) }));
         }
         // So `[x \in S]_v` is an error, and `[(x \in S)]_v` isn't.
         if self.binds_next() {
             let bounds = self.quant_bounds()?;
-            self.expect(&Tok::Op("|->"))?;
+            self.expect(Tok::MapsTo)?;
             let body = self.expr()?;
-            self.expect(&Tok::Op("]"))?;
-            return Ok(Expr::Function(bounds, Box::new(body)));
+            self.expect(Tok::RBracket)?;
+            return Ok(self.tree.node(at, Expr::Function(bounds, body)));
         }
         let first = self.expr()?;
-        if self.eat(&Tok::Op("->")) {
+        if self.eat(Tok::Arrow) {
             let range = self.expr()?;
-            self.expect(&Tok::Op("]"))?;
-            return Ok(Expr::FunctionSet(Box::new(first), Box::new(range)));
+            self.expect(Tok::RBracket)?;
+            return Ok(self.tree.node(at, Expr::FunctionSet(first, range)));
         }
-        if self.eat(&Tok::Kw("EXCEPT")) {
-            let updates = self.comma_list(Self::update)?;
-            self.expect(&Tok::Op("]"))?;
-            return Ok(Expr::Except(Box::new(first), updates));
+        if self.eat(Tok::Except) {
+            let updates = self.listed(Self::update)?;
+            self.expect(Tok::RBracket)?;
+            return Ok(self.tree.node(at, Expr::Except(first, updates)));
         }
-        self.expect(&Tok::Op("]"))?;
-        if self.eat(&Tok::Op("_")) {
-            return Ok(Expr::BoxAction(Box::new(first), Box::new(self.subscript()?)));
+        self.expect(Tok::RBracket)?;
+        if self.eat(Tok::Underscore) {
+            let sub = self.subscript()?;
+            return Ok(self.tree.node(at, Expr::BoxAction(first, sub)));
         }
         self.fail("`[A]` needs a subscript: `[A]_vars`")
     }
 
-    /// `![a][b].c = e` in an `EXCEPT`.
-    fn update(&mut self) -> Result<(Vec<Sel>, Expr)> {
-        self.expect(&Tok::Op("!"))?;
-        let mut path = Vec::new();
+    /// `a |-> e, b |-> f` or `a : S, b : T`: pairs of a name and an expression.
+    fn fields(&mut self, sep: Tok) -> Result<List<ExprId>> {
+        let mark = self.pending.len();
         loop {
-            if self.eat(&Tok::Op("[")) {
-                path.push(Sel::Index(self.comma_list(Self::expr)?));
-                self.expect(&Tok::Op("]"))?;
-            } else if self.eat(&Tok::Op(".")) {
-                path.push(Sel::Field(self.ident()?));
-            } else {
-                break;
+            let name = self.named()?;
+            self.pending.push(name.number());
+            self.expect(sep)?;
+            let value = self.expr()?;
+            self.pending.push(value.number());
+            if !self.eat(Tok::Comma) {
+                return Ok(self.close(mark));
             }
         }
+    }
+
+    /// `![a][b].c = e` in an `EXCEPT`.
+    fn update(&mut self) -> Result<UpdateId> {
+        self.expect(Tok::Bang)?;
+        let mark = self.pending.len();
+        loop {
+            let at = self.at();
+            let step = if self.eat(Tok::LBracket) {
+                let args = self.listed(Self::expr)?;
+                self.expect(Tok::RBracket)?;
+                self.tree.node(at, Expr::Tuple(args))
+            } else if self.eat(Tok::Dot) {
+                self.named()?
+            } else {
+                break;
+            };
+            self.pending.push(step.number());
+        }
+        let path = self.close(mark);
         if path.is_empty() {
             return self.fail("expected `[` or `.` after `!`");
         }
-        self.expect(&Tok::Op("="))?;
-        Ok((path, self.expr()?))
+        self.expect(Tok::Eq)?;
+        let value = self.expr()?;
+        Ok(self.tree.add(Update { path, value }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{NewDecl, Step};
+    use crate::ast::Def;
 
-    fn parse(src: &str) -> Result<Module> {
+    fn parse(src: &str) -> std::result::Result<Tree, ParseError> {
         super::parse(src, None)
     }
 
-    /// An expression as an s-expression with all it holds, but the names a `LET` defines: the
-    /// notation of `sany/Tree.java`.
-    fn sx(e: &Expr) -> String {
-        let all = |es: &[Expr]| es.iter().map(sx).collect::<Vec<_>>().join(" ");
-        let fields = |fs: &[(String, Expr)]| fs.iter().map(|(n, e)| format!("({n} {})", sx(e))).collect::<Vec<_>>().join(" ");
-        let var = |v: &Pattern| match v {
-            Pattern::Name(n) => n.clone(),
-            Pattern::Tuple(ns) => format!("<<{}>>", ns.join(" ")),
-        };
-        let bound = |b: &Bound| {
-            let vars = b.vars.iter().map(var).collect::<Vec<_>>().join(" ");
-            b.set.as_ref().map_or(format!("({vars})"), |s| format!("({vars} \\in {})", sx(s)))
-        };
-        let bounds = |bs: &[Bound]| bs.iter().map(bound).collect::<Vec<_>>().join(" ");
-        match e {
-            Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => s.clone(),
-            Expr::Str(s) => format!("{s:?}"),
-            Expr::Bool(b) => b.to_string(),
-            Expr::At => "@".into(),
-            Expr::Call(f, a) => format!("({f} {})", all(a)),
-            Expr::Apply(f, a) => format!("([] {} {})", sx(f), all(a)),
-            Expr::Field(r, f) => format!("(. {} {f})", sx(r)),
-            Expr::Prefix(op, a) | Expr::Postfix(op, a) => format!("({op} {})", sx(a)),
-            Expr::Infix(op, a, b) => format!("({op} {} {})", sx(a), sx(b)),
-            Expr::Times(es) => format!("(\\X {})", all(es)),
-            Expr::Prime(a) => format!("(' {})", sx(a)),
-            Expr::Op(op) => format!("`{op}`"),
-            Expr::Label(l, args, e) => format!("({l}{args:?}:: {})", sx(e)),
-            Expr::Instance(i) => format!("(instance {} {})", i.module, fields(&i.with)),
-            Expr::And(es) => format!("(and {})", all(es)),
-            Expr::Or(es) => format!("(or {})", all(es)),
-            Expr::Forall(bs, b) => format!("(A {} {})", bounds(bs), sx(b)),
-            Expr::Exists(bs, b) => format!("(E {} {})", bounds(bs), sx(b)),
-            Expr::Choose(v, None, p) => format!("(choose ({}) {})", var(v), sx(p)),
-            Expr::Choose(v, Some(s), p) => format!("(choose ({} \\in {}) {})", var(v), sx(s), sx(p)),
-            Expr::If(c, t, f) => format!("(if {} {} {})", sx(c), sx(t), sx(f)),
-            Expr::Case(arms, other) => {
-                let mut arms: Vec<String> = arms.iter().map(|(c, v)| format!("({} {})", sx(c), sx(v))).collect();
-                arms.extend(other.as_ref().map(|o| format!("(other {})", sx(o))));
-                format!("(case {})", arms.join(" "))
+    /// A tree's expressions as s-expressions.
+    struct Sx<'a>(&'a Tree);
+
+    impl<'a> Sx<'a> {
+        fn all(&self, es: List<ExprId>) -> String {
+            self.0.list(es).map(|e| self.of(e)).collect::<Vec<_>>().join(" ")
+        }
+
+        fn bound(&self, b: BoundId) -> String {
+            let Bound { vars, set } = self.0[b];
+            let var = |v| match self.0[v] {
+                Expr::Tuple(names) => format!("<<{}>>", self.all(names)),
+                _ => self.of(v),
+            };
+            let vars = self.0.list(vars).map(var).collect::<Vec<_>>().join(" ");
+            set.map_or(format!("({vars})"), |s| format!("({vars} \\in {})", self.of(s)))
+        }
+
+        fn bounds(&self, bs: List<BoundId>) -> String {
+            self.0.list(bs).map(|b| self.bound(b)).collect::<Vec<_>>().join(" ")
+        }
+
+        fn fields(&self, fs: List<ExprId>) -> String {
+            self.0.pairs(fs).map(|(n, e)| format!("({} {})", self.0.word(n), self.of(e))).collect::<Vec<_>>().join(" ")
+        }
+
+        fn update(&self, u: UpdateId) -> String {
+            let step = |s| match self.0[s] {
+                Expr::Tuple(es) => format!("[{}]", self.all(es)),
+                _ => format!(".{}", self.0.word(s)),
+            };
+            let Update { path, value } = self.0[u];
+            format!("({} {})", self.0.list(path).map(step).collect::<String>(), self.of(value))
+        }
+
+        /// An expression as an s-expression with all it holds, but the names a `LET` defines: the
+        /// notation of `sany/Tree.java`.
+        fn of(&self, e: ExprId) -> String {
+            let (t, sx) = (self.0, |e| self.of(e));
+            match t[e] {
+                Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => t.text(s).to_owned(),
+                Expr::Decimal(a, b) => format!("{}.{}", sx(a), sx(b)),
+                Expr::Str(s) => format!("{:?}", t.string(s)),
+                Expr::Bool(b) => b.to_string(),
+                Expr::At => "@".into(),
+                Expr::Call(f, a) => format!("({} {})", t.word(f), self.all(a)),
+                Expr::Apply(f, a) => format!("([] {} {})", sx(f), self.all(a)),
+                Expr::Field(r, f) => format!("(. {} {})", sx(r), t.word(f)),
+                Expr::Prefix(op, a) | Expr::Postfix(op, a) => format!("({} {})", op.text(), sx(a)),
+                Expr::Infix(op, a, b) => format!("({} {} {})", op.text(), sx(a), sx(b)),
+                Expr::Times(es) => format!("(\\X {})", self.all(es)),
+                Expr::Prime(a) => format!("(' {})", sx(a)),
+                Expr::Op(op) => format!("`{}`", op.text()),
+                Expr::Label(l, e) => {
+                    let (l, args) = self.label(l);
+                    format!("({l}{args:?}:: {})", sx(e))
+                }
+                Expr::Instance(i) => {
+                    let with = t[i].with.iter().map(|&(n, e)| format!("({} {})", t.name(n), sx(e))).collect::<Vec<_>>().join(" ");
+                    format!("(instance {} {with})", t.text(t[i].module))
+                }
+                Expr::And(es) => format!("(and {})", self.all(es)),
+                Expr::Or(es) => format!("(or {})", self.all(es)),
+                Expr::Forall(bs, b) => format!("(A {} {})", self.bounds(bs), sx(b)),
+                Expr::Exists(bs, b) => format!("(E {} {})", self.bounds(bs), sx(b)),
+                Expr::Choose(b, p) => format!("(choose {} {})", self.bound(b), sx(p)),
+                Expr::If(es) => format!("(if {})", self.all(es)),
+                Expr::Case(arms, other) => {
+                    let mut arms: Vec<String> = t.pairs(arms).map(|(c, v)| format!("({} {})", sx(c), sx(v))).collect();
+                    arms.extend(other.map(|o| format!("(other {})", sx(o))));
+                    format!("(case {})", arms.join(" "))
+                }
+                Expr::Tuple(es) => format!("(<< {})", self.all(es)),
+                Expr::SetEnum(es) => format!("({{}} {})", self.all(es)),
+                Expr::SetFilter(b, p) => format!("(filter {} {})", self.bound(b), sx(p)),
+                Expr::SetMap(e, bs) => format!("(map {} {})", sx(e), self.bounds(bs)),
+                Expr::Except(f, us) => {
+                    format!("(except {} {})", sx(f), t.list(us).map(|u| self.update(u)).collect::<Vec<_>>().join(" "))
+                }
+                Expr::BoxAction(a, v) => format!("([]_ {} {})", sx(a), sx(v)),
+                Expr::AngleAction(a, v) => format!("(<<>>_ {} {})", sx(a), sx(v)),
+                Expr::Fair(strong, v, a) => format!("({} {} {})", if strong { "SF_" } else { "WF_" }, sx(v), sx(a)),
+                Expr::Let(ds, b) => {
+                    format!("(let {} {})", t.list(ds).map(|d| sx(t[d].body)).collect::<Vec<_>>().join(" "), sx(b))
+                }
+                Expr::Lambda(ps, b) => format!("(lambda ({}) {})", self.all(ps), sx(b)),
+                Expr::Function(bs, b) => format!("(fn {} {})", self.bounds(bs), sx(b)),
+                Expr::Record(fs) => format!("(rec {})", self.fields(fs)),
+                Expr::RecordSet(fs) => format!("(recs {})", self.fields(fs)),
+                Expr::FunctionSet(a, b) => format!("(-> {} {})", sx(a), sx(b)),
             }
-            Expr::Tuple(es) => format!("(<< {})", all(es)),
-            Expr::SetEnum(es) => format!("({{}} {})", all(es)),
-            Expr::SetFilter(b, p) => format!("(filter {} {})", bound(b), sx(p)),
-            Expr::SetMap(e, bs) => format!("(map {} {})", sx(e), bounds(bs)),
-            Expr::Except(f, updates) => {
-                let sel = |s: &Sel| match s {
-                    Sel::Index(es) => format!("[{}]", all(es)),
-                    Sel::Field(f) => format!(".{f}"),
-                };
-                let update = |(path, e): &(Vec<Sel>, Expr)| format!("({} {})", path.iter().map(sel).collect::<String>(), sx(e));
-                format!("(except {} {})", sx(f), updates.iter().map(update).collect::<Vec<_>>().join(" "))
+        }
+
+        /// A label's name and its arguments.
+        fn label(&self, l: ExprId) -> (&'a str, Vec<&'a str>) {
+            match self.0[l] {
+                Expr::Call(name, args) => (self.0.word(name), self.0.list(args).map(|a| self.0.word(a)).collect()),
+                _ => (self.0.word(l), Vec::new()),
             }
-            Expr::BoxAction(a, v) => format!("([]_ {} {})", sx(a), sx(v)),
-            Expr::AngleAction(a, v) => format!("(<<>>_ {} {})", sx(a), sx(v)),
-            Expr::Fair(strong, v, a) => format!("({} {} {})", if *strong { "SF_" } else { "WF_" }, sx(v), sx(a)),
-            Expr::Let(ds, b) => format!("(let {} {})", ds.iter().map(|d| sx(&d.body)).collect::<Vec<_>>().join(" "), sx(b)),
-            Expr::Lambda(ps, b) => format!("(lambda ({}) {})", ps.join(" "), sx(b)),
-            Expr::Function(bs, b) => format!("(fn {} {})", bounds(bs), sx(b)),
-            Expr::Record(fs) => format!("(rec {})", fields(fs)),
-            Expr::RecordSet(fs) => format!("(recs {})", fields(fs)),
-            Expr::FunctionSet(a, b) => format!("(-> {} {})", sx(a), sx(b)),
         }
     }
 
+    /// The first definition.
+    fn first(t: &Tree) -> &Def {
+        t.defs().next().unwrap()
+    }
+
+    fn sx(t: &Tree) -> String {
+        Sx(t).of(first(t).body)
+    }
+
     fn body(src: &str) -> String {
-        let m = parse(&format!("---- MODULE M ----\nX ==\n{src}\n====")).unwrap();
-        sx(&m.defs().next().unwrap().body)
+        sx(&parse(&format!("---- MODULE M ----\nX ==\n{src}\n====")).unwrap())
     }
 
     #[test]
@@ -1823,14 +2044,7 @@ mod tests {
     fn token(name: &str) -> Tok {
         let (toks, _) = lex(&format!("---- MODULE M ----\n{name}\n===="));
         assert_eq!(toks.len(), 6, "{name} is one token: {toks:?}");
-        toks[3].tok.clone()
-    }
-
-    fn op_name(tok: &Tok) -> &'static str {
-        match tok {
-            Tok::Op(op) | Tok::Kw(op) => op,
-            t => panic!("not an operator: {t}"),
-        }
+        toks[3].tok
     }
 
     /// tlala's ranges and associativity are SANY's (`sany/operators.txt`), operator by operator
@@ -1848,10 +2062,10 @@ mod tests {
                     let want = (lo.parse::<u8>().unwrap(), hi.parse::<u8>().unwrap(), assoc);
                     let tok = token(name);
                     let got = match fix {
-                        "infix" | "nfix" => infix(&tok),
+                        "infix" | "nfix" => infix(tok),
                         "prefix" if name == "-." => Some(NEG),
-                        "prefix" => Some(prefix_prec(op_name(&tok))),
-                        _ => postfix(&tok).map(postfix_prec),
+                        "prefix" => Some(prefix_prec(tok)),
+                        _ => postfix(tok).then(|| postfix_prec(tok)),
                     };
                     assert_eq!(got.map(|p| (p.lo, p.hi, p.assoc)), Some(want), "{line}");
                     sany.push((tok, fix != "infix" && fix != "nfix"));
@@ -1863,8 +2077,8 @@ mod tests {
         // Every infix operator tlala reads is in SANY's table.
         let lexed = crate::lexer::SYMBOLS.iter().map(|&(_, op)| op).chain(crate::lexer::BACKSLASH.iter().map(|&(_, op)| op));
         for op in lexed {
-            if infix(&Tok::Op(op)).is_some() {
-                assert!(sany.contains(&(Tok::Op(op), false)), "`{op}` is not an infix operator in SANY's table");
+            if infix(op).is_some() {
+                assert!(sany.contains(&(op, false)), "`{}` is not an infix operator in SANY's table", op.text());
             }
         }
     }
@@ -1966,7 +2180,7 @@ mod tests {
             assert!(msg.starts_with("`LAMBDA` can only be a whole argument of an operator"), "{src}: {msg}");
         }
         let m = module("I == INSTANCE N WITH F <- LAMBDA y : y\nTHEOREM TRUE\n<1>1. TRUE\n<1> QED BY <1>1(LAMBDA y : y)");
-        assert_eq!(sx(&m.defs().next().unwrap().body), "(instance N (F (lambda (y) y)))");
+        assert_eq!(sx(&m), "(instance N (F (lambda (y) y)))");
     }
 
     /// What tlala doesn't read yet is reported only where the rest of the module has no syntax error
@@ -2015,7 +2229,7 @@ mod tests {
     #[test]
     fn a_module_is_named_as_its_file() {
         let says = |src: &str, file: &str| {
-            super::parse(src, Some(file)).map(|m| m.name.clone()).map_err(|e| (e.line, e.col, e.unsupported, e.msg))
+            super::parse(src, Some(file)).map(|m| m.text(m.module().name).to_owned()).map_err(|e| (e.line, e.col, e.unsupported, e.msg))
         };
         let src = "text\n---- MODULE Foo ----\n---- MODULE Inner ----\n====\n====\n---- MODULE Bar ----\n====";
         assert_eq!(says(src, "Foo"), Ok("Foo".to_owned()));
@@ -2039,22 +2253,22 @@ mod tests {
     #[test]
     fn a_module_lists_its_parts() {
         let m = parse("---- MODULE M ----\nEXTENDS Naturals\nCONSTANT N, F(_, _)\nVARIABLES x, y\n----\nRECURSIVE G(_)\nG(n) == IF n = 0 THEN 0 ELSE G(n - 1)\nf[i \\in 1..3] == i\n====").unwrap();
-        assert_eq!(m.name, "M");
-        assert_eq!(m.extends, ["Naturals"]);
-        assert_eq!(m.constants().map(|c| (c.name.as_str(), c.arity)).collect::<Vec<_>>(), [("N", 0), ("F", 2)]);
+        assert_eq!(m.text(m.module().name), "M");
+        assert_eq!(m.module().extends.iter().map(|&e| m.text(e)).collect::<Vec<_>>(), ["Naturals"]);
+        assert_eq!(m.constants().map(|c| (m.name(c.name), c.arity)).collect::<Vec<_>>(), [("N", 0), ("F", 2)]);
         assert_eq!(m.variables().collect::<Vec<_>>(), ["x", "y"]);
-        assert_eq!(m.defs().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["G", "f"]);
+        assert_eq!(m.defs().map(|d| m.name(d.name)).collect::<Vec<_>>(), ["G", "f"]);
     }
 
-    fn module(src: &str) -> Module {
+    fn module(src: &str) -> Tree {
         parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap_or_else(|e| panic!("{src}: {e:?}"))
     }
 
     /// What each definition defines: its name or symbol, and its parameters with their arities.
     fn heads(src: &str) -> Vec<String> {
         let m = module(src);
-        let decl = |d: &Decl| if d.arity == 0 { d.name.clone() } else { format!("{}/{}", d.name, d.arity) };
-        m.defs().map(|d| format!("{} {}", d.name, d.params.iter().map(decl).collect::<Vec<_>>().join(" "))).collect()
+        let decl = |d: &Decl| if d.arity == 0 { m.name(d.name).to_owned() } else { format!("{}/{}", m.name(d.name), d.arity) };
+        m.defs().map(|d| format!("{} {}", m.name(d.name), d.params.iter().map(decl).collect::<Vec<_>>().join(" "))).collect()
     }
 
     /// Infix, prefix and postfix definitions, as in BNFGrammars.tla (`L & M ==`), AddTwo.tla
@@ -2067,7 +2281,7 @@ mod tests {
                    F(_+_, -. _, _^*, G(_, _), x) == x\nLOCAL a (+) b == a";
         assert_eq!(heads(src), ["& L M", "| a b", "(.) a b", "-. a", "~ a", "SUBSET a", "^+ a", "' a", "F +/2 -./1 ^*/1 G/2 x", "(+) a b"]);
         let m = module(src);
-        assert_eq!(m.constants().map(|c| (c.name.as_str(), c.arity)).collect::<Vec<_>>(), [("**", 2), ("-.", 1), ("^#", 1), ("C", 1)]);
+        assert_eq!(m.constants().map(|c| (m.name(c.name), c.arity)).collect::<Vec<_>>(), [("**", 2), ("-.", 1), ("^#", 1), ("C", 1)]);
         assert!(m.defs().last().is_some_and(|d| d.local));
         // `-` is written `-.` where it is defined; `F(_ +)` declares nothing.
         for bad in ["- a == a", "F(- _) == 1", "F(_ +) == 1", "CONSTANT - _", "a . b == a", "LOCAL LOCAL X == 1", "LOCAL CONSTANT C"] {
@@ -2102,7 +2316,7 @@ mod tests {
     }
 
     /// tlala makes of each expression in `sany/trees.tsv` the tree SANY makes of it, or rejects it as
-    /// SANY does; and that tree written back as TLA+, with parentheses only where [`text`] says they
+    /// SANY does; and that tree written back as TLA+, with parentheses only where [`Text`] says they
     /// are needed, is the same tree again (#48).
     #[test]
     fn trees_are_sanys() {
@@ -2115,9 +2329,8 @@ mod tests {
                 Err(e) if e.unsupported => format!("unsupported: {}", e.msg),
                 Err(_) => "reject".to_owned(),
                 Ok(m) => {
-                    let e = &m.defs().next().unwrap().body;
-                    let (tree, back) = (sx(e), text(e, VOID));
-                    let again = module(&back).map(|m| sx(&m.defs().next().unwrap().body));
+                    let (tree, back) = (sx(&m), Text(&m).of(first(&m).body, VOID));
+                    let again = module(&back).map(|m| sx(&m));
                     if again.as_ref() != Ok(&tree) {
                         wrong.push(format!("{src}\n  tlala {tree}\n  as text {back}\n  again {again:?}"));
                     }
@@ -2135,103 +2348,136 @@ mod tests {
         assert!(trees > 100 && rejected > 100, "{trees} trees and {rejected} rejected");
     }
 
-    /// `e` as TLA+, to the right of the operator `left` or on its own ([`VOID`]). A definition in a
-    /// `LET` is written `D == …`, as the tree notation leaves its name out.
-    fn text(e: &Expr, left: Prec) -> String {
-        let alone = |e: &Expr| text(e, VOID);
-        let all = |es: &[Expr]| es.iter().map(alone).collect::<Vec<_>>().join(", ");
-        // An operand is in parentheses unless it is a name or a number.
-        let atom = |e: &Expr| match e {
-            Expr::Name(_) | Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::At | Expr::Call(..) => alone(e),
-            _ => format!("({})", alone(e)),
-        };
-        // `f[(x \in S)]`: SANY reads `[x \in S` as the start of a function (see `binds_next`).
-        let atoms = |es: &[Expr]| es.iter().map(atom).collect::<Vec<_>>().join(", ");
-        let fields =
-            |fs: &[(String, Expr)], sep: &str| fs.iter().map(|(n, e)| format!("{n} {sep} {}", alone(e))).collect::<Vec<_>>().join(", ");
-        let var = |v: &Pattern| match v {
-            Pattern::Name(n) => n.clone(),
-            Pattern::Tuple(ns) => format!("<<{}>>", ns.join(", ")),
-        };
-        let bound = |b: &Bound| {
-            let vars = b.vars.iter().map(var).collect::<Vec<_>>().join(", ");
-            b.set.as_ref().map_or(vars.clone(), |s| format!("{vars} \\in {}", alone(s)))
-        };
-        let bounds = |bs: &[Bound]| bs.iter().map(bound).collect::<Vec<_>>().join(", ");
-        // An item's lines are right of its bullet.
-        let item = |op: &str, e: &Expr| format!("\n{op} ({})", alone(e).replace('\n', "\n   "));
-        let list = |op: &str, es: &[Expr]| es.iter().map(|e| item(op, e)).collect::<Vec<_>>().concat();
-        match e {
-            Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => s.clone(),
-            Expr::Str(s) => format!("{s:?}"),
-            Expr::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
-            Expr::At => "@".to_owned(),
-            // Spaced: `(+)` is an operator of its own, and `(*` starts a comment.
-            Expr::Op(op) => format!(" {op} "),
-            // `/\ (a, b)` would start a list.
-            Expr::Call(f, a) if f == "/\\" => format!("\\land ({})", all(a)),
-            Expr::Call(f, a) if f == "\\/" => format!("\\lor ({})", all(a)),
-            Expr::Call(f, a) => format!("{f} ({})", all(a)),
-            Expr::Apply(f, a) => format!("{}[{}]", atom(f), atoms(a)),
-            Expr::Field(r, f) => format!("{}.{f}", atom(r)),
-            Expr::Prefix(op, a) => format!("{op} {}", if matches!(**a, Expr::Label(..)) { text(a, symbol_prec(op)) } else { atom(a) }),
-            Expr::Prime(a) => format!("{}'", atom(a)),
-            Expr::Postfix(op, a) => format!("{}{op}", atom(a)),
-            Expr::Infix(op, a, b) => {
-                let b = if matches!(**b, Expr::Label(..)) { text(b, symbol_prec(op)) } else { atom(b) };
-                format!("{} {op} {b}", atom(a))
-            }
-            // A set that is itself a product gets its parentheses from `atom`.
-            Expr::Times(es) => es.iter().map(atom).collect::<Vec<_>>().join(" \\X "),
-            Expr::Label(l, args, e) => {
-                let args = if args.is_empty() { String::new() } else { format!("({})", args.join(", ")) };
-                // Under an operator, a label's expression needs its own.
-                format!("{l}{args} :: {}", if left == VOID { alone(e) } else { format!("({})", alone(e)) })
-            }
-            Expr::Instance(_) => unreachable!("not in an expression"),
-            Expr::And(es) => list("/\\", es),
-            Expr::Or(es) => list("\\/", es),
-            Expr::Forall(bs, b) => format!("\\A {} : {}", bounds(bs), alone(b)),
-            Expr::Exists(bs, b) => format!("\\E {} : {}", bounds(bs), alone(b)),
-            Expr::Choose(v, None, p) => format!("CHOOSE {} : {}", var(v), alone(p)),
-            Expr::Choose(v, Some(s), p) => format!("CHOOSE {} \\in {} : {}", var(v), alone(s), alone(p)),
-            Expr::If(c, t, f) => format!("IF {} THEN {} ELSE {}", alone(c), alone(t), alone(f)),
-            Expr::Case(arms, other) => {
-                let mut arms: Vec<String> = arms.iter().map(|(c, v)| format!("{} -> {}", atom(c), atom(v))).collect();
-                arms.extend(other.as_ref().map(|o| format!("OTHER -> {}", alone(o))));
-                format!("CASE {}", arms.join(" [] "))
-            }
-            Expr::Tuple(es) => format!("<<{}>>", all(es)),
-            Expr::SetEnum(es) => format!("{{{}}}", atoms(es)),
-            Expr::SetFilter(b, p) => format!("{{{} : {}}}", bound(b), alone(p)),
-            Expr::SetMap(e, bs) => format!("{{{} : {}}}", atom(e), bounds(bs)),
-            Expr::Except(f, updates) => {
-                let sel = |s: &Sel| match s {
-                    Sel::Index(es) => format!("[{}]", all(es)),
-                    Sel::Field(f) => format!(".{f}"),
-                };
-                let update = |(path, e): &(Vec<Sel>, Expr)| format!("!{} = {}", path.iter().map(sel).collect::<String>(), alone(e));
-                format!("[{} EXCEPT {}]", atom(f), updates.iter().map(update).collect::<Vec<_>>().join(", "))
-            }
-            Expr::BoxAction(a, v) => format!("[{}]_({})", atom(a), alone(v)),
-            Expr::AngleAction(a, v) => format!("<<{}>>_({})", alone(a), alone(v)),
-            Expr::Fair(strong, v, a) => {
-                let fair = if *strong { "SF" } else { "WF" };
-                // A `LAMBDA` can be the action only after a name's own parentheses, `WF_v(…)`.
-                match &**v {
-                    Expr::Name(v) => format!("{fair}_{v}({})", alone(a)),
-                    v => format!("{fair}_({})({})", alone(v), alone(a)),
+    /// A tree's expressions as TLA+.
+    struct Text<'a>(&'a Tree);
+
+    impl Text<'_> {
+        fn alone(&self, e: ExprId) -> String {
+            self.of(e, VOID)
+        }
+
+        /// An operand is in parentheses unless it is a name or a number.
+        fn atom(&self, e: ExprId) -> String {
+            match self.0[e] {
+                Expr::Name(_) | Expr::Num(_) | Expr::Decimal(..) | Expr::Str(_) | Expr::Bool(_) | Expr::At | Expr::Call(..) => {
+                    self.alone(e)
                 }
+                _ => format!("({})", self.alone(e)),
             }
-            Expr::Let(ds, b) => {
-                let defs = ds.iter().map(|d| format!("D == {}\n", alone(&d.body))).collect::<Vec<_>>().concat();
-                format!("LET {defs}IN {}", alone(b))
+        }
+
+        fn all(&self, es: List<ExprId>) -> String {
+            self.0.list(es).map(|e| self.alone(e)).collect::<Vec<_>>().join(", ")
+        }
+
+        /// `f[(x \in S)]`: SANY reads `[x \in S` as the start of a function (see `binds_next`).
+        fn atoms(&self, es: List<ExprId>) -> String {
+            self.0.list(es).map(|e| self.atom(e)).collect::<Vec<_>>().join(", ")
+        }
+
+        fn fields(&self, fs: List<ExprId>, sep: &str) -> String {
+            self.0.pairs(fs).map(|(n, e)| format!("{} {sep} {}", self.0.word(n), self.alone(e))).collect::<Vec<_>>().join(", ")
+        }
+
+        fn bound(&self, b: BoundId) -> String {
+            let Bound { vars, set } = self.0[b];
+            set.map_or(self.all(vars), |s| format!("{} \\in {}", self.all(vars), self.alone(s)))
+        }
+
+        fn bounds(&self, bs: List<BoundId>) -> String {
+            self.0.list(bs).map(|b| self.bound(b)).collect::<Vec<_>>().join(", ")
+        }
+
+        fn update(&self, u: UpdateId) -> String {
+            let step = |s| match self.0[s] {
+                Expr::Tuple(es) => format!("[{}]", self.all(es)),
+                _ => format!(".{}", self.0.word(s)),
+            };
+            let Update { path, value } = self.0[u];
+            format!("!{} = {}", self.0.list(path).map(step).collect::<String>(), self.alone(value))
+        }
+
+        /// A junction list, each item's lines right of its bullet.
+        fn items(&self, op: &str, es: List<ExprId>) -> String {
+            self.0.list(es).map(|e| format!("\n{op} ({})", self.alone(e).replace('\n', "\n   "))).collect::<Vec<_>>().concat()
+        }
+
+        /// An expression to the right of the operator `left` or on its own ([`VOID`]). A definition in a
+        /// `LET` is written `D == …`, as the tree notation leaves its name out.
+        fn of(&self, e: ExprId, left: Prec) -> String {
+            let (t, alone, atom) = (self.0, |e| self.alone(e), |e| self.atom(e));
+            // Under an operator, a label keeps its place.
+            let operand = |op, e| if matches!(t[e], Expr::Label(..)) { self.of(e, symbol_prec(op)) } else { atom(e) };
+            match t[e] {
+                Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => t.text(s).to_owned(),
+                Expr::Decimal(a, b) => format!("{}.{}", alone(a), alone(b)),
+                Expr::Str(s) => format!("{:?}", t.string(s)),
+                Expr::Bool(_) | Expr::At => t.word(e).to_owned(),
+                // Spaced: `(+)` is an operator of its own, and `(*` starts a comment.
+                Expr::Op(op) => format!(" {} ", op.text()),
+                // `/\ (a, b)` would start a list.
+                Expr::Call(f, a) => {
+                    let name = match t.word(f) {
+                        "/\\" => "\\land",
+                        "\\/" => "\\lor",
+                        name => name,
+                    };
+                    format!("{name} ({})", self.all(a))
+                }
+                Expr::Apply(f, a) => format!("{}[{}]", atom(f), self.atoms(a)),
+                Expr::Field(r, f) => format!("{}.{}", atom(r), t.word(f)),
+                Expr::Prefix(op, a) => format!("{} {}", op.text(), operand(op, a)),
+                Expr::Prime(a) => format!("{}'", atom(a)),
+                Expr::Postfix(op, a) => format!("{}{}", atom(a), op.text()),
+                Expr::Infix(op, a, b) => format!("{} {} {}", atom(a), op.text(), operand(op, b)),
+                // A set that is itself a product gets its parentheses from `atom`.
+                Expr::Times(es) => t.list(es).map(atom).collect::<Vec<_>>().join(" \\X "),
+                Expr::Label(l, e) => {
+                    let (l, args) = Sx(t).label(l);
+                    let args = if args.is_empty() { String::new() } else { format!("({})", args.join(", ")) };
+                    // Under an operator, a label's expression needs its own.
+                    format!("{l}{args} :: {}", if left == VOID { alone(e) } else { format!("({})", alone(e)) })
+                }
+                Expr::Instance(_) => unreachable!("not in an expression"),
+                Expr::And(es) => self.items("/\\", es),
+                Expr::Or(es) => self.items("\\/", es),
+                Expr::Forall(bs, b) => format!("\\A {} : {}", self.bounds(bs), alone(b)),
+                Expr::Exists(bs, b) => format!("\\E {} : {}", self.bounds(bs), alone(b)),
+                Expr::Choose(b, p) => format!("CHOOSE {} : {}", self.bound(b), alone(p)),
+                Expr::If(es) => {
+                    let es: Vec<String> = t.list(es).map(alone).collect();
+                    format!("IF {} THEN {} ELSE {}", es[0], es[1], es[2])
+                }
+                Expr::Case(arms, other) => {
+                    let mut arms: Vec<String> = t.pairs(arms).map(|(c, v)| format!("{} -> {}", atom(c), atom(v))).collect();
+                    arms.extend(other.map(|o| format!("OTHER -> {}", alone(o))));
+                    format!("CASE {}", arms.join(" [] "))
+                }
+                Expr::Tuple(es) => format!("<<{}>>", self.all(es)),
+                Expr::SetEnum(es) => format!("{{{}}}", self.atoms(es)),
+                Expr::SetFilter(b, p) => format!("{{{} : {}}}", self.bound(b), alone(p)),
+                Expr::SetMap(e, bs) => format!("{{{} : {}}}", atom(e), self.bounds(bs)),
+                Expr::Except(f, us) => {
+                    format!("[{} EXCEPT {}]", atom(f), t.list(us).map(|u| self.update(u)).collect::<Vec<_>>().join(", "))
+                }
+                Expr::BoxAction(a, v) => format!("[{}]_({})", atom(a), alone(v)),
+                Expr::AngleAction(a, v) => format!("<<{}>>_({})", alone(a), alone(v)),
+                Expr::Fair(strong, v, a) => {
+                    let fair = if strong { "SF" } else { "WF" };
+                    // A `LAMBDA` can be the action only after a name's own parentheses, `WF_v(…)`.
+                    let sub = if matches!(t[v], Expr::Name(_)) { alone(v) } else { format!("({})", alone(v)) };
+                    format!("{fair}_{sub}({})", alone(a))
+                }
+                Expr::Let(ds, b) => {
+                    let defs = t.list(ds).map(|d| format!("D == {}\n", alone(t[d].body))).collect::<Vec<_>>().concat();
+                    format!("LET {defs}IN {}", alone(b))
+                }
+                Expr::Lambda(ps, b) => format!("LAMBDA {} : {}", self.all(ps), alone(b)),
+                Expr::Function(bs, b) => format!("[{} |-> {}]", self.bounds(bs), alone(b)),
+                Expr::Record(fs) => format!("[{}]", self.fields(fs, "|->")),
+                Expr::RecordSet(fs) => format!("[{}]", self.fields(fs, ":")),
+                Expr::FunctionSet(a, b) => format!("[{} -> {}]", atom(a), alone(b)),
             }
-            Expr::Lambda(ps, b) => format!("LAMBDA {} : {}", ps.join(", "), alone(b)),
-            Expr::Function(bs, b) => format!("[{} |-> {}]", bounds(bs), alone(b)),
-            Expr::Record(fs) => format!("[{}]", fields(fs, "|->")),
-            Expr::RecordSet(fs) => format!("[{}]", fields(fs, ":")),
-            Expr::FunctionSet(a, b) => format!("[{} -> {}]", atom(a), alone(b)),
         }
     }
 
@@ -2347,12 +2593,13 @@ mod tests {
              I(t) == INSTANCE Inner\nLOCAL J == INSTANCE Inner WITH t <- LAMBDA x : x",
         );
         let kinds: Vec<String> = m
+            .module()
             .units
             .iter()
-            .map(|u| match u {
-                Unit::Instance { local, instance } => format!("{local} {} {}", instance.module, instance.with.len()),
-                Unit::Module(inner) => format!("module {} {}", inner.name, inner.units.len()),
-                Unit::Def(d) => format!("{} {} {}", d.name, d.local, matches!(d.body, Expr::Instance(_))),
+            .map(|u| match *u {
+                Unit::Instance { local, instance } => format!("{local} {} {}", m.text(m[instance].module), m[instance].with.len()),
+                Unit::Module(inner) => format!("module {} {}", m.text(m[inner].name), m[inner].units.len()),
+                Unit::Def(d) => format!("{} {} {}", m.name(m[d].name), m[d].local, matches!(m[m[d].body], Expr::Instance(_))),
                 _ => "other".to_owned(),
             })
             .collect();
@@ -2378,7 +2625,7 @@ mod tests {
             for next in ["Y == 1", "Y(a) == 1", "a ++ b == 1", "f[a \\in S] == 1"] {
                 for src in [format!("INSTANCE M WITH x <- {sym}\n{next}"), format!("I == INSTANCE M WITH x <- {sym}\n{next}")] {
                     let m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-                    assert_eq!(m.units.len(), 2, "{src}");
+                    assert_eq!(m.module().units.len(), 2, "{src}");
                 }
             }
         }
@@ -2409,21 +2656,20 @@ mod tests {
     /// A proof step defines operator symbols as a module does (#42).
     #[test]
     fn steps_define_operator_symbols() {
-        let ts = theorems("THEOREM TRUE\n<1> a ++ b == a\n<1> -. a == a\n<1> DEFINE a \\oplus b == a  c ^+ == c\n<1> INSTANCE M\n<1> QED");
-        let names: Vec<String> = steps(ts[0].proof.as_ref())
+        let m = module("THEOREM TRUE\n<1> a ++ b == a\n<1> -. a == a\n<1> DEFINE a \\oplus b == a  c ^+ == c\n<1> INSTANCE M\n<1> QED");
+        let names: Vec<String> = steps(theorems(&m)[0].proof.as_ref())
             .iter()
             .map(|s| match &s.body {
-                StepBody::Define(defs) => defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" "),
-                StepBody::Instance(i) => i.module.clone(),
+                StepBody::Define(defs) => defs.iter().map(|&d| m.name(m[d].name)).collect::<Vec<_>>().join(" "),
+                StepBody::Instance(i) => m.text(m[*i].module).to_owned(),
                 _ => String::new(),
             })
             .collect();
         assert_eq!(names, ["++", "-.", "(+) ^+", "M", ""]);
     }
 
-    fn theorems(src: &str) -> Vec<Theorem> {
-        let mut m = parse(&format!("---- MODULE M ----\n{src}\n====")).unwrap();
-        std::mem::take(&mut m.units).into_iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(t) } else { None }).collect()
+    fn theorems(m: &Tree) -> Vec<&Theorem> {
+        m.module().units.iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(t) } else { None }).collect()
     }
 
     fn steps(proof: Option<&Proof>) -> Vec<&Step> {
@@ -2443,12 +2689,13 @@ mod tests {
                    \x20 <2>1. TAKE a, b \\in S\n  <2> QED\n\
                    <1> QED BY <1>2, <1>3\n\
                    LEMMA TRUE OMITTED";
-        let ts = theorems(src);
+        let m = module(src);
+        let ts = theorems(&m);
         assert_eq!(ts.len(), 2);
-        assert_eq!(ts[0].name.as_deref(), Some("T"));
-        let Stmt::AssumeProve(ap) = &ts[0].stmt else { panic!("not ASSUME ... PROVE") };
+        assert_eq!(ts[0].name.map(|n| m.text(n)), Some("T"));
+        let Stmt::AssumeProve(ap) = ts[0].stmt else { panic!("not ASSUME ... PROVE") };
         assert!(matches!(
-            ap.assume[..],
+            m[ap].assume[..],
             [
                 Assumption::New(NewDecl { level: "CONSTANT", set: Some(_), .. }),
                 Assumption::New(NewDecl { level: "VARIABLE", .. }),
@@ -2456,7 +2703,7 @@ mod tests {
             ]
         ));
         let top = steps(ts[0].proof.as_ref());
-        assert_eq!(top.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["<1>1.", "<1>2.", "<1>", "<1>3.", "<1>"]);
+        assert_eq!(top.iter().map(|s| m.text(s.name)).collect::<Vec<_>>(), ["<1>1.", "<1>2.", "<1>", "<1>3.", "<1>"]);
         assert!(matches!(top[0].proof, Some(Proof::Obvious)));
         assert!(matches!(&top[1].proof, Some(Proof::By(u)) if u.facts.len() == 1 && u.defs.len() == 1));
         assert!(matches!(&top[2].body, StepBody::Define(d) if d.len() == 2));
@@ -2573,7 +2820,7 @@ mod tests {
         for &(open, close) in NESTINGS {
             for (n, ok) in [(MAX_DEPTH / 4, true), (MAX_DEPTH + 1_000, false)] {
                 let (src, _) = nested(open, close, n);
-                let r = on_2_mib(|| parse(&src).map(|m| m.name.len()));
+                let r = on_2_mib(|| parse(&src).map(|m| m.module().units.len()));
                 match r {
                     Ok(_) => assert!(ok, "{open}…{close} {n} deep parsed"),
                     Err(e) if ok && e.unsupported => {}

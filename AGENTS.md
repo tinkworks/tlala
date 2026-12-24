@@ -22,12 +22,14 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 ## Map
 
 - `src/main.rs`: the command line, its exit codes, and the test that every target spec parses.
-- `src/lexer.rs`: text to tokens with line and column; one spelling per operator.
+- `src/lexer.rs`: text to tokens of 16 bytes, each with its place in the text and its column with tab
+  stops; one `Tok` per operator, whatever its spelling. A line and column are counted only for an error.
 - `src/parser.rs`: tokens to `src/ast.rs`, by SANY's precedence ranges (`sany/operators.txt`, which a
   test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column,
   in brackets too. What tlala doesn't read yet is noted and parsed over, so a later syntax error wins.
-  It runs on its own thread, and nesting past `MAX_DEPTH` is an error. Nothing walks the tree by
-  recursion, dropping it included: a chain like `1 + 1 + …` is as deep as it is long.
+  It runs on its own thread, and nesting past `MAX_DEPTH` is an error. The tree is flat tables that name
+  each other by number, with no pointers and no copied text: read an item with `tree[id]`. Nothing walks
+  it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `tests/cli.rs`: runs the built binary.
 - `tests/specs/`: copies of the target specs, with where each came from.

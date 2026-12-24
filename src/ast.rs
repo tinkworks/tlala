@@ -1,88 +1,337 @@
 //! A parsed module: what the parser gives the evaluator.
 //!
-//! A tree is as deep as a chain is long: `1 + 1 + …` with a million terms is a million levels of
-//! [`Expr::Infix`], from a parser that doesn't recurse to read it. So nothing here walks the tree
-//! by recursion: [`Expr`], [`Module`] and [`AssumeProve`] drop with a stack of their own, and no
-//! type that holds an expression derives `Debug`, `PartialEq` or `Clone`, which would recurse. A
-//! walk over the tree keeps its own stack too (#36).
+//! A [`Tree`] is a few flat tables. An expression is a node of 16 bytes that names its parts by their
+//! numbers in a table ([`ExprId`], [`BoundId`], …), lists of parts are runs of numbers in one more table
+//! ([`List`]), and a name or a literal is its place in the text, which the tree keeps. So a tree is built
+//! with a handful of allocations, however many nodes it has, and is dropped without a walk.
+//!
+//! It is as deep as a chain is long: `1 + 1 + …` with a million terms is a million levels of
+//! [`Expr::Infix`], from a parser that doesn't recurse to read it. So a walk over the tree keeps a stack
+//! of its own, or stays in what the parser's limit on nesting bounds (#36).
 //!
 //! The tree has no node for parentheses: what they group is its shape. So text written from a tree
 //! needs them wherever a part would read differently without: around an operand by precedence, around
 //! a [`Expr::Times`] that is a set of another, first or not, and after a label under an operator
 //! (`a * L:: (b + c)`), as the parser's tests do (#48).
 
-/// One module.
-pub(crate) struct Module {
-    pub(crate) name: String,
-    pub(crate) extends: Vec<String>,
-    pub(crate) units: Vec<Unit>,
+use crate::lexer::{Span, Tok, place, small, unescaped};
+use std::borrow::Cow;
+use std::marker::PhantomData;
+use std::num::NonZeroU32;
+use std::ops::Index;
+
+/// `n` as the tables hold it: from 1, so that an `Option` of an id takes no more room.
+fn number(n: usize) -> NonZeroU32 {
+    NonZeroU32::MIN.saturating_add(small(n))
 }
 
-impl Module {
-    pub(crate) fn defs(&self) -> impl Iterator<Item = &Def> {
-        self.units.iter().filter_map(|u| if let Unit::Def(d) = u { Some(d) } else { None })
+/// The `n` that [`number`] was given.
+fn index(number: NonZeroU32) -> usize {
+    number.get() as usize - 1
+}
+
+/// The number of an item in one of a tree's tables.
+pub(crate) trait Id: Copy {
+    fn from_number(number: NonZeroU32) -> Self;
+    fn number(self) -> NonZeroU32;
+}
+
+/// What one of a tree's tables holds.
+pub(crate) trait Item: Sized {
+    type Id: Id;
+    fn table(tree: &mut Tree) -> &mut Vec<Self>;
+}
+
+macro_rules! tables {
+    ($($id:ident $item:ident $table:ident $what:literal)*) => { $(
+        #[doc = concat!("The number of ", $what, " in its [`Tree`].")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) struct $id(NonZeroU32);
+
+        impl Id for $id {
+            fn from_number(number: NonZeroU32) -> Self {
+                Self(number)
+            }
+            fn number(self) -> NonZeroU32 {
+                self.0
+            }
+        }
+
+        impl Item for $item {
+            type Id = $id;
+            fn table(tree: &mut Tree) -> &mut Vec<Self> {
+                &mut tree.$table
+            }
+        }
+    )* };
+}
+
+tables! {
+    ExprId Node nodes "an expression"
+    BoundId Bound bounds "a bound"
+    DefId Def defs "a definition"
+    UpdateId Update updates "an update of an `EXCEPT`"
+    InstanceId Instance instances "an `INSTANCE`"
+    AssumeId AssumeProve assumes "an `ASSUME ... PROVE ...`"
+    ModuleId Module modules "a module"
+}
+
+/// Items in the order they were written; [`Tree::list`] gives them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct List<T> {
+    /// Where its length is in [`Tree::lists`]; the items are after it.
+    start: u32,
+    of: PhantomData<T>,
+}
+
+impl<T> List<T> {
+    /// The list of nothing, at the start of the table: every empty list is this one.
+    pub(crate) const EMPTY: Self = Self { start: 0, of: PhantomData };
+
+    pub(crate) fn is_empty(self) -> bool
+    where
+        T: Copy,
+    {
+        self.start == 0
+    }
+}
+
+/// One module of a text, and all that is in it.
+pub(crate) struct Tree {
+    src: String,
+    nodes: Vec<Node>,
+    lists: Vec<NonZeroU32>,
+    bounds: Vec<Bound>,
+    defs: Vec<Def>,
+    updates: Vec<Update>,
+    instances: Vec<Instance>,
+    assumes: Vec<AssumeProve>,
+    /// The nested modules, and last the one that holds them.
+    modules: Vec<Module>,
+}
+
+/// An expression, and the byte it is at: its operator's if it is an infix or postfix one, else its first.
+pub(crate) struct Node {
+    at: u32,
+    expr: Expr,
+}
+
+const _: () = assert!(size_of::<Node>() == 16);
+
+impl Index<ExprId> for Tree {
+    type Output = Expr;
+    fn index(&self, id: ExprId) -> &Expr {
+        &self.nodes[index(id.0)].expr
+    }
+}
+
+macro_rules! indexed {
+    ($($id:ident $item:ident $table:ident)*) => { $(
+        impl Index<$id> for Tree {
+            type Output = $item;
+            fn index(&self, id: $id) -> &$item {
+                &self.$table[index(id.0)]
+            }
+        }
+    )* };
+}
+
+indexed! {
+    BoundId Bound bounds
+    DefId Def defs
+    UpdateId Update updates
+    InstanceId Instance instances
+    AssumeId AssumeProve assumes
+    ModuleId Module modules
+}
+
+/// Making a tree.
+impl Tree {
+    /// A tree without a module yet, with room for the expressions of `tokens` tokens.
+    pub(crate) fn new(tokens: usize) -> Self {
+        let mut lists = Vec::with_capacity(tokens / 2 + 1);
+        lists.push(number(0));
+        Self {
+            src: String::new(),
+            nodes: Vec::with_capacity(tokens / 2),
+            lists,
+            bounds: Vec::new(),
+            defs: Vec::new(),
+            updates: Vec::new(),
+            instances: Vec::new(),
+            assumes: Vec::new(),
+            modules: Vec::new(),
+        }
     }
 
-    pub(crate) fn variables(&self) -> impl Iterator<Item = &String> {
-        self.units.iter().flat_map(|u| if let Unit::Variables(v) = u { v.as_slice() } else { &[] })
+    /// Gives the tree the text its names are in.
+    pub(crate) fn with_text(mut self, src: String) -> Self {
+        self.src = src;
+        self
+    }
+
+    pub(crate) fn add<T: Item>(&mut self, item: T) -> T::Id {
+        let table = T::table(self);
+        let id = T::Id::from_number(number(table.len()));
+        table.push(item);
+        id
+    }
+
+    pub(crate) fn node(&mut self, at: u32, expr: Expr) -> ExprId {
+        self.add(Node { at, expr })
+    }
+
+    /// The list of the items with these numbers.
+    pub(crate) fn add_list<T: Id>(&mut self, items: impl ExactSizeIterator<Item = NonZeroU32>) -> List<T> {
+        if items.len() == 0 {
+            return List::EMPTY;
+        }
+        let start = small(self.lists.len());
+        self.lists.push(number(items.len()));
+        self.lists.extend(items);
+        List { start, of: PhantomData }
+    }
+}
+
+/// Reading a tree. An id's item is `tree[id]`.
+impl Tree {
+    fn items<T>(&self, list: List<T>) -> &[NonZeroU32] {
+        let at = list.start as usize;
+        &self.lists[at + 1..][..index(self.lists[at])]
+    }
+
+    pub(crate) fn list<T: Id>(&self, list: List<T>) -> impl ExactSizeIterator<Item = T> + DoubleEndedIterator {
+        self.items(list).iter().map(|&n| T::from_number(n))
+    }
+
+    /// A list that holds pairs: a record's fields and their values, a `CASE`'s conditions and theirs.
+    pub(crate) fn pairs(&self, list: List<ExprId>) -> impl ExactSizeIterator<Item = (ExprId, ExprId)> {
+        self.items(list).as_chunks().0.iter().map(|&[a, b]| (ExprId(a), ExprId(b)))
+    }
+
+    /// The one item of a list that has no other.
+    pub(crate) fn only<T: Id>(&self, list: List<T>) -> Option<T> {
+        let mut items = self.list(list);
+        items.next().filter(|_| items.len() == 0)
+    }
+
+    /// The line and column an expression, a definition or a step is at (see [`Tree::at`]).
+    pub(crate) fn place(&self, at: u32) -> (usize, usize) {
+        place(&self.src, at)
+    }
+
+    /// The byte an expression is at.
+    pub(crate) fn at(&self, e: ExprId) -> u32 {
+        self.nodes[index(e.0)].at
+    }
+
+    pub(crate) fn text(&self, span: Span) -> &str {
+        span.of(&self.src)
+    }
+
+    /// What a string holds.
+    pub(crate) fn string(&self, inside: Span) -> Cow<'_, str> {
+        unescaped(self.text(inside))
+    }
+
+    pub(crate) fn name(&self, name: Name) -> &str {
+        match name {
+            Name::Word(span) => self.text(span),
+            Name::Op(op) => op.text(),
+        }
+    }
+
+    /// The name of what a [`Expr::Call`] calls, a [`Expr::Label`] names or a [`Expr::Field`] picks; of any
+    /// other expression, nothing.
+    pub(crate) fn word(&self, e: ExprId) -> &str {
+        match self[e] {
+            Expr::Name(span) | Expr::Step(span) => self.text(span),
+            Expr::Bool(b) => if b { Tok::True } else { Tok::False }.text(),
+            Expr::At => Tok::At.text(),
+            Expr::Op(op) => op.text(),
+            _ => "",
+        }
+    }
+
+    /// The module that holds all else.
+    pub(crate) fn module(&self) -> &Module {
+        &self.modules[self.modules.len() - 1]
+    }
+
+    /// Its definitions.
+    pub(crate) fn defs(&self) -> impl Iterator<Item = &Def> {
+        self.module().units.iter().filter_map(|u| if let Unit::Def(d) = u { Some(&self[*d]) } else { None })
+    }
+
+    pub(crate) fn variables(&self) -> impl Iterator<Item = &str> {
+        let names = self.module().units.iter().flat_map(|u| if let Unit::Variables(v) = u { v.as_slice() } else { &[] });
+        names.map(|&v| self.text(v))
     }
 
     pub(crate) fn constants(&self) -> impl Iterator<Item = &Decl> {
-        self.units.iter().flat_map(|u| if let Unit::Constants(c) = u { c.as_slice() } else { &[] })
+        self.module().units.iter().flat_map(|u| if let Unit::Constants(c) = u { c.as_slice() } else { &[] })
     }
+}
+
+/// One module.
+pub(crate) struct Module {
+    pub(crate) name: Span,
+    pub(crate) extends: Vec<Span>,
+    pub(crate) units: Vec<Unit>,
 }
 
 pub(crate) enum Unit {
     Constants(Vec<Decl>),
-    Variables(Vec<String>),
-    Assume(Expr),
+    Variables(Vec<Span>),
+    Assume(ExprId),
     Theorem(Theorem),
     Recursive(Vec<Decl>),
-    Def(Def),
+    Def(DefId),
     /// `USE` or `HIDE` outside a proof.
     Use(Use),
     /// `INSTANCE M WITH ...`, or `LOCAL INSTANCE ...`.
     Instance {
         local: bool,
-        instance: Instance,
+        instance: InstanceId,
     },
     /// A module nested in this one.
-    Module(Module),
+    Module(ModuleId),
 }
 
 /// `INSTANCE M WITH a <- e, + <- F`: the module, and what each of its constants and variables is
 /// replaced by (a name, or an operator's symbol).
 pub(crate) struct Instance {
-    pub(crate) module: String,
-    pub(crate) with: Vec<(String, Expr)>,
+    pub(crate) module: Span,
+    pub(crate) with: Vec<(Name, ExprId)>,
 }
 
 /// `THEOREM Name == statement`, `LEMMA`, `PROPOSITION` or `COROLLARY`, with its proof if it has one.
 /// tlala reads proofs but doesn't check them.
 pub(crate) struct Theorem {
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<Span>,
     pub(crate) stmt: Stmt,
     pub(crate) proof: Option<Proof>,
 }
 
 /// What a theorem or a step asserts.
+#[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Expr(Expr),
-    AssumeProve(AssumeProve),
+    Expr(ExprId),
+    AssumeProve(AssumeId),
 }
 
 /// `ASSUME a, NEW x, ... PROVE e`, with the labels written before it (`L :: ASSUME ...`).
 pub(crate) struct AssumeProve {
-    pub(crate) labels: Vec<String>,
+    pub(crate) labels: Vec<Span>,
     pub(crate) assume: Vec<Assumption>,
-    pub(crate) prove: Expr,
+    pub(crate) prove: ExprId,
 }
 
 pub(crate) enum Assumption {
-    Expr(Expr),
+    Expr(ExprId),
     /// `NEW x \in S`, `NEW VARIABLE v`, `STATE s`, `NEW F(_)`.
     New(NewDecl),
-    Nested(AssumeProve),
+    Nested(AssumeId),
 }
 
 /// A symbol an `ASSUME` declares: its level (`CONSTANT`, `VARIABLE`, `STATE`, `ACTION` or `TEMPORAL`),
@@ -90,9 +339,10 @@ pub(crate) enum Assumption {
 pub(crate) struct NewDecl {
     pub(crate) level: &'static str,
     pub(crate) decl: Decl,
-    pub(crate) set: Option<Expr>,
+    pub(crate) set: Option<ExprId>,
 }
 
+/// A proof; they nest at most 100 deep, as in SANY.
 pub(crate) enum Proof {
     Obvious,
     Omitted,
@@ -108,32 +358,32 @@ pub(crate) struct Use {
     pub(crate) defs: Vec<Fact>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Fact {
-    Expr(Expr),
+    Expr(ExprId),
     /// `MODULE Name`.
-    Module(String),
+    Module(Span),
     /// An operator by its symbol: `DEF +`.
-    Op(&'static str),
+    Op(Tok),
 }
 
 /// One step of a proof: its number as written (`<1>2.`), what it says, and its proof.
 pub(crate) struct Step {
-    pub(crate) name: String,
-    pub(crate) line: usize,
+    pub(crate) name: Span,
     pub(crate) body: StepBody,
     pub(crate) proof: Option<Proof>,
 }
 
 pub(crate) enum StepBody {
     Use(Use),
-    Define(Vec<Def>),
-    Have(Expr),
+    Define(Vec<DefId>),
+    Have(ExprId),
     /// `TAKE x, y` (bounds without a set) or `TAKE x \in S`.
-    Take(Vec<Bound>),
-    Witness(Vec<Expr>),
-    Instance(Instance),
-    Pick(Vec<Bound>, Expr),
-    Case(Expr),
+    Take(List<BoundId>),
+    Witness(List<ExprId>),
+    Instance(InstanceId),
+    Pick(List<BoundId>, ExprId),
+    Case(ExprId),
     Assert {
         suffices: bool,
         stmt: Stmt,
@@ -141,317 +391,128 @@ pub(crate) enum StepBody {
     Qed,
 }
 
+/// What a definition or a declaration names, or an `INSTANCE` replaces: a word, or an operator's symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Name {
+    Word(Span),
+    Op(Tok),
+}
+
 /// A declared operator: a constant, or a `RECURSIVE` one, with how many arguments it takes. An
 /// operator symbol (`CONSTANT _**_`, `F(-. _)`) is named by its symbol.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Decl {
-    pub(crate) name: String,
-    pub(crate) arity: usize,
+    pub(crate) name: Name,
+    pub(crate) arity: u32,
 }
 
 /// `Name == body`, `Name(p, q) == body` or `f[x \in S] == body`; an operator symbol's definition
 /// (`a ++ b ==`, `-. a ==`, `a ^+ ==`) is named by its symbol, with its operands as parameters.
 pub(crate) struct Def {
-    pub(crate) name: String,
+    pub(crate) name: Name,
     pub(crate) params: Vec<Decl>,
     /// The bounds of a function definition `f[x \in S] == ...`; empty for an operator.
-    pub(crate) fn_bounds: Vec<Bound>,
-    pub(crate) body: Expr,
+    pub(crate) fn_bounds: List<BoundId>,
+    pub(crate) body: ExprId,
     pub(crate) local: bool,
-    pub(crate) line: usize,
+    /// The byte it starts at, after `LOCAL`.
+    pub(crate) at: u32,
 }
 
-/// What a quantifier, a set or a function binds: names or a tuple of names, from a set or not.
+/// What a quantifier, a set or a function binds, from a set or not: names, each a [`Expr::Name`], or
+/// one tuple of names, an [`Expr::Tuple`].
+#[derive(Clone, Copy)]
 pub(crate) struct Bound {
-    pub(crate) vars: Vec<Pattern>,
-    pub(crate) set: Option<Expr>,
+    pub(crate) vars: List<ExprId>,
+    pub(crate) set: Option<ExprId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Pattern {
-    Name(String),
-    Tuple(Vec<String>),
+/// `![a, b].c = e` in an `EXCEPT`.
+#[derive(Clone, Copy)]
+pub(crate) struct Update {
+    /// Its steps: `[a, b]` is an [`Expr::Tuple`], `.c` an [`Expr::Name`].
+    pub(crate) path: List<ExprId>,
+    pub(crate) value: ExprId,
 }
 
-/// One step of an `EXCEPT` path: `[a, b]` or `.field`.
-pub(crate) enum Sel {
-    Index(Vec<Expr>),
-    Field(String),
-}
-
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Expr {
-    Name(String),
-    Num(String),
-    Str(String),
+    Name(Span),
+    Num(Span),
+    /// `1.5`: the numbers before and after the point, which may have spaces around it.
+    Decimal(ExprId, ExprId),
+    /// What is inside the quotes, escapes as written: [`Tree::string`] gives what it holds.
+    Str(Span),
     Bool(bool),
     /// `@` in an `EXCEPT`: the value being replaced.
     At,
     /// A step of the proof it is in: `<1>2`, `<*>a`.
-    Step(String),
-    /// `Op(a, b)`.
-    Call(String, Vec<Expr>),
+    Step(Span),
+    /// `Op(a, b)`: what is called has a name ([`Tree::word`]), which may be a symbol: `+(a, b)`.
+    Call(ExprId, List<ExprId>),
     /// `f[a, b]`.
-    Apply(Box<Expr>, Vec<Expr>),
+    Apply(ExprId, List<ExprId>),
     /// An operator by its symbol, as an argument: `F(+, 0)`.
-    Op(&'static str),
-    /// `r.field`.
-    Field(Box<Expr>, String),
+    Op(Tok),
+    /// `r.field`, the field an [`Expr::Name`].
+    Field(ExprId, ExprId),
     /// `~`, `-`, `SUBSET`, `UNION`, `DOMAIN`, `ENABLED`, `UNCHANGED`, `[]`, `<>`.
-    Prefix(&'static str, Box<Expr>),
+    Prefix(Tok, ExprId),
     /// Two operands and the operator between them; `\X` is [`Expr::Times`].
-    Infix(&'static str, Box<Expr>, Box<Expr>),
+    Infix(Tok, ExprId, ExprId),
     /// `S \X T \X U`: a set of triples, all in one, as in SANY. `(S \X T) \X U` is a set of pairs,
     /// so its first set is a `Times` of its own.
-    Times(Vec<Expr>),
-    Prime(Box<Expr>),
+    Times(List<ExprId>),
+    Prime(ExprId),
     /// `a^+`, `a^*`, `a^#`.
-    Postfix(&'static str, Box<Expr>),
-    /// `P0:: e` or `P(x, y):: e`: a label and its arguments.
-    Label(String, Vec<String>, Box<Expr>),
+    Postfix(Tok, ExprId),
+    /// `P0:: e` or `P(x, y):: e`: a label, which is a name or a [`Expr::Call`] with names for arguments.
+    Label(ExprId, ExprId),
     /// The body of `I == INSTANCE M`, which is all it can be.
-    Instance(Instance),
+    Instance(InstanceId),
     /// A `/\` junction list, or bullets of one.
-    And(Vec<Expr>),
+    And(List<ExprId>),
     /// A `\/` junction list.
-    Or(Vec<Expr>),
-    Forall(Vec<Bound>, Box<Expr>),
-    Exists(Vec<Bound>, Box<Expr>),
-    Choose(Pattern, Option<Box<Expr>>, Box<Expr>),
-    SetEnum(Vec<Expr>),
+    Or(List<ExprId>),
+    Forall(List<BoundId>, ExprId),
+    Exists(List<BoundId>, ExprId),
+    /// Its bound has one variable or tuple, and a set or none.
+    Choose(BoundId, ExprId),
+    SetEnum(List<ExprId>),
     /// `{x \in S : P}`.
-    SetFilter(Box<Bound>, Box<Expr>),
+    SetFilter(BoundId, ExprId),
     /// `{e : x \in S}`.
-    SetMap(Box<Expr>, Vec<Bound>),
-    Tuple(Vec<Expr>),
-    Record(Vec<(String, Expr)>),
-    /// `[a : S, b : T]`.
-    RecordSet(Vec<(String, Expr)>),
+    SetMap(ExprId, List<BoundId>),
+    Tuple(List<ExprId>),
+    /// Pairs of a field, an [`Expr::Name`], and its value ([`Tree::pairs`]).
+    Record(List<ExprId>),
+    /// `[a : S, b : T]`: pairs of a field and its set.
+    RecordSet(List<ExprId>),
     /// `[x \in S |-> e]`.
-    Function(Vec<Bound>, Box<Expr>),
+    Function(List<BoundId>, ExprId),
     /// `[S -> T]`.
-    FunctionSet(Box<Expr>, Box<Expr>),
-    Except(Box<Expr>, Vec<(Vec<Sel>, Expr)>),
-    If(Box<Expr>, Box<Expr>, Box<Expr>),
-    Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
-    Let(Vec<Def>, Box<Expr>),
-    Lambda(Vec<String>, Box<Expr>),
+    FunctionSet(ExprId, ExprId),
+    Except(ExprId, List<UpdateId>),
+    /// The condition, then what follows `THEN` and `ELSE`.
+    If(List<ExprId>),
+    /// Pairs of a condition and its value, and `OTHER`'s value.
+    Case(List<ExprId>, Option<ExprId>),
+    Let(List<DefId>, ExprId),
+    /// Its parameters, each an [`Expr::Name`], and its body.
+    Lambda(List<ExprId>, ExprId),
     /// `[A]_v`.
-    BoxAction(Box<Expr>, Box<Expr>),
+    BoxAction(ExprId, ExprId),
     /// `<<A>>_v`.
-    AngleAction(Box<Expr>, Box<Expr>),
+    AngleAction(ExprId, ExprId),
     /// `WF_v(A)` (false) or `SF_v(A)` (true).
-    Fair(bool, Box<Expr>, Box<Expr>),
+    Fair(bool, ExprId, ExprId),
 }
 
 /// Shows the module's name and how many units it has, not its tree, which may be too deep to
 /// print by recursion.
-impl std::fmt::Debug for Module {
+impl std::fmt::Debug for Tree {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Module").field("name", &self.name).field("units", &self.units.len()).finish_non_exhaustive()
-    }
-}
-
-/// Nested modules drop one at a time: each is taken out of its parent first.
-impl Drop for Module {
-    fn drop(&mut self) {
-        let inner =
-            |units: &mut Vec<Unit>| std::mem::take(units).into_iter().filter_map(|u| if let Unit::Module(m) = u { Some(m) } else { None });
-        let mut stack: Vec<Module> = inner(&mut self.units).collect();
-        while let Some(mut m) = stack.pop() {
-            stack.extend(inner(&mut m.units));
-        }
-    }
-}
-
-/// Nested `ASSUME`s drop one at a time, as modules do.
-impl Drop for AssumeProve {
-    fn drop(&mut self) {
-        let inner = |assume: &mut Vec<Assumption>| {
-            std::mem::take(assume).into_iter().filter_map(|a| if let Assumption::Nested(ap) = a { Some(ap) } else { None })
-        };
-        let mut stack: Vec<AssumeProve> = inner(&mut self.assume).collect();
-        while let Some(mut ap) = stack.pop() {
-            stack.extend(inner(&mut ap.assume));
-        }
-    }
-}
-
-/// An expression drops with a stack of its own: each one popped gives up the expressions it
-/// holds, through definitions, bounds and `EXCEPT` paths too, before it drops.
-impl Drop for Expr {
-    fn drop(&mut self) {
-        let mut stack = Vec::new();
-        self.give_up_parts(&mut stack);
-        while let Some(mut e) = stack.pop() {
-            e.give_up_parts(&mut stack);
-        }
-    }
-}
-
-impl Expr {
-    /// Moves every expression this one holds into `out`, leaving [`Expr::At`] or nothing in its
-    /// place.
-    fn give_up_parts(&mut self, out: &mut Vec<Expr>) {
-        fn take(e: &mut Expr) -> Expr {
-            std::mem::replace(e, Expr::At)
-        }
-        fn bounds(bs: &mut [Bound], out: &mut Vec<Expr>) {
-            out.extend(bs.iter_mut().filter_map(|b| b.set.take()));
-        }
-        fn named(fields: &mut Vec<(String, Expr)>, out: &mut Vec<Expr>) {
-            out.extend(fields.drain(..).map(|(_, e)| e));
-        }
-        match self {
-            Expr::Name(_) | Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::At | Expr::Step(_) | Expr::Op(_) => {}
-            Expr::Call(_, es) | Expr::Times(es) | Expr::And(es) | Expr::Or(es) | Expr::SetEnum(es) | Expr::Tuple(es) => out.append(es),
-            Expr::Apply(e, es) => {
-                out.push(take(e));
-                out.append(es);
-            }
-            Expr::Field(e, _) | Expr::Prefix(_, e) | Expr::Prime(e) | Expr::Postfix(_, e) | Expr::Label(_, _, e) | Expr::Lambda(_, e) => {
-                out.push(take(e));
-            }
-            Expr::Infix(_, a, b) | Expr::FunctionSet(a, b) | Expr::BoxAction(a, b) | Expr::AngleAction(a, b) | Expr::Fair(_, a, b) => {
-                out.push(take(a));
-                out.push(take(b));
-            }
-            Expr::Instance(i) => named(&mut i.with, out),
-            Expr::Forall(bs, e) | Expr::Exists(bs, e) | Expr::Function(bs, e) | Expr::SetMap(e, bs) => {
-                bounds(bs, out);
-                out.push(take(e));
-            }
-            Expr::Choose(_, set, e) => {
-                out.extend(set.take().map(|s| *s));
-                out.push(take(e));
-            }
-            Expr::SetFilter(b, e) => {
-                out.extend(b.set.take());
-                out.push(take(e));
-            }
-            Expr::Record(fields) | Expr::RecordSet(fields) => named(fields, out),
-            Expr::Except(e, updates) => {
-                out.push(take(e));
-                for (path, value) in updates.drain(..) {
-                    for sel in path {
-                        if let Sel::Index(es) = sel {
-                            out.extend(es);
-                        }
-                    }
-                    out.push(value);
-                }
-            }
-            Expr::If(c, t, e) => {
-                out.push(take(c));
-                out.push(take(t));
-                out.push(take(e));
-            }
-            Expr::Case(arms, other) => {
-                for (c, v) in arms.drain(..) {
-                    out.push(c);
-                    out.push(v);
-                }
-                out.extend(other.take().map(|o| *o));
-            }
-            Expr::Let(defs, e) => {
-                for d in defs.iter_mut() {
-                    bounds(&mut d.fn_bounds, out);
-                    out.push(take(&mut d.body));
-                }
-                out.push(take(e));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Runs `f` on a thread with a 2 MiB stack, as a test thread has.
-    fn on_2_mib(f: impl FnOnce() + Send) {
-        std::thread::scope(|s| std::thread::Builder::new().stack_size(2 << 20).spawn_scoped(s, f).unwrap().join().unwrap());
-    }
-
-    fn name() -> Expr {
-        Expr::Name("x".to_owned())
-    }
-
-    fn bound() -> Bound {
-        Bound { vars: vec![Pattern::Name("x".to_owned())], set: Some(name()) }
-    }
-
-    fn def(body: Expr) -> Def {
-        Def { name: "D".to_owned(), params: Vec::new(), fn_bounds: vec![bound()], body, local: false, line: 1 }
-    }
-
-    /// The `k`th way an expression holds another, holding `e`; `None` past the last.
-    fn wrap(k: usize, e: Expr) -> Option<Expr> {
-        let x = name;
-        Some(match k {
-            0 => Expr::Call("F".to_owned(), vec![e]),
-            1 => Expr::Apply(Box::new(e), vec![x()]),
-            2 => Expr::Apply(Box::new(x()), vec![e]),
-            3 => Expr::Field(Box::new(e), "f".to_owned()),
-            4 => Expr::Prefix("~", Box::new(e)),
-            5 => Expr::Infix("+", Box::new(e), Box::new(x())),
-            6 => Expr::Infix("=>", Box::new(x()), Box::new(e)),
-            7 => Expr::Prime(Box::new(e)),
-            8 => Expr::Postfix("^+", Box::new(e)),
-            9 => Expr::Label("L".to_owned(), Vec::new(), Box::new(e)),
-            10 => Expr::Instance(Instance { module: "M".to_owned(), with: vec![("a".to_owned(), e)] }),
-            11 => Expr::And(vec![e]),
-            12 => Expr::Or(vec![e]),
-            13 => Expr::Forall(vec![bound()], Box::new(e)),
-            14 => Expr::Exists(vec![Bound { vars: Vec::new(), set: Some(e) }], Box::new(x())),
-            15 => Expr::Choose(Pattern::Name("x".to_owned()), Some(Box::new(e)), Box::new(x())),
-            16 => Expr::Choose(Pattern::Name("x".to_owned()), None, Box::new(e)),
-            17 => Expr::SetEnum(vec![e]),
-            18 => Expr::SetFilter(Box::new(Bound { vars: Vec::new(), set: Some(e) }), Box::new(x())),
-            19 => Expr::SetFilter(Box::new(bound()), Box::new(e)),
-            20 => Expr::SetMap(Box::new(e), vec![bound()]),
-            21 => Expr::SetMap(Box::new(x()), vec![Bound { vars: Vec::new(), set: Some(e) }]),
-            22 => Expr::Tuple(vec![e]),
-            23 => Expr::Record(vec![("a".to_owned(), e)]),
-            24 => Expr::RecordSet(vec![("a".to_owned(), e)]),
-            25 => Expr::Function(vec![bound()], Box::new(e)),
-            26 => Expr::FunctionSet(Box::new(x()), Box::new(e)),
-            27 => Expr::Except(Box::new(e), Vec::new()),
-            28 => Expr::Except(Box::new(x()), vec![(vec![Sel::Field("f".to_owned())], e)]),
-            29 => Expr::Except(Box::new(x()), vec![(vec![Sel::Index(vec![e])], x())]),
-            30 => Expr::If(Box::new(e), Box::new(x()), Box::new(x())),
-            31 => Expr::If(Box::new(x()), Box::new(x()), Box::new(e)),
-            32 => Expr::Case(vec![(x(), e)], None),
-            33 => Expr::Case(Vec::new(), Some(Box::new(e))),
-            34 => Expr::Let(vec![def(e)], Box::new(x())),
-            35 => Expr::Let(vec![def(x())], Box::new(e)),
-            36 => Expr::Let(vec![Def { fn_bounds: vec![Bound { vars: Vec::new(), set: Some(e) }], ..def(x()) }], Box::new(x())),
-            37 => Expr::Lambda(vec!["x".to_owned()], Box::new(e)),
-            38 => Expr::BoxAction(Box::new(e), Box::new(x())),
-            39 => Expr::AngleAction(Box::new(x()), Box::new(e)),
-            40 => Expr::Fair(false, Box::new(x()), Box::new(e)),
-            41 => Expr::Times(vec![e, x()]),
-            _ => return None,
-        })
-    }
-
-    /// Every way an expression holds another drops 100,000 levels of it on a 2 MiB stack, as do
-    /// 100,000 nested modules and `ASSUME`s.
-    #[test]
-    fn deep_trees_drop_on_a_small_stack() {
-        let n = 100_000;
-        for k in 0.. {
-            let Some(mut e) = wrap(k, name()) else { break };
-            for _ in 1..n {
-                e = wrap(k, e).unwrap();
-            }
-            on_2_mib(move || drop(e));
-        }
-        let mut m = Module { name: "M".to_owned(), extends: Vec::new(), units: Vec::new() };
-        let mut ap = AssumeProve { labels: Vec::new(), assume: Vec::new(), prove: name() };
-        for _ in 0..n {
-            m = Module { name: "M".to_owned(), extends: Vec::new(), units: vec![Unit::Module(m), Unit::Assume(name())] };
-            ap = AssumeProve { labels: Vec::new(), assume: vec![Assumption::Nested(ap), Assumption::Expr(name())], prove: name() };
-        }
-        on_2_mib(move || drop((m, ap)));
+        let m = self.module();
+        f.debug_struct("Tree").field("name", &self.text(m.name)).field("units", &m.units.len()).finish_non_exhaustive()
     }
 }
