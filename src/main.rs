@@ -55,8 +55,8 @@ fn module_name(file: &Path) -> Option<String> {
 /// Parses one file and prints what it holds; returns its exit code.
 fn parse_one(file: &Path) -> u8 {
     let shown = file.display();
-    let src = match std::fs::read_to_string(file) {
-        Ok(s) => s,
+    let src = match std::fs::read(file) {
+        Ok(bytes) => lexer::decoded(bytes),
         Err(e) => {
             eprintln!("{shown}: {e}");
             return UNREADABLE;

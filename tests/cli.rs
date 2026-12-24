@@ -10,6 +10,10 @@ fn prints_its_version() {
 }
 
 fn tlala_parse(name: &str, src: &str) -> std::process::Output {
+    parse_bytes(name, src.as_bytes())
+}
+
+fn parse_bytes(name: &str, src: &[u8]) -> std::process::Output {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli");
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let file = dir.join(name);
@@ -140,5 +144,25 @@ fn parse_reads_number_forms_and_closure_postfixes() {
     for e in [".5", "1.", "1.5.6", "r.1", r"\b102"] {
         let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
         assert_eq!(out.status.code(), Some(1), "{e}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// A byte-order mark is before the module, where nothing is read. Bytes that aren't UTF-8 are read over in
+/// a comment and around the module, and anywhere else are an error at their place, not a file that can't
+/// be read (#34).
+#[test]
+fn parse_reads_files_that_arent_plain_utf_8() {
+    let cases: [(&str, &[u8], i32, &str); 6] = [
+        ("Bom.tla", b"\xEF\xBB\xBF---- MODULE Bom ----\nx == 1\n====\n", 0, ""),
+        ("Comment.tla", b"\xE9\n---- MODULE Comment ----\n\\* abc\xE9\n(* \xFF *)\nx == 1\n====\n\xE9", 0, ""),
+        ("Str.tla", b"---- MODULE Str ----\nx == \"abc\xE9\"\n====\n", 1, "Str.tla:2:10: bytes that aren't UTF-8"),
+        ("Bare.tla", b"---- MODULE Bare ----\nx == \xE9\n====\n", 1, "Bare.tla:2:6: bytes that aren't UTF-8"),
+        ("Earlier.tla", b"---- MODULE Earlier ----\nx == )\ny == \xE9\n====\n", 1, "Earlier.tla:2:6: expected an expression"),
+        ("Real.tla", "---- MODULE Real ----\nx == \"\u{FFFD}\"\n====\n".as_bytes(), 0, ""),
+    ];
+    for (file, src, code, says) in cases {
+        let out = parse_bytes(file, src);
+        assert_eq!(out.status.code(), Some(code), "{file}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(says), "{file}: {out:?}");
     }
 }
