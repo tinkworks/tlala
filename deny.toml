@@ -6,14 +6,16 @@ yanked = "deny"
 
 [licenses]
 # The tool's own crates are FSL-1.1-ALv2 and `publish = false`: not checked.
-private = { ignore = true }
-allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+# tlala's own license is FSL-1.1-ALv2; it is published, so cargo-deny checks it too.
+allow = ["Apache-2.0", "FSL-1.1-ALv2", "MIT", "Unicode-3.0"]
 unused-allowed-license = "allow"
 
 [bans]
 # One version of every crate. Skip one only for a duplicate we can't control, with a reason.
 multiple-versions = "deny"
 wildcards = "deny"
+# A dev-dependency by git has no version (tear-pbt); a registry dependency still needs one.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

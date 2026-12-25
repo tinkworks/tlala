@@ -100,6 +100,11 @@ shellcheck and typos. `ci` is the one check to require. `ci/tools.txt` and `ci/t
 lock-rules, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the
 template, so a bump is made there and copied out, never here.
 
+## Releases
+
+A release is dispatched by hand on `main`, and merging never releases anything: [RELEASING.md](RELEASING.md).
+That file, `release.yml` and `green.yml` are the template's: change them there, never here.
+
 ## Main is red
 
 The run summary lists the merges it covers. Run the failed test alone at a commit in that range
