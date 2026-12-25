@@ -11,6 +11,10 @@ publish = false
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
+# Property tests of the lexer and the parser. Not on crates.io: pinned to the commit mek pins.
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
+
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"

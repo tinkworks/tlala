@@ -14,7 +14,11 @@ unused-allowed-license = "allow"
 # One version of every crate. Skip one only for a duplicate we can't control, with a reason.
 multiple-versions = "deny"
 wildcards = "deny"
+# A git dependency without a version, which a dev-dependency has so that publishing leaves it out.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# tear (property tests, a dev-dependency only) is published from git, not crates.io.
+allow-git = ["https://github.com/anomalyco/tear"]
