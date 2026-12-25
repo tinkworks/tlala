@@ -193,3 +193,16 @@ fn a_recursive_operator_of_an_instance_with_a_parameter_is_refused() {
     assert_eq!(out.status.code(), Some(5), "{said}");
     assert!(said.contains("the recursive `Down` of an instance in a LET can't be checked yet"), "{said}");
 }
+
+/// A recursive operator has its arguments' values, so one that primes a parameter is refused by name where
+/// an argument reads variables, never taken for the value in the present state. TLC reports the invariant.
+#[test]
+fn a_recursive_operator_that_primes_its_parameter_is_refused() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nRECURSIVE Same(_, _)\n\
+                Same(v, n) == IF n = 0 THEN v' = v ELSE Same(v, n - 1)\n\
+                Init == x = 0\nNext == x' \\in 0..3 /\\ ~Same(x, 1)\nInv == x < 3\n====\n";
+    let out = check_text("primed", spec, "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("the recursive `Same` has primes"), "{said}");
+}

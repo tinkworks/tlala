@@ -15,7 +15,21 @@ Clock.step.cfg	13	action property NeverBack		5
 Clock.stops.cfg	11	deadlock		4
 Clock.stopsok.cfg	0	pass	4	0
 Clock.unfair.cfg	13	temporal property		5
+Deeper.cfg	12	invariant JL		2
+Deeper.plain.cfg	151	error		0
+Given.lastover.cfg	0	pass	4	0
+Given.lastoverfew.cfg	12	invariant L		2
+Given.overvalue.cfg	0	pass	4	0
+Given.plainover.cfg	12	invariant L		2
+Given.plainvalue.cfg	0	pass	4	0
+Given.scopedlast.cfg	12	invariant L		2
+Given.scopedplain.cfg	12	invariant K		2
+Given.twice.cfg	12	invariant K		2
+Given.twiceup.cfg	0	pass	4	0
+Given.unknown.cfg	0	pass	4	0
+Given.valueover.cfg	0	pass	4	0
 Grow.cfg	0	pass	4	0
+Halves.cfg	0	pass	1	0
 Level.argument.cfg	0	pass	2	0
 Level.bound.cfg	12	invariant BoundFew		3
 Level.cycle.cfg	0	pass	4	0
@@ -36,6 +50,18 @@ Order.both.cfg	12	invariant Early		4
 Order.branches.cfg	12	invariant Below		4
 Order.fault.cfg	12	invariant Early		4
 Order.step.cfg	13	action property One		3
+Primed.deep.cfg	12	invariant Inv		2
+Primed.enabled.cfg	0	pass	4	0
+Primed.large.cfg	12	invariant Inv		2
+Reach.helper.cfg	12	invariant IL		2
+Reach.helpervalue.cfg	12	invariant IL		2
+Reach.low.cfg	12	invariant IL		2
+Reach.over.cfg	12	invariant IL		2
+Reach.own.cfg	0	pass	4	0
+Reach.ownscoped.cfg	12	invariant JL		2
+Reach.root.cfg	12	invariant RL		2
+Reach.rootin.cfg	12	invariant IL		2
+Reach.value.cfg	12	invariant IL		2
 Recursion.cfg	0	pass	40	0
 Recursion.deadlock.cfg	11	deadlock		1
 Recursion.first.cfg	12	invariant NotTen		1
@@ -50,6 +76,10 @@ Rounds.insidefew.cfg	12	invariant CountedFewAll		3
 Rounds.let.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
+Shared.inside.cfg	12	invariant Inside		1
+Shared.kept.cfg	12	invariant Kept		1
+Shared.outside.cfg	0	pass	1	0
+Shared.twice.cfg	0	pass	1	0
 Start.argument.cfg	0	pass	2	0
 Start.both.cfg	0	pass	2	0
 Start.bound.cfg	0	pass	2	0
@@ -57,5 +87,10 @@ Start.let.cfg	0	pass	2	0
 Start.lettwice.cfg	0	pass	2	0
 Start.recursive.cfg	0	pass	2	0
 Start.second.cfg	12	invariant AfterTwo		1
+Stepped.cfg	12	invariant Inv		2
+Stuck.alone.cfg	75	error		0
+Stuck.cfg	151	error		0
+Stuck.fair.cfg	151	error		0
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
+Unbuilt.cfg	255	error		0
