@@ -801,3 +801,30 @@ M!a ::b	reject
 M!"a"	reject
 WF_M!+(a)	reject
 [a]_M!1	reject
+# `\X` is an operator's symbol too, but no argument alone.
+\X	`\X`
+\X(a, b)	(\X a b)
+\X \X \X	(\X `\X` `\X`)
+a \X \X	(\X a `\X`)
+\X \X a	(\X `\X` a)
+\X + 1	(+ `\X` 1)
+-\X	(- `\X`)
+\X = \X	(= `\X` `\X`)
+{\X, 1}	({} `\X` 1)
+\X[1]	([] `\X` 1)
+\X a	reject
+F(\X)	reject
+F(\X, 1)	reject
+F(\X(a, b))	(F (\X a b))
+F(\X + 1)	(F (+ `\X` 1))
+F(\X \X a)	(F (\X `\X` a))
+F(\X[1])	(F ([] `\X` 1))
+F(1, \X.a)	(F 1 (. `\X` a))
+[\X]_a	([]_ `\X` a)
+[a]_\X	reject
+# `LOCAL` in a `LET`, which needs a definition.
+LET LOCAL a == 1 IN a	(let 1 a)
+LET a == 1 LOCAL b == 2 IN a	(let 1 2 a)
+LET LOCAL LOCAL a == 1 IN a	reject
+LET LOCAL IN 1	reject
+LET IN 1	reject

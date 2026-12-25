@@ -306,7 +306,7 @@ fn definable_prefix(tok: Tok) -> bool {
 }
 
 /// An operator's symbol where it stands alone, as an argument (`F(+, 0)`) or in an instance's
-/// `WITH`: infix (but `\X`), prefix (`-` too) or postfix.
+/// `WITH`: infix (but `\X`, see [`Parser::symbol_ends`]), prefix (`-` too) or postfix.
 fn op_symbol(tok: Tok) -> bool {
     tok != Tok::Times && (infix(tok).is_some() || postfix(tok) || prefix_operator(tok) || tok == Tok::NegDot)
 }
@@ -770,6 +770,12 @@ impl<'a> Parser<'a> {
         Ok(self.tree.add(Def { name, params, fn_bounds, body, local, at }))
     }
 
+    /// A definition in a `LET` or a proof step. A `LOCAL` before it says nothing there, and SANY allows it.
+    fn local_def(&mut self) -> Result<DefId> {
+        let local = self.eat(Tok::Local);
+        self.def(local)
+    }
+
     /// `INSTANCE M WITH a <- e, + <- F`.
     fn instance(&mut self) -> Result<InstanceId> {
         self.expect(Tok::Instance)?;
@@ -1013,8 +1019,13 @@ impl<'a> Parser<'a> {
         if tok == Tok::Define || self.at_defbreak() {
             self.eat(Tok::Define);
             let mut defs = Vec::new();
-            while self.at_defbreak() {
-                defs.push(self.def(false)?);
+            loop {
+                // SANY takes a `LOCAL` here, but not as the start of a step without `DEFINE`.
+                let local = self.is(Tok::Local) && self.defbreak_at(1);
+                if !local && !self.at_defbreak() {
+                    break;
+                }
+                defs.push(self.local_def()?);
             }
             if defs.is_empty() {
                 return self.fail(format!("expected a definition, found {}", self.found()));
@@ -1113,9 +1124,6 @@ impl<'a> Parser<'a> {
         }
         // An infix or postfix operator's symbol is an expression of its own; a prefix one (`-`, `~`,
         // `SUBSET`), a bullet or a quantifier starts one, as in SANY, so `DEF -` is an error.
-        if self.eat(Tok::Times) {
-            return Ok(Fact::Op(Tok::Times));
-        }
         let e = self.expr()?;
         Ok(if let Expr::Op(op) = self.tree[e] { Fact::Op(op) } else { Fact::Expr(e) })
     }
@@ -1464,9 +1472,9 @@ impl<'a> Parser<'a> {
                     Tok::True | Tok::False => Expr::Bool(tok == Tok::True),
                     Tok::Boolean | Tok::String => Expr::Name(span),
                     // An infix or postfix operator's symbol, or `-.`, as SANY's parser reads it in an
-                    // expression: alone (`F(+, 0)`) or applied (`+(a, b)`). So is `\land` or `\lor`, which
-                    // is no bullet.
-                    _ if op_symbol(tok) => {
+                    // expression: alone (`F(+, 0)`) or applied (`+(a, b)`, `\X(S, T)`). So is `\land` or
+                    // `\lor`, which is no bullet.
+                    _ if op_symbol(tok) || tok == Tok::Times => {
                         self.last_op = symbol_prec(tok);
                         Expr::Op(tok)
                     }
@@ -1541,12 +1549,15 @@ impl<'a> Parser<'a> {
     fn let_in(&mut self) -> Result<ExprId> {
         let at = self.at();
         self.toks.skip(1);
-        let mark = self.pending.len();
+        let (mark, start) = (self.pending.len(), self.toks.count());
         while !self.is(Tok::LetIn) {
             let part =
-                if self.eat(Tok::Recursive) { LetPart::Recursive(self.comma_list(Self::decl)?) } else { LetPart::Def(self.def(false)?) };
+                if self.eat(Tok::Recursive) { LetPart::Recursive(self.comma_list(Self::decl)?) } else { LetPart::Def(self.local_def()?) };
             let part = self.tree.add(part);
             self.pending.push(part.number());
+        }
+        if self.toks.count() == start {
+            return self.fail("expected a definition after `LET`, found `IN`");
         }
         self.toks.skip(1);
         let parts = self.close(mark);
@@ -1572,10 +1583,8 @@ impl<'a> Parser<'a> {
 
     /// An argument of an operator, or what an instance's `WITH` puts in: `LAMBDA x, y : e`, which can
     /// stand nowhere else, or an expression, which may be an operator's symbol (`F(+, 0)`). A symbol
-    /// that can also start an expression (`-`, `~`, `/\`) stands alone only where no expression
-    /// follows it: the next token can't start one, or a definition starts there
-    /// (`INSTANCE M WITH x <- -` then `Y == 1`). SANY looks for the tokens that can follow, and misses
-    /// some, so there it is an error.
+    /// that can also start an expression (`-`, `~`, `/\`) stands alone only where
+    /// [`Parser::symbol_ends`] says so.
     fn arg(&mut self) -> Result<ExprId> {
         let (tok, at) = (self.peek(), self.at());
         if self.eat(Tok::Lambda) {
@@ -1584,14 +1593,39 @@ impl<'a> Parser<'a> {
             let body = self.expr()?;
             return Ok(self.tree.node(at, Expr::Lambda(params, body)));
         }
-        let missed =
-            matches!(self.peek_at(1), Tok::Use | Tok::Hide | Tok::Lemma | Tok::Proposition | Tok::Corollary | Tok::LetIn | Tok::Step);
-        if op_symbol(tok) && (prefix_operator(tok) || self.raw().bullet) && (!self.starts_expr(1) || self.defbreak_at(1)) && !missed {
+        if (prefix_operator(tok) || self.raw().bullet || tok == Tok::Times) && self.symbol_ends() {
+            if tok == Tok::Times {
+                return self.fail("SANY doesn't take `\\X` as an operator here: put `LAMBDA a, b : a \\X b`");
+            }
             self.toks.skip(1);
             self.last_op = symbol_prec(tok);
             return Ok(self.tree.node(at, Expr::Op(tok)));
         }
         self.expr()
+    }
+
+    /// Whether the operator's symbol that is next stands alone as an argument, by the token after it: one
+    /// that can't go on an expression, or a definition's start (`INSTANCE M WITH x <- -` then `Y == 1`).
+    ///
+    /// Before `USE`, `HIDE`, `LEMMA` and its like, a proof step or a `LET`'s `IN`, SANY's parser reads the
+    /// symbol as an expression all the same. So there `-` lacks its operand, and `\X`, which it takes for
+    /// no argument elsewhere, is one (#44).
+    fn symbol_ends(&mut self) -> bool {
+        let next = self.peek_at(1);
+        let read_on = matches!(
+            next,
+            Tok::Use
+                | Tok::Hide
+                | Tok::Lemma
+                | Tok::Proposition
+                | Tok::Corollary
+                | Tok::Step
+                | Tok::LetIn
+                | Tok::Dot
+                | Tok::Bang
+                | Tok::ColonColon
+        );
+        !read_on && (!self.starts_expr(1) || self.defbreak_at(1))
     }
 
     /// Bullets of `op`, all in the column of the next token: each item ends at a token at or left of it.
@@ -1766,6 +1800,8 @@ impl<'a> Parser<'a> {
             let sub = self.subscript()?;
             return Ok(self.tree.node(at, Expr::BoxAction(first, sub)));
         }
+        // SANY's parser takes `[A]` and `[A, B]` alone, and all of SANY then rejects them ("Unsupported
+        // expression type"), so they are errors here (#44).
         self.fail("`[A]` needs a subscript: `[A]_vars`")
     }
 
@@ -2539,6 +2575,93 @@ mod tests {
         }
         for bad in ["INSTANCE M WITH x <- -\n== 1", "INSTANCE M WITH x <- - -\nY == 1", "INSTANCE M WITH x <- /\\\nY"] {
             assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    /// Before `USE`, a lemma, a proof step or `IN`, SANY reads a symbol put in by `WITH` as an expression:
+    /// one that needs an operand is an error, and `\X`, which is no argument elsewhere, is one (#44).
+    #[test]
+    fn instance_symbol_is_an_expression_before_a_proof() {
+        let units = |sym: &str| {
+            let with = format!("INSTANCE M WITH x <- {sym}");
+            let mut srcs =
+                ["USE Y", "HIDE Y", "USE DEF Y", "LEMMA Y", "PROPOSITION Y", "COROLLARY Y"].map(|u| format!("{with}\n{u}")).to_vec();
+            srcs.extend(["<1>2. Y", "<1>. Y", "<*> Y", "<1>2. USE Y"].map(|s| format!("THEOREM Y\n<1>1. {with}\n{s}\n<1> QED")));
+            srcs.push(format!("THEOREM Y\n<1>1. {with}\n<1> QED"));
+            srcs.push(format!("X == LET I == {with} IN 1"));
+            srcs
+        };
+        let parses = |src: &str| parse(&format!("---- MODULE M ----\n{src}\n====")).is_ok();
+        for sym in ["-", "~", "[]", "<>", "/\\", "\\/", "SUBSET", "UNION", "DOMAIN", "ENABLED", "UNCHANGED"] {
+            for src in units(sym) {
+                assert!(!parses(&src), "{src}");
+            }
+        }
+        for sym in ["\\X", "\\times", "+", "-.", "'", "\\land"] {
+            for src in units(sym) {
+                assert!(parses(&src), "{src}");
+            }
+        }
+        for next in ["Y == 1", "THEOREM Y", "ASSUME Y", "VARIABLE z", "LOCAL Y == 1", ", y <- 1", "----", ""] {
+            let with = |sym: &str| format!("INSTANCE M WITH x <- {sym}\n{next}");
+            assert!(!parses(&with("\\X")), "{next}");
+            assert!(parses(&with("-")), "{next}");
+        }
+    }
+
+    /// `LOCAL` may stand before a definition in a `LET`, and in a proof step after `DEFINE` or another
+    /// definition (#44).
+    #[test]
+    fn local_definitions_in_let_and_steps() {
+        let step = |body: &str| format!("THEOREM TRUE\n<1>1. {body}\n<1> QED");
+        for (src, locals) in [
+            ("X == LET LOCAL Y == 1 IN Y".to_owned(), "true"),
+            ("X == LET Z == 2 LOCAL f[a \\in S] == 1 LOCAL a ++ b == 1 IN Z".to_owned(), "false true true"),
+            (step("DEFINE LOCAL Y == 1 Z == 2"), "true false"),
+            (step("Y == 1 LOCAL Z == 2"), "false true"),
+        ] {
+            let m = module(&src);
+            let defs: Vec<DefId> = match &m.module().units[0] {
+                Unit::Def(d) => match m[m[*d].body] {
+                    Expr::Let(parts, _) => m.list(parts).filter_map(|p| if let LetPart::Def(d) = m[p] { Some(d) } else { None }).collect(),
+                    _ => panic!("{src}: no `LET`"),
+                },
+                _ => match &steps(theorems(&m)[0].proof.as_ref())[0].body {
+                    StepBody::Define(defs) => defs.clone(),
+                    _ => panic!("{src}: no definitions"),
+                },
+            };
+            assert_eq!(defs.iter().map(|&d| m[d].local.to_string()).collect::<Vec<_>>().join(" "), locals, "{src}");
+        }
+        for bad in [
+            step("LOCAL Y == 1"),
+            step("DEFINE LOCAL INSTANCE M"),
+            step("DEFINE Y == 1 LOCAL INSTANCE M"),
+            "X == LET LOCAL INSTANCE M IN 1".to_owned(),
+            "X == LET LOCAL RECURSIVE F(_) IN 1".to_owned(),
+        ] {
+            assert!(parse(&format!("---- MODULE M ----\n{bad}\n====")).is_err(), "{bad}");
+        }
+    }
+
+    /// SANY's parser takes `[A]` and `[A, B]` with no subscript, but all of SANY 1.7.4, and so TLC, then
+    /// rejects them with "Unsupported expression type". They stay errors, so they aren't in the
+    /// corpus, which is compared with the parser alone (#44).
+    #[test]
+    fn brackets_need_a_subscript() {
+        for (src, col) in [("X == [a] + 1", 10), ("X == F([a])", 11), ("X == [[a]]_v", 10), ("X == {[a]}", 10)] {
+            assert_eq!(error(src), (2, col, "`[A]` needs a subscript: `[A]_vars`".to_owned(), false), "{src}");
+        }
+        assert!(parse("---- MODULE M ----\nX == [a, b]\n====").is_err());
+    }
+
+    /// Where definitions start is found in time that grows with the text, brackets that match nothing
+    /// too: looking back to the start from each `)` took 2.6 s for 64,000, so minutes for these (#44).
+    #[test]
+    fn unbalanced_brackets_are_read_once() {
+        for many in [") ==\n", "] ==\n", "(\n", ") == (\n"] {
+            let src = format!("---- MODULE M ----\nTHEOREM TRUE\n<1>1. TRUE\n<1> QED\n{}====", many.repeat(400_000));
+            assert!(parse(&src).is_err(), "{many}");
         }
     }
 

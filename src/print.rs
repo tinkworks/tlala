@@ -49,8 +49,11 @@ enum Place {
     Unbound,
     /// What a proof's step says, where `CASE` would be a step of its own kind.
     Step,
-    /// An operator's argument, which may be an operator's symbol.
+    /// An operator's argument, which may be any operator's symbol but `\X`: that one is an argument only
+    /// in parentheses, or last in an instance's `WITH` before some units (`Parser::arg`).
     Arg,
+    /// In parentheses already.
+    Parenthesized,
     /// The operand to the left of an infix operator.
     Left(Prec),
     /// And to its right.
@@ -213,8 +216,7 @@ impl<'a> Printer<'a> {
             }
             Piece::Expr(e, place) if self.in_parentheses(e, place) => {
                 self.text("(");
-                // In them an operator's symbol stands as an argument does.
-                self.todo.push(Piece::Expr(e, Place::Arg));
+                self.todo.push(Piece::Expr(e, Place::Parenthesized));
                 self.text(")");
             }
             Piece::Expr(e, _) => self.expr(e),
@@ -731,7 +733,8 @@ impl<'a> Printer<'a> {
         // be one more arm. An operator's symbol could be taken for one applied to what follows.
         let alone = matches!(expr, Expr::Case(_, None) | Expr::Op(_));
         match place {
-            Place::Arg => false,
+            Place::Arg => matches!(expr, Expr::Op(Tok::Times)),
+            Place::Parenthesized => false,
             Place::Alone => alone,
             Place::Unbound => alone || self.reads_as_bound(e),
             Place::Step => alone || matches!(expr, Expr::Case(..)),
@@ -1054,6 +1057,8 @@ mod tests {
             include_str!("../sany/corpus/proofs/ProofNested100.tla"),
             include_str!("../sany/corpus/operators/OperatorForms.tla"),
             include_str!("../sany/corpus/operators/InstanceSymbolBeforeDefinition.tla"),
+            include_str!("../sany/corpus/operators/InstanceSymbolBeforeProof.tla"),
+            include_str!("../sany/corpus/operators/LocalInLet.tla"),
             include_str!("../sany/corpus/operators/NumberForms.tla"),
             include_str!("../sany/corpus/operators/TheoremAfterNested.tla"),
             include_str!("../sany/corpus/precedence/Junctions.tla"),
@@ -1075,6 +1080,8 @@ mod tests {
             "[]<>p",
             "x' = [x EXCEPT ![a].b = @ + 1, !.c = 2]",
             "a \\X b \\X c",
+            "F(( \\X ), 1)",
+            "{( \\X )}",
             "(a \\X b) \\X c",
             "a - (b - c)",
             "-(-a)",
