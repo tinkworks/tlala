@@ -8,7 +8,7 @@
 # that SANY accepts or rejects, so a wrong accept fails too), the mixes of operators that
 # scripts/precedence-cases.sh writes, and tlaplus/Examples' specifications/ at the commit in
 # sany/pins.tsv. tlala exit 0 or 4 means valid, 1 invalid; any other exit fails. SANY's side is
-# sany/Parse.java, one JVM for every file: the parser and the check of the module's name against
+# sany/Parse.java, in up to four JVMs: the parser and the check of the module's name against
 # the file's, as `tlala parse` reads only the file it is given.
 #
 # Fails when a file disagrees and isn't listed, when a listed file agrees now (delete its line), and
@@ -33,7 +33,8 @@ pins=$root/sany/pins.tsv
 gaps=$root/sany/known-gaps.tsv
 
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-tree_sum() { (cd "$1" && find "$2" -name '*.tla' -type f | LC_ALL=C sort | while IFS= read -r f; do sum "$f"; done) | sum | cut -d' ' -f1; }
+sums() { if command -v sha256sum >/dev/null; then xargs -0 sha256sum; else xargs -0 shasum -a 256; fi; }
+tree_sum() { (cd "$1" && find "$2" -name '*.tla' -type f | LC_ALL=C sort | tr '\n' '\0' | sums) | sum | cut -d' ' -f1; }
 
 mkdir -p "$work/cache"
 IFS=$'\t' read -r _ jar_name jar_url jar_want < <(awk -F'\t' '$1 == "jar"' "$pins")
@@ -82,22 +83,24 @@ find . -name '*.tla' -type f | sed 's#^\./##' | LC_ALL=C sort >"$work/files.txt"
 [[ -s "$work/files.txt" ]] || { echo "sany-compare: the corpus is empty" >&2; exit 1; }
 
 start=$(date +%s)
-# One `tlala parse` per file, on every core.
-cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+# SANY's side is shared out over a few JVMs: it keeps its state in static fields, which rules out threads.
+jvms=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+((jvms <= 4)) || jvms=4
+java=(java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$jar")
 rm -f "$work"/part.*
-awk -v n="$cores" -v part="$work/part." '{ print > (part NR % n) }' "$work/files.txt"
+awk -v n="$jvms" -v part="$work/part." '{ print > (part NR % n) }' "$work/files.txt"
+pids=()
 for part in "$work"/part.*; do
-  while IFS= read -r f; do
-    code=0
-    said=$("$tlala" parse "$f" 2>&1) || code=$?
-    printf '%s\t%s\t%s\n' "$f" "$code" "$(head -1 <<<"$said" | tr '\t' ' ')"
-  done <"$part" >"$part.tsv" &
+  "${java[@]}" "$root/sany/Parse.java" <"$part" >"$part.tsv" &
+  pids+=($!)
 done
-wait
-cat "$work"/part.*.tsv >"$work/tlala.tsv"
+"${java[@]}" "$root/sany/Tree.java" <"$root/sany/trees.tsv" >"$work/trees.tsv" &
+pids+=($!)
+# The exit code is the worst file's: each file's own is in its line, and a file with no line is an error below.
+tr '\n' '\0' <"$work/files.txt" | xargs -0 "$tlala" parse --table >"$work/tlala.tsv" || true
+for pid in "${pids[@]}"; do wait "$pid" || { echo "sany-compare: SANY's side failed" >&2; exit 1; }; done
+cat "$work"/part.*.tsv >"$work/sany.tsv"
 rm -f "$work"/part.*
-java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$jar" "$root/sany/Parse.java" <"$work/files.txt" >"$work/sany.tsv"
-java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$jar" "$root/sany/Tree.java" <"$root/sany/trees.tsv" >"$work/trees.tsv"
 diff -u "$root/sany/trees.tsv" "$work/trees.tsv" >&2 || { echo "sany-compare: sany/trees.tsv isn't what SANY says (+)" >&2; exit 1; }
 echo "sany-compare: $(wc -l <"$work/files.txt" | tr -d ' ') files, tlala and SANY in $(($(date +%s) - start)) s"
 
@@ -129,6 +132,7 @@ awk -F'\t' -v gaps="sany/known-gaps.tsv" '
     } else agree++
   }
   END {
+    for (f in code) if (!(f in seen)) { print "error: " f ": SANY gave no answer"; bad++ }
     for (f in want) if (!(f in seen)) { print "stale: " f " is not in the corpus. Delete line " line[f] " of " gaps "."; bad++ }
     printf "sany-compare: %d agree, %d known gaps, %d problems\n", agree, listed, bad
     exit (bad > 0)

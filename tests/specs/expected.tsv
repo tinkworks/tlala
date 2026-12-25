@@ -1,0 +1,6 @@
+config	exit	verdict	distinct	trace
+JobLease.cfg	0	pass	9894	0
+JobLease.fenced.cfg	0	pass	7274	0
+JobLease.liveness.cfg	0	pass	322	0
+ModelSwap.cfg	0	pass	99	0
+Provenance.cfg	0	pass	68642	0

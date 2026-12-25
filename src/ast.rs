@@ -232,6 +232,11 @@ impl Tree {
         span.of(&self.src)
     }
 
+    /// The whole file.
+    pub(crate) fn source(&self) -> &str {
+        &self.src
+    }
+
     /// What a string holds.
     pub(crate) fn string(&self, inside: Span) -> Cow<'_, str> {
         unescaped(self.text(inside))
@@ -248,12 +253,125 @@ impl Tree {
     /// other expression, nothing.
     pub(crate) fn word(&self, e: ExprId) -> &str {
         match self[e] {
-            Expr::Name(span) | Expr::Step(span) => self.text(span),
+            Expr::Name(span) | Expr::Step(span) | Expr::Num(span) => self.text(span),
+            Expr::Member(_, part) => self.word(part),
             Expr::Bool(b) => if b { Tok::True } else { Tok::False }.text(),
             Expr::At => Tok::At.text(),
             Expr::Op(op) => op.text(),
             _ => "",
         }
+    }
+
+    /// The definitions of a `LET`, without what it declares `RECURSIVE`.
+    pub(crate) fn let_defs(&self, parts: List<LetPartId>) -> impl Iterator<Item = DefId> {
+        self.list(parts).filter_map(|p| if let LetPart::Def(d) = self[p] { Some(d) } else { None })
+    }
+
+    /// Every module, nested ones first.
+    pub(crate) fn modules(&self) -> &[Module] {
+        &self.modules
+    }
+
+    /// Every `INSTANCE`, wherever it is.
+    pub(crate) fn instances(&self) -> &[Instance] {
+        &self.instances
+    }
+
+    pub(crate) fn module_ids(&self) -> impl Iterator<Item = ModuleId> {
+        (0..self.modules.len()).map(|n| ModuleId(number(n)))
+    }
+
+    pub(crate) fn main_module(&self) -> ModuleId {
+        ModuleId(number(self.modules.len() - 1))
+    }
+
+    /// Calls `f` with each expression directly in `e`, but for the names it binds and what it calls, and
+    /// for a `LET` without its definitions.
+    pub(crate) fn parts(&self, e: ExprId, f: &mut impl FnMut(ExprId)) {
+        let bounds = |bounds: List<BoundId>, f: &mut dyn FnMut(ExprId)| self.list(bounds).filter_map(|b| self[b].set).for_each(f);
+        match self[e] {
+            Expr::Name(_)
+            | Expr::Num(_)
+            | Expr::Decimal(..)
+            | Expr::Str(_)
+            | Expr::Bool(_)
+            | Expr::At
+            | Expr::Step(_)
+            | Expr::Op(_)
+            | Expr::Member(..)
+            | Expr::Instance(_) => {}
+            Expr::Call(_, list)
+            | Expr::Times(list)
+            | Expr::And(list)
+            | Expr::Or(list)
+            | Expr::SetEnum(list)
+            | Expr::Tuple(list)
+            | Expr::If(list) => self.list(list).for_each(f),
+            Expr::Apply(a, list) => {
+                f(a);
+                self.list(list).for_each(f);
+            }
+            Expr::Field(a, _)
+            | Expr::Prefix(_, a)
+            | Expr::Prime(a)
+            | Expr::Postfix(_, a)
+            | Expr::Label(_, a)
+            | Expr::Lambda(_, a)
+            | Expr::Let(_, a) => {
+                f(a);
+            }
+            Expr::Infix(_, a, b) | Expr::FunctionSet(a, b) | Expr::BoxAction(a, b) | Expr::AngleAction(a, b) | Expr::Fair(_, a, b) => {
+                f(a);
+                f(b);
+            }
+            Expr::Forall(b, a) | Expr::Exists(b, a) | Expr::SetMap(a, b) | Expr::Function(b, a) => {
+                bounds(b, f);
+                f(a);
+            }
+            Expr::Choose(b, a) | Expr::SetFilter(b, a) => {
+                if let Some(set) = self[b].set {
+                    f(set);
+                }
+                f(a);
+            }
+            Expr::Record(pairs) | Expr::RecordSet(pairs) => self.pairs(pairs).for_each(|(_, a)| f(a)),
+            Expr::Case(arms, other) => self.list(arms).chain(other).for_each(f),
+            Expr::Except(a, updates) => {
+                f(a);
+                for u in self.list(updates) {
+                    self.list(self[u].path).filter(|&s| !matches!(self[s], Expr::Name(_))).for_each(&mut *f);
+                    f(self[u].value);
+                }
+            }
+        }
+    }
+
+    /// Calls `f` with each name that `e` itself binds in its parts, but not those of a `LET`.
+    pub(crate) fn binds<'a>(&'a self, e: ExprId, f: &mut impl FnMut(&'a str)) {
+        let mut all = |bound: BoundId| self.list(self[bound].vars).for_each(|v| f(self.word(v)));
+        match self[e] {
+            Expr::Forall(b, _) | Expr::Exists(b, _) | Expr::SetMap(_, b) | Expr::Function(b, _) => self.list(b).for_each(all),
+            Expr::Choose(b, _) | Expr::SetFilter(b, _) => all(b),
+            Expr::Lambda(names, _) => self.list(names).for_each(|n| f(self.word(n))),
+            _ => {}
+        }
+    }
+
+    /// Whether `e` has at most `n` expressions in it.
+    pub(crate) fn at_most(&self, e: ExprId, n: usize) -> bool {
+        let mut todo = vec![e];
+        let mut seen = 0;
+        while let Some(e) = todo.pop() {
+            seen += 1;
+            if seen > n {
+                return false;
+            }
+            self.parts(e, &mut |p| todo.push(p));
+            if let Expr::Let(defs, _) = self[e] {
+                todo.extend(self.let_defs(defs).map(|d| self[d].body));
+            }
+        }
+        true
     }
 
     /// The module that holds all else.
@@ -466,6 +584,9 @@ pub(crate) enum Expr {
     Step(Span),
     /// `Op(a, b)`: what is called has a name ([`Tree::word`]), which may be a symbol: `+(a, b)`.
     Call(ExprId, List<ExprId>),
+    /// `I!Op`: what an instance's module defines. The instance is a name, or an [`Expr::Call`] with its
+    /// arguments, and what it has a name or a symbol.
+    Member(ExprId, ExprId),
     /// `f[a, b]`.
     Apply(ExprId, List<ExprId>),
     /// An operator by its symbol, as an argument: `F(+, 0)`.

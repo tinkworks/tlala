@@ -2,8 +2,81 @@
 
 Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
-**Status: it parses.** `tlala parse <spec.tla>...` reads each module and says what it holds, or
-prints the first error as `file:line:col: message`. It checks nothing yet. It reads TLAPS proofs as
+**Status: it parses and checks.** `tlala check <spec.tla>` checks a spec as its TLC config says.
+`tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
+`file:line:col: message`. Trace validation, below, isn't built.
+
+## Check
+
+```bash
+tlala check tests/specs/JobLease.tla                                     # with JobLease.cfg beside it
+tlala check tests/specs/JobLease.tla --config tests/specs/JobLease.liveness.cfg --workers 4
+```
+
+It looks at every state the spec can reach, on all cores, and prints `No error has been found` with the
+number of distinct states, or a shortest way to a state that is wrong. It checks `ASSUME`s, invariants,
+deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties (`[][A]_v`), and temporal
+properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
+but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
+`CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
+Integers, Sequences, FiniteSets and TLC (TLAPS and its theorems count as empty); any other must be
+beside the spec, `Bags`, `Reals` and those of CommunityModules too.
+
+Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
+missed by chance.
+
+| Exit code | |
+|---|---|
+| 0 | no error |
+| 1 | a syntax error in the spec or the config, or a name that is used twice |
+| 2 | a wrong command line |
+| 3 | a file that can't be read |
+| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), a module it doesn't have, or two modules with one name in a file |
+| 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
+| 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
+
+TLC has other codes (75, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; `VIEW` with
+`SYMMETRY` or a temporal property; `\cdot`; decimal numbers; temporal quantification; more than 128
+variables; a recursive operator that may prime a parameter given a variable; and a `SPECIFICATION`
+with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
+PlusCal is read as a comment: translate it first.
+
+Where its answer isn't TLC 1.7.4's, on purpose:
+
+- A set that can't be listed equals itself (`(Nat \cup {1}) = (Nat \cup {1})`), where TLC fails. `[{} -> {}]` and
+  `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
+- A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
+  and refuses some that always hold.
+- The empty function is `<<>>`, so changing it at what isn't a number (`[f EXCEPT !["a"] = 1]`) is an error, as TLC has it for
+  `<<>>`. TLC leaves an empty function that isn't written as a sequence as it is.
+- A function is a record if its arguments are strings, however it is written, so comparing `[i \in {"a"} |-> 1]` with a
+  sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
+
+Refused by name, as TLC's answer there isn't what the spec says:
+
+- `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
+  the value it has in the spec. Only using such a `C` is refused.
+- A definition that the config puts in place of another, used in an instance that has something else for what it reads.
+- `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
+  what the module's text says.
+- A constant or variable that two extended modules both declare: only one of them has a value in TLC.
+- `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
+
+Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, and lines `[M]` and `[N]` about
+one definition that both modules have.
+
+**Not found yet:** SANY refuses a spec for a level error, as `[](x' = 0)` or an `Init` with a prime in it. tlala doesn't look for
+those: it takes such a spec, or fails only when it comes to that part.
+
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 247 small
+configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them.
+`compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
+makes each one they disagree about as small as it can. For all of tinkworks'
+specs see [below](#compared-with-the-other-checkers).
+
+## Parse
+
+It reads TLAPS proofs as
 SANY's parser does, step numbering included, but doesn't check them; and every operator symbol in
 SANY's table, defined, declared (`CONSTANT _**_`) or passed as an argument (`Fold(+, 0, S)`), labels,
 nested modules and `INSTANCE`. Operators have SANY's precedence ranges and associativity
@@ -29,13 +102,8 @@ tlala parse tests/specs/*.tla
 Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, nesting too deep, or a module
 that isn't named as its `.tla` file, or a byte that isn't UTF-8 outside a comment; 2 a wrong command
 line; 3 a file that can't be read; 4 valid TLA+ that
-tlala doesn't read yet: the rest of the module is parsed first, and an error in it is exit 1. What it
-doesn't read yet, each named in its message:
-
-- `!` after a name or operator: an instance's operator `M!Op`, and a part of a definition such as
-  `F(1)!2`, `Op!:` or `@!a`;
-- a part of a proof step: `<1>2!1`;
-- temporal quantification: `\AA` and `\EE`.
+tlala doesn't read yet (`\AA`/`\EE`): the rest of the module is parsed first, and an
+error in it is exit 1.
 
 A byte order mark at the start of a file is skipped. Bytes that aren't UTF-8, such as Latin-1 in an old
 spec, are read in comments and in the text around the module, each as one column; anywhere else the
@@ -117,7 +185,7 @@ which is one more JVM run.
 - **A model checker for the TLA+ that real specifications use**, in one Rust binary with no JVM:
   the safety configs of the specifications in tinkworks' repositories (mek's `JobLease.tla` and
   `Provenance.tla`, reseetz's `ReceiptProtocol.tla`, tot's `ModelSwap.tla`), with the same answer
-  and the same number of distinct states as TLC.
+  and the same number of distinct states as TLC. Built: `tlala check`.
 - **Trace validation**: a Rust program logs its state changes through a small crate, and tlala checks
   each logged step against the specification's next-state relation. A model says what a design
   promises; this says whether the code that ships keeps it on the runs it had.
@@ -131,7 +199,35 @@ which is one more JVM run.
 It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
 [Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that, and tlala records them.
 
-## Rust checkers instead of TLC
+## Compared with the other checkers
+
+On the 120 configs of the specs in eight tinkworks repositories, tlala gives TLC 1.7.4's verdict and exit code on all,
+with the same number of distinct states on the 57 that pass and the same counterexample length on the 62 safety
+violations. On 76 broken versions of the specs it gives TLC's verdict and exit code on all 76. Where a temporal property
+is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Of two invariants
+or action properties that break at the same depth, which one is named can change from run to run; of two that break in one
+step, it is the invariant, as in TLC.
+
+| | tlala | tlx 0.3.2 (`-tlc`) |
+|---|---:|---:|
+| All 120 configs, sum | 55 s | 251 s |
+| Median config | 0.03 s | 0.09 s |
+| `ReceiptProtocol.cfg` | 1.9 s | 48 s |
+| `DeviceLock_check.cfg` | 2.1 s | 80 s |
+| `Provenance.deep.cfg` | 4.1 s | 1.5 s |
+| `WhatIfAtomicCrash2.cfg` | 8.1 s | 3.2 s |
+| `MkdirLock_round2.cfg` | 12.4 s | 2.7 s |
+| Most memory (`MkdirLock_round2.cfg`) | 4.0 GB | 1.3 GB (`WhatIfAtomicCrash2.cfg`) |
+
+tlx is faster on the largest state spaces, and takes a third of the memory or less on the `MkdirLock` ones. Measured 2026-12-24 on an Apple M3 Max (16 cores)
+that other work was running on, so small gaps mean nothing; the median of three runs, or one run where it took 30 s or more:
+
+```bash
+compare/run.sh run --tools tlala,tlx --workers 8
+compare/run.sh mutants --tools tlala
+```
+
+An earlier run has TLC and tla-mc too.
 
 [compare/](compare/README.md) runs TLC 1.7.4, tla-mc 0.4.3 and tlx 0.3.2 on the 120 configs of the
 specs in eight tinkworks repositories, and on 76 broken versions of them. tlx gave TLC's verdict and exit code on all 120 configs, the same number of distinct states on the 57 passing

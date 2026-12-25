@@ -1,0 +1,263 @@
+//! What a spec is compiled to (`src/compile.rs`) and evaluated from (`src/eval.rs`): expressions and actions
+//! as flat tables of nodes that name their parts by number, with every name resolved.
+
+use crate::value::{Val, Values};
+use std::sync::OnceLock;
+
+/// The number of a node in [`Program::nodes`].
+pub(crate) type NodeId = u32;
+/// The number of an action in [`Program::acts`].
+pub(crate) type ActId = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arith {
+    Add,
+    Sub,
+    Mul,
+    Pow,
+    Div,
+    Mod,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+impl Arith {
+    pub(crate) fn sign(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Pow => "^",
+            Self::Div => "\\div",
+            Self::Mod => "%",
+            Self::Lt => "<",
+            Self::Gt => ">",
+            Self::Le => "<=",
+            Self::Ge => ">=",
+        }
+    }
+}
+
+/// An operator of a standard module that isn't arithmetic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lib {
+    Len,
+    Head,
+    Tail,
+    Append,
+    Concat,
+    SubSeq,
+    Cardinality,
+    IsFiniteSet,
+    ToString,
+    Print,
+    PrintT,
+    Assert,
+    /// `a :> b`.
+    Pair,
+    /// `f @@ g`.
+    Merge,
+    Permutations,
+    TlcEval,
+    TlcGet,
+    TlcSet,
+    RandomElement,
+    JavaTime,
+}
+
+/// What a node does with its parts. A slot is a place for a value in the frame of the function being
+/// evaluated; `u32` in the loops is the first of a slot for each set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    Const(Val),
+    Slot(u32),
+    /// The value of its part, kept in a slot from the first time it is asked for.
+    Lazy(u32),
+    Var(u32),
+    Prime(u32),
+    /// Its part has the same value everywhere: worked out once, for all threads.
+    Once(u32),
+    /// Its part's value follows from a few inputs ([`Program::memos`]): remembered by them.
+    Memo(u32),
+    /// Empties a slot, then its part.
+    Let(u32),
+    /// A function by number, with its arguments.
+    Call(u32),
+    /// The same from inside that function, whose captured values go along.
+    CallSelf(u32),
+    /// Its first part if the second, an argument, is in the third, a recursive function's domain.
+    InDomain,
+    And,
+    Or,
+    Not,
+    Implies,
+    Iff,
+    Eq,
+    If,
+    /// Pairs of a condition and a value; with `true`, a last part for `OTHER`.
+    Case(bool),
+    // Loops: the body, then the sets.
+    Forall(u32),
+    Exists(u32),
+    Choose(u32),
+    Filter(u32),
+    Map(u32),
+    Function(u32),
+    SelectSeq(u32),
+    SortSeq(u32),
+    Apply,
+    Field(Val),
+    /// `[f EXCEPT ![a][b] = e]`: `f`, `e`, `a`, `b`; `@` is in the slot.
+    Except(u32),
+    Domain,
+    SetOf,
+    SeqOf,
+    /// A record with these fields, a sorted set of names.
+    RecordOf(Val),
+    In,
+    SubsetEq,
+    Cup,
+    Cap,
+    Minus,
+    Union,
+    Range,
+    Subsets,
+    Functions,
+    Records(Val),
+    Product,
+    Seqs,
+    Arith(Arith),
+    Neg,
+    Lib(Lib),
+    /// Its second part, if the first is a sequence of so many elements, or with `true` of at least so many: what
+    /// `<<x, y>> \in S` binds.
+    Parts(u32, bool),
+    /// Whether an action has a step from the state.
+    Enabled(ActId),
+    /// An error to report if this is ever evaluated ([`Program::texts`]).
+    Fail(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Node {
+    pub(crate) op: Op,
+    pub(crate) first: u32,
+    pub(crate) len: u32,
+}
+
+/// An operator that is evaluated in a frame of its own.
+pub(crate) struct Func {
+    pub(crate) name: String,
+    pub(crate) params: u32,
+    pub(crate) captured: u32,
+    pub(crate) frame: u32,
+    pub(crate) body: NodeId,
+}
+
+/// Where to look for the inputs of a [`Op::Memo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Input {
+    Slot(u32),
+    Var(u32),
+    Prime(u32),
+}
+
+/// The most inputs that are remembered.
+pub(crate) const INPUTS: usize = 7;
+
+/// A step of an action, or a state of an `Init`. Each way to do it is tried in turn.
+#[derive(Clone, Debug)]
+pub(crate) enum Act {
+    /// All of them, in order: what one gives a variable, the next can read.
+    All(Vec<ActId>),
+    Any(Vec<ActId>),
+    If(NodeId, ActId, ActId),
+    Case(Vec<(NodeId, ActId)>, Option<ActId>),
+    /// The first slot, the sets and the body.
+    Exists(u32, Vec<NodeId>, ActId),
+    Forall(u32, Vec<NodeId>, ActId),
+    Let(u32, ActId),
+    Guard(NodeId),
+    /// `x' = e`: gives the variable the value, or compares if it has one.
+    Set(u32, NodeId),
+    /// `x' \in S`.
+    In(u32, NodeId),
+    /// `UNCHANGED x`.
+    Same(u32),
+    /// A named part of `Next`, for the steps of a counterexample; its arguments with their names.
+    Named(String, Vec<(String, NodeId)>, ActId),
+}
+
+/// An expression or an action to evaluate, and how many slots its frame has.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Root {
+    pub(crate) id: u32,
+    pub(crate) frame: u32,
+}
+
+/// A definition the config asks to check, with its name.
+pub(crate) type Named = (String, Root);
+
+/// A formula of temporal logic, over states and steps.
+#[derive(Clone, Debug)]
+pub(crate) enum Temporal {
+    /// Holds in the first state, or of the first step if it has primes.
+    Holds(Root, bool),
+    Not(Box<Temporal>),
+    And(Vec<Temporal>),
+    Or(Vec<Temporal>),
+    Always(Box<Temporal>),
+    Eventually(Box<Temporal>),
+}
+
+/// The most variables, those of instances included.
+pub(crate) const VARS: usize = 128;
+
+pub(crate) struct Program {
+    pub(crate) values: Values,
+    pub(crate) nodes: Vec<Node>,
+    /// Where each node is in the text: its module's number and the byte.
+    pub(crate) places: Vec<(u32, u32)>,
+    pub(crate) kids: Vec<NodeId>,
+    pub(crate) funcs: Vec<Func>,
+    pub(crate) acts: Vec<Act>,
+    pub(crate) memos: Vec<Vec<Input>>,
+    pub(crate) once: Vec<OnceLock<Val>>,
+    pub(crate) texts: Vec<String>,
+    pub(crate) vars: Vec<String>,
+    /// How many variables of instances stand for something else than a variable. In an `ENABLED` their
+    /// next values are on their own, numbered down from the last of [`VARS`].
+    pub(crate) mapped: u32,
+    /// The names that the config gives a value and the spec doesn't have, each with its line.
+    pub(crate) unused: Vec<(String, usize)>,
+    /// The config names no behavior: only the assumptions are checked.
+    pub(crate) no_behavior: bool,
+    /// What the config has in place of constants: it must have a value before there is a state.
+    pub(crate) constants: Vec<Root>,
+    pub(crate) assumes: Vec<Root>,
+    pub(crate) init: Root,
+    pub(crate) next: Option<Root>,
+    pub(crate) invariants: Vec<Named>,
+    /// Properties of the first state.
+    pub(crate) first: Vec<Named>,
+    /// Properties of each step: `[][A]_v`.
+    pub(crate) steps: Vec<Named>,
+    pub(crate) constraints: Vec<Named>,
+    pub(crate) action_constraints: Vec<Named>,
+    /// Each model value and what it becomes, for each way to rename them that keeps the spec the same.
+    pub(crate) symmetry: Vec<Vec<(Val, Val)>>,
+    pub(crate) view: Option<Named>,
+    pub(crate) alias: Option<Named>,
+    /// What the spec assumes of its infinite runs (`WF_v(A)`), and the properties of those.
+    pub(crate) fairness: Vec<Temporal>,
+    pub(crate) temporal: Vec<(String, Temporal)>,
+}
+
+impl Program {
+    pub(crate) fn kids(&self, n: NodeId) -> &[NodeId] {
+        let n = &self.nodes[n as usize];
+        &self.kids[n.first as usize..(n.first + n.len) as usize]
+    }
+}

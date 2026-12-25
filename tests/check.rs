@@ -1,0 +1,339 @@
+//! `tlala check` against TLC 1.7.4's answers, which `compare/small.py` records in `tests/checks/`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn checks() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks")
+}
+
+fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    run.arg("check").arg(spec).arg("--config").arg(config).args(["--workers", "2"]).args(more).output().expect("run tlala")
+}
+
+/// Writes a module and its config to a folder of the test's own, and checks it.
+fn check_text(test: &str, spec: &str, config: &str) -> Output {
+    check_texts(test, spec, config, &[])
+}
+
+/// The same with more modules next to it, each with its name.
+fn check_texts(test: &str, spec: &str, config: &str, more: &[(&str, &str)]) -> Output {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    std::fs::write(&tla, spec).expect("write the spec");
+    std::fs::write(&cfg, config).expect("write the config");
+    for (name, module) in more {
+        std::fs::write(dir.join(format!("{name}.tla")), module).expect("write a module");
+    }
+    let out = check(&tla, &cfg, &[]);
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    out
+}
+
+fn text(out: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// The number before ` distinct states found`.
+fn distinct(said: &str) -> Option<String> {
+    let before = said.split(" distinct states found").next()?;
+    Some(before.rsplit(' ').next()?.replace(',', ""))
+}
+
+fn trace(said: &str) -> usize {
+    said.lines().filter(|l| l.starts_with("State ") && !l.ends_with(": Stuttering")).count()
+}
+
+/// Every small spec: TLC's verdict and exit code, the distinct states of a pass, and the states of a
+/// counterexample, but not of one to a temporal property, where several are as good.
+#[test]
+fn small_specs_have_tlcs_answers() {
+    all_have_tlcs_answers(&checks());
+}
+
+/// The same for the specs that tlala is for, in tests/specs. Not here, as it takes seconds: reseetz's
+/// `ReceiptProtocol`, and mek's `Provenance.deep.cfg` (compare/README.md).
+#[test]
+fn target_specs_have_tlcs_answers() {
+    all_have_tlcs_answers(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs"));
+}
+
+fn all_have_tlcs_answers(folder: &Path) {
+    let table = std::fs::read_to_string(folder.join("expected.tsv")).expect("read the answers");
+    let mut seen = 0;
+    for line in table.lines().skip(1) {
+        let row: Vec<&str> = line.split('\t').collect();
+        let [config, exit, verdict, states, length] = row[..] else { panic!("{line}") };
+        let spec = format!("{}.tla", config.split('.').next().expect("a name"));
+        let out = check(&folder.join(spec), &folder.join(config), &[]);
+        let said = text(&out);
+        let code = out.status.code().expect("an exit code").to_string();
+        let found = match verdict {
+            "pass" => said.contains("No error has been found") && distinct(&said).as_deref() == Some(states),
+            "deadlock" => said.contains("Deadlock reached") && trace(&said).to_string() == length,
+            "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
+            "temporal property" => said.contains("Error: Temporal property"),
+            // TLC has other codes for an error in evaluating, and for a config that names nothing.
+            "error" if exit == "10" => said.contains("Error: assumption"),
+            "error" => {
+                assert_eq!(code, "5", "{config}: {said}");
+                seen += 1;
+                continue;
+            }
+            _ => {
+                said.to_lowercase().contains(&format!("error: {} is violated", verdict.to_lowercase()))
+                    && trace(&said).to_string() == length
+            }
+        };
+        assert!(found && code == exit, "{line}, but tlala exits {code}: {said}");
+        seen += 1;
+    }
+    let configs = std::fs::read_dir(folder)
+        .expect("list the checks")
+        .filter(|f| f.as_ref().is_ok_and(|f| f.path().extension().is_some_and(|e| e == "cfg")));
+    assert_eq!(seen, configs.count(), "each config has a line in expected.tsv");
+}
+
+/// A name that is used twice is refused where TLC refuses it, as a syntax error, and taken where TLC takes it.
+#[test]
+fn names_are_refused_where_tlc_refuses_them() {
+    let table = std::fs::read_to_string(checks().join("names.tsv")).expect("read the modules");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-names");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    for f in std::fs::read_dir(checks()).expect("list the checks").flatten() {
+        if f.file_name().to_string_lossy().starts_with("Names") {
+            std::fs::copy(f.path(), dir.join(f.file_name())).expect("copy a module");
+        }
+    }
+    let mut seen = [0, 0];
+    for line in table.lines().filter(|l| !l.starts_with("# ")) {
+        let row: Vec<&str> = line.split('\t').collect();
+        let [extends, units, answer] = row[..] else { panic!("{line}") };
+        let units = units.replace(" ;; ", "\n");
+        let spec = format!("---- MODULE T ----\nEXTENDS {extends}\nVARIABLE x\n{units}\nInit == x = 0\nNext == x' = x\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        let refused = answer == "refused";
+        assert_eq!(out.status.code(), Some(i32::from(refused)), "{line}: {}", text(&out));
+        seen[usize::from(refused)] += 1;
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(seen.iter().all(|&n| n > 25), "{seen:?}");
+}
+
+const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
+
+/// Each expression has TLC's value, and is an error where it is one in TLC.
+#[test]
+fn expressions_have_tlcs_values() {
+    let table = std::fs::read_to_string(checks().join("values.tsv")).expect("read the values");
+    let rows: Vec<(&str, &str)> = table.lines().filter(|l| !l.starts_with("# ")).filter_map(|l| l.split_once('\t')).collect();
+    assert!(rows.len() > 150);
+    // TLC's value is TLA+ too. An assumption that is false is named by its number.
+    let head = format!("{HEAD}CONSTANTS m1, m2\n");
+    let config = "CONSTANTS\nm1 = m1\nm2 = m2\n";
+    let good: Vec<_> = rows.iter().filter(|r| r.1 != "error").collect();
+    let all = good.iter().fold(String::new(), |all, (e, v)| all + "ASSUME (" + e + ") = (" + v + ")\n");
+    let out = check_text("values", &format!("{head}{all}====\n"), config);
+    let said = text(&out);
+    let wrong = said.lines().find(|l| l.starts_with("Error")).unwrap_or_default();
+    let number = wrong.split(' ').find_map(|w| w.parse::<usize>().ok());
+    assert!(out.status.success(), "{wrong} {:?}", number.and_then(|n| good.get(n - 1)));
+    for (i, (e, _)) in rows.iter().filter(|r| r.1 == "error").enumerate() {
+        let out = check_text(&format!("error{i}"), &format!("{head}ASSUME PrintT(ToString({e}))\n====\n"), config);
+        assert_eq!(out.status.code(), Some(5), "{e}: {}", text(&out));
+    }
+}
+
+const SPEC: &str = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nOK == x < 2\n====\n";
+/// Two modules with a module `Z` of their own.
+const TWINS: &str = "---- MODULE A ----\n---- MODULE Z ----\nF == 1\n====\nI == INSTANCE Z\n====\n\
+                     ---- MODULE B ----\n---- MODULE Z ----\nF == 2\n====\nI == INSTANCE Z\n====\n";
+const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
+
+/// What can't be checked is never a pass: each kind has its exit code, and says where.
+#[test]
+fn what_cannot_be_checked_has_its_own_exit_code() {
+    for (test, spec, config, code, said) in [
+        ("fine", SPEC.to_owned(), CONFIG, 0, "2 distinct states found"),
+        ("syntax", SPEC.replace("x < 2", "x < "), CONFIG, 1, "T.tla:7:1: "),
+        ("config", SPEC.to_owned(), "INIT Init\nNEXT Next\nINVARIANTE OK\n", 1, "T.cfg:3: "),
+        ("module", SPEC.replace("Naturals", "Naturals, Bags2"), CONFIG, 4, "no `Bags2.tla`"),
+        ("temporal", SPEC.replace("x < 2", "\\EE y : y = x"), CONFIG, 4, "T.tla:6:7: "),
+        ("twins", SPEC.replace("OK ==", &format!("{TWINS}OK ==")), CONFIG, 4, "T.tla:13:13: two modules in this file are named `Z`"),
+        ("name", SPEC.to_owned(), "INIT Init\nNEXT Nxt\n", 5, "`Nxt`"),
+        ("value", SPEC.replace("x < 2", "x < \"a\""), CONFIG, 5, "T.tla:6:11: expected an integer, found \"a\""),
+        ("unassigned", SPEC.replace("Init == x = 0", "Init == x = x"), CONFIG, 5, "x"),
+        (
+            "nested",
+            SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
+            CONFIG,
+            5,
+            "an instance in a LET of a module within this one",
+        ),
+        ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
+        ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
+    ] {
+        let out = check_text(test, &spec, config);
+        let all = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{test}: {all}");
+        assert!(all.contains(said), "{test}: {all}");
+        assert_eq!(all.contains("No error has been found"), code == 0, "{test}: {all}");
+    }
+    let out = check(Path::new("no-such-file.tla"), &checks().join("Clock.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let out = check(&checks().join("Clock.tla"), Path::new("no-such-file.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+}
+
+/// Instances and lines of a config where TLC's answer isn't what the spec says are refused by name. Of each, TLC's
+/// answer is in the comment.
+#[test]
+fn what_tlc_reads_otherwise_is_refused() {
+    let head = "EXTENDS Naturals, Shared\nVARIABLE x\nInit == x = 0\nNext == x < 4 /\\ x' = x + 1\n";
+    let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\nCONSTANT N = 1\n";
+    let shared = "CONSTANT N\nA == N\nC == A\nThree == 3\nOk == TRUE\nIsOk == Ok\n";
+    for (test, spec, other, more, said) in [
+        // Violated: `C` is what `A` is in the spec's module, 1.
+        ("shared", "I == INSTANCE Other WITH N <- 9\nInv == I!C = 9\n", "EXTENDS Shared\n", "", "`A` reads a constant"),
+        // Violated: `Mine` is of what the instance has for `N`.
+        (
+            "moved",
+            "Mine == N < 5\nI == INSTANCE Shared WITH N <- 9\nInv == I!IsOk\n",
+            "",
+            "CONSTANT Ok <- Mine\n",
+            "in an instance that has something else for what it reads",
+        ),
+        // Violated: `Nat` is what the text of Naturals.tla says, `{}`.
+        ("standard", "Inv == LET L == INSTANCE Naturals IN x \\in L!Nat\n", "", "", "of an instance in a LET"),
+        // An error: `Three` can't be worked out.
+        (
+            "let",
+            "Big == 0\nInv == LET L == INSTANCE Shared IN L!Three # 3\n",
+            "",
+            "CONSTANT Three <- [Shared]Big\n",
+            "of an instance in a LET",
+        ),
+        // An error: the `N` of one of them has no value.
+        ("twice", "INSTANCE Other\nInv == TRUE\n", "EXTENDS Shared, Again\n", "", "declare `N`"),
+    ] {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-otherwise-{test}"));
+        std::fs::create_dir_all(&dir).expect("make the test directory");
+        let again = "CONSTANT N\nD == N\n";
+        for (name, units) in [("T", format!("{head}{spec}").as_str()), ("Shared", shared), ("Other", other), ("Again", again)] {
+            let text = format!("---- MODULE {name} ----\n{units}====\n");
+            std::fs::write(dir.join(format!("{name}.tla")), text).expect("write a module");
+        }
+        std::fs::write(dir.join("T.cfg"), format!("{config}{more}")).expect("write the config");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        std::fs::remove_dir_all(&dir).expect("remove the test directory");
+        let all = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {all}");
+        assert!(all.contains(said), "{test}: {all}");
+    }
+}
+
+/// Where README.md says that tlala's answer isn't TLC's.
+#[test]
+fn what_differs_from_tlc_is_as_the_readme_says() {
+    for (test, spec, config, code) in [
+        ("itself", "ASSUME (Nat \\cup {1}) = (Nat \\cup {1}) /\\ [{} -> {}] = [{} -> {1}]\n", "", 0),
+        ("always", "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nP == <>TRUE\n", "SPECIFICATION S\nPROPERTY P\n", 0),
+        (
+            "lambda",
+            "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nF(P(_)) == {n \\in Nat : P(n)}\nV == F(LAMBDA n : n > x)\nI == 9 \\in V\n",
+            "SPECIFICATION S\nINVARIANT I\n",
+            0,
+        ),
+        ("empty", "ASSUME [[i \\in {} |-> 1] EXCEPT ![\"a\"] = 1] = <<>>\n", "", 5),
+        ("record", "ASSUME [i \\in {\"a\", \"b\"} |-> 1] # <<1>>\n", "", 5),
+    ] {
+        let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
+        assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
+    }
+}
+
+/// Listing the union fails halfway, and the other side has the answer: what was listed by then is no part of the
+/// set around it.
+#[test]
+fn a_set_that_cannot_be_listed_leaves_nothing_behind() {
+    let sum = "ASSUME {i \\in 1..2 : i \\in ({1, 2} \\cup (UNION {{0, 1}, {n \\in Nat : n > 2}}))} = {1, 2}\n";
+    let out = check_text("caught", &format!("{HEAD}{sum}====\n"), "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+/// How many threads look makes no difference to the answer, nor to how much there is.
+#[test]
+fn threads_do_not_change_the_answer() {
+    for config in ["Names.cfg", "Names.few.cfg", "Names.symmetry.cfg", "Clock.cfg"] {
+        let spec = checks().join(format!("{}.tla", config.split('.').next().expect("a name")));
+        let answers: Vec<_> = ["1", "3", "8"]
+            .iter()
+            .map(|n| {
+                let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+                    .arg("check")
+                    .arg(&spec)
+                    .arg("--config")
+                    .arg(checks().join(config))
+                    .args(["--workers", n])
+                    .output()
+                    .expect("run tlala");
+                let said = text(&out);
+                // A search that stops at a violation has seen more or fewer states by then.
+                let states = if out.status.success() { distinct(&said) } else { None };
+                (out.status.code(), said.lines().next().map(str::to_owned), trace(&said), states)
+            })
+            .collect();
+        assert!(answers.iter().all(|a| *a == answers[0]), "{config}: {answers:?}");
+    }
+}
+
+#[test]
+fn no_deadlock_is_the_configs_check_deadlock() {
+    let (spec, config) = (checks().join("Clock.tla"), checks().join("Clock.stops.cfg"));
+    assert_eq!(check(&spec, &config, &[]).status.code(), Some(11));
+    assert_eq!(check(&spec, &config, &["--no-deadlock"]).status.code(), Some(0));
+}
+
+/// Finding what a definition reads ends too where the recursive operator is the instance's own. TLC passes this
+/// one, with 4 states; tlala refuses it by name, as the instance has a parameter.
+#[test]
+fn a_recursive_operator_of_an_instance_with_a_parameter_is_refused() {
+    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recursive-instance.cfg");
+    std::fs::write(&config, "INIT Init\nNEXT Next\nINVARIANT OwnAll\nCHECK_DEADLOCK FALSE\n").expect("write the config");
+    let out = check(&checks().join("Rounds.tla"), &config, &[]);
+    std::fs::remove_file(&config).expect("remove the config");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("the recursive `Down` of an instance in a LET can't be checked yet"), "{said}");
+}
+
+/// A recursive operator has its arguments' values, so one that primes a parameter is refused by name where
+/// an argument reads variables, never taken for the value in the present state. TLC refuses these too:
+/// "Argument 1 of recursive operator R is primed".
+#[test]
+fn a_recursive_operator_that_primes_its_parameter_is_refused() {
+    let held = "---- MODULE Held ----\nEXTENDS Naturals\nSame(v) == v' = v\n====\n";
+    for (test, units, last) in [
+        ("direct", "", "v' = v"),
+        ("member", "I == INSTANCE Held\n", "I!Same(v)"),
+        ("parameter", "I(k) == INSTANCE Held\n", "I(1)!Same(v)"),
+        ("let-member", "", "LET J == INSTANCE Held IN J!Same(v)"),
+        ("let-bound", "", "LET f[i \\in 1..v'] == i IN DOMAIN f = 1..v"),
+        ("minus", "-. a == a' = a\n", "-v"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{units}RECURSIVE R(_, _)\n\
+             R(v, n) == IF n = 0 THEN {last} ELSE R(v, n - 1)\n\
+             Init == x = 0\nNext == x' \\in 0..3 /\\ ~R(x, 1)\nInv == x < 3\n====\n"
+        );
+        let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        let out = check_texts(&format!("primed-{test}"), &spec, config, &[("Held", held)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("the recursive `R` has primes"), "{test}: {said}");
+    }
+}

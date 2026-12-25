@@ -1,0 +1,633 @@
+//! Checks a program: every state that can be reached, breadth first, so that a counterexample is as short
+//! as there is. Each level of the search is split among threads, and is done before the next one starts.
+
+use crate::eval::Worker;
+use crate::lexer::small;
+use crate::live::{self, Steps};
+use crate::program::{Act, Named, Program, Root};
+use crate::recall::{Here, Kind, Memory, Next};
+use crate::states::{Key, Lately, NONE, Path, States};
+use crate::value::{Data, Fault, Out, UNSET, Val};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+/// What is wrong with a spec.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Wrong {
+    Invariant(String),
+    /// A property of each step, `[][A]_v`.
+    Step(String),
+    /// A property of the first state.
+    First(String),
+    Deadlock,
+    /// A property of whole behaviors, such as `<>P`.
+    Temporal(String),
+    /// An assumption, by its place in the list of them.
+    Assumption(usize),
+}
+
+/// How a behavior that breaks a temporal property goes on for ever after its last state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Lasso {
+    /// Back to the state at this place in the trace.
+    Back(usize),
+    /// It stays where it is.
+    Stays,
+}
+
+/// A state as it is shown: its variables, or the fields of the config's `ALIAS`, with their values.
+pub(crate) type Shown = Vec<(String, String)>;
+
+/// The answer to a check.
+pub(crate) struct Report {
+    pub(crate) wrong: Option<Wrong>,
+    /// What stopped the check, if it couldn't be finished.
+    pub(crate) fault: Option<Box<Fault>>,
+    /// The states up to what is wrong, each with the action that led to it.
+    pub(crate) trace: Vec<(String, Shown)>,
+    /// How the trace goes on, for a temporal property.
+    pub(crate) lasso: Option<Lasso>,
+    pub(crate) generated: u64,
+    pub(crate) distinct: u32,
+    /// The levels of the search: the length of the longest shortest way to a state.
+    pub(crate) depth: u32,
+}
+
+pub(crate) struct Options {
+    pub(crate) workers: usize,
+    pub(crate) deadlock: bool,
+}
+
+/// The stack of a thread that evaluates: a spec's recursive operators take it.
+pub(crate) const STACK: usize = 1 << 30;
+/// A level with fewer states is done by one thread.
+const ALONE: u32 = 256;
+/// How many states a thread takes at a time.
+const BATCH: u32 = 64;
+
+/// How many steps are looked up at once, about.
+const FULL: usize = 1 << 12;
+
+/// Steps from some states, to look up together.
+#[derive(Default)]
+struct Batch {
+    /// The states, each with where its steps start.
+    from: Vec<(u32, usize)>,
+    steps: Vec<Step>,
+    /// The keys of the states the steps lead to.
+    keys: Vec<Key>,
+    /// The values of those that something is asked of before they are looked up, one after the other.
+    vals: Vec<Val>,
+    /// Steps to new states, and the numbers of these.
+    new: Vec<(u32, u32)>,
+}
+
+struct Step {
+    /// The variables it changes.
+    changed: u128,
+    in_model: bool,
+    view: Option<Val>,
+    /// Which of the batch's values are its state's, or [`NONE`].
+    vals: u32,
+}
+
+impl Batch {
+    fn clear(&mut self) {
+        self.from.clear();
+        self.steps.clear();
+        self.keys.clear();
+        self.vals.clear();
+    }
+
+    /// Adds a step from the worker's state, with the values of the next one if something in it `matters`.
+    fn add(&mut self, w: &Worker, states: &States, next: &Next, matters: u128) {
+        let mut vals = NONE;
+        if next.changed & matters != 0 || matters == u128::MAX {
+            let at = self.vals.len();
+            vals = small(at / w.state.len());
+            self.vals.extend_from_slice(&w.state);
+            for &(place, row) in next.rows {
+                states.put_row(place, row, &mut self.vals[at..]);
+            }
+        }
+        self.keys.push(next.key);
+        self.steps.push(Step { changed: next.changed, in_model: true, view: None, vals });
+    }
+}
+
+/// What the threads of a check share.
+struct Search<'p> {
+    p: &'p Program,
+    next: Option<Root>,
+    deadlock: bool,
+    states: States,
+    generated: AtomicU64,
+    stop: AtomicBool,
+    found: Mutex<Option<Found>>,
+    /// The steps, if a temporal property needs them.
+    steps: Option<Mutex<Vec<Steps>>>,
+}
+
+/// What a thread stopped for: what is wrong, the last state that was found before it, and the one after it.
+struct Found {
+    wrong: Result<Wrong, Box<Fault>>,
+    from: u32,
+    next: Option<Vec<Val>>,
+}
+
+/// Why a check stops: what is wrong, or that it can't go on.
+type Stop = Result<Wrong, Box<Fault>>;
+
+pub(crate) fn check(p: &Program, options: &Options) -> Report {
+    let run = || run(p, options);
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, run);
+        match thread.map(std::thread::ScopedJoinHandle::join) {
+            Ok(Ok(report)) => report,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(e) => panic!("start a thread to check on: {e}"),
+        }
+    })
+}
+
+fn run(p: &Program, options: &Options) -> Report {
+    let mut workers: Vec<Worker> = (0..options.workers.max(1)).map(|_| Worker::new(p)).collect();
+    let order = Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len());
+    let mut s = Search {
+        p,
+        next: p.next,
+        deadlock: options.deadlock,
+        states: States::new(&order, p.view.is_some()),
+        generated: AtomicU64::new(0),
+        stop: AtomicBool::new(false),
+        found: Mutex::new(None),
+        steps: (!p.temporal.is_empty()).then(|| Mutex::new(Vec::new())),
+    };
+    let mut initial = 0;
+    let mut depth = 0;
+    let first = &mut workers[0];
+    if let Err(stop) = s.assumptions(first).and_then(|()| if p.no_behavior { Ok(()) } else { s.initial(first) }) {
+        s.stopped(stop, NONE, Some(first.state.clone()));
+    } else {
+        initial = s.states.len();
+        depth = s.levels(&mut workers);
+    }
+    let found = s.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let mut report = Report {
+        wrong: None,
+        fault: None,
+        trace: Vec::new(),
+        lasso: None,
+        generated: s.generated.load(Ordering::Relaxed),
+        distinct: s.states.len(),
+        depth,
+    };
+    if let Some(found) = found {
+        if !matches!(found.wrong, Ok(Wrong::Assumption(_))) {
+            let numbers = if found.from == NONE { Vec::new() } else { s.states.trace(found.from) };
+            let mut states: Vec<Vec<Val>> = numbers.into_iter().map(|n| s.states.state(n)).collect();
+            states.extend(found.next.filter(|s| !s.contains(&UNSET)));
+            let states = s.real(&mut workers[0], states);
+            report.trace = s.explain(&mut workers[0], &states);
+        }
+        match found.wrong {
+            Ok(wrong) => report.wrong = Some(wrong),
+            Err(fault) => report.fault = Some(fault),
+        }
+    } else if let Some(steps) = s.steps.take() {
+        let steps = steps.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match live::check(p, &s.states, initial, &steps, &mut workers) {
+            Ok(None) => {}
+            Ok(Some((name, states, lasso))) => {
+                report.wrong = Some(Wrong::Temporal(name));
+                report.lasso = Some(lasso);
+                let states: Vec<Vec<Val>> = states.into_iter().map(|n| s.states.state(n)).collect();
+                report.trace = s.explain(&mut workers[0], &states);
+            }
+            Err(fault) => report.fault = Some(fault),
+        }
+    }
+    report
+}
+
+impl Search<'_> {
+    fn assumptions(&self, w: &mut Worker) -> Result<(), Stop> {
+        for &c in &self.p.constants {
+            // A set that can't be listed is a value too.
+            if let Err(e) = self.p.value(w, c)
+                && e.held.is_none()
+            {
+                return Err(Err(e));
+            }
+        }
+        for (i, &a) in self.p.assumes.iter().enumerate() {
+            if !self.p.holds(w, a).map_err(Err)? {
+                return Err(Ok(Wrong::Assumption(i)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes why the check stops, unless another thread was first.
+    fn stopped(&self, wrong: Stop, from: u32, next: Option<Vec<Val>>) {
+        let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        found.get_or_insert(Found { wrong, from, next });
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// The first of `all` that doesn't hold in the worker's state.
+    fn broken<'n>(&self, w: &mut Worker, all: &'n [Named]) -> Out<Option<&'n str>> {
+        for (name, root) in all {
+            if !self.p.holds(w, *root)? {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The key of a state, and its view.
+    fn key(&self, w: &mut Worker, lately: &mut Lately, state: &[Val]) -> Out<(Key, Option<Val>)> {
+        if let Some((_, view)) = &self.p.view {
+            w.state.clear();
+            w.state.extend(state);
+            let view = self.p.value(w, *view)?;
+            return Ok((self.states.key(lately, state), Some(view)));
+        }
+        if !self.p.symmetry.is_empty() {
+            return Ok((self.states.key(lately, &self.p.stands_for(w, state)?), None));
+        }
+        Ok((self.states.key(lately, state), None))
+    }
+
+    /// Adds one state; whether it is new.
+    fn add_one(&self, w: &mut Worker, state: &[Val]) -> Out<bool> {
+        let (key, view) = self.key(w, &mut Lately::new(), state)?;
+        let (_, new) = self.states.add(&self.states.room(1), key, NONE, view);
+        self.states.done(usize::from(!new));
+        Ok(new)
+    }
+
+    fn initial(&self, w: &mut Worker) -> Result<(), Stop> {
+        let mut wrong = None;
+        // The states are checked once all are there: checking one starts its own evaluation.
+        let mut all = Vec::new();
+        self.p
+            .initial(w, self.p.init, &mut |w| {
+                all.push(w.state.clone());
+                Ok(false)
+            })
+            .map_err(Err)?;
+        self.generated.fetch_add(all.len() as u64, Ordering::Relaxed);
+        for state in all {
+            w.state.clone_from(&state);
+            let in_model = self.broken(w, &self.p.constraints).map_err(Err)?.is_none();
+            if in_model && !self.add_one(w, &state).map_err(Err)? {
+                continue;
+            }
+            w.state.clone_from(&state);
+            if let Some(name) = self.broken(w, &self.p.invariants).map_err(Err)? {
+                wrong = Some(Wrong::Invariant(name.to_owned()));
+            } else if let Some(name) = self.broken(w, &self.p.first).map_err(Err)? {
+                wrong = Some(Wrong::First(name.to_owned()));
+            }
+            if let Some(wrong) = wrong {
+                return Err(Ok(wrong));
+            }
+        }
+        Ok(())
+    }
+
+    /// Goes through the levels; how many there were.
+    fn levels(&self, workers: &mut [Worker]) -> u32 {
+        let mut from = 0;
+        let mut depth = 0;
+        loop {
+            let to = self.states.len();
+            if from == to || self.stop.load(Ordering::Relaxed) {
+                return depth;
+            }
+            depth += 1;
+            let taken = AtomicU32::new(from);
+            if to - from < ALONE || workers.len() == 1 {
+                self.level(&mut workers[0], &taken, to);
+            } else {
+                std::thread::scope(|s| {
+                    for w in workers.iter_mut() {
+                        let taken = &taken;
+                        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || self.level(w, taken, to));
+                        if let Err(e) = thread {
+                            panic!("start a thread to check on: {e}");
+                        }
+                    }
+                });
+            }
+            from = to;
+        }
+    }
+
+    /// Takes states of a level until none is left.
+    fn level(&self, w: &mut Worker, taken: &AtomicU32, to: u32) {
+        let mut state = Vec::new();
+        let mut path = Path::default();
+        let mut generated = 0;
+        let mut steps = Steps::default();
+        let mut batch = Batch::default();
+        let mut lately = w.lately.take().unwrap_or_else(|| Box::new(Lately::new()));
+        let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(self.p, w, self.next, self.states.places())));
+        loop {
+            let from = taken.fetch_add(BATCH, Ordering::Relaxed);
+            if from >= to || self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            batch.clear();
+            for n in from..(from + BATCH).min(to) {
+                self.states.get(n, &mut state, &mut path);
+                if let Err((stop, next)) = self.expand(w, &mut memory, &mut lately, (n, &state, &path), &mut batch) {
+                    // The states found before it come first, and one of them may break an invariant.
+                    self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
+                    self.stopped(stop, n, next);
+                    break;
+                }
+                // Many steps from few states.
+                if batch.steps.len() >= FULL {
+                    self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
+                }
+            }
+            self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
+        }
+        w.memory = Some(memory);
+        w.lately = Some(lately);
+        self.generated.fetch_add(generated, Ordering::Relaxed);
+        if let Some(all) = &self.steps {
+            all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(steps);
+        }
+    }
+
+    /// Finds the steps from a state, given with its number and its rows, and puts them in the batch.
+    fn expand(
+        &self,
+        w: &mut Worker,
+        memory: &mut Memory,
+        lately: &mut Lately,
+        from: (u32, &[Val], &Path),
+        batch: &mut Batch,
+    ) -> Result<(), (Stop, Option<Vec<Val>>)> {
+        let (n, state, near) = from;
+        batch.from.push((n, batch.steps.len()));
+        let Some(next) = self.next else { return Ok(()) };
+        let p = self.p;
+        // A step has a key without its values, unless that is of something made of them.
+        let other_key = p.view.is_some() || !p.symmetry.is_empty();
+        let matters = if other_key { u128::MAX } else { memory.matters(&[Kind::Constraint, Kind::ActionConstraint, Kind::Step]) };
+        w.state.clear();
+        w.state.extend_from_slice(state);
+        let (first, first_val) = (batch.steps.len(), batch.vals.len());
+        let mut here = Here { states: &self.states, lately, near };
+        let mut found = |w: &mut Worker, next: &Next| {
+            batch.add(w, &self.states, next, matters);
+            Ok(())
+        };
+        if memory.steps(p, w, &mut here, &mut found).is_err() {
+            // The usual way says what is wrong, if it is wrong there too.
+            batch.vals.truncate(first_val);
+            batch.steps.truncate(first);
+            batch.keys.truncate(first);
+            w.state.clear();
+            w.state.extend_from_slice(state);
+            let mut found = |w: &mut Worker, next: &Next| {
+                batch.add(w, &self.states, next, matters);
+                Ok(())
+            };
+            if let Err(e) = p.steps(w, next, &mut |w| here.give(w, &mut found).map(|()| false)) {
+                batch.steps.truncate(first);
+                batch.keys.truncate(first);
+                return Err((Err(e), None));
+            }
+        }
+        if batch.steps.len() == first && self.deadlock {
+            return Err((Ok(Wrong::Deadlock), None));
+        }
+        for i in first..batch.steps.len() {
+            let step = &mut batch.steps[i];
+            if step.vals == NONE {
+                continue;
+            }
+            let at = step.vals as usize * state.len();
+            let next = &batch.vals[at..at + state.len()];
+            let mut one = || -> Out<Option<Wrong>> {
+                let (wrong, in_model) = self.model(w, memory, state, next, step.changed)?;
+                step.in_model = in_model;
+                if wrong.is_none() && other_key {
+                    (batch.keys[i], step.view) = self.key(w, lately, next)?;
+                }
+                Ok(wrong)
+            };
+            let why = match one() {
+                Ok(None) => continue,
+                Ok(Some(wrong)) => Ok(wrong),
+                Err(e) => Err(e),
+            };
+            let next = next.to_vec();
+            batch.steps.truncate(i);
+            batch.keys.truncate(i);
+            return Err((why, Some(next)));
+        }
+        Ok(())
+    }
+
+    /// Whether a step is within the constraints, and what is wrong with it.
+    fn model(&self, w: &mut Worker, memory: &mut Memory, state: &[Val], next: &[Val], changed: u128) -> Out<(Option<Wrong>, bool)> {
+        let p = self.p;
+        let mut in_model = true;
+        if !p.constraints.is_empty() {
+            w.state.clear();
+            w.state.extend_from_slice(next);
+            in_model = memory.hold(p, w, Kind::Constraint, changed) || self.broken(w, &p.constraints)?.is_none();
+        }
+        if !p.action_constraints.is_empty() || !p.steps.is_empty() {
+            w.state.clear();
+            w.state.extend_from_slice(state);
+            w.next.clear();
+            w.next.extend_from_slice(next);
+            in_model = in_model && (memory.hold(p, w, Kind::ActionConstraint, changed) || self.broken(w, &p.action_constraints)?.is_none());
+            if !memory.hold(p, w, Kind::Step, changed) {
+                let broken = self.broken(w, &p.steps);
+                if !matches!(broken, Ok(None)) {
+                    // TLC looks at the state it leads to before the step.
+                    w.state.clear();
+                    w.state.extend_from_slice(next);
+                    if let Some(name) = self.broken(w, &p.invariants)? {
+                        return Ok((Some(Wrong::Invariant(name.to_owned())), in_model));
+                    }
+                }
+                if let Some(name) = broken? {
+                    return Ok((Some(Wrong::Step(name.to_owned())), in_model));
+                }
+            }
+        }
+        Ok((None, in_model))
+    }
+
+    /// Adds the states that the batch's steps lead to, checks the new ones, and empties the batch.
+    fn finish(&self, w: &mut Worker, memory: &mut Memory, batch: &mut Batch, steps: &mut Steps, generated: &mut u64) {
+        *generated += batch.keys.len() as u64;
+        let vars = self.p.vars.len();
+        let matters = memory.matters(&[Kind::Invariant]);
+        let keys = self.states.room(batch.keys.len());
+        std::hint::black_box(self.states.touch(&keys, &batch.keys));
+        let mut known = 0;
+        let mut path = Path::default();
+        for f in 0..batch.from.len() {
+            let (n, first) = batch.from[f];
+            let last = batch.from.get(f + 1).map_or(batch.steps.len(), |b| b.1);
+            let before = steps.to.len();
+            for i in first..last {
+                let step = &batch.steps[i];
+                let (at, new) = if step.in_model {
+                    let (at, new) = self.states.add(&keys, batch.keys[i], n, step.view);
+                    if self.steps.is_some() {
+                        steps.to.push(at);
+                    }
+                    known += usize::from(!new);
+                    (at, new)
+                } else {
+                    known += 1;
+                    (NONE, true)
+                };
+                if new && step.changed & matters != 0 {
+                    batch.new.push((small(i), at));
+                }
+            }
+            for (i, at) in batch.new.drain(..) {
+                let step = &batch.steps[i as usize];
+                // With a symmetry, the state in the store may be another than the one that was found.
+                if step.vals == NONE {
+                    self.states.get(at, &mut w.state, &mut path);
+                } else {
+                    w.state.clear();
+                    w.state.extend_from_slice(&batch.vals[step.vals as usize * vars..(step.vals as usize + 1) * vars]);
+                }
+                if !memory.hold(self.p, w, Kind::Invariant, step.changed) {
+                    let next = &w.state.clone();
+                    match self.broken(w, &self.p.invariants) {
+                        Ok(None) => {}
+                        Ok(Some(name)) => self.stopped(Ok(Wrong::Invariant(name.to_owned())), n, Some(next.clone())),
+                        Err(e) => self.stopped(Err(e), n, Some(next.clone())),
+                    }
+                }
+            }
+            if self.steps.is_some() {
+                // A state may be reached in several ways, one after the other or not.
+                let to = &mut steps.to[before..];
+                to.sort_unstable();
+                let mut kept = before;
+                for i in before..steps.to.len() {
+                    if i == before || steps.to[i] != steps.to[kept - 1] {
+                        steps.to[kept] = steps.to[i];
+                        kept += 1;
+                    }
+                }
+                steps.to.truncate(kept);
+                steps.from.push((n, small(kept - before)));
+            }
+        }
+        drop(keys);
+        self.states.done(known);
+        batch.clear();
+    }
+
+    /// A behavior through `states`, where each may stand for others: with a `SYMMETRY`, a step leads to
+    /// a state that is the same but for the names.
+    fn real(&self, w: &mut Worker, states: Vec<Vec<Val>>) -> Vec<Vec<Val>> {
+        let Some(next) = self.next.filter(|_| !self.p.symmetry.is_empty()) else { return states };
+        let mut out: Vec<Vec<Val>> = Vec::new();
+        for state in states {
+            let mut real = state.clone();
+            if let (Some(before), Ok(least)) = (out.last(), self.p.stands_for(w, &state)) {
+                w.state.clone_from(before);
+                let found = self.p.steps(w, next, &mut |w| {
+                    let to = w.next.clone();
+                    let same = self.p.stands_for(w, &to)? == least;
+                    if same {
+                        real = to;
+                    }
+                    Ok(same)
+                });
+                // Each step was made before: an error is of one that comes before the one that is asked for.
+                drop(found);
+            }
+            out.push(real);
+        }
+        out
+    }
+
+    /// The states of a behavior as they are shown, each with the action that led to it.
+    fn explain(&self, w: &mut Worker, states: &[Vec<Val>]) -> Vec<(String, Shown)> {
+        let mut out = Vec::new();
+        for (i, state) in states.iter().enumerate() {
+            let action = match (i.checked_sub(1), self.next) {
+                (Some(before), Some(next)) => self.action(w, next, states[before].clone(), state),
+                _ => "Initial predicate".to_owned(),
+            };
+            let next = states.get(i + 1).unwrap_or(state);
+            out.push((action, self.shown(w, state, next)));
+        }
+        out
+    }
+
+    fn shown(&self, w: &mut Worker, state: &[Val], next: &[Val]) -> Shown {
+        let vals = &self.p.values;
+        if let Some((_, alias)) = &self.p.alias {
+            w.state = state.to_vec();
+            w.next = next.to_vec();
+            // An alias that fails, as in the last state of some, leaves the state as it is.
+            if let Ok(v) = self.p.value(w, *alias)
+                && let Some(Data::Fun(names, of)) = vals.data(v)
+                && let Some(names) = vals.as_set(*names)
+                && names.iter().all(|&n| vals.as_str(n).is_some())
+            {
+                return names.iter().zip(of).map(|(&n, &v)| (vals.as_str(n).unwrap_or("").to_owned(), vals.show(v))).collect();
+            }
+        }
+        self.p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), vals.show(v))).collect()
+    }
+
+    /// The name and the arguments of the action that leads from one state to another.
+    fn action(&self, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -> String {
+        let p = self.p;
+        w.state = from;
+        let mut said = "Next".to_owned();
+        let named = p.steps(w, next, &mut |w| {
+            if w.next != to {
+                return Ok(false);
+            }
+            if let Some(Act::Named(name, args, _)) = p.acts.get(w.named as usize) {
+                let args: Vec<String> =
+                    p.arguments(w, args).into_iter().map(|(name, v)| format!("{name} = {}", p.values.show(v))).collect();
+                said = if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) };
+            }
+            Ok(true)
+        });
+        // The step was found before, so an error can only come from a way that wasn't it.
+        drop(named);
+        said
+    }
+}
+
+/// How many threads to use when the command line doesn't say.
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+/// A number with a `,` between thousands.
+pub(crate) fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}

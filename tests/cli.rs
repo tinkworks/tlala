@@ -1,5 +1,6 @@
 //! Runs the built binary the way CI does.
 
+use std::path::Path;
 use std::process::Command;
 
 #[test]
@@ -35,7 +36,7 @@ fn parse_names_the_line_and_column_of_an_error() {
 
 #[test]
 fn parse_says_when_tla_is_valid_but_not_read_yet() {
-    let out = tlala_parse("Inst.tla", "---- MODULE Inst ----\nI == INSTANCE Other\nX == I!Y\n====\n");
+    let out = tlala_parse("Inst.tla", "---- MODULE Inst ----\nX == \\AA y : y\n====\n");
     assert_eq!(out.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't read yet"));
 }
@@ -43,7 +44,7 @@ fn parse_says_when_tla_is_valid_but_not_read_yet() {
 /// An error after what tlala doesn't read yet is still an error (#35).
 #[test]
 fn parse_reports_a_syntax_error_after_what_it_doesnt_read_yet() {
-    let out = tlala_parse("Late.tla", "---- MODULE Late ----\nX == I!Y\nY == (1 +\n====\n");
+    let out = tlala_parse("Late.tla", "---- MODULE Late ----\nX == \\AA y : y\nY == (1 +\n====\n");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("Late.tla:4:1: expected an expression") && !err.contains("read yet"), "{err}");
@@ -165,6 +166,26 @@ fn parse_reads_number_forms_and_closure_postfixes() {
     }
 }
 
+/// `--table`: one line for each file, whatever becomes of it, and the highest exit code of all.
+#[test]
+fn parse_table_has_a_line_for_every_file() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("table");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("Good.tla"), "---- MODULE Good ----\nx == 1\n====\n").expect("write the spec");
+    std::fs::write(dir.join("Bad.tla"), "---- MODULE Bad ----\nx == \n====\n").expect("write the spec");
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+        .current_dir(&dir)
+        .args(["parse", "--table", "Good.tla", "Bad.tla", "None.tla"])
+        .output()
+        .expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let rows: Vec<Vec<&str>> = said.lines().map(|l| l.split('\t').collect()).collect();
+    let short: Vec<_> = rows.iter().map(|r| (r[0], r[1], r.len())).collect();
+    assert_eq!(short, [("Good.tla", "0", 3), ("Bad.tla", "1", 3), ("None.tla", "3", 3)], "{said}");
+}
+
 /// Commits `files` to a new repository `name` in `dir`, and returns its line of a pins file.
 #[cfg(unix)]
 fn pinned_repo(dir: &std::path::Path, name: &str, files: &[(&str, &str)]) -> String {
@@ -199,7 +220,8 @@ fn compare_parse_records_each_file_and_its_exit_code() {
         std::fs::remove_dir_all(&dir).expect("clear the test directory");
     }
     let ok = ("Ok.tla", "---- MODULE Ok ----\n====\n");
-    let good = pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == I!Y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
+    let good =
+        pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == \\AA y : y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
     let bad = pinned_repo(&dir, "bad", &[("Bad.tla", "---- MODULE Bad ----\nX ==\n====\n")]);
     let none = pinned_repo(&dir, "none", &[("README.md", "no specs\n")]);
     let gone = format!("repo\tgone\tfile://{}\t{}\n", dir.join("gone").display(), "0".repeat(40));
@@ -221,8 +243,8 @@ fn compare_parse_records_each_file_and_its_exit_code() {
         (out.status.code(), table, String::from_utf8_lossy(&out.stderr).into_owned())
     };
 
-    let read = "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:7: `!`, as in an instance's operator `M!Op`, \
-                is valid TLA+ that tlala doesn't read yet\n";
+    let read =
+        "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:6: temporal quantification is valid TLA+ that tlala doesn't read yet\n";
     let (code, table, err) = run(&good);
     assert_eq!((code, table.as_deref()), (Some(0), Some(read)), "{err}");
 

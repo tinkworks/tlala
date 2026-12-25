@@ -180,6 +180,7 @@ impl<'a> Printer<'a> {
                 self.text(" ");
                 self.text(symbol(op));
             }
+            Expr::Member(..) => self.todo.push(Piece::Expr(name, Place::Arg)),
             _ => self.text(self.t.word(name)),
         }
         if !args.is_empty() {
@@ -531,6 +532,21 @@ impl<'a> Printer<'a> {
             Expr::Bool(_) | Expr::At => self.text(t.word(e)),
             Expr::Op(op) => self.todo.push(Piece::Spaced(op)),
             Expr::Call(name, args) => self.applied(name, args),
+            Expr::Member(head, part) => {
+                // `Arg`: what `!` picks from takes no parentheses, and is a name, a step or a symbol, or one of
+                // them with arguments, or a part of it.
+                match t[head] {
+                    Expr::Op(_) => self.applied(head, List::EMPTY),
+                    _ => self.todo.push(Piece::Expr(head, Place::Arg)),
+                }
+                self.text("!");
+                match t[part] {
+                    // `M!(x)`: the arguments follow, with their parentheses.
+                    Expr::Op(Tok::LParen) => {}
+                    Expr::Op(op) => self.text(symbol(op)),
+                    _ => self.text(t.word(part)),
+                }
+            }
             Expr::Apply(f, args) => {
                 self.todo.push(Piece::Expr(f, Place::Applied));
                 self.text("[");
@@ -731,7 +747,7 @@ impl<'a> Printer<'a> {
         let expr = &t[e];
         // After a `CASE` without an `OTHER`, a `[]` that starts a definition, or another `CASE`'s arm, would
         // be one more arm. An operator's symbol could be taken for one applied to what follows.
-        let alone = matches!(expr, Expr::Case(_, None) | Expr::Op(_));
+        let alone = matches!(expr, Expr::Case(_, None) | Expr::Op(_)) || self.picks_symbol(e);
         // `r.SUBSET` and then `y == 1` would be a definition of `SUBSET y`.
         if let Expr::Field(_, name) = *expr
             && matches!(t.word(name), "SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")
@@ -763,7 +779,12 @@ impl<'a> Printer<'a> {
             },
             Place::Postfixed => !self.bracketed(e) && !matches!(expr, Expr::Prime(_) | Expr::Postfix(..)),
             // The dot of `<1>2.f` would be the step's.
-            Place::Applied => !self.bracketed(e) || matches!(expr, Expr::Step(_)),
+            Place::Applied => {
+                !self.bracketed(e)
+                    || matches!(expr, Expr::Step(_))
+                    // The dot of `M!1.f` would be the number's.
+                    || matches!(*expr, Expr::Member(_, part) if matches!(t[part], Expr::Num(_)))
+            }
         }
     }
 
@@ -778,7 +799,8 @@ impl<'a> Printer<'a> {
     fn bracketed(&self, e: ExprId) -> bool {
         match self.t[e] {
             // `+(a, b)` after another symbol could be one with it.
-            Expr::Call(name, _) => !matches!(self.t[name], Expr::Op(_)),
+            Expr::Call(name, _) => !self.starts_with_symbol(name),
+            Expr::Member(..) => !self.starts_with_symbol(e) && !self.picks_symbol(e),
             Expr::Name(_)
             | Expr::Num(_)
             | Expr::Decimal(..)
@@ -798,6 +820,22 @@ impl<'a> Printer<'a> {
             | Expr::FunctionSet(..)
             | Expr::Except(..) => true,
             _ => false,
+        }
+    }
+
+    /// Whether `e` is `M!+`, which could be taken for a symbol applied to what follows.
+    fn picks_symbol(&self, e: ExprId) -> bool {
+        matches!(self.t[e], Expr::Member(_, part) if matches!(self.t[part], Expr::Op(_)))
+    }
+
+    /// Whether what is called, or picked from, starts with an operator's symbol: `+`, or `+(a, b)!1`.
+    fn starts_with_symbol(&self, mut e: ExprId) -> bool {
+        loop {
+            e = match self.t[e] {
+                Expr::Op(_) => return true,
+                Expr::Member(head, _) | Expr::Call(head, _) => head,
+                _ => return false,
+            }
         }
     }
 
@@ -901,6 +939,7 @@ mod tests {
                 Expr::At => "@".to_owned(),
                 Expr::Op(op) => format!("Op({op:?})"),
                 Expr::Call(f, a) => node("Call", [sx(f), self.all(a)]),
+                Expr::Member(head, part) => node("Member", [sx(head), sx(part)]),
                 Expr::Apply(f, a) => node("Apply", [sx(f), self.all(a)]),
                 Expr::Field(r, f) => node("Field", [sx(r), sx(f)]),
                 Expr::Prefix(op, a) => node("Prefix", [format!("{op:?}"), sx(a)]),
@@ -1303,7 +1342,7 @@ mod tests {
                     return self.pick(ATOMS);
                 }
                 let d = depth - 1;
-                Ok(match self.below(36)? {
+                Ok(match self.below(38)? {
                     0 => self.pick(ATOMS)?,
                     1 => format!("({})", indented(&self.expr(d)?, 1)),
                     2..=6 => format!("{} {} {}", self.operand(d)?, self.pick(INFIX)?, self.operand(d)?),
@@ -1337,10 +1376,23 @@ mod tests {
                         0 => format!("[{}]_{}", self.expr(d)?, self.subscript(d)?),
                         _ => format!("<<{}>>_{}", self.expr(d)?, self.subscript(d)?),
                     },
+                    35 | 36 => self.member(d)?,
                     34 => format!("{}{}({})", self.pick(&["WF_", "SF_"])?, self.subscript(d)?, self.arg(d)?),
                     _ if self.in_proof && self.below(2)? == 0 => self.pick(&["<1>2", "<1>2(x)", "(<1>a).f"])?,
                     _ => format!("{} :: {}", self.pick(&["L", "L(x, y)", " + ", "TRUE"])?, self.operand(d)?),
                 })
+            }
+
+            /// `M!Op(x)!1` and its like.
+            fn member(&mut self, d: usize) -> Drawn {
+                let head = if self.in_proof { self.pick(&["M", "F", " + ", "<1>2"])? } else { self.pick(&["M", "F", " + "])? };
+                let args = if self.below(3)? == 0 { format!("({})", self.args(d)?) } else { String::new() };
+                let parts = self.some("", |g| {
+                    let part = g.pick(&["Op", "TRUE", "+", "/\\", "SUBSET", "^+", "1", "<<", ">>", ":", "@", ""])?;
+                    let takes = matches!(part.as_str(), "Op" | "TRUE" | "+" | "/\\" | "SUBSET" | "^+") && g.below(3)? == 0;
+                    Ok(if takes || part.is_empty() { format!("!{part}({})", g.args(d)?) } else { format!("!{part}") })
+                })?;
+                Ok(format!("{head}{args}{parts}"))
             }
 
             fn decls(&mut self, word: &str) -> Drawn {
@@ -1466,6 +1518,7 @@ mod tests {
             "BoxAction(",
             "BoxAssume",
             "BoxProve",
+            "Call(Member",
             "Call(Name",
             "Call(Op",
             "Call(Step",
@@ -1496,6 +1549,11 @@ mod tests {
             "Lambda(",
             "Let(Decls",
             "Let(Def",
+            "Member(Call",
+            "Member(Member",
+            "Member(Name",
+            "Member(Op",
+            "Member(Step",
             "Module M",
             "New(ACTION",
             "New(CONSTANT",

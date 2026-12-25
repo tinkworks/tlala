@@ -1182,15 +1182,24 @@ impl<'a> Parser<'a> {
     /// `!` parts, then `::` if it is a label.
     ///
     /// The parts are SANY's `BangExt`: `!Op`, `!Op(x)` or `!+(x, y)`, `!(x)`, and `!1`, `!<<`, `!>>`,
-    /// `!:` or `!@`. `what` names them where they aren't read yet.
-    fn applied(&mut self, head: ExprId, first: Token, left: Prec, what: &str) -> Result<ExprId> {
+    /// `!:` or `!@`.
+    fn applied(&mut self, mut head: ExprId, first: Token, left: Prec) -> Result<ExprId> {
         // Where a label starts, and where its arguments do.
         let mut label = Some((first, self.toks.count()));
         let mut args = self.op_args()?;
         while self.is(Tok::Bang) {
-            self.unsupported(what);
             self.toks.skip(1);
+            if !args.is_empty() {
+                head = self.tree.node(first.at(), Expr::Call(head, args));
+            }
             let (part, after) = (*self.raw(), self.toks.count() + 1);
+            let picked = match part.tok {
+                Tok::Num => Expr::Num(part.span),
+                tok if op_symbol(tok) || matches!(tok, Tok::LParen | Tok::LAngle | Tok::RAngle | Tok::Colon | Tok::At) => Expr::Op(tok),
+                _ => Expr::Name(part.span),
+            };
+            let picked = self.tree.node(part.at(), picked);
+            head = self.tree.node(first.at(), Expr::Member(head, picked));
             args = self.bang_part(left)?;
             // SANY's parser takes `M!L(x) ::` for a label, but not `M!L ::`.
             label = (!args.is_empty() && part.tok != Tok::LParen).then_some((part, after));
@@ -1461,7 +1470,7 @@ impl<'a> Parser<'a> {
                 if !matches!(self.peek(), Tok::LParen | Tok::Bang | Tok::ColonColon) {
                     return Ok(name);
                 }
-                self.applied(name, first, left, "`!`, as in an instance's operator `M!Op`,")
+                self.applied(name, first, left)
             }
             Tok::Num => Ok(self.number()),
             Tok::Str => {
@@ -1499,7 +1508,7 @@ impl<'a> Parser<'a> {
                 }
                 self.toks.skip(1);
                 let step = self.tree.node(at, Expr::Step(span));
-                self.applied(step, first, left, "a part of a step `<1>2!1`")
+                self.applied(step, first, left)
             }
             Tok::Lambda => self.fail(
                 "`LAMBDA` can only be a whole argument of an operator, `F(LAMBDA x : e)`, or what an instance's `WITH` puts in: \
@@ -1523,7 +1532,7 @@ impl<'a> Parser<'a> {
                 };
                 self.toks.skip(1);
                 let head = self.tree.node(at, alone);
-                self.applied(head, first, left, "`!`")
+                self.applied(head, first, left)
             }
         }
     }
@@ -1999,7 +2008,11 @@ mod tests {
                 Expr::Str(s) => format!("{:?}", t.string(s)),
                 Expr::Bool(b) => b.to_string(),
                 Expr::At => "@".into(),
-                Expr::Call(f, a) => format!("({} {})", t.word(f), self.all(a)),
+                Expr::Call(f, a) => {
+                    let name = if let Expr::Member(..) = t[f] { sx(f) } else { t.word(f).to_owned() };
+                    format!("({name} {})", self.all(a))
+                }
+                Expr::Member(head, part) => format!("(! {} {})", sx(head), t.word(part)),
                 Expr::Apply(f, a) => format!("([] {} {})", sx(f), self.all(a)),
                 Expr::Field(r, f) => format!("(. {} {})", sx(r), t.word(f)),
                 Expr::Prefix(op, a) | Expr::Postfix(op, a) => format!("({} {})", op.text(), sx(a)),
@@ -2292,7 +2305,7 @@ mod tests {
     fn errors_name_the_place_and_unsupported_forms_say_so() {
         let e = parse("---- MODULE M ----\nX == (a + \n====").unwrap_err();
         assert_eq!((e.line, e.col, e.unsupported), (3, 1, false));
-        let e = parse("---- MODULE M ----\nX == M!Op\n====").unwrap_err();
+        let e = parse("---- MODULE M ----\nX == \\AA y : y\n====").unwrap_err();
         assert!(e.unsupported, "{e:?}");
         let e = parse("---- MODULE M ----\nX == a = b = c\n====").unwrap_err();
         assert_eq!((e.line, e.col, e.msg.as_str()), (2, 12, "precedence conflict between `=` and `=`: add parentheses"));
@@ -2362,8 +2375,7 @@ mod tests {
     #[test]
     fn a_syntax_error_wins_over_what_isnt_read_yet() {
         assert_eq!(error("x = 1"), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false));
-        for unread in ["M!Op", "F(1)!2!<<", "M!+(1, 2)", "\\AA y, z : y", "M!F(LAMBDA y : y)!(1)", "[M!a]_M!v", "@!a", "+!1", "M!L(y) :: 1"]
-        {
+        for unread in ["\\AA y, z : y", "1 + (\\EE y : y)", "[a]_v /\\ \\AA y : M!F(LAMBDA x : x)!(1)"] {
             let (line, col, msg, unsupported) = error(&format!("x == {unread}\ny == \\EE z : 1"));
             assert!(unsupported && line == 2, "{unread}: {line}:{col}: {msg}");
             for (bad, line, col) in
@@ -2373,17 +2385,34 @@ mod tests {
                 assert_eq!((l, c, unsupported), (line, col, false), "{unread}, {bad}: {msg}");
             }
         }
-        for (src, col) in [("x == M!Op +", 1), ("THEOREM TRUE\n<1>1. TRUE\n<1> QED BY <1>1!1 1", 19)] {
+        for (src, col) in [("x == M!Op +", 1), ("x == M!L ::  1", 10), ("THEOREM TRUE\n<1>1. TRUE\n<1> QED BY <1>1!1 1", 19)] {
             let (_, c, msg, unsupported) = error(src);
             assert_eq!((c, unsupported), (col, false), "{src}: {msg}");
         }
         // `SUBSET y ==` is a definition to SANY's lexer.
         assert!(!error("x == M!SUBSET\ny == 1").3);
-        assert!(error("x == (M!SUBSET)\ny == 1").3);
+        module("x == (M!SUBSET)\ny == 1");
         // But a postfix operator's symbol starts none: `a^+` ends there.
         for op in ["^+", "^*", "^#"] {
-            assert!(error(&format!("x == M!{op}\ny == 1")).3, "{op}");
+            module(&format!("x == M!{op}\ny == 1"));
             module(&format!("THEOREM TRUE\n<1>1. DEFINE D0 == a{op}\n D1 == b\n<1> QED"));
+        }
+    }
+
+    /// What `!` picks is a name, an operator, a number, `<<`, `>>`, `:`, `@`, or arguments for what is bound.
+    #[test]
+    fn an_exclamation_mark_picks_a_part() {
+        for (src, tree) in [
+            ("M!Op", "(! M Op)"),
+            ("M(1)!Op(2, 3)", "((! (M 1) Op) 2 3)"),
+            ("F(1)!2!<<", "(! (! (F 1) 2) <<)"),
+            ("M!+(1, 2)", "((! M +) 1 2)"),
+            ("M!F(LAMBDA y : y)!(1)", ""),
+            ("[M!a]_M!v", "([]_ (! M a) (! M v))"),
+            ("Op!:", "(! Op :)"),
+        ] {
+            let found = body(src);
+            assert!(tree.is_empty() || found == tree, "{src}: {found}");
         }
     }
 

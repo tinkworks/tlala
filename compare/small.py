@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""TLC 1.7.4's answers for the small specs that `cargo t` holds tlala to.
+
+    python3 -I compare/small.py <tla2tools.jar>            write them
+    python3 -I compare/small.py <tla2tools.jar> --check    say whether they are still what TLC says
+
+tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
+TLA+ too, or `error`. `m1` and `m2` are model values.
+tests/checks/names.tsv: small modules, and whether TLC takes one (`ok`) or refuses a name in it (`refused`).
+tests/checks/expected.tsv and tests/specs/expected.tsv: each config there (`Spec.cfg`, or `Spec.what.cfg`
+of the same module), TLC's exit code, its verdict, the distinct states of a pass and the states of a counterexample. One worker, so that
+a counterexample is a shortest one. To add a case, add a line with the expression alone, or a config.
+"""
+
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECKS = HERE.parent / "tests" / "checks"
+SPECS = HERE.parent / "tests" / "specs"
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+from compare import parse  # noqa: E402
+from random_specs import Run  # noqa: E402
+
+NAMES_CONFIG = "INIT Init\nNEXT Next\n"
+
+
+def tlc(jar, spec, cfg, cwd):
+    with tempfile.TemporaryDirectory() as meta:
+        # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
+        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}", "-cp", jar]
+        cmd += ["tlc2.TLC", "-workers", "1"]
+        r = subprocess.run(cmd + ["-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
+    return r.stdout + r.stderr, r.returncode
+
+
+def values(run, exprs):
+    # A JVM of its own: TLC writes the fields of a record in the order in which it first met their names.
+    run.fresh()
+    said = []
+    for i in range(0, len(exprs), 50):
+        said += run.tlc_values(exprs[i : i + 50])
+    wrong = [e for e, (v, _) in zip(exprs, said) if v in ("syntax", "slow")]
+    if wrong:
+        sys.exit(f"TLC can't read {wrong[0]}")
+    return [re.sub(r"\\(.)", r"\1", v) for v, _ in said]
+
+
+def names(jar, row):
+    """Whether TLC takes a module of names.tsv."""
+    extends, units = row
+    units = units.replace(" ;; ", "\n")
+    with tempfile.TemporaryDirectory() as d:
+        for f in CHECKS.glob("Names*.tla"):
+            shutil.copy(f, d)
+        text = f"EXTENDS {extends}\nVARIABLE x\n{units}\nInit == x = 0\nNext == x' = x\n"
+        Path(d, "T.tla").write_text(f"---- MODULE T ----\n{text}====\n")
+        Path(d, "T.cfg").write_text(NAMES_CONFIG)
+        text, code = tlc(jar, "T.tla", "T.cfg", d)
+    if code not in (0, 150):
+        sys.exit(text)
+    return "refused" if code else "ok"
+
+
+def answer(jar, cfg):
+    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent)
+    r = parse(text, code)
+    if r["verdict"].startswith("error"):
+        # TLC names an action property of an instance by its place in the text.
+        r["verdict"] = "action property" if "Error: Action property " in text else "error"
+    # TLC doesn't number a state that is initial.
+    if "is violated by the initial state" in text:
+        r["trace"] = 1
+    return [cfg.name, code, r["verdict"], r.get("distinct", "") if r["verdict"] == "pass" else "", r["trace"]]
+
+
+def main():
+    jar = str(Path(sys.argv[1]).resolve())
+    old = (CHECKS / "values.tsv").read_text()
+    exprs = [ln.split("\t")[0] for ln in old.splitlines() if ln and not ln.startswith("# ")]
+    comments = [ln for ln in old.splitlines() if ln.startswith("# ")]
+    lines = (CHECKS / "names.tsv").read_text().splitlines()
+    modules = [tuple(ln.split("\t")[:2]) for ln in lines if not ln.startswith("# ")]
+    about = [ln for ln in lines if ln.startswith("# ")]
+    configs = sorted(CHECKS.glob("*.cfg")) + sorted(SPECS.glob("*.cfg"))
+    run = Run(jar, None)
+    with ThreadPoolExecutor(6) as pool:
+        answers = pool.map(lambda c: answer(jar, c), configs)
+        shares = [exprs[i::3] for i in range(3)]
+        found = list(pool.map(lambda e: dict(zip(e, values(run, e))), shares))
+        answers = list(zip(configs, answers))
+        taken = list(pool.map(lambda m: names(jar, m), modules))
+    by = {k: v for f in found for k, v in f.items()}
+    new = "\n".join(comments + [f"{e}\t{by[e]}" for e in exprs]) + "\n"
+    files = {CHECKS / "values.tsv": new}
+    files[CHECKS / "names.tsv"] = "\n".join(about + ["\t".join([*m, t]) for m, t in zip(modules, taken)]) + "\n"
+    for folder in (CHECKS, SPECS):
+        rows = [["config", "exit", "verdict", "distinct", "trace"], *(a for c, a in answers if c.parent == folder)]
+        files[folder / "expected.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in rows)
+    if "--check" in sys.argv:
+        wrong = [str(f) for f, now in files.items() if f.read_text() != now]
+        print("small: TLC's answers are" + (" not the recorded ones: " + ", ".join(wrong) if wrong else " the recorded ones"))
+        sys.exit(1 if wrong else 0)
+    for f, now in files.items():
+        f.write_text(now)
+
+
+if __name__ == "__main__":
+    main()

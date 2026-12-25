@@ -1,0 +1,190 @@
+//! Tables that threads fill together: items that get a number and stay where they are, and an index that
+//! finds the number of an item by its hash.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// A hash of some numbers. Its high half and its low half are both good.
+pub(crate) fn hash(seed: u32, parts: impl IntoIterator<Item = u32>) -> u64 {
+    let mut h = u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x2545_F491_4F6C_DD1D;
+    for p in parts {
+        h = (h.rotate_left(23) ^ u64::from(p)).wrapping_mul(0xF135_7AEA_2E62_A9C5);
+    }
+    h ^= h >> 32;
+    h = h.wrapping_mul(0x9FB2_1C65_1E98_DF25);
+    h ^ h >> 29
+}
+
+const CHUNK: usize = 1 << 14;
+const ROWS: usize = 1 << 16;
+/// Enough for every number a [`crate::value::Val`] can hold.
+const CHUNKS: usize = (1 << 17) - 1;
+
+/// Items by number. One that is there never moves, so reading takes no lock.
+pub(crate) struct Items<T> {
+    chunks: Vec<OnceLock<Box<[OnceLock<T>]>>>,
+    len: AtomicU32,
+}
+
+impl<T> Items<T> {
+    pub(crate) fn new() -> Self {
+        Self { chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0) }
+    }
+
+    pub(crate) fn push(&self, item: T) -> u32 {
+        let n = self.len.fetch_add(1, Ordering::Relaxed);
+        let chunk = self.chunks[n as usize / CHUNK].get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
+        _ = chunk[n as usize % CHUNK].set(item);
+        n
+    }
+
+    pub(crate) fn get(&self, n: u32) -> &T {
+        let item = self.chunks[n as usize / CHUNK].get().and_then(|c| c[n as usize % CHUNK].get());
+        item.expect("a number is given out once its item is in place")
+    }
+}
+
+/// Rows of `W` numbers.
+pub(crate) struct Rows<const W: usize> {
+    chunks: Vec<OnceLock<Box<[[AtomicU32; W]]>>>,
+    len: AtomicU32,
+}
+
+impl<const W: usize> Rows<W> {
+    pub(crate) fn new() -> Self {
+        Self { chunks: (0..1 << 15).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0) }
+    }
+
+    pub(crate) fn len(&self) -> u32 {
+        self.len.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn push(&self, row: [u32; W]) -> u32 {
+        let n = self.len.fetch_add(1, Ordering::Relaxed);
+        let new = || (0..ROWS).map(|_| [const { AtomicU32::new(0) }; W]).collect();
+        let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
+        for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
+            to.store(from, Ordering::Relaxed);
+        }
+        n
+    }
+
+    pub(crate) fn get(&self, n: u32) -> [u32; W] {
+        let row = &self.chunks[n as usize / ROWS].get().expect("a number is given out once its row is in place")[n as usize % ROWS];
+        std::array::from_fn(|i| row[i].load(Ordering::Relaxed))
+    }
+}
+
+const SHARDS: usize = 1 << 10;
+
+/// Finds an item's number by its hash. It is split by hash into parts with a lock each, so threads rarely
+/// wait for each other.
+pub(crate) struct Index {
+    shards: Box<[Mutex<Shard>]>,
+}
+
+/// An open table of the hash's low half and the item's number plus one; 0 is a free place.
+#[derive(Default)]
+struct Shard {
+    slots: Vec<u64>,
+    len: usize,
+}
+
+/// The place for an item that wasn't there. Its part of the index stays locked until it is filled.
+pub(crate) struct Gap<'a> {
+    shard: MutexGuard<'a, Shard>,
+    at: usize,
+    tag: u64,
+}
+
+impl Gap<'_> {
+    pub(crate) fn fill(mut self, number: u32) -> u32 {
+        let at = self.at;
+        self.shard.slots[at] = self.tag | u64::from(number + 1);
+        self.shard.len += 1;
+        number
+    }
+}
+
+impl Index {
+    pub(crate) fn new() -> Self {
+        Self { shards: (0..SHARDS).map(|_| Mutex::default()).collect() }
+    }
+
+    /// The number of the item with this hash that `is` says is the one, or the place for a new one.
+    pub(crate) fn find_or_add(&self, hash: u64, is: impl Fn(u32) -> bool) -> Result<u32, Gap<'_>> {
+        let tag = hash << 32;
+        let mut shard = self.shards[(hash >> 54) as usize].lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shard.len * 8 >= shard.slots.len() * 5 {
+            shard.grow();
+        }
+        let mask = shard.slots.len() - 1;
+        let mut at = place(tag) & mask;
+        loop {
+            let slot = shard.slots[at];
+            if slot == 0 {
+                return Err(Gap { shard, at, tag });
+            }
+            #[expect(clippy::cast_possible_truncation, reason = "the low half is the number")]
+            let number = slot as u32;
+            if slot & !0xFFFF_FFFF == tag && is(number - 1) {
+                return Ok(number - 1);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
+
+fn place(tag: u64) -> usize {
+    (tag >> 32) as usize
+}
+
+impl Shard {
+    fn grow(&mut self) {
+        let old = std::mem::take(&mut self.slots);
+        self.slots = vec![0; (old.len() * 2).max(8)];
+        let mask = self.slots.len() - 1;
+        for slot in old.into_iter().filter(|&s| s != 0) {
+            let mut at = place(slot) & mask;
+            while self.slots[at] != 0 {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = slot;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Threads that add the same items at once agree on each one's number, and each item is in once.
+    #[test]
+    fn threads_agree_on_every_number() {
+        let (items, index) = (Items::new(), Index::new());
+        let add = |n: u32| match index.find_or_add(hash(0, [n]), |i| *items.get(i) == n) {
+            Ok(i) => i,
+            Err(gap) => gap.fill(items.push(n)),
+        };
+        let all: Vec<Vec<u32>> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..4).map(|_| s.spawn(|| (0..40_000).map(add).collect())).collect();
+            threads.into_iter().map(|t| t.join().expect("a thread that adds")).collect()
+        });
+        assert!(all.iter().all(|a| *a == all[0]));
+        let mut numbers = all[0].clone();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (0..40_000).collect::<Vec<_>>());
+        assert!((0..40_000).all(|n| *items.get(all[0][n as usize]) == n));
+    }
+
+    /// Items of one hash are told apart by what they are.
+    #[test]
+    fn items_with_one_hash_are_told_apart() {
+        let index = Index::new();
+        for n in 0..100 {
+            let Err(gap) = index.find_or_add(42, |i| i == n) else { panic!("{n} is there already") };
+            gap.fill(n);
+        }
+        assert!((0..100).all(|n| matches!(index.find_or_add(42, |i| i == n), Ok(i) if i == n)));
+    }
+}
