@@ -147,13 +147,14 @@ indexed! {
 
 /// Making a tree.
 impl Tree {
-    /// A tree without a module yet, with room for the expressions of `tokens` tokens.
-    pub(crate) fn new(tokens: usize) -> Self {
-        let mut lists = Vec::with_capacity(tokens / 2 + 1);
+    /// A tree without a module yet, with room for the expressions of most texts of `len` bytes. Room that
+    /// isn't used takes no memory, and tables that grow would be copied.
+    pub(crate) fn new(len: usize) -> Self {
+        let mut lists = Vec::with_capacity(len / 8 + 1);
         lists.push(number(0));
         Self {
             src: String::new(),
-            nodes: Vec::with_capacity(tokens / 2),
+            nodes: Vec::with_capacity(len / 8),
             lists,
             bounds: Vec::new(),
             defs: Vec::new(),
@@ -284,11 +285,12 @@ pub(crate) enum Unit {
     Constants(Vec<Decl>),
     Variables(Vec<Span>),
     Assume(ExprId),
-    Theorem(Theorem),
+    /// In a box, as `Use` is: they are large and rare, and every unit takes as much as the largest.
+    Theorem(Box<Theorem>),
     Recursive(Vec<Decl>),
     Def(DefId),
     /// `USE` or `HIDE` outside a proof.
-    Use(Use),
+    Use(Box<Use>),
     /// `INSTANCE M WITH ...`, or `LOCAL INSTANCE ...`.
     Instance {
         local: bool,
@@ -297,6 +299,8 @@ pub(crate) enum Unit {
     /// A module nested in this one.
     Module(ModuleId),
 }
+
+const _: () = assert!(size_of::<Unit>() <= 32);
 
 /// `INSTANCE M WITH a <- e, + <- F`: the module, and what each of its constants and variables is
 /// replaced by (a name, or an operator's symbol).
