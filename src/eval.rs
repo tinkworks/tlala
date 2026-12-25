@@ -5,7 +5,7 @@
 use crate::lexer::small;
 use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, Program, Root, VARS};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
-use crate::value::{Data, EMPTY_SEQ, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, Values, fault};
+use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, Values, fault};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -465,12 +465,34 @@ impl Program {
                 Val::bool(self.is_in(w, v, kids[1])?)
             }
             Op::SubsetEq => {
-                let (a, b) = (self.eval(w, kids[0])?, self.eval(w, kids[1])?);
-                Val::bool(vals.subset(a, b)?)
+                let a = self.eval(w, kids[0])?;
+                if let Some(b) = self.operand(w, kids[1])? {
+                    return Ok(Val::bool(vals.subset(a, b)?));
+                }
+                for &e in vals.elems(a)? {
+                    if !self.is_in(w, e, kids[1])? {
+                        return Ok(FALSE);
+                    }
+                }
+                TRUE
             }
-            Op::Cup | Op::Cap | Op::Minus => {
+            Op::Cup => {
                 let (a, b) = (self.eval(w, kids[0])?, self.eval(w, kids[1])?);
                 self.join(op, a, b)?
+            }
+            Op::Cap | Op::Minus => match (self.operand(w, kids[0])?, self.operand(w, kids[1])?) {
+                (Some(a), Some(b)) => self.join(op, a, b)?,
+                // One has no value, as `{n \in Nat : n > 0}`: it is asked about each element of the other.
+                (Some(a), None) => self.pick(w, a, kids[1], op == Op::Cap)?,
+                (None, Some(b)) if op == Op::Cap => self.pick(w, b, kids[0], true)?,
+                (None, _) => self.eval(w, kids[0])?,
+            },
+            Op::Parts(n, longer) => {
+                let v = self.eval(w, kids[0])?;
+                match vals.as_seq(v) {
+                    Some(all) if all.len() == n as usize || longer && all.len() > n as usize => self.eval(w, kids[1])?,
+                    _ => return fault(format!("{} isn't a tuple of {n}, as the pattern it is bound to", vals.show(v))),
+                }
             }
             Op::Union => {
                 let all = self.eval(w, kids[0])?;
@@ -887,7 +909,8 @@ impl Program {
     fn is_in_parts(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<Option<bool>> {
         let kids = self.kids(set);
         let vals = &self.values;
-        Ok(match self.nodes[set as usize].op {
+        let op = self.nodes[set as usize].op;
+        Ok(match op {
             Op::Once(_) | Op::Memo(_) => Some(self.is_in(w, v, kids[0])?),
             Op::Call(f) if kids.is_empty() => {
                 let func = &self.funcs[f as usize];
@@ -917,7 +940,8 @@ impl Program {
             }
             Op::Functions => {
                 let dom = self.eval(w, kids[0])?;
-                if vals.domain_of(v)? != Some(vals.full(dom)?) {
+                // Whether it is a function with that domain, or can't be compared with one.
+                if !vals.is_from(v, dom)? {
                     return Ok(Some(false));
                 }
                 for (_, y) in self.pairs(v)? {
@@ -927,8 +951,24 @@ impl Program {
                 }
                 Some(true)
             }
+            Op::Seqs | Op::Product => {
+                // What isn't a tuple is told from one as for any set of them.
+                let all = Sym::Seqs(EMPTY_SET);
+                let Some(parts) = vals.as_seq(v) else {
+                    return vals.contains(vals.sym(&if op == Op::Seqs { all } else { Sym::Product([].into()) }), v).map(Some);
+                };
+                if op == Op::Product && parts.len() != kids.len() {
+                    return Ok(Some(false));
+                }
+                for (i, &x) in parts.iter().enumerate() {
+                    if !self.is_in(w, x, kids[if op == Op::Seqs { 0 } else { i }])? {
+                        return Ok(Some(false));
+                    }
+                }
+                Some(true)
+            }
             Op::Records(names) => {
-                if vals.domain_of(v)? != Some(names) {
+                if !vals.has_fields(v, names)? {
                     return Ok(Some(false));
                 }
                 for ((_, y), &k) in self.pairs(v)?.into_iter().zip(kids) {
@@ -1108,6 +1148,18 @@ impl Program {
         }
     }
 
+    /// The elements of `from` that are in the set `of` gives, or those that aren't.
+    #[cold]
+    fn pick(&self, w: &mut Worker, from: Val, of: NodeId, there: bool) -> Out<Val> {
+        let mut kept = Vec::new();
+        for &e in self.values.elems(from)? {
+            if self.is_in(w, e, of)? == there {
+                kept.push(e);
+            }
+        }
+        Ok(self.values.sorted_set(&kept))
+    }
+
     /// The value of a set that is a part of another, or nothing if it has none only because it can't be written
     /// out, as `{n \in Nat : n > 0}`: TLC holds that as it is. Any other failure is the spec's.
     fn operand(&self, w: &mut Worker, set: NodeId) -> Out<Option<Val>> {
@@ -1134,7 +1186,10 @@ impl Program {
             Op::Filter(_) if !self.operand(w, kids[1])?.is_some_and(|of| listed(&self.values, of)) => {}
             Op::Cup | Op::Cap | Op::Minus | Op::Functions | Op::Records(_) | Op::Product | Op::Subsets | Op::Seqs => {
                 for &k in kids {
-                    self.operand(w, k)?;
+                    // What isn't a set is the failure.
+                    if self.operand(w, k)?.is_some_and(|v| self.values.as_set(v).is_none() && self.values.as_sym(v).is_none()) {
+                        return Err(e);
+                    }
                 }
             }
             Op::Union if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) => {

@@ -131,6 +131,9 @@ pub(crate) enum Op {
     Arith(Arith),
     Neg,
     Lib(Lib),
+    /// Its second part, if the first is a sequence of so many elements, or with `true` of at least so many: what
+    /// `<<x, y>> \in S` binds.
+    Parts(u32, bool),
     /// Whether an action has a step from the state.
     Enabled(ActId),
     /// An error to report if this is ever evaluated ([`Program::texts`]).

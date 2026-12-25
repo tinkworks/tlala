@@ -125,15 +125,17 @@ fn expressions_have_tlcs_values() {
     let rows: Vec<(&str, &str)> = table.lines().filter(|l| !l.starts_with("# ")).filter_map(|l| l.split_once('\t')).collect();
     assert!(rows.len() > 150);
     // TLC's value is TLA+ too. An assumption that is false is named by its number.
+    let head = format!("{HEAD}CONSTANTS m1, m2\n");
+    let config = "CONSTANTS\nm1 = m1\nm2 = m2\n";
     let good: Vec<_> = rows.iter().filter(|r| r.1 != "error").collect();
     let all = good.iter().fold(String::new(), |all, (e, v)| all + "ASSUME (" + e + ") = (" + v + ")\n");
-    let out = check_text("values", &format!("{HEAD}{all}====\n"), "");
+    let out = check_text("values", &format!("{head}{all}====\n"), config);
     let said = text(&out);
     let wrong = said.lines().find(|l| l.starts_with("Error")).unwrap_or_default();
     let number = wrong.split(' ').find_map(|w| w.parse::<usize>().ok());
     assert!(out.status.success(), "{wrong} {:?}", number.and_then(|n| good.get(n - 1)));
     for (i, (e, _)) in rows.iter().filter(|r| r.1 == "error").enumerate() {
-        let out = check_text(&format!("error{i}"), &format!("{HEAD}ASSUME PrintT(ToString({e}))\n====\n"), "");
+        let out = check_text(&format!("error{i}"), &format!("{head}ASSUME PrintT(ToString({e}))\n====\n"), config);
         assert_eq!(out.status.code(), Some(5), "{e}: {}", text(&out));
     }
 }
@@ -152,7 +154,8 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ("temporal", SPEC.replace("x < 2", "\\EE y : y = x"), CONFIG, 4, "T.tla:6:7: "),
         ("name", SPEC.to_owned(), "INIT Init\nNEXT Nxt\n", 5, "`Nxt`"),
         ("value", SPEC.replace("x < 2", "x < \"a\""), CONFIG, 5, "T.tla:6:11: expected an integer, found \"a\""),
-        ("unassigned", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "x"),
+        ("unassigned", SPEC.replace("Init == x = 0", "Init == x = x"), CONFIG, 5, "x"),
+        ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
     ] {
         let out = check_text(test, &spec, config);
@@ -165,6 +168,20 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let out = check(&checks().join("Clock.tla"), Path::new("no-such-file.cfg"), &[]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+}
+
+/// Where README.md says that tlala's answer isn't TLC's.
+#[test]
+fn what_differs_from_tlc_is_as_the_readme_says() {
+    for (test, spec, config, code) in [
+        ("itself", "ASSUME (Nat \\cup {1}) = (Nat \\cup {1}) /\\ [{} -> {}] = [{} -> {1}]\n", "", 0),
+        ("always", "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nP == <>TRUE\n", "SPECIFICATION S\nPROPERTY P\n", 0),
+        ("empty", "ASSUME [[i \\in {} |-> 1] EXCEPT ![\"a\"] = 1] = <<>>\n", "", 5),
+        ("record", "ASSUME [i \\in {\"a\", \"b\"} |-> 1] # <<1>>\n", "", 5),
+    ] {
+        let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
+        assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
+    }
 }
 
 /// Listing the union fails halfway, and the other side has the answer: what was listed by then is no part of the

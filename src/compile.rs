@@ -194,6 +194,8 @@ struct Compiler<'t> {
     inner: HashSet<usize>,
     /// The context where the `ENABLED` is written that what is compiled is in.
     enabled: Option<usize>,
+    /// The variables, as bits, that the part of `Init` or `Next` before what is compiled gives a value.
+    given: Option<u128>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -264,6 +266,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         renamed: HashMap::new(),
         inner: HashSet::new(),
         enabled: None,
+        given: None,
         leveling: false,
         next: None,
         levels: HashMap::new(),
@@ -337,6 +340,13 @@ impl<'t> Compiler<'t> {
         if next.len() > 1 {
             return fault("the specification has two `[][Next]_v`: tlala reads one");
         }
+        for (e, s) in &init {
+            if self.config.init.is_some() && self.level(*e, s)? == 0 {
+                return fault("the first state follows from an `INIT` that has no variable in it: TLC refuses that");
+            }
+            self.holds_or_varies("the specification, whose first state", *e, s)?;
+        }
+        self.given = Some(0);
         self.p.init = self.root(|c| {
             let all = init.iter().map(|(e, s)| c.act(*e, s, true, false)).collect::<Out<Vec<_>>>()?;
             Ok(c.all_of(all))
@@ -346,8 +356,14 @@ impl<'t> Compiler<'t> {
             self.p.next = Some(self.root(|c| c.act(*e, s, false, true))?);
         }
 
+        self.given = None;
         let each = |c: &mut Self, names: &'t [(String, usize)]| -> Out<Vec<Named>> {
-            names.iter().map(|(name, line)| Ok((name.clone(), c.checked(name, *line, &scope)?))).collect()
+            let one = |(name, line): &'t (String, usize)| {
+                let (e, at) = c.asked(name, *line, &scope)?;
+                c.holds_or_varies(&format!("`{name}`, which the config's line {line} asks for,"), e, &at)?;
+                Ok((name.clone(), c.checked(name, *line, &scope)?))
+            };
+            names.iter().map(one).collect()
         };
         self.p.invariants = each(self, &config.invariants)?;
         self.p.constraints = each(self, &config.constraints)?;
@@ -374,6 +390,22 @@ impl<'t> Compiler<'t> {
         }
         if let Some((name, line)) = &config.postcondition {
             return fault(format!("the config's line {line} has the `POSTCONDITION` `{name}`: that can't be checked yet"));
+        }
+        Ok(())
+    }
+
+    /// Fails where `e` has no variable in it and isn't true, as TLC does: a constraint that no state is within leaves
+    /// nothing to check.
+    fn holds_or_varies(&mut self, what: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
+        if self.level(e, scope)? == 0 {
+            let root = self.root(|c| c.expr(e, scope))?;
+            let mut w = Worker::new(&self.p);
+            // One that has no value fails when a state asks for it, if there is one.
+            if let Ok(v) = self.p.value(&mut w, root)
+                && v != TRUE
+            {
+                return fault(format!("{what} is {} whatever the state", self.p.values.show(v)));
+            }
         }
         Ok(())
     }
@@ -1448,6 +1480,34 @@ impl<'t> Compiler<'t> {
         Ok(Some((first, sets, inside)))
     }
 
+    /// The slots that hold a tuple whose parts `bounds` bind, `<<x, y>> \in S`, and how many parts.
+    fn tuples(&mut self, bounds: &[Bound], first: u32, scope: &Scope<'t>) -> Vec<(NodeId, u32)> {
+        let t = self.tree(scope.tree);
+        let mut found = Vec::new();
+        for (i, v) in bounds.iter().flat_map(|b| t.list(b.vars)).enumerate() {
+            if let Expr::Tuple(parts) = t[v] {
+                let slot = self.node(Op::Slot(first + crate::lexer::small(i)), &[]);
+                found.push((slot, crate::lexer::small(t.list(parts).len())));
+            }
+        }
+        found
+    }
+
+    /// `body` behind a guard for each tuple that `bounds` take apart.
+    fn guarded(&mut self, bounds: &[Bound], first: u32, scope: &Scope<'t>, body: ActId) -> ActId {
+        let mut all = Vec::new();
+        for (slot, n) in self.tuples(bounds, first, scope) {
+            let yes = self.constant(TRUE);
+            let fits = self.node(Op::Parts(n, false), &[slot, yes]);
+            all.push(self.add_act(Act::Guard(fits)));
+        }
+        if all.is_empty() {
+            return body;
+        }
+        all.push(body);
+        self.all_of(all)
+    }
+
     /// Binds a name to `node`, or the names of a tuple to its parts.
     fn bind_names(&mut self, names: &[&'t str], tuple: bool, node: NodeId, mut scope: Scope<'t>) -> Scope<'t> {
         for (i, &name) in names.iter().enumerate() {
@@ -1476,7 +1536,12 @@ impl<'t> Compiler<'t> {
         let Some((first, sets, inside)) = self.bounds(bounds, scope)? else {
             return Ok(self.failing("a bound without a set can't be checked: `\\A x : P` and `CHOOSE x : P` have too many values"));
         };
-        let body = self.expr(body, &inside)?;
+        let mut body = self.expr(body, &inside)?;
+        // As in TLC, a filter and a function take a longer tuple than the pattern.
+        let longer = matches!(op(first), Op::Filter(_) | Op::Function(_));
+        for (slot, n) in self.tuples(bounds, first, scope) {
+            body = self.node(Op::Parts(n, longer), &[slot, body]);
+        }
         Ok(self.node(op(first), &[&[body], &sets[..]].concat()))
     }
 
@@ -2070,6 +2135,21 @@ impl<'t> Compiler<'t> {
         Ok(self.add_act(Act::Guard(node)))
     }
 
+    /// The variables that `a` gives a value whatever way it goes, as bits.
+    fn gives(&self, a: ActId) -> u128 {
+        let each = |all: &[ActId]| all.iter().map(|&a| self.gives(a)).reduce(|a, b| a & b).unwrap_or(0);
+        match &self.p.acts[a as usize] {
+            // Those of instances, numbered past the spec's own, are only for `ENABLED`.
+            Act::Set(v, _) | Act::In(v, _) | Act::Same(v) => 1_u128.checked_shl(*v).unwrap_or(0),
+            Act::All(all) => all.iter().fold(0, |sum, &a| sum | self.gives(a)),
+            Act::Any(any) => each(any),
+            Act::If(_, a, b) => self.gives(*a) & self.gives(*b),
+            Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
+            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) => self.gives(*a),
+            Act::Forall(..) | Act::Guard(_) => 0,
+        }
+    }
+
     fn only_guards(&self, a: ActId) -> bool {
         match &self.p.acts[a as usize] {
             Act::Guard(_) => true,
@@ -2084,7 +2164,10 @@ impl<'t> Compiler<'t> {
     fn act(&mut self, e: ExprId, scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
         let at = (crate::lexer::small(scope.tree), self.tree(scope.tree).at(e));
         let before = std::mem::replace(&mut self.at, at);
-        let act = self.deeper(|c| c.act_here(e, scope, init, spine)).map_err(|mut err| {
+        // As in TLC, once each variable has a value the rest is one condition: `x' = 1 /\ (A \/ B)` is one step.
+        let done = self.enabled.is_none() && self.given.is_some_and(|g| g.count_ones() as usize == self.p.vars.len());
+        let make = |c: &mut Self| if done { c.guard(e, scope) } else { c.act_here(e, scope, init, spine) };
+        let act = self.deeper(make).map_err(|mut err| {
             err.at.get_or_insert(at);
             err
         })?;
@@ -2092,13 +2175,21 @@ impl<'t> Compiler<'t> {
         Ok(act)
     }
 
+    #[expect(clippy::too_many_lines, reason = "an arm for each kind of expression")]
     fn act_here(&mut self, e: ExprId, scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
         let t = self.tree(scope.tree);
         match t[e] {
             Expr::And(_) | Expr::Infix(Tok::And, ..) => {
                 let all = self.chain(Tok::And, e, scope.tree);
-                let all = all.into_iter().map(|e| self.act(e, scope, init, false)).collect::<Out<Vec<_>>>()?;
-                Ok(self.all_of(all))
+                let before = self.given;
+                let mut acts = Vec::with_capacity(all.len());
+                for e in all {
+                    let act = self.act(e, scope, init, false)?;
+                    self.given = self.given.map(|g| g | self.gives(act));
+                    acts.push(act);
+                }
+                self.given = before;
+                Ok(self.all_of(acts))
             }
             Expr::Or(_) | Expr::Infix(Tok::Or, ..) => {
                 let any = self.chain(Tok::Or, e, scope.tree);
@@ -2109,6 +2200,7 @@ impl<'t> Compiler<'t> {
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
                 let Some((first, sets, inside)) = self.bounds(&bounds, scope)? else { return self.guard(e, scope) };
                 let body = self.act(body, &inside, init, spine)?;
+                let body = self.guarded(&bounds, first, scope, body);
                 Ok(self.add_act(Act::Exists(first, sets, body)))
             }
             Expr::Forall(bounds, body) => {
@@ -2121,6 +2213,7 @@ impl<'t> Compiler<'t> {
                 if self.only_guards(body) {
                     return self.guard(e, scope);
                 }
+                let body = self.guarded(&bounds, first, scope, body);
                 Ok(self.add_act(Act::Forall(first, sets, body)))
             }
             Expr::If(parts) => {
@@ -2403,6 +2496,7 @@ impl<'t> Compiler<'t> {
 
     fn split_property(&mut self, name: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
         self.conjuncts(e, scope, &mut |c, e, s| {
+            c.holds_or_varies(&format!("a part of the property `{name}`"), e, s)?;
             let of = match c.temporal(e, s)? {
                 Temporal::Holds(root, false) => {
                     c.p.first.push((name.to_owned(), root));

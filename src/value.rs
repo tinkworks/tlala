@@ -235,14 +235,27 @@ impl Values {
             if all.contains(&v) {
                 continue;
             }
-            let (mut low, mut high) = (0, all.len());
-            while low < high {
-                let middle = usize::midpoint(low, high);
-                if self.cmp(all[middle], v)? == Ordering::Less { low = middle + 1 } else { high = middle }
+            if let Err(at) = self.place(&all, v)? {
+                all.insert(at, v);
             }
-            all.insert(low, v);
         }
         Ok(self.sorted_set(&all))
+    }
+
+    /// Where `v` is in the sorted `set`, or where it would go. It asks TLC's questions in TLC's order, as whether two
+    /// values can be compared may depend on which one is asked: a record fails with a longer sequence, but not the
+    /// other way round.
+    fn place(&self, set: &[Val], v: Val) -> Out<Result<usize, usize>> {
+        let (mut low, mut high) = (0, set.len());
+        while low < high {
+            let middle = usize::midpoint(low, high);
+            match self.cmp(v, set[middle])? {
+                Ordering::Equal => return Ok(Ok(middle)),
+                Ordering::Less => high = middle,
+                Ordering::Greater => low = middle + 1,
+            }
+        }
+        Ok(Err(low))
     }
 
     pub(crate) fn sorted_set(&self, vals: &[Val]) -> Val {
@@ -252,19 +265,39 @@ impl Values {
     fn sort(&self, vals: &mut Vec<Val>) -> Out<()> {
         if vals.iter().all(|v| v.small().is_some()) {
             vals.sort_unstable_by_key(|v| v.0.cast_signed());
+        } else if vals.len() <= 16 {
+            return self.insert_each(vals);
         } else {
-            let mut wrong = None;
-            vals.sort_by(|&a, &b| {
-                self.cmp(a, b).unwrap_or_else(|e| {
-                    wrong.get_or_insert(e);
+            let mut wrong = false;
+            let mut sorted = vals.clone();
+            sorted.sort_by(|&a, &b| {
+                self.cmp(a, b).unwrap_or_else(|_| {
+                    wrong = true;
                     Ordering::Equal
                 })
             });
-            if let Some(e) = wrong {
-                return Err(e);
+            if wrong {
+                return self.insert_each(vals);
             }
+            *vals = sorted;
         }
         vals.dedup();
+        Ok(())
+    }
+
+    /// Sorts `vals` as TLC does, one after the other: which two it compares says whether a set of values of
+    /// different kinds is an error.
+    fn insert_each(&self, vals: &mut Vec<Val>) -> Out<()> {
+        let mut n = 0;
+        for i in 0..vals.len() {
+            let v = vals[i];
+            if let Err(at) = self.place(&vals[..n], v)? {
+                vals.copy_within(at..n, at + 1);
+                vals[at] = v;
+                n += 1;
+            }
+        }
+        vals.truncate(n);
         Ok(())
     }
 
@@ -388,11 +421,10 @@ impl Values {
                 Ok(self.sorted_set(&(*a..=*b).map(|n| self.int(n)).collect::<Vec<_>>()))
             }
             Sym::Nat | Sym::Int | Sym::Strings => fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s))),
+            // TLC doesn't list `Seq({})` either.
             Sym::Seqs(of) => {
-                if self.elems(*of)?.is_empty() {
-                    return Ok(self.sorted_set(&[EMPTY_SEQ]));
-                }
-                fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s)))
+                let why = if self.elems(*of).is_ok_and(<[Val]>::is_empty) { "TLC can't either" } else { "it is infinite" };
+                fault(format!("the elements of {} can't be listed: {why}", self.show_sym(s)))
             }
             Sym::Subsets(of) => {
                 let of = self.elems(*of)?;
@@ -411,14 +443,8 @@ impl Values {
                 let n = self.elems(dom)?.len();
                 self.each_choice(s, &vec![to; n], |vals| self.fun(dom, vals))
             }
-            Sym::Records(names, sets) => {
-                let sets: Vec<&[Val]> = sets.iter().map(|&s| self.elems(s)).collect::<Out<_>>()?;
-                self.each_choice(s, &sets, |vals| self.fun(*names, vals))
-            }
-            Sym::Product(sets) => {
-                let sets: Vec<&[Val]> = sets.iter().map(|&s| self.elems(s)).collect::<Out<_>>()?;
-                self.each_choice(s, &sets, |vals| self.seq(vals))
-            }
+            Sym::Records(names, sets) => self.each_choice(s, &self.until_empty(sets)?, |vals| self.fun(*names, vals)),
+            Sym::Product(sets) => self.each_choice(s, &self.until_empty(sets)?, |vals| self.seq(vals)),
             Sym::Cup(a, b) => {
                 let mut all = [self.elems(*a)?, self.elems(*b)?].concat();
                 self.set(&mut all)
@@ -430,6 +456,19 @@ impl Values {
             }
             Sym::Minus(a, b) => self.pick(*a, |v| Ok(!self.contains(*b, v)?)),
         }
+    }
+
+    /// The elements of each of `sets`, up to the first that has none: then those after it don't matter, as in TLC.
+    fn until_empty(&self, sets: &[Val]) -> Out<Vec<&[Val]>> {
+        let mut all = Vec::with_capacity(sets.len());
+        for &s in sets {
+            let elems = self.elems(s)?;
+            all.push(elems);
+            if elems.is_empty() {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     /// The elements of `from` that `keep` holds of.
@@ -523,11 +562,12 @@ impl Values {
 
     fn eq_slow(&self, a: Val, b: Val) -> Out<bool> {
         if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
-            return if self.comparable(a, b)? { Ok(self.full(a)? == self.full(b)?) } else { Ok(false) };
+            return Ok(self.comparable(a, b)? && self.same_set(a, b)?);
         }
         if !self.comparable(a, b)? {
             return Ok(false);
         }
+        self.record_with(a, b)?;
         // Different numbers, so different values; but as TLC, say so when two parts can't be compared.
         let first_differ = |x: &[Val], y: &[Val]| match x.iter().zip(y).find(|(p, q)| p != q) {
             Some((&p, &q)) if x.len() == y.len() => self.eq(p, q).map(drop),
@@ -537,15 +577,51 @@ impl Values {
             (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => first_differ(x, y)?,
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => first_differ(x, y)?,
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if x.len() == y.len() => drop(self.eq(*d, *e)?),
-            // Whether the domains can be compared: that of a record can't, with a sequence's.
-            (Some(Data::Seq(x)), Some(Data::Fun(d, _))) | (Some(Data::Fun(d, _)), Some(Data::Seq(x))) if !x.is_empty() => {
-                if let Some(&first) = self.as_set(*d).and_then(<[Val]>::first) {
-                    self.eq(first, self.int(1))?;
-                }
+            (Some(Data::Seq(x)), Some(Data::Fun(d, y))) | (Some(Data::Fun(d, y)), Some(Data::Seq(x))) if x.len() == y.len() => {
+                self.sequence_with(*d)?;
             }
             _ => {}
         }
         Ok(false)
+    }
+
+    /// [`Values::eq`] where one of two different sets isn't written out. Of infinite ones, TLC says only whether they
+    /// are made of the same parts.
+    fn same_set(&self, a: Val, b: Val) -> Out<bool> {
+        match (self.as_sym(a), self.as_sym(b)) {
+            (Some(Sym::Nat | Sym::Int), Some(Sym::Nat | Sym::Int)) => return Ok(false),
+            (Some(Sym::Seqs(x)), Some(Sym::Seqs(y))) | (Some(Sym::Subsets(x)), Some(Sym::Subsets(y))) => return self.eq(*x, *y),
+            (Some(Sym::Functions(d, x)), Some(Sym::Functions(e, y))) if self.full(a).is_err() || self.full(b).is_err() => {
+                return Ok(self.eq(*d, *e)? && self.eq(*x, *y)?);
+            }
+            _ => {}
+        }
+        self.eq(self.full(a)?, self.full(b)?)
+    }
+
+    /// Whether a function with this domain is a record.
+    fn is_record(&self, dom: Val) -> bool {
+        self.as_set(dom).and_then(<[Val]>::first).is_some_and(|&first| self.as_str(first).is_some())
+    }
+
+    /// Fails where the domain `dom` of a function can't be compared with that of a sequence as long, as TLC does.
+    fn sequence_with(&self, dom: Val) -> Out<()> {
+        match self.as_set(dom).and_then(<[Val]>::first) {
+            Some(&first) if self.as_int(first).is_none() => {
+                fault(format!("can't compare a sequence with a function of {}, which isn't an integer", self.show(first)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Fails where `a` is a record and `b` a function that isn't one, as TLC does.
+    fn record_with(&self, a: Val, b: Val) -> Out<()> {
+        let strange = match (self.data(a), self.data(b)) {
+            (Some(Data::Fun(d, _)), Some(Data::Fun(e, _))) => d != e && self.is_record(*d) && !self.is_record(*e),
+            (Some(Data::Fun(d, _)), Some(Data::Seq(y))) => !y.is_empty() && self.is_record(*d),
+            _ => false,
+        };
+        if strange { fault(format!("can't compare a record with another function: {} and {}", self.show(a), self.show(b))) } else { Ok(()) }
     }
 
     /// One order over all values that are written out: model values, then integers, strings (both in the order
@@ -563,6 +639,7 @@ impl Values {
         if !self.comparable(a, b)? {
             return Ok(self.kind(a).0.cmp(&self.kind(b).0));
         }
+        self.record_with(a, b)?;
         let each = |x: &[Val], y: &[Val]| -> Out<Ordering> {
             if x.len() != y.len() {
                 return Ok(x.len().cmp(&y.len()));
@@ -619,6 +696,7 @@ impl Values {
         if size != Ordering::Equal {
             return Ok(size);
         }
+        self.sequence_with(dom)?;
         let one_to_n: Vec<Val> = (1..=x.len()).map(|n| self.int(i32::try_from(n).unwrap_or(i32::MAX))).collect();
         self.cmp(self.sorted_set(&one_to_n), dom)
     }
@@ -634,7 +712,7 @@ impl Values {
         {
             return usize::try_from(i64::from(n) - i64::from(first)).ok().filter(|&i| i < set.len());
         }
-        set.binary_search_by(|&e| self.cmp(e, v).unwrap_or(Ordering::Less)).ok()
+        self.place(set, v).ok()?.ok()
     }
 
     pub(crate) fn contains(&self, set: Val, v: Val) -> Out<bool> {
@@ -644,10 +722,17 @@ impl Values {
                 if self.find(s, v).is_some() {
                     return Ok(true);
                 }
-                match s.first() {
-                    Some(&e) => self.eq(e, v).map(|_| false),
-                    None => Ok(false),
+                // It isn't there; but as TLC, say so when it can't be compared with what is.
+                if self.kind(v).0 == 0 {
+                    return Ok(false);
                 }
+                if let Some(&e) = s.iter().find(|&&e| self.kind(e).0 != 0) {
+                    self.eq(e, v)?;
+                    if self.kind(v).0 >= 4 {
+                        self.place(s, v)?.ok();
+                    }
+                }
+                Ok(false)
             }
             Some(Data::Sym(s)) => self.sym_contains(&s.0, v),
             _ => fault(format!("expected a set after `\\in`, found {}", self.show(set))),
@@ -660,21 +745,13 @@ impl Values {
             None if self.kind(v).0 == 0 => Ok(None),
             None => fault(format!("can't tell whether {} is in {what}", self.show(v))),
         };
-        // A function and its domain; any other value is in no set of functions.
+        let strange = || format!("can't tell whether {} is in {}", self.show(v), self.show_sym(s));
+        // A function and its domain, or nothing for a sequence. A model value is in no set of functions.
         let function = || match self.data(v) {
             Some(Data::Seq(x)) => Ok(Some((None, &**x))),
             Some(Data::Fun(d, x)) => Ok(Some((Some(*d), &**x))),
             Some(Data::Model(_)) => Ok(None),
-            _ => fault(format!("can't tell whether {} is in {}", self.show(v), self.show_sym(s))),
-        };
-        let domain_is = |d: Option<Val>, n: usize, set: Val| -> Out<bool> {
-            Ok(match d {
-                Some(d) => d == self.full(set)?,
-                None => match self.as_sym(set) {
-                    Some(Sym::Range(1, last)) => usize::try_from(*last) == Ok(n),
-                    _ => self.domain_of(v)? == Some(self.full(set)?),
-                },
-            })
+            _ => fault(strange()),
         };
         match s {
             Sym::Range(a, b) => match self.as_int(v) {
@@ -686,32 +763,57 @@ impl Values {
             Sym::Strings => match self.kind(v).0 {
                 3 => Ok(true),
                 0 => Ok(false),
-                _ => fault(format!("can't tell whether {} is in STRING", self.show(v))),
+                _ => fault(strange()),
             },
             Sym::Subsets(of) => match self.kind(v).0 {
                 4 => self.subset(v, *of),
-                0 => Ok(false),
-                _ => fault(format!("can't tell whether {} is in {}", self.show(v), self.show_sym(s))),
+                _ => fault(strange()),
             },
-            Sym::Functions(dom, to) => {
-                let Some((d, x)) = function()? else { return Ok(false) };
-                Ok(domain_is(d, x.len(), *dom)? && self.all_in(x, |_| *to)?)
-            }
+            Sym::Functions(dom, to) => Ok(self.is_from(v, *dom)? && function()?.map_or(Ok(false), |(_, x)| self.all_in(x, |_| *to))?),
             Sym::Records(names, sets) => {
-                let Some((d, x)) = function()? else { return Ok(false) };
-                Ok(d == Some(*names) && self.all_in(x, |i| sets[i])?)
+                Ok(self.has_fields(v, *names)? && function()?.map_or(Ok(false), |(_, x)| self.all_in(x, |i| sets[i]))?)
             }
             Sym::Product(sets) => {
                 let Some((d, x)) = function()? else { return Ok(false) };
-                Ok(d.is_none() && x.len() == sets.len() && self.all_in(x, |i| sets[i])?)
+                if let Some(d) = d {
+                    return self.sequence_with(d).map(|()| false);
+                }
+                Ok(x.len() == sets.len() && self.all_in(x, |i| sets[i])?)
             }
             Sym::Seqs(of) => {
                 let Some((d, x)) = function()? else { return Ok(false) };
-                Ok(d.is_none() && self.all_in(x, |_| *of)?)
+                if d.is_some() {
+                    return fault(strange());
+                }
+                self.all_in(x, |_| *of)
             }
             Sym::Cup(a, b) => Ok(self.contains(*a, v)? || self.contains(*b, v)?),
             Sym::Cap(a, b) => Ok(self.contains(*a, v)? && self.contains(*b, v)?),
             Sym::Minus(a, b) => Ok(self.contains(*a, v)? && !self.contains(*b, v)?),
+        }
+    }
+
+    /// Whether `v` is a function with the domain `dom`. A model value isn't; of any other value TLC can't tell.
+    pub(crate) fn is_from(&self, v: Val, dom: Val) -> Out<bool> {
+        match self.data(v) {
+            Some(Data::Fun(d, _)) => self.eq(self.full(dom)?, *d),
+            Some(Data::Seq(x)) => match self.as_sym(dom) {
+                Some(Sym::Range(1, last)) => Ok(usize::try_from(*last) == Ok(x.len())),
+                _ => self.domain_of(v)?.map_or(Ok(false), |d| self.eq(self.full(dom)?, d)),
+            },
+            Some(Data::Model(_)) => Ok(false),
+            _ => fault(format!("can't tell whether {} is in a set of functions", self.show(v))),
+        }
+    }
+
+    /// Whether `v` is a record with the fields `names`. A model value isn't; of any other value TLC can't tell.
+    pub(crate) fn has_fields(&self, v: Val, names: Val) -> Out<bool> {
+        match self.data(v) {
+            Some(Data::Fun(d, _)) if self.is_record(*d) => Ok(*d == names),
+            // The empty function is a record too.
+            Some(Data::Model(_)) => Ok(false),
+            _ if v == EMPTY_SEQ => Ok(false),
+            _ => fault(format!("can't tell whether {} is in a set of records", self.show(v))),
         }
     }
 
@@ -725,12 +827,15 @@ impl Values {
     }
 
     pub(crate) fn subset(&self, a: Val, b: Val) -> Out<bool> {
-        if a == b || a == EMPTY_SET {
+        if a == EMPTY_SET || a == b && self.as_sym(a).is_none() {
             return Ok(true);
         }
         // `SUBSET S \subseteq SUBSET T`, and the like, without listing.
         if let (Some(Sym::Subsets(x)), Some(Sym::Subsets(y))) = (self.as_sym(a), self.as_sym(b)) {
             return self.subset(*x, *y);
+        }
+        if a == b && self.count(a).is_some() {
+            return Ok(true);
         }
         for &v in self.elems(a)? {
             if !self.contains(b, v)? {
@@ -811,11 +916,14 @@ impl Values {
             Some(Data::Seq(_)) if self.as_int(x).is_none() => {
                 fault(format!("a sequence is changed at {}, which isn't an integer", self.show(x)))
             }
-            // TLC says nothing where the domain holds sets or functions.
-            Some(Data::Fun(d, _)) => match self.as_set(*d).and_then(<[Val]>::first) {
-                Some(&first) if self.kind(first).0 < 4 => self.eq(first, x).map(drop),
-                _ => Ok(()),
-            },
+            Some(Data::Fun(d, _)) if self.is_record(*d) && self.as_str(x).is_none() => {
+                fault(format!("a record is changed at {}, which isn't a string", self.show(x)))
+            }
+            Some(Data::Fun(d, _)) => self.elems(*d)?.iter().try_for_each(|&at| match (self.as_str(x), self.as_seq(at)) {
+                // TLC takes a string for the tuple of its letters, and one of another length is only another key.
+                (Some(s), Some(all)) if s.encode_utf16().count() != all.len() => Ok(()),
+                _ => self.eq(at, x).map(drop),
+            }),
             _ => Ok(()),
         }
     }

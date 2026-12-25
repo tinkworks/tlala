@@ -60,6 +60,15 @@ Names.few.cfg	12	invariant Few		6
 Names.fewsymmetry.cfg	12	invariant Few		6
 Names.symmetry.cfg	0	pass	130	0
 Names.view.cfg	0	pass	31	0
+Never.action.cfg	151	error		0
+Never.constraint.cfg	151	error		0
+Never.init.cfg	151	error		0
+Never.invariant.cfg	151	error		0
+Never.none.cfg	0	pass	0	0
+Never.odd.cfg	151	error		0
+Never.property.cfg	151	error		0
+Never.spec.cfg	151	error		0
+Never.unreached.cfg	151	error		0
 Order.both.cfg	12	invariant Early		4
 Order.branches.cfg	12	invariant Below		4
 Order.fault.cfg	12	invariant Early		4
@@ -110,6 +119,9 @@ Rounds.let.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
 Seen.cfg	0	pass	1	0
+Settled.before.cfg	255	error		1
+Settled.cfg	0	pass	2	0
+Settled.partly.cfg	255	error		1
 Shared.inside.cfg	12	invariant Inside		1
 Shared.kept.cfg	12	invariant Kept		1
 Shared.outside.cfg	0	pass	1	0
@@ -125,6 +137,10 @@ Stepped.cfg	12	invariant Inv		2
 Stuck.alone.cfg	75	error		0
 Stuck.cfg	151	error		0
 Stuck.fair.cfg	151	error		0
+Taken.each.cfg	75	error		0
+Taken.init.cfg	75	error		0
+Taken.next.cfg	75	error		1
+Taken.two.cfg	0	pass	2	0
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0

@@ -51,6 +51,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
   difference gets a line in `tests/checks/values.tsv` or `names.tsv`, or a config there.
+- `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
+  (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
 - `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
   tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`

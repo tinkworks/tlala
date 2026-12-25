@@ -5,7 +5,7 @@
     python3 -I compare/small.py <tla2tools.jar> --check    say whether they are still what TLC says
 
 tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
-TLA+ too, or `error`.
+TLA+ too, or `error`. `m1` and `m2` are model values.
 tests/checks/names.tsv: small modules, and whether TLC takes one (`ok`) or refuses a name in it (`refused`).
 tests/checks/expected.tsv and tests/specs/expected.tsv: each config there (`Spec.cfg`, or `Spec.what.cfg`
 of the same module), TLC's exit code, its verdict, the distinct states of a pass and the states of a counterexample. One worker, so that
@@ -26,9 +26,9 @@ SPECS = HERE.parent / "tests" / "specs"
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 from compare import parse  # noqa: E402
+from random_specs import Run  # noqa: E402
 
 NAMES_CONFIG = "INIT Init\nNEXT Next\n"
-HEAD = "EXTENDS Integers, Sequences, FiniteSets, TLC\n"
 
 
 def tlc(jar, spec, cfg, cwd):
@@ -40,23 +40,16 @@ def tlc(jar, spec, cfg, cwd):
     return r.stdout + r.stderr, r.returncode
 
 
-def values(jar, exprs):
-    """TLC stops at the first error, so what is after it is asked again."""
-    out = []
-    while len(out) < len(exprs):
-        todo = exprs[len(out):]
-        with tempfile.TemporaryDirectory() as d:
-            lines = "".join(f'ASSUME PrintT("@" \\o ToString({e}))\n' for e in todo)
-            Path(d, "Values.tla").write_text(f"---- MODULE Values ----\n{HEAD}{lines}====\n")
-            Path(d, "Values.cfg").write_text("")
-            text, _ = tlc(jar, "Values.tla", "Values.cfg", d)
-        said = [re.sub(r'\\(.)', r'\1', ln[2:-1]) for ln in text.splitlines() if ln.startswith('"@')]
-        if "Semantic error" in text or "Parsing or semantic analysis failed" in text:
-            sys.exit(text)
-        out += said[: len(todo)]
-        if len(said) < len(todo):
-            out.append("error")
-    return out
+def values(run, exprs):
+    # A JVM of its own: TLC writes the fields of a record in the order in which it first met their names.
+    run.fresh()
+    said = []
+    for i in range(0, len(exprs), 50):
+        said += run.tlc_values(exprs[i : i + 50])
+    wrong = [e for e, (v, _) in zip(exprs, said) if v in ("syntax", "slow")]
+    if wrong:
+        sys.exit(f"TLC can't read {wrong[0]}")
+    return [re.sub(r"\\(.)", r"\1", v) for v, _ in said]
 
 
 def names(jar, row):
@@ -96,10 +89,11 @@ def main():
     modules = [tuple(ln.split("\t")[:2]) for ln in lines if not ln.startswith("# ")]
     about = [ln for ln in lines if ln.startswith("# ")]
     configs = sorted(CHECKS.glob("*.cfg")) + sorted(SPECS.glob("*.cfg"))
-    with ThreadPoolExecutor(4) as pool:
+    run = Run(jar, None)
+    with ThreadPoolExecutor(6) as pool:
         answers = pool.map(lambda c: answer(jar, c), configs)
         shares = [exprs[i::3] for i in range(3)]
-        found = list(pool.map(lambda e: dict(zip(e, values(jar, e))), shares))
+        found = list(pool.map(lambda e: dict(zip(e, values(run, e))), shares))
         answers = list(zip(configs, answers))
         taken = list(pool.map(lambda m: names(jar, m), modules))
     by = {k: v for f in found for k, v in f.items()}
