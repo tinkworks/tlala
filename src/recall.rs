@@ -122,7 +122,7 @@ impl Piece {
     /// Sets how long a piece stays plain that has just become it for the answers that weren't known.
     fn sit_out(&mut self) {
         if self.plain {
-            self.rest = REST << self.rests.min(8);
+            self.rest = limit::rest() << self.rests.min(8);
             self.rests += 1;
         }
     }
@@ -284,7 +284,7 @@ impl Whole {
             self.off = (asked - missed) * u64::from(self.walked) / missed < asked * 3 + missed * 25;
             (self.asked, self.missed, self.walked) = (0, 0, 0);
             if self.off {
-                self.rest = REST << self.rests.min(8);
+                self.rest = limit::rest() << self.rests.min(8);
                 self.rests += 1;
             }
         }
@@ -464,10 +464,6 @@ const PIECES: usize = 4096;
 const TOGETHER: u32 = 32;
 
 /// How much is remembered, and how often it is asked before it is judged.
-/// How often a piece is worked out, or a [`Whole`] of conditions left out, before it is looked up again,
-/// the first time. Each time after that it is twice as long.
-const REST: u32 = 1 << 15;
-
 #[derive(Clone, Copy)]
 struct Limits {
     /// The actions of a group are judged after this many looks.
@@ -478,9 +474,12 @@ struct Limits {
     most: usize,
     /// How many rows made by changes are kept.
     made: usize,
+    /// How often a piece is worked out, or a [`Whole`] of conditions left out, before it is looked up again,
+    /// the first time. Each time after that it is twice as long.
+    rest: u32,
 }
 
-const LIMITS: Limits = Limits { live: 1 << 12, piece: 1 << 13, most: 1 << 23, made: 1 << 18 };
+const LIMITS: Limits = Limits { live: 1 << 12, piece: 1 << 13, most: 1 << 23, made: 1 << 18, rest: 1 << 15 };
 
 #[cfg(not(test))]
 mod limit {
@@ -495,6 +494,9 @@ mod limit {
     }
     pub(super) const fn made() -> usize {
         super::LIMITS.made
+    }
+    pub(super) const fn rest() -> u32 {
+        super::LIMITS.rest
     }
 }
 
@@ -516,6 +518,9 @@ mod limit {
     }
     pub(super) fn made() -> usize {
         NOW.get().made
+    }
+    pub(super) fn rest() -> u32 {
+        NOW.get().rest
     }
 }
 
@@ -1524,6 +1529,8 @@ mod tests {
         plain: usize,
         apart: usize,
         off: usize,
+        /// Pieces and wholes that were looked up again after a rest.
+        again: usize,
     }
 
     fn load(spec: &File, cfg: &File) -> Program {
@@ -1665,14 +1672,18 @@ mod tests {
         reached.plain += memory.actions.iter().filter(|a| a.plain).count();
         reached.apart += memory.live.iter().filter(|l| l.apart && l.pieces.len() > 1).count();
         reached.off += memory.wholes.iter().filter(|w| w.off).count();
+        reached.again += memory.actions.iter().filter(|a| a.rests > u32::from(a.plain)).count();
+        let tests = || memory.tests.iter();
+        reached.again += tests().flat_map(|t| &t.pieces).filter(|t| t.rests > u32::from(t.plain)).count();
+        reached.again += memory.wholes.iter().chain(tests().flat_map(|t| &t.wholes)).filter(|w| w.rests > u32::from(w.off)).count();
     }
 
     /// Limits from the real ones down to ones that a spec of a few states passes many times.
     const TRIED: [Limits; 4] = [
         LIMITS,
-        Limits { live: 1 << 5, piece: 1 << 6, most: 1 << 13, made: 1 << 6 },
-        Limits { live: 1 << 2, piece: 1 << 3, most: 1 << 10, made: 2 },
-        Limits { live: 1, piece: 1, most: 1 << 6, made: 1 },
+        Limits { live: 1 << 5, piece: 1 << 6, most: 1 << 13, made: 1 << 6, rest: 1 << 6 },
+        Limits { live: 1 << 2, piece: 1 << 3, most: 1 << 10, made: 2, rest: 1 << 3 },
+        Limits { live: 1, piece: 1, most: 1 << 6, made: 1, rest: 1 },
     ];
 
     #[test]
@@ -1693,7 +1704,8 @@ mod tests {
             }
         }
         limit::NOW.set(LIMITS);
-        assert!(reached.forgotten > 0 && reached.plain > 0 && reached.apart > 0 && reached.off > 0, "{reached:?}");
+        let all = [reached.plain, reached.apart, reached.off, reached.again];
+        assert!(reached.forgotten > 0 && all.iter().all(|&n| n > 0), "{reached:?}");
     }
 
     /// The same on every small spec that TLC finds no error of evaluation in. Not those with registers, which hold
@@ -1747,6 +1759,7 @@ mod tests {
                 reached.plain += one.plain;
                 reached.apart += one.apart;
                 reached.off += one.off;
+                reached.again += one.again;
             }
             println!("done {cfg} {reached:?}");
         }

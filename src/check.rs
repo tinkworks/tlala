@@ -68,10 +68,10 @@ const BATCH: u32 = 64;
 /// How many steps are looked up at once, about.
 const FULL: usize = 1 << 12;
 
-/// Steps from some states, to look up together.
 /// Ranges of states for threads to take, and how many of them are taken.
 type Work = (Vec<(u32, u32)>, AtomicUsize);
 
+/// Steps from some states, to look up together.
 #[derive(Default)]
 struct Batch {
     /// The states, each with where its steps start.

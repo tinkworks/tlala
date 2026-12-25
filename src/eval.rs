@@ -941,13 +941,13 @@ impl Program {
         done.map(drop)
     }
 
-    /// Whether the condition `n` holds in the worker's state and next state.
     /// Whether `v` is in the set `set`, which reads no variable.
     pub(crate) fn member(&self, w: &mut Worker, frame: u32, slots: &[(u32, Val)], v: Val, set: NodeId) -> Out<bool> {
         Self::ready(w, frame, slots, false);
         self.is_in(w, v, set)
     }
 
+    /// Whether the condition `n` holds in the worker's state and next state.
     pub(crate) fn note_test(&self, w: &mut Worker, frame: u32, slots: &[(u32, Val)], n: NodeId, noted: bool) -> Out<bool> {
         Self::ready(w, frame, slots, noted);
         w.notes.next = true;

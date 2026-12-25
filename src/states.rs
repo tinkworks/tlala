@@ -570,8 +570,6 @@ mod tests {
         assert_eq!(s.state(0), [Val(1), Val(3)]);
     }
 
-    /// Threads that add the same states at once, while the table grows under them, agree on the numbers,
-    /// and each state is there once.
     #[test]
     fn numbers_that_no_state_got_are_not_counted() {
         let s = States::new(&[0], false);
@@ -590,6 +588,8 @@ mod tests {
         assert_eq!((a.taken, b.taken), (vec![(0, 2)], vec![(FIRST, FIRST + 1)]));
     }
 
+    /// Threads that add the same states at once, while the table grows under them, agree on the numbers,
+    /// and each state is there once.
     #[test]
     fn threads_agree_on_every_state() {
         const STATES: u32 = 30_000;
