@@ -3,6 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -10,14 +14,19 @@ use std::process::{Command, Stdio};
 const STANDARD: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
 /// Compiles a file as `lean -o` does, and writes down what Lean leaves nothing of in the compiled file: each `example`, and
-/// an `#exit`. Its arguments: the file, where to write the compiled one and the notes, and how Lake sets the file up.
+/// an `#exit`. Its arguments: the file, where to write the compiled one and the notes, and how Lake sets the file up. The notes
+/// are there also when Lean finds errors: without them, it is this program that failed.
 ///
 /// Lean itself says which commands it comes to, as no scan of the text can: a file may add to Lean's syntax. Lean's table of
 /// what elaborates each kind of command gets an entry before its own, which looks at the command and passes it on. So it sees
 /// each one, also what a macro of any file writes and what is below another command, and nothing is elaborated twice.
-/// `Lean.runFrontend` is all that `lean` itself runs, and 1025 the trust level it runs it with.
-const COMPILE: &str = r#"module
+/// `Lean.runFrontend` is all that `lean` itself runs, and 1025 the trust level it runs it with. Like `lean`, it leaves out a
+/// first line `#lang lean4`.
+///
+/// Of a file that is a `module`, the notes have the imports as a file that isn't one would have them (`Lean::ask_lake`).
+const COMPILE: &str = r##"module
 import Lean.Elab.Frontend
+import Lean.Elab.ParseImportsFast
 open Lean Elab Command
 
 public unsafe def main (args : List String) : IO UInt32 := do
@@ -41,18 +50,31 @@ public unsafe def main (args : List String) : IO UInt32 := do
   let setup? ← setup.head?.mapM (ModuleSetup.load ·)
   let name := (setup?.map (·.name)).getD (.mkSimple ((file : System.FilePath).fileStem.getD "_stdin"))
   let text := String.fromUTF8Lossy (← IO.FS.readBinFile file)
+  let lines := text.splitOn "\n"
+  let text := if lines.head? matches some "#lang lean4" then "\n".intercalate ("" :: lines.tail) else text
   let env? ← runFrontend text {} file name (trustLevel := 1025) (oleanFileName? := some compiled) (setup? := setup?)
+  if env?.isSome then
+    let header ← parseImports' text file
+    if header.isModule then
+      let imports := header.imports.map fun i => ({ module := i.module } : Import)
+      let header := { header with imports, isModule := false }
+      seen.modify (·.push s!"tlala\theader\t{(toJson header).compress}\n")
   IO.FS.writeFile notes (String.join (← seen.get).toList)
   IO.Process.exit (if env?.isSome then 0 else 1)
-"#;
+"##;
 
-/// Prints each theorem of the module `MODULE`, each axiom that something in it rests on, each module that it imports,
-/// also through others, and where Lake keeps each package it got, then a last line, without which the answer isn't whole.
-/// The module is loaded, not imported: its notations and names would be this program's too.
+/// Prints each theorem of the module `MODULE`, each axiom that something in it rests on, each module that it imports, also
+/// through others, but not Lean's own, and where Lake keeps each package it got, then a last line, without which the answer
+/// isn't whole. The module is loaded, not imported: its notations and names would be this program's too.
+///
+/// Lake says where the compiled modules are, in `setup.json` beside this program: with its artifact cache they are there and
+/// not in the build directory, which may hold older ones.
 const AUDIT: &str = r#"import Lean
 open Lean Elab Command in
 run_cmd do
-  let env ← importModules #[{ module := `MODULE }] {}
+  let setup := System.FilePath.withFileName (← getFileName) "setup.json"
+  let arts : NameMap ImportArtifacts ← if ← setup.pathExists then (·.importArts) <$> ModuleSetup.load setup else pure {}
+  let env ← importModules #[{ module := `MODULE }] {} (arts := arts)
   let some i := env.getModuleIdx? `MODULE | throwError "the module isn't there"
   let escape (s : String) := ((s.replace "\\" "\\\\").replace "\t" "\\t").replace "\n" "\\n"
   let say (parts : List String) : IO Unit := IO.println ("\t".intercalate ("tlala" :: parts.map escape))
@@ -66,11 +88,39 @@ run_cmd do
       say [kind, shown]
       for a in ← collectAxioms n do
         say ["rests", kind, shown, toString a]
+  let core := (← IO.FS.realPath (← getLibDir (← findSysroot))).components
+  let (oleans, irs) := (["olean", "olean.server", "olean.private"], ["ir.sig", "ir"])
   for m in env.header.moduleNames do
-    unless m == `MODULE do
+    if m == `MODULE then continue
+    let within := (modToFilePath "." m "olean").toString
+    let tell (by_ : String) (root : String) (parts : List (String × System.FilePath)) : IO Unit :=
+      say (["imports", toString m, toString m.getRoot, within, by_, root] ++ parts.flatMap fun (part, at_) => [part, at_.toString])
+    let rootOf (at_ : System.FilePath) := (m.components.foldl (fun p _ => p.parent.getD p) at_).toString
+    match arts.find? m with
+    | some files =>
+      let of (i : Nat) := (files.toArrays[i]?.getD #[]).toList
+      let parts := oleans.zip (of 0) ++ irs.zip (of 1)
+      -- Whether the search path leads to the same files, and to no other part.
+      let same (at_ : System.FilePath) : IO Bool := do
+        for (part, file) in parts do
+          let there := at_.withExtension part
+          unless there == file do
+            unless ← there.pathExists do return false
+            unless (← IO.FS.realPath there) == (← IO.FS.realPath file) do return false
+        for part in oleans.drop (of 0).length do
+          if ← (at_.withExtension part).pathExists then return false
+        return true
+      match ← (findOLean m).toBaseIO with
+      | .ok at_ => tell "lake" (if ← same at_ then rootOf at_ else "") parts
+      | .error _ => tell "lake" "" parts
+    | none =>
       let at_ ← findOLean m
-      let root := m.components.foldl (fun p _ => p.parent.getD p) at_
-      say ["imports", toString m, toString m.getRoot, root.toString, at_.toString, (← IO.FS.realPath at_).toString]
+      if (← IO.FS.realPath at_).components.take core.length == core then continue
+      let mut parts := []
+      for part in oleans ++ irs do
+        let file := at_.withExtension part
+        if ← file.pathExists then parts := parts ++ [(part, file)]
+      tell "path" (rootOf at_) parts
   if let .ok text ← (IO.FS.readFile "lake-manifest.json").toBaseIO then
     let .ok manifest := Json.parse text | throwError "lake-manifest.json isn't JSON"
     let dir := (manifest.getObjValAs? String "packagesDir").toOption.getD ".lake/packages"
@@ -86,6 +136,8 @@ run_cmd do
 pub(crate) struct Proved {
     pub(crate) theorems: usize,
     pub(crate) axioms: BTreeSet<String>,
+    /// How many of the modules it imports are of packages that Lake got, so that leanchecker didn't check them.
+    pub(crate) unchecked: usize,
 }
 
 #[derive(Debug)]
@@ -117,11 +169,20 @@ pub(crate) fn prove(file: &Path, allowed: &[String]) -> Result<Proved, Failure> 
     let compiled = dir.0.join(&module).with_extension("olean");
     let notes = dir.0.join("notes");
     let (ok, said) = lean.compile(&file, &compiled, &notes)?;
+    if !ok && !notes.is_file() {
+        return Err(Failure::Tool(format!("Lean didn't come to an answer:\n{said}")));
+    }
     if !ok {
         return Err(Failure::Wrong(said));
     }
     let unfinished = says_sorry(&said, &file);
-    let mut why = left_out(&std::fs::read_to_string(&notes).unwrap_or_default())?;
+    let (mut why, header) = left_out(&std::fs::read_to_string(&notes).unwrap_or_default())?;
+    if let Some(header) = header.filter(|_| lean.in_project) {
+        let (ok, said) = lean.ask_lake(&file, Some(&header))?;
+        if !ok {
+            return Err(Failure::Tool(format!("Lake doesn't say where the imported modules are:\n{said}")));
+        }
+    }
     let audit = dir.0.join("audit.lean");
     write(&audit, &AUDIT.replace("MODULE", &module))?;
     // Lean's kernel once more, on what was compiled: a tactic can put a theorem in without the kernel seeing it.
@@ -135,23 +196,29 @@ pub(crate) fn prove(file: &Path, allowed: &[String]) -> Result<Proved, Failure> 
     if !ok {
         return Err(Failure::Tool(format!("Lean can't say what the proofs rest on:\n{said}")));
     }
-    let Audit { proved, imports, packages } = judge(&said, allowed, &mut why)?;
+    let Audit { mut proved, imports, packages } = judge(&said, allowed, &mut why)?;
     // The audit finds a `sorry` in all that has a name.
     if unfinished && why.is_empty() {
         why.push("something without a name in it is unfinished (`sorry`)".to_owned());
     }
-    for (ok, said) in [checked?, lean.check_imports(&imports, &packages)?] {
-        if !ok {
-            why.push(format!("leanchecker doesn't accept it:\n{}", said.trim_end()));
-        }
+    let (own, others) = lean.split(imports, &packages)?;
+    proved.unchecked = others.len();
+    let answers = if own.iter().chain(&others).all(|i| i.root.is_some()) {
+        vec![checked?, lean.check(&own, &others, None)?]
+    } else {
+        // That one went by the search path, where some of the modules aren't, or are older ones.
+        vec![lean.check(&own, &others, Some((&module, &compiled)))?]
+    };
+    for (_, said) in answers.iter().filter(|a| !a.0) {
+        why.push(format!("leanchecker doesn't accept it:\n{}", said.trim_end()));
     }
     if why.is_empty() { Ok(proved) } else { Err(Failure::Unproved(why)) }
 }
 
 /// Reads the notes that `COMPILE` took: what there is in the file that nothing can be said of, as the compiled one has
-/// nothing of it.
-fn left_out(notes: &str) -> Result<Vec<String>, Failure> {
-    let (mut why, mut exit, mut whole) = (Vec::new(), None, false);
+/// nothing of it. Beside that, its imports if it is a `module`.
+fn left_out(notes: &str) -> Result<(Vec<String>, Option<String>), Failure> {
+    let (mut why, mut exit, mut whole, mut header) = (Vec::new(), None, false, None);
     for note in notes.lines() {
         match note.split('\t').collect::<Vec<_>>()[..] {
             ["tlala", "example", line] => {
@@ -163,6 +230,7 @@ fn left_out(notes: &str) -> Result<Vec<String>, Failure> {
             }
             ["tlala", "exit", line] => exit = Some(line),
             ["tlala", "end", _] => whole = true,
+            ["tlala", "header", imports] => header = Some(imports.to_owned()),
             _ => return Err(Failure::Tool(format!("Lean says something else than what is in the file:\n{note}"))),
         }
     }
@@ -172,22 +240,26 @@ fn left_out(notes: &str) -> Result<Vec<String>, Failure> {
         (false, Some(line)) => why.push(format!("line {line}: Lean reads nothing after `#exit`")),
         (false, None) => return Err(Failure::Tool("Lean didn't say that it read the file to its end".to_owned())),
     }
-    Ok(why)
+    Ok((why, header))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
     std::fs::write(path, text).map_err(|e| Failure::Tool(format!("{}: {e}", path.display())))
 }
 
-/// A module that the file imports, itself or through others.
+/// A module that the file imports, itself or through others, and that isn't Lean's own.
 struct Import {
     module: String,
     /// The first part of its name.
     top: String,
-    /// The directory of the search path that it was found in, its compiled file there, and where that really is.
-    root: PathBuf,
-    compiled: PathBuf,
-    real: PathBuf,
+    /// Where its compiled file belongs in a directory of the search path.
+    within: PathBuf,
+    /// Whether Lake said where it is. Otherwise the search path did.
+    by_lake: bool,
+    /// The directory of the search path that has these same files, if one does.
+    root: Option<PathBuf>,
+    /// Its compiled files, each with what it is: its name's ending.
+    parts: Vec<(String, PathBuf)>,
 }
 
 /// What the audit printed.
@@ -200,7 +272,7 @@ struct Audit {
 
 /// Reads what the audit printed, and adds to `why` what is wrong with it.
 fn judge(said: &str, allowed: &[String], why: &mut Vec<String>) -> Result<Audit, Failure> {
-    let mut proved = Proved { theorems: 0, axioms: BTreeSet::new() };
+    let mut proved = Proved { theorems: 0, axioms: BTreeSet::new(), unchecked: 0 };
     let (mut named, mut parts, mut whole) = (BTreeMap::new(), BTreeMap::new(), false);
     let (mut imports, mut packages) = (Vec::new(), Vec::new());
     for line in said.lines() {
@@ -215,13 +287,16 @@ fn judge(said: &str, allowed: &[String], why: &mut Vec<String>) -> Result<Audit,
                     to.entry(name).or_insert_with(Vec::new).push(axiom);
                 }
             }
-            ["tlala", "imports", module, top, root, compiled, real] => imports.push(Import {
-                module: module.to_owned(),
-                top: top.to_owned(),
-                root: root.into(),
-                compiled: compiled.into(),
-                real: real.into(),
-            }),
+            ["tlala", "imports", module, top, within, by, root, ref parts @ ..] if !parts.is_empty() && parts.len().is_multiple_of(2) => {
+                imports.push(Import {
+                    module: module.to_owned(),
+                    top: top.to_owned(),
+                    within: within.into(),
+                    by_lake: by == "lake",
+                    root: (!root.is_empty()).then(|| root.into()),
+                    parts: parts.as_chunks().0.iter().map(|[part, at]| ((*part).to_owned(), PathBuf::from(at))).collect(),
+                });
+            }
             ["tlala", "package", at] => packages.push(at.into()),
             ["tlala", "end"] => whole = true,
             _ => return Err(Failure::Tool(format!("Lean says something else than what the proofs rest on:\n{line}"))),
@@ -271,6 +346,8 @@ struct Lean<'a> {
     path: OsString,
     /// The caller's `LEAN_PATH`, from the root: Lean runs elsewhere.
     given: OsString,
+    /// Where the sources of the project and its packages are, by Lake.
+    sources: Vec<PathBuf>,
 }
 
 impl<'a> Lean<'a> {
@@ -288,7 +365,8 @@ impl<'a> Lean<'a> {
         let here = std::env::current_dir().map_err(|e| Failure::Tool(format!("the current directory: {e}")))?;
         let given = std::env::var_os("LEAN_PATH").unwrap_or_default();
         let given = search_path(std::env::split_paths(&given).filter(|p| p != Path::new("")).map(|p| here.join(p)))?;
-        let mut lean = Self { prefix: PathBuf::from(prefix.trim()), dir, in_project, out, path: OsString::new(), given };
+        let mut lean =
+            Self { prefix: PathBuf::from(prefix.trim()), dir, in_project, out, path: OsString::new(), given, sources: Vec::new() };
         for program in ["lean", "leanchecker"].into_iter().chain(in_project.then_some("lake")) {
             if !lean.program(program).is_file() {
                 return Err(Failure::Tool(format!("the Lean in {} has no `{program}`: use a newer one", lean.prefix.display())));
@@ -299,6 +377,8 @@ impl<'a> Lean<'a> {
             c.arg("env");
             let (ok, all) = said(c)?;
             let path = all.lines().find_map(|l| l.strip_prefix("LEAN_PATH=")).filter(|_| ok);
+            let sources = all.lines().find_map(|l| l.strip_prefix("LEAN_SRC_PATH=")).unwrap_or_default();
+            lean.sources = std::env::split_paths(sources).filter(|p| p != Path::new("")).map(|p| lean.dir.join(p)).collect();
             OsString::from(path.ok_or_else(|| Failure::Tool(format!("Lake can't read the project:\n{all}")))?)
         } else {
             lean.given.clone()
@@ -328,19 +408,36 @@ impl<'a> Lean<'a> {
         let program = self.out.join("compile.lean");
         write(&program, COMPILE)?;
         let mut args = vec![OsStr::new("--run"), program.as_os_str(), file.as_os_str(), to.as_os_str(), notes.as_os_str()];
-        let setup = self.out.join("setup.json");
+        let setup = self.setup();
         if self.in_project {
-            // What Lake answers Lean's language server when it opens the file.
-            let mut c = self.command("lake");
-            c.arg("setup-file").arg(file);
-            let (ok, answer, log) = output(c)?;
+            let (ok, said) = self.ask_lake(file, None)?;
             if !ok {
-                return Ok((false, answer + &log));
+                // As when Lean itself doesn't find an import, or finds an error in it.
+                write(notes, "")?;
+                return Ok((false, said));
             }
-            write(&setup, &answer)?;
             args.push(setup.as_os_str());
         }
         self.run("lean", &args, &self.path)
+    }
+
+    fn setup(&self) -> PathBuf {
+        self.out.join("setup.json")
+    }
+
+    /// Has Lake build what the file imports and write down where that is and with which options Lean reads the file: what it
+    /// answers Lean's language server when it opens the file. The compiled modules may be in Lake's artifact cache.
+    ///
+    /// For a `module`, that leaves out what such a file doesn't see of its imports, a proof for one. The audit needs all, so
+    /// it is asked again with a header that has the same imports in a file that is no `module`.
+    fn ask_lake(&self, file: &Path, header: Option<&str>) -> Result<(bool, String), Failure> {
+        let mut c = self.command("lake");
+        c.arg("setup-file").arg(file).args(header);
+        let (ok, answer, log) = output(c)?;
+        if ok {
+            write(&self.setup(), &answer)?;
+        }
+        Ok((ok, answer + &log))
     }
 
     /// Runs one of Lean's programs where it finds the modules in `path`.
@@ -350,53 +447,146 @@ impl<'a> Lean<'a> {
         said(c)
     }
 
-    /// Has leanchecker check those of the imported modules that are neither Lean's own nor of a package that Lake got.
+    /// Which of the imported modules are the project's own, and which of a package that Lake got.
+    fn split(&self, imports: Vec<Import>, packages: &[PathBuf]) -> Result<(Vec<Import>, Vec<Import>), Failure> {
+        let real = |p: &Path| p.canonicalize().map_err(|e| Failure::Tool(format!("{}: {e}", p.display())));
+        let of_package = |at: &Path| packages.iter().any(|p| at.starts_with(p));
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        for i in imports {
+            // What Lake doesn't know can only be from the caller's path: elsewhere it may be of an earlier build.
+            let given = |root: &PathBuf| {
+                std::env::split_paths(&self.given).any(|g| g == *root || g.canonicalize().ok() == root.canonicalize().ok())
+            };
+            if self.in_project && !i.by_lake && !i.root.as_ref().is_some_and(given) {
+                return Err(Failure::Tool(format!("Lake doesn't say where `{}` is, which the file imports", i.module)));
+            }
+            let other = self.in_project
+                && (of_package(&real(&i.parts[0].1)?)
+                    || i.root.is_none() && {
+                        // One in Lake's cache is of where its source is.
+                        let source = i.within.with_extension("lean");
+                        let mut found = self.sources.iter().filter_map(|s| s.join(&source).canonicalize().ok()).peekable();
+                        found.peek().is_some() && found.all(|s| of_package(&s))
+                    });
+            if other { others.push(i) } else { own.push(i) }
+        }
+        Ok((own, others))
+    }
+
+    /// Has leanchecker check the project's own modules, and the file itself (its module and compiled file) if it is given.
     ///
     /// Asked for a module `A`, leanchecker checks each `A.B` too that it finds, though nothing may import that, and it may be
     /// left from an earlier build. So it finds only what is imported: a directory made for it holds those modules, and of
-    /// the search path only what the packages need is left.
-    fn check_imports(&self, imports: &[Import], packages: &[PathBuf]) -> Result<(bool, String), Failure> {
-        let lean = self.prefix.canonicalize().unwrap_or_else(|_| self.prefix.clone());
-        let made = self.out.join("imports");
-        let (mut path, mut own, mut tops) = (vec![made.clone()], Vec::new(), BTreeSet::new());
-        for i in imports.iter().filter(|i| !i.real.starts_with(&lean)) {
-            if self.in_project && packages.iter().any(|p| i.real.starts_with(p)) {
-                if !path.contains(&i.root) {
-                    path.push(i.root.clone());
-                }
-                continue;
-            }
-            let failed = |e: &dyn std::fmt::Display| Failure::Tool(format!("{}: {e}", i.compiled.display()));
-            put(&i.compiled, &made.join(i.compiled.strip_prefix(&i.root).map_err(|e| failed(&e))?)).map_err(|e| failed(&e))?;
-            own.push(&i.module);
-            tops.insert(OsStr::new(&i.top));
-        }
-        if own.is_empty() {
+    /// the search path only what the packages need is left, or nothing if that doesn't lead to all of them.
+    fn check(&self, own: &[Import], others: &[Import], file: Option<(&str, &Path)>) -> Result<(bool, String), Failure> {
+        if own.is_empty() && file.is_none() {
             return Ok((true, String::new()));
         }
+        let made = self.out.join("imports");
+        let mut path = vec![made.clone()];
+        for i in others {
+            match &i.root {
+                Some(root) if file.is_none() => {
+                    if !path.contains(root) {
+                        path.push(root.clone());
+                    }
+                }
+                _ => put(&i.parts, &made.join(&i.within), Put::Link)?,
+            }
+        }
+        let path = search_path(path)?;
+        let mut all: Vec<Checked> =
+            own.iter().map(|i| Checked { module: &i.module, top: &i.top, parts: i.parts.clone(), to: made.join(&i.within) }).collect();
+        if let Some((module, compiled)) = file {
+            let parts = ["olean", "olean.server", "olean.private", "ir.sig", "ir"].map(|p| (p.to_owned(), compiled.with_extension(p)));
+            let parts = parts.into_iter().filter(|(part, at)| part == "olean" || at.exists()).collect();
+            all.push(Checked { module, top: module, parts, to: made.join(module).with_extension("olean") });
+        }
+        for c in &all {
+            put(&c.parts, &c.to, Put::There)?;
+        }
+        let together = self.replay(&all, &path);
+        if together.is_ok() || all.len() < 2 {
+            return together;
+        }
+        // The one of Lean 4.36.0 crashes when it has checked a module and goes on to one that imports much. So each in a
+        // run of its own, which finds the others only as links.
+        for c in &all {
+            c.put_again(Put::Link)?;
+        }
+        let (mut accepted, mut answers) = (true, Vec::new());
+        for c in &all {
+            c.put_again(Put::There)?;
+            let (ok, said) = self.replay(std::slice::from_ref(c), &path)?;
+            c.put_again(Put::Link)?;
+            accepted &= ok;
+            answers.extend(Some(said).filter(|s| !s.is_empty()));
+        }
+        Ok((accepted, answers.join("\n")))
+    }
+
+    /// Runs leanchecker once on these modules. That it accepts them counts only if it says that it checked each.
+    fn replay(&self, all: &[Checked], path: &OsStr) -> Result<(bool, String), Failure> {
         // It goes through all it finds for each name it is given: the first parts are few. It says what it checked.
+        let tops: BTreeSet<&OsStr> = all.iter().map(|c| OsStr::new(c.top)).collect();
         let args: Vec<&OsStr> = std::iter::once(OsStr::new("-v")).chain(tops).collect();
-        let (ok, said) = self.run("leanchecker", &args, &search_path(path)?)?;
+        let (ok, said) = self.run("leanchecker", &args, path)?;
         let done: BTreeSet<&str> = said.lines().filter_map(|l| l.strip_prefix("replaying ")).collect();
-        match own.iter().find(|m| ok && !done.contains(m.as_str())) {
-            Some(module) => Err(Failure::Tool(format!("leanchecker didn't check `{module}`, which the file imports:\n{said}"))),
+        match all.iter().find(|c| ok && !done.contains(c.module)) {
+            Some(c) => Err(Failure::Tool(format!("leanchecker didn't check `{}`, though it was to:\n{said}", c.module))),
             None => Ok((ok, said.lines().filter(|l| !l.starts_with("replaying ")).collect::<Vec<_>>().join("\n"))),
         }
     }
 }
 
-/// Puts a compiled module, all its parts, in another place. No symbolic link: leanchecker goes by where a file really is.
-fn put(compiled: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to.parent().unwrap_or(to))?;
-    for part in ["olean", "olean.server", "olean.private", "ir", "ir.sig"] {
-        // A module's own name may have a dot in it, but this is the last.
-        let from = match compiled.with_extension(part).canonicalize() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && part != "olean" => continue,
-            from => from?,
+/// A module that leanchecker is to check, and where its `.olean` is put for that.
+struct Checked<'a> {
+    module: &'a str,
+    /// The first part of its name.
+    top: &'a str,
+    parts: Vec<(String, PathBuf)>,
+    to: PathBuf,
+}
+
+impl Checked<'_> {
+    /// Puts it there in another way than it is now.
+    fn put_again(&self, how: Put) -> Result<(), Failure> {
+        for (part, _) in &self.parts {
+            // One that can't be removed is in the way of the new one, which says so.
+            let _ = std::fs::remove_file(self.to.with_extension(part));
+        }
+        put(&self.parts, &self.to, how)
+    }
+}
+
+/// How `put` does it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Put {
+    /// The file itself: leanchecker goes by where a file really is, and passes over a symbolic link when it looks for what
+    /// to check.
+    There,
+    /// A symbolic link: found when something imports it, but not checked.
+    Link,
+}
+
+/// Puts the parts of a compiled module in another place, where `to` is its `.olean`.
+fn put(parts: &[(String, PathBuf)], to: &Path, how: Put) -> Result<(), Failure> {
+    let failed = |at: &Path, e: std::io::Error| Failure::Tool(format!("{}: {e}", at.display()));
+    let dir = to.parent().unwrap_or(to);
+    std::fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
+    for (part, at) in parts {
+        let from = match at.canonicalize() {
+            // Lake names what Lean runs of a module also where it leaves that out.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && part.starts_with("ir") => continue,
+            from => from.map_err(|e| failed(at, e))?,
         };
         let to = to.with_extension(part);
-        // Another file system can't share the file.
-        std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(drop))?;
+        let done = match how {
+            Put::Link => symlink(&from, &to),
+            // Another file system can't share the file.
+            Put::There => std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(drop)),
+        };
+        done.map_err(|e| failed(at, e))?;
     }
     Ok(())
 }
@@ -499,7 +689,7 @@ mod tests {
             // One that a macro wrote: Lean read on.
             ("tlala\texit\t3\ntlala\tend\t10\n", &[]),
         ] {
-            let why = left_out(notes).expect("a whole answer");
+            let (why, _) = left_out(notes).expect("a whole answer");
             let starts: Vec<String> = lines.iter().map(|l| format!("line {l}: ")).collect();
             assert!(why.len() == lines.len() && why.iter().zip(&starts).all(|(w, s)| w.starts_with(s.as_str())), "{notes}: {why:?}");
         }

@@ -121,7 +121,12 @@ fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTree
             let axioms: Vec<&str> = p.axioms.iter().map(String::as_str).collect();
             let axioms = if axioms.is_empty() { "no axiom".to_owned() } else { axioms.join(", ") };
             let s = if p.theorems == 1 { "" } else { "s" };
-            println!("{shown}: {} theorem{s} proved, resting on {axioms}", p.theorems);
+            let unchecked = match p.unchecked {
+                0 => String::new(),
+                1 => " (1 module of packages not checked again)".to_owned(),
+                n => format!(" ({n} modules of packages not checked again)"),
+            };
+            println!("{shown}: {} theorem{s} proved, resting on {axioms}{unchecked}", p.theorems);
             used.extend(p.axioms);
             0
         }

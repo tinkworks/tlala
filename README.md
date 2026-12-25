@@ -119,11 +119,15 @@ What it doesn't check:
 
 - whether a theorem means what you think it does;
 - the proofs of packages that Lake got with git, by `lake-manifest.json`: their axioms and `sorry`s count, but `leanchecker`
-  doesn't go over them again. A package at a path of its own (`path = "../dep"`) is checked as the project's is;
+  doesn't go over them again, and the answer says how many modules that are. A package at a path of its own
+  (`path = "../dep"`) is checked as the project's is;
 - a file that sets out to deceive. A file of proofs can run code while Lean reads it, as a build script can: check only files
   you trust. One can also define commands of its own that prove something and keep nothing of it, or that take the place of
-  Lean's own `example`;
-- options in a lakefile's `moreLeanArgs`: as in your editor, only `leanOptions` count.
+  Lean's own `example`.
+
+In a Lake project, Lean reads the file with the options that Lake gives your editor for it: `leanOptions` and also
+`moreServerOptions`, but not `moreLeanArgs`. So with `warningAsError` in `moreServerOptions`, a warning is an error here (exit
+code 1) though it isn't for `lake build`.
 
 ## Parse
 

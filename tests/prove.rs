@@ -32,6 +32,8 @@ fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
 fn prove(dir: &Path, path: &str, args: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tlala"));
     c.arg("prove").args(args).current_dir(dir).env("PATH", path).env("TMPDIR", dir.join("tmp")).env_remove("LEAN_PATH");
+    // For the projects that turn Lake's artifact cache on.
+    c.env("LAKE_CACHE_DIR", dir.join("cache"));
     let out = c.output().expect("run tlala");
     let left = std::fs::read_dir(dir.join("tmp")).expect("list the temporary directory").count();
     assert_eq!(left, 0, "tlala left something behind");
@@ -97,62 +99,89 @@ fn a_file_of_a_lake_project_goes_through_lake() {
     assert!(said.contains("has no `lake`"), "{said}");
 }
 
-/// The names of the files below a directory, sorted.
-const FILES: &str = "cd \"${LEAN_PATH%%:*}\" && find . -type f | sort | tr '\\n' ' '";
+/// Notes the arguments, all but the first directory of the search path, and the files below that one.
+const NOTES: &str = "printf '%s ' \"$@\" \"${LEAN_PATH#*:}\" > \"$LOG\"
+(cd \"${LEAN_PATH%%:*}\" && find . -type f -o -type l | grep -v tlala | sort | tr '\\n' ' ') >> \"$LOG\"";
 
 #[test]
 fn of_what_is_imported_only_the_projects_own_is_checked_and_nothing_beside_it() {
     let d = dir("own").canonicalize().expect("the directory");
-    // Apart from the project: what is below it is Lean's own.
-    let lean = d.join("lean");
-    std::fs::create_dir_all(lean.join("bin")).expect("make Lean's directory");
-    let path = format!("{}:/usr/bin:/bin", lean.join("bin").display());
+    let path = format!("{}:/usr/bin:/bin", d.join("bin").display());
     write(&d, "p/lakefile.toml", "name = \"p\"\n");
     write(&d, "p/A.lean", "");
-    let mut said = String::new();
-    for (top, root, file) in [
-        ("Init", "lean/lib", "Init.olean"),
-        ("Lib", "p/build", "Lib.olean"),
-        ("Lib", "p/build", "Lib/In.olean"),
-        ("Got", "p/deps/got/build", "Got.olean"),
-        ("Near", "p/deps/near/build", "Near.olean"),
-    ] {
-        let at = write(&d, &format!("{root}/{file}"), "");
-        let module = file.trim_end_matches(".olean").replace('/', ".");
-        said.push_str(&format!("tlala\timports\t{module}\t{top}\t{}\t{1}\t{1}\n", d.join(root).display(), at.display()));
-    }
-    said.push_str(&format!("tlala\tpackage\t{}\n", d.join("p/deps/got").display()));
-    // Left from an earlier build.
-    write(&d, "p/build/Lib/Old.olean", "");
-    write(&d, "p/build/Lib/In.olean.private", "");
-    let said = write(&d, "said", &said);
-    stand_in(&lean, "lake", "case \"$1\" in setup-file) echo '{}' ;; env) echo LEAN_PATH=/of/lake ;; esac");
-    stand_in(&lean, "lean", &format!("[ \"${{1%audit.lean}}\" = \"$1\" ] || cat \"{}\"\n{LEAN}", said.display()));
-    let checker = |says: &str| {
-        let log = d.join("log");
-        let log = log.display();
-        format!("[ \"$1\" = -v ] || exit 0\nprintf '%s ' \"$@\" \"${{LEAN_PATH#*:}}\" > \"{log}\"\n{says}\n({FILES}) >> \"{log}\"")
+    let at = |file: &str| d.join(file).display().to_string();
+    // What the audit says of a module: where it belongs, the directory that has it, and its files.
+    let import = |by: &str, module: &str, root: &str, files: &[(&str, &str)]| {
+        let within = module.replace('.', "/");
+        let top = module.split('.').next().expect("a first part");
+        let root = if root.is_empty() { String::new() } else { at(root) };
+        let files: Vec<String> = files.iter().map(|(part, file)| format!("\t{part}\t{}", write(&d, file, "").display())).collect();
+        let files = files.concat();
+        format!("tlala\timports\t{module}\t{top}\t./{within}.olean\t{by}\t{root}{files}\n")
     };
-    stand_in(&lean, "leanchecker", &checker("echo replaying Near; echo replaying Lib; echo replaying Lib.In"));
+    let lake = format!(
+        "case \"$1\" in setup-file) echo '{{}}' ;; env) echo LEAN_PATH=/of/lake; echo LEAN_SRC_PATH={}:{} ;; esac",
+        at("p/got"),
+        at("p")
+    );
+    stand_in(&d, "lake", &lake);
+    stand_in(&d, "lean", &format!("[ \"${{1%audit.lean}}\" = \"$1\" ] || cat \"{}\"\n{LEAN}", at("said")));
+    let checker = |says: &str| {
+        let notes = NOTES.replace("$LOG", &at("log"));
+        stand_in(&d, "leanchecker", &format!("[ \"$1\" = -v ] || exit 0\n{notes}\nfor m in {says}; do echo \"replaying $m\"; done"));
+    };
     let run = || {
         let out = prove(&d, &path, &["p/A.lean"]);
-        (out.status.code(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+        let log = std::fs::read_to_string(d.join("log")).expect("read the log");
+        (out.status.code(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned(), log)
     };
-    let (code, said) = run();
-    assert_eq!(code, Some(0), "{said}");
-    let log = std::fs::read_to_string(d.join("log")).expect("read the log");
-    let got = d.join("p/deps/got/build");
-    assert_eq!(log, format!("-v Lib Near {} ./Lib.olean ./Lib/In.olean ./Lib/In.olean.private ./Near.olean ", got.display()));
+    let package = format!("tlala\tpackage\t{}\n", at("p/got"));
+    let lib = import("lake", "Lib", "p/build", &[("olean", "p/build/Lib.olean")]);
+    let inner =
+        import("lake", "Lib.In", "p/build", &[("olean", "p/build/Lib/In.olean"), ("olean.private", "p/build/Lib/In.olean.private")]);
+    let got = import("lake", "Got", "p/got/build", &[("olean", "p/got/build/Got.olean")]);
+    // Left from an earlier build.
+    write(&d, "p/build/Lib/Old.olean", "");
 
+    write(&d, "said", &format!("{lib}{inner}{got}{package}"));
+    checker("Lib Lib.In");
+    let (code, said, log) = run();
+    assert_eq!((code, said.trim()), (Some(0), "p/A.lean: 1 theorem proved, resting on propext (1 module of packages not checked again)"));
+    assert_eq!(log, format!("-v Lib {} ./Lib.olean ./Lib/In.olean ./Lib/In.olean.private ", at("p/got/build")));
     // It must say that it checked each.
-    stand_in(&lean, "leanchecker", &checker("echo replaying Near; echo replaying Lib"));
-    let (code, said) = run();
+    checker("Lib");
+    let (code, said, _) = run();
     assert_eq!(code, Some(6), "{said}");
     assert!(said.contains("leanchecker didn't check `Lib.In`"), "{said}");
-    stand_in(&lean, "leanchecker", &checker("echo replaying Lib; echo found a problem in Lib; exit 1"));
-    let (code, said) = run();
+    checker("Lib; do echo found a problem in Lib; exit 1; done; for m in");
+    let (code, said, _) = run();
     assert_eq!(code, Some(14), "{said}");
     assert!(said.contains("leanchecker doesn't accept it:\nfound a problem in Lib"), "{said}");
+
+    // Lake's cache has them, by other names. Which is of a package is known by its source, and the file itself is checked
+    // where it finds them: the search path has older ones, or none.
+    let cached = import("lake", "Lib", "", &[("olean", "cache/1.olean"), ("ir", "cache/2.ir")]);
+    let got = import("lake", "Got", "", &[("olean", "cache/3.olean")]);
+    write(&d, "p/Lib.lean", "");
+    write(&d, "p/got/Got.lean", "");
+    write(&d, "said", &format!("{cached}{got}{package}"));
+    checker("$2 $3");
+    let (code, said, log) = run();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("(1 module of packages not checked again)"), "{said}");
+    assert!(log.starts_with("-v Lib tlala_prove_") && log.ends_with("/imports ./Got.olean ./Lib.ir ./Lib.olean "), "{log}");
+    // A source in the project too, and it isn't taken for a package's.
+    write(&d, "p/Got.lean", "");
+    checker("$2 $3 $4");
+    let (code, said, log) = run();
+    assert_eq!((code, said.trim()), (Some(0), "p/A.lean: 1 theorem proved, resting on propext"));
+    assert!(log.starts_with("-v Got Lib tlala_prove_"), "{log}");
+
+    // One that Lake doesn't know of isn't trusted.
+    write(&d, "said", &import("path", "Lib", "p/build", &[("olean", "p/build/Lib.olean")]));
+    let (code, said, _) = run();
+    assert_eq!(code, Some(6), "{said}");
+    assert!(said.contains("Lake doesn't say where `Lib` is"), "{said}");
 }
 
 #[test]
@@ -217,6 +246,11 @@ fn what_stops_a_proof_has_its_own_exit_code() {
     stand_in(&d, "lean", prefix);
     assert_eq!(with_stand_ins(&d, &["A.lean"]).0, Some(6));
     stand_in(&d, "lean", &format!("{prefix}\necho wrong; exit 1"));
+    // Without notes it isn't the file that Lean finds an error in.
+    let (code, said) = with_stand_ins(&d, &["A.lean"]);
+    assert_eq!(code, Some(6), "{said}");
+    assert!(said.contains("Lean didn't come to an answer:\nwrong"), "{said}");
+    stand_in(&d, "lean", &format!("{prefix}\n: > \"$5\"; echo wrong; exit 1"));
     let (code, said) = with_stand_ins(&d, &["A.lean"]);
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("Lean finds an error:\nwrong"), "{said}");
@@ -229,6 +263,8 @@ const HACK: &str = "import Lean\nopen Lean Elab Command\nset_option debug.skipKe
 /// Files, the exit code of each, and what is said of it.
 const REAL: &[(&str, &str, i32, &str)] = &[
     ("Good.lean", "theorem good (a b : Nat) : a + b = b + a := Nat.add_comm a b\n", 0, "1 theorem proved, resting on no axiom"),
+    ("Lang.lean", "#lang lean4\ntheorem ok : 1 = 1 := rfl\n", 0, "1 theorem proved"),
+    ("LangLine.lean", "#lang lean4\ntheorem ok : 1 = 1 := rfl\nexample : 1 = 1 := rfl\n", 14, "line 3: an `example`"),
     ("Sorry.lean", "set_option warn.sorry false\ntheorem bad : 1 = 2 := sorry\n", 14, "`bad` rests on `sorry`"),
     ("Example.lean", "theorem ok : 1 = 1 := rfl\nexample : 1 = 2 := sorry\n", 14, "line 2: an `example` has no name"),
     ("Axiom.lean", "axiom cheat : 1 = 3\ntheorem worse : 1 = 3 := cheat\n", 14, "`worse` rests on the axiom `cheat`"),
@@ -327,6 +363,36 @@ fn lean_itself_accepts_and_refuses_what_it_should() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
 
+const FINE: &str = "1 theorem proved";
+const CAUGHT: &str = "leanchecker found a problem in ";
+/// Of the package that `package` makes.
+const USES: &str = "import Hack\ntheorem t : 1 = 2 := fake.elim\n";
+
+/// Checks a file of the project at `at`: its exit code, and what is said of it.
+fn check(d: &Path, at: &str, file: &str, code: i32, says: &str) {
+    let out = prove(&d.join(at), &std::env::var("PATH").expect("a PATH"), &[file]);
+    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+    assert_eq!(out.status.code(), Some(code), "{at}/{file}: {said}");
+    assert!(said.contains(says), "{at}/{file}: {said}");
+}
+
+/// Makes a Lake project.
+fn project(d: &Path, at: &str, more: &str) {
+    write(d, &format!("{at}/lakefile.toml"), &format!("name = \"{at}\"\n{more}"));
+    std::fs::create_dir_all(d.join(at).join("tmp")).expect("make its temporary directory");
+}
+
+/// Makes a package `got` in git, whose module `Hack` Lean's kernel doesn't accept, and returns how a project requires it.
+fn package(d: &Path) -> String {
+    project(d, "got", "[[lean_lib]]\nname = \"Hack\"\n");
+    write(d, "got/Hack.lean", HACK);
+    let git = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-q", "-m", "x"]] {
+        run(&d.join("got"), "git", &[&git, args].concat());
+    }
+    format!("[[require]]\nname = \"got\"\ngit = \"file://{}\"\nrev = \"main\"\n", d.join("got").display())
+}
+
 fn run(at: &Path, program: &str, args: &[&str]) {
     let out = Command::new(program).args(args).current_dir(at).env_remove("LEAN_PATH").output().expect("run it");
     assert!(out.status.success(), "{program} {args:?}: {out:?}");
@@ -336,20 +402,7 @@ fn run(at: &Path, program: &str, args: &[&str]) {
 #[ignore = "needs Lean 4, and git"]
 fn lean_itself_checks_the_modules_that_a_file_imports_and_no_others() {
     let d = dir("modules").canonicalize().expect("the directory");
-    let path = std::env::var("PATH").expect("a PATH");
-    let check = |at: &str, file: &str, code: i32, says: &str| {
-        let out = prove(&d.join(at), &path, &[file]);
-        let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
-        assert_eq!(out.status.code(), Some(code), "{at}/{file}: {said}");
-        assert!(said.contains(says), "{at}/{file}: {said}");
-    };
-    let project = |at: &str, more: &str| {
-        write(&d, &format!("{at}/lakefile.toml"), &format!("name = \"{at}\"\n{more}"));
-        std::fs::create_dir_all(d.join(at).join("tmp")).expect("make its temporary directory");
-    };
-    let (fine, caught) = ("1 theorem proved", "leanchecker found a problem in ");
-
-    project("p", "[[lean_lib]]\nname = \"Lib\"\n");
+    project(&d, "p", "[[lean_lib]]\nname = \"Lib\"\n");
     let p = d.join("p");
     write(&p, "Lib.lean", "import Lib.Base\n");
     write(&p, "Lib/Base.lean", "theorem old : 1 = 1 := rfl\n");
@@ -361,45 +414,97 @@ fn lean_itself_checks_the_modules_that_a_file_imports_and_no_others() {
     // `Lib.Stale` was compiled with what is no longer there.
     write(&p, "Lib/Base.lean", "theorem new : 1 = 1 := rfl\n");
     write(&p, "Use.lean", "import Lib\ntheorem t : 1 = 1 := new\n");
-    check("p", "Use.lean", 0, fine);
+    check(&d, "p", "Use.lean", 0, FINE);
     write(&p, "Direct.lean", "import Lib.Bad\ntheorem t : 1 = 1 := rfl\n");
-    check("p", "Direct.lean", 14, &format!("{caught}Lib.Bad"));
+    check(&d, "p", "Direct.lean", 14, &format!("{CAUGHT}Lib.Bad"));
+    // The leanchecker of Lean 4.36.0 crashes on these two together.
+    write(&p, "Lib/Big.lean", "import Lean\nimport Lib.Base\ntheorem big : 1 = 1 := new\n");
+    write(&p, "Both.lean", "import Lib.Big\ntheorem t : 1 = 1 := big\n");
+    check(&d, "p", "Both.lean", 0, FINE);
+    write(&p, "BothBad.lean", "import Lib.Big\nimport Lib.Bad\ntheorem t : 1 = 2 := fake.elim\n");
+    check(&d, "p", "BothBad.lean", 14, &format!("{CAUGHT}Lib.Bad"));
     // Through a module that doesn't show what it imports.
     let hack = HACK.replacen("import Lean\n", "module\nimport Lean\nmeta import Lean\n", 1);
     write(&p, "Lib/Hidden.lean", &hack);
     write(&p, "Lib/Via.lean", "module\nimport Lib.Hidden\npublic theorem via : 1 = 2 := (fake : False).elim\n");
     for (file, module) in [("Through.lean", ""), ("ThroughModule.lean", "module\n")] {
         write(&p, file, &format!("{module}import Lib.Via\ntheorem t : 1 = 2 := via\n"));
-        check("p", file, 14, &format!("{caught}Lib.Hidden"));
+        check(&d, "p", file, 14, &format!("{CAUGHT}Lib.Hidden"));
     }
 
     // A package that Lake got isn't checked again, wherever Lake keeps it; one at a path is the project's own.
-    project("got", "[[lean_lib]]\nname = \"Hack\"\n");
-    write(&d, "got/Hack.lean", HACK);
-    let git = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
-    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-q", "-m", "x"]] {
-        run(&d.join("got"), "git", &[&git, args].concat());
-    }
-    let uses = "import Hack\ntheorem t : 1 = 2 := fake.elim\n";
-    let from_git = format!("[[require]]\nname = \"got\"\ngit = \"file://{}\"\nrev = \"main\"\n", d.join("got").display());
+    let from_git = package(&d);
     for (at, top, code, says) in [
-        ("usual", from_git.clone(), 0, fine),
-        ("elsewhere", format!("packagesDir = \"deps\"\n{from_git}"), 0, fine),
-        ("linked", from_git, 0, fine),
+        ("usual", from_git.clone(), 0, "(1 module of packages not checked again)"),
+        ("elsewhere", format!("packagesDir = \"deps\"\n{from_git}"), 0, "(1 module of packages not checked again)"),
+        ("linked", from_git.clone(), 0, "(1 module of packages not checked again)"),
         ("near", "[[require]]\nname = \"got\"\npath = \"../got\"\n".to_owned(), 14, "found a problem in Hack"),
     ] {
-        project(at, &top);
+        project(&d, at, &top);
         if at == "linked" {
             std::fs::create_dir_all(d.join("linked/.lake")).expect("make Lake's directory");
             std::fs::create_dir_all(d.join("shared")).expect("make the shared directory");
             std::os::unix::fs::symlink(d.join("shared"), d.join("linked/.lake/packages")).expect("link it");
         }
-        write(&d, &format!("{at}/Use.lean"), uses);
-        check(at, "Use.lean", code, says);
+        write(&d, &format!("{at}/Use.lean"), USES);
+        check(&d, at, "Use.lean", code, says);
     }
     // In a project that is itself such a package, its own modules are checked.
     let inner = "usual/.lake/packages/got";
     std::fs::create_dir_all(d.join(inner).join("tmp")).expect("make its temporary directory");
-    write(&d, &format!("{inner}/Use.lean"), uses);
-    check(inner, "Use.lean", 14, "found a problem in Hack");
+    write(&d, &format!("{inner}/Use.lean"), USES);
+    check(&d, inner, "Use.lean", 14, "found a problem in Hack");
+}
+
+// The compiled modules may be in the cache only, and older ones in the build directory.
+#[test]
+#[ignore = "needs Lean 4, and git"]
+fn lean_itself_checks_what_is_in_lakes_artifact_cache() {
+    let d = dir("cache").canonicalize().expect("the directory");
+    let from_git = package(&d);
+    let libs = ["Own", "Bad", "Hides", "Shows"].map(|l| format!("[[lean_lib]]\nname = \"{l}\"\n")).concat();
+    project(&d, "cached", &format!("enableArtifactCache = true\n{from_git}{libs}"));
+    write(&d, "cached/Bad.lean", HACK);
+    write(
+        &d,
+        "cached/Hides.lean",
+        "module\nset_option warn.sorry false\ntheorem hid : 1 = 3 := sorry\npublic theorem shown : 1 = 3 := hid\n",
+    );
+    write(&d, "cached/Shows.lean", "module\nimport Hides\npublic theorem shows : 1 = 3 := shown\n");
+    write(&d, "cached/Use.lean", "import Own\ntheorem t : 1 = 1 := own\n");
+    write(&d, "cached/UseBad.lean", "import Bad\ntheorem t : 1 = 2 := fake.elim\n");
+    write(&d, "cached/UseShows.lean", "module\nimport Shows\ntheorem t : 1 = 3 := shows\n");
+    write(&d, "cached/UseGot.lean", USES);
+    let (good, bad) = ("theorem own : 1 = 1 := rfl\n", "theorem own : 1 = 1 := sorry\n");
+    for (own, code, says) in [(bad, 14, "rests on `sorry`"), (good, 0, FINE), (bad, 14, "rests on `sorry`"), (good, 0, FINE)] {
+        write(&d, "cached/Own.lean", own);
+        check(&d, "cached", "Use.lean", code, says);
+    }
+    // First built, then from the cache alone, then with older files where the search path looks.
+    for again in 0..3 {
+        if again > 0 {
+            for built in ["cached/.lake/build", "cached/.lake/packages/got/.lake/build"] {
+                std::fs::remove_dir_all(d.join(built))
+                    .or_else(|e| if again == 2 { Ok(()) } else { Err(e) })
+                    .expect("remove what was built");
+            }
+        }
+        if again == 2 {
+            let old = d.join("cached/.lake/build/lib/lean");
+            std::fs::create_dir_all(&old).expect("make the build directory");
+            let old_file =
+                write(&d, "old/Old.lean", "axiom fake : False\ntheorem own : 1 = 1 := rfl\ntheorem shows : 1 = 3 := fake.elim\n");
+            for module in ["Bad", "Hides", "Shows", "Hack"] {
+                run(
+                    &d.join("old"),
+                    "lean",
+                    &[&old_file.display().to_string(), "-o", &old.join(module).with_extension("olean").display().to_string()],
+                );
+            }
+        }
+        check(&d, "cached", "Use.lean", 0, FINE);
+        check(&d, "cached", "UseBad.lean", 14, &format!("{CAUGHT}Bad"));
+        check(&d, "cached", "UseShows.lean", 14, "`t` rests on `sorry`");
+        check(&d, "cached", "UseGot.lean", 0, "(1 module of packages not checked again)");
+    }
 }
