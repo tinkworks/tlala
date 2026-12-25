@@ -272,6 +272,11 @@ impl Tree {
         &self.modules
     }
 
+    /// Every `INSTANCE`, wherever it is.
+    pub(crate) fn instances(&self) -> &[Instance] {
+        &self.instances
+    }
+
     pub(crate) fn module_ids(&self) -> impl Iterator<Item = ModuleId> {
         (0..self.modules.len()).map(|n| ModuleId(number(n)))
     }

@@ -52,10 +52,19 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - A function is a record if its arguments are strings, however it is written, so comparing `[i \in {"a"} |-> 1]` with a
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
 
+Refused by name, as TLC's answer there isn't what the spec says:
+
+- `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
+  the value it has in the spec. Only using such a `C` is refused.
+- A definition that the config puts in place of another, used in an instance that has something else for what it reads.
+- `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
+  what the module's text says.
+- A constant or variable that two extended modules both declare: only one of them has a value in TLC.
+
 **Not found yet:** SANY refuses a spec for a level error, as `[](x' = 0)` or an `Init` with a prime in it. tlala doesn't look for
 those: it takes such a spec, or fails only when it comes to that part.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 179 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 230 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. For all of tinkworks'

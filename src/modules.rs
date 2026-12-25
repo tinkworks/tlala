@@ -1,7 +1,7 @@
 //! The modules of a spec: the files it extends and instantiates, and the standard modules, whose operators
 //! are part of tlala.
 
-use crate::ast::{Expr, Tree, Unit};
+use crate::ast::Tree;
 use crate::config::{Config, Constant, Given};
 use crate::lexer::{self, Tok, Token, Tokens};
 use crate::parser::{self, ParseError};
@@ -203,26 +203,28 @@ pub(crate) fn values(sources: &[Source], by_name: &HashMap<String, usize>, confi
 }
 
 /// The names of the modules that a tree's modules extend or instantiate, standard ones and nested ones too.
-/// Those extended come first.
+/// Those extended come first, and then, as SANY looks for them, those instantiated anywhere, in a `LET` too.
 fn used(tree: &Tree) -> Vec<&str> {
     let mut names = Vec::new();
     for module in tree.modules() {
         names.extend(module.extends.iter().map(|&m| tree.text(m)));
     }
-    for module in tree.modules() {
-        for unit in &module.units {
-            match unit {
-                Unit::Instance { instance, .. } => names.push(tree.text(tree[*instance].module)),
-                Unit::Def(d) => {
-                    if let Expr::Instance(i) = tree[tree[*d].body] {
-                        names.push(tree.text(tree[i].module));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let mut instanced: Vec<_> = tree.instances().iter().map(|i| i.module).collect();
+    instanced.sort_unstable_by_key(|m| m.from);
+    names.extend(instanced.into_iter().map(|m| tree.text(m)));
     names
+}
+
+/// Whether a spec's modules use the standard module `name`, or one of those that they use does.
+pub(crate) fn uses(sources: &[Source], name: &str) -> bool {
+    let mut all: Vec<&str> = sources.iter().flat_map(|s| used(&s.tree)).collect();
+    let mut at = 0;
+    while at < all.len() {
+        let more = standard_names(all[at]).1.iter().filter(|m| !all.contains(m)).copied().collect::<Vec<_>>();
+        all.extend(more);
+        at += 1;
+    }
+    all.contains(&name)
 }
 
 /// The names of the modules that are to be read from files for a tree's.

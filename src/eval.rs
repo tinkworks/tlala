@@ -9,9 +9,64 @@ use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, Sym, TRUE, UNS
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-/// An argument whose value couldn't be worked out: an error only if it is read, as in TLC.
-const FAILED: Val = Val(u32::MAX - 3);
+/// An argument whose value couldn't be worked out, an error only if it is read, as in TLC: from here on, by its
+/// number in [`Worker::failed`].
+const FAILED: u32 = 0xf000_0000;
+/// How many of them are kept apart. Past these, what failed can't be asked anything.
+const FAILURES: usize = 0x07ff_ff00;
+
+fn failed(v: Val) -> Option<usize> {
+    let n = v.0.checked_sub(FAILED)? as usize;
+    (n.is_multiple_of(2) && n / 2 <= FAILURES).then_some(n / 2)
+}
+
+/// A set as TLC has it: each part worked out once, also where it can't be written out.
+#[derive(Clone, Debug)]
+pub(crate) enum Held {
+    Val(Val),
+    /// The elements of a set that pass a test, whose slot and frame these are.
+    Filter(Arc<Held>, u32, NodeId, Frame),
+    /// A `\cup`, `\cap` or `\`, the side that is asked first in front.
+    Both(Op, Arc<Held>, Arc<Held>),
+    /// `UNION {S, T}`.
+    Union(Box<[Held]>),
+    Subsets(Arc<Held>),
+    Seqs(Arc<Held>),
+    Functions(Val, Arc<Held>),
+    Records(Val, Box<[Held]>),
+    Product(Box<[Held]>),
+}
+
+/// The sets that are the parts of one: their values, or what there is of them if one can't be written out.
+type Parts = Result<Box<[Val]>, Box<[Held]>>;
+
+/// The slots of a frame, and why those that failed did.
+#[derive(Clone, Debug)]
+pub(crate) struct Frame {
+    slots: Arc<[Val]>,
+    failed: Arc<[(usize, Arc<Fault>)]>,
+}
+
+impl Held {
+    fn val(&self) -> Option<Val> {
+        if let Held::Val(v) = *self { Some(v) } else { None }
+    }
+
+    /// The failure of what can't be written out, that keeps what it is.
+    #[cold]
+    fn fault<T>(self, msg: impl Into<String>) -> Out<T> {
+        let mut e = Fault::new(msg);
+        e.held = Some(Box::new(self));
+        Err(e)
+    }
+
+    #[cold]
+    fn unlisted<T>(self) -> Out<T> {
+        self.fault("the elements of this set can't be listed: a part of it is infinite, or too large")
+    }
+}
 
 /// What one thread keeps while it evaluates.
 pub(crate) struct Worker {
@@ -28,7 +83,10 @@ pub(crate) struct Worker {
     /// For each memo, how often it was asked and how often it knew.
     asked: Vec<(u32, u32)>,
     depth: u32,
-    failed: Option<Box<Fault>>,
+    /// Why arguments that are in use failed.
+    failed: Vec<Arc<Fault>>,
+    /// Why the constant definitions that can't be written out have no value, by their number.
+    constants: HashMap<u32, Arc<Fault>>,
     /// The innermost named action being tried.
     pub(crate) named: ActId,
     /// The values of `TLCSet`.
@@ -85,7 +143,8 @@ impl Worker {
             part: UNSET,
             asked: vec![(0, 0); p.memos.len()],
             depth: 0,
-            failed: None,
+            failed: Vec::new(),
+            constants: HashMap::new(),
             named: ActId::MAX,
             registers: Vec::new(),
             random: 0x9E37_79B9_7F4A_7C15,
@@ -106,6 +165,23 @@ impl Worker {
         self.slots[at] = v;
     }
 
+    /// Keeps why something failed: the value that stands for it in a slot.
+    #[cold]
+    fn fail(&mut self, e: Fault) -> Val {
+        let i = self.failed.len().min(FAILURES);
+        if i < FAILURES {
+            self.failed.push(Arc::new(e));
+        }
+        Val(FAILED + 2 * small(i))
+    }
+
+    /// Why what [`fail`](Self::fail) numbered so failed.
+    #[cold]
+    #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
+    fn why(&self, i: usize) -> Box<Fault> {
+        self.failed.get(i).map_or_else(|| Fault::new("an argument failed"), |e| Box::new((**e).clone()))
+    }
+
     /// Where the stack and the noted changes end, to go [`back`](Self::back) to when an error is caught.
     fn mark(&self) -> (usize, usize) {
         (self.stack.len(), self.notes.changes.len())
@@ -121,6 +197,7 @@ impl Worker {
         self.base = 0;
         self.stack.clear();
         self.depth = 0;
+        self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
     }
@@ -221,9 +298,19 @@ impl Program {
         args.iter().filter_map(|(name, n)| Some((name.clone(), value(*n)?))).collect()
     }
 
+    /// The failure `e` of the node, or of a part of it. What it holds is the node's own set only if the node made
+    /// it, or has the value of that part.
     #[cold]
     #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
     fn place(&self, n: NodeId, mut e: Box<Fault>) -> Box<Fault> {
+        let own = match self.nodes[n as usize].op {
+            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_) => true,
+            op => makes_sets(op) && e.fresh,
+        };
+        if !own {
+            e.held = None;
+        }
+        e.fresh = false;
         e.at.get_or_insert(self.places[n as usize]);
         e
     }
@@ -233,10 +320,9 @@ impl Program {
             Op::Const(v) => Ok(v),
             Op::Slot(s) => {
                 let v = w.slot(s);
-                if v == FAILED {
-                    Err(w.failed.clone().unwrap_or_else(|| Box::new(Fault { msg: "an argument failed".to_owned(), at: None })))
-                } else {
-                    Ok(v)
+                match failed(v) {
+                    Some(i) => Err(w.why(i)),
+                    None => Ok(v),
                 }
             }
             Op::Var(v) if w.state[v as usize] != UNSET => {
@@ -258,10 +344,11 @@ impl Program {
     }
 
     fn test(&self, w: &mut Worker, n: NodeId) -> Out<bool> {
-        match self.eval(w, n)? {
+        let v = self.eval(w, n).map_err(only_failed)?;
+        match v {
             TRUE => Ok(true),
             FALSE => Ok(false),
-            v => Err(self.place(n, Box::new(Fault { msg: format!("expected TRUE or FALSE, found {}", self.values.show(v)), at: None }))),
+            v => Err(self.place(n, Fault::new(format!("expected TRUE or FALSE, found {}", self.values.show(v))))),
         }
     }
 
@@ -274,12 +361,26 @@ impl Program {
             Op::Slot(s) => w.slot(s),
             Op::Lazy(s) => {
                 let known = w.slot(s);
+                if let Some(i) = failed(known) {
+                    return Err(w.why(i));
+                }
                 if known != UNSET {
                     return Ok(known);
                 }
-                let v = self.eval(w, kids[0])?;
-                w.put(s, v);
-                v
+                match self.eval(w, kids[0]) {
+                    Ok(v) => {
+                        w.put(s, v);
+                        v
+                    }
+                    Err(e) => {
+                        // What can still be asked is kept as well: it may take as long to make again.
+                        if e.held.is_some() {
+                            let v = w.fail((*e).clone());
+                            w.put(s, v);
+                        }
+                        return Err(e);
+                    }
+                }
             }
             Op::Var(v) => return fault(format!("the variable `{}` has no value yet", self.variable(v))),
             Op::Prime(v) => return fault(format!("`{}'` has no value yet", self.variable(v))),
@@ -287,8 +388,18 @@ impl Program {
                 if let Some(&v) = self.once[i as usize].get() {
                     return Ok(v);
                 }
-                let v = self.eval(w, kids[0])?;
-                *self.once[i as usize].get_or_init(|| v)
+                if let Some(e) = w.constants.get(&i) {
+                    return Err(Box::new((**e).clone()));
+                }
+                match self.eval(w, kids[0]) {
+                    Ok(v) => *self.once[i as usize].get_or_init(|| v),
+                    Err(e) => {
+                        if e.held.is_some() {
+                            w.constants.insert(i, Arc::new((*e).clone()));
+                        }
+                        return Err(e);
+                    }
+                }
             }
             Op::Memo(m) => return self.remembered(w, m, kids[0]),
             Op::Let(s) => {
@@ -353,17 +464,37 @@ impl Program {
                     p.test(w, kids[0])
                 })?
                 .then_some(chosen)
-                .ok_or_else(|| Box::new(Fault { msg: "no value in the set of this CHOOSE satisfies it".to_owned(), at: None }))?
+                .ok_or_else(|| Fault::new("no value in the set of this CHOOSE satisfies it"))?
             }
             Op::Filter(s) => {
                 let from = w.stack.len();
-                self.each(w, kids[1], &mut |p, w, v| {
+                let mut asked = false;
+                let done = self.each(w, kids[1], &mut |p, w, v| {
+                    asked = true;
                     w.put(s, v);
                     if p.test(w, kids[0])? {
                         w.stack.push(v);
                     }
                     Ok(false)
-                })?;
+                });
+                if let Err(mut e) = done {
+                    // It is of a set that can't be written out, and then neither can this be.
+                    return match e.held.take() {
+                        Some(of) if !asked => Self::filtered(w, *of, s, kids[0]).fault(e.msg),
+                        // The test failed for an element. Of a set that isn't listed, TLC tries it only for what it
+                        // is asked about.
+                        _ => {
+                            if asked
+                                && let Held::Val(of) = self.operand(w, kids[1])?
+                                && !listed(vals, of)
+                            {
+                                e.held = Some(Box::new(Self::filtered(w, Held::Val(of), s, kids[0])));
+                                e.fresh = true;
+                            }
+                            Err(e)
+                        }
+                    };
+                }
                 // In the set's order, so sorted.
                 let v = vals.sorted_set(&w.stack[from..]);
                 w.stack.truncate(from);
@@ -466,26 +597,20 @@ impl Program {
             }
             Op::SubsetEq => {
                 let a = self.eval(w, kids[0])?;
-                if let Some(b) = self.operand(w, kids[1])? {
-                    return Ok(Val::bool(vals.subset(a, b)?));
-                }
+                let b = match self.operand(w, kids[1])? {
+                    Held::Val(b) => return Ok(Val::bool(vals.subset(a, b)?)),
+                    b => b,
+                };
                 for &e in vals.elems(a)? {
-                    if !self.is_in(w, e, kids[1])? {
+                    if !self.has(w, &b, e)? {
                         return Ok(FALSE);
                     }
                 }
                 TRUE
             }
-            Op::Cup => {
-                let (a, b) = (self.eval(w, kids[0])?, self.eval(w, kids[1])?);
-                self.join(op, a, b)?
-            }
-            Op::Cap | Op::Minus => match (self.operand(w, kids[0])?, self.operand(w, kids[1])?) {
-                (Some(a), Some(b)) => self.join(op, a, b)?,
-                // One has no value, as `{n \in Nat : n > 0}`: it is asked about each element of the other.
-                (Some(a), None) => self.pick(w, a, kids[1], op == Op::Cap)?,
-                (None, Some(b)) if op == Op::Cap => self.pick(w, b, kids[0], true)?,
-                (None, _) => self.eval(w, kids[0])?,
+            Op::Cup | Op::Cap | Op::Minus => match self.both(w, op, kids)? {
+                Held::Val(v) => v,
+                held => return held.unlisted(),
             },
             Op::Parts(n, longer) => {
                 let v = self.eval(w, kids[0])?;
@@ -495,7 +620,20 @@ impl Program {
                 }
             }
             Op::Union => {
-                let all = self.eval(w, kids[0])?;
+                let all = if self.is_union(n) {
+                    let sets = match self.set_operands(w, self.kids(kids[0]))? {
+                        Ok(sets) => sets,
+                        Err(sets) => return Held::Union(sets).unlisted(),
+                    };
+                    if let Some(e) = sets.iter().filter(|&&s| vals.as_sym(s).is_some()).find_map(|&s| vals.elems(s).err()) {
+                        return Held::Union(sets.iter().map(|&s| Held::Val(s)).collect()).fault(e.msg);
+                    }
+                    let from = w.stack.len();
+                    w.stack.extend(sets);
+                    self.set_of(w, from)?
+                } else {
+                    self.eval(w, kids[0])?
+                };
                 let from = w.stack.len();
                 for &s in vals.elems(all)? {
                     w.stack.extend(vals.elems(s)?);
@@ -506,14 +644,32 @@ impl Program {
                 let (a, b) = (self.int(w, kids[0])?, self.int(w, kids[1])?);
                 vals.sym(&Sym::Range(a, b))
             }
-            Op::Subsets => vals.sym(&Sym::Subsets(self.eval(w, kids[0])?)),
-            Op::Seqs => vals.sym(&Sym::Seqs(self.eval(w, kids[0])?)),
-            Op::Functions => vals.sym(&Sym::Functions(self.eval(w, kids[0])?, self.eval(w, kids[1])?)),
-            Op::Records(names) => {
-                let sets = kids.iter().map(|&k| self.eval(w, k)).collect::<Out<_>>()?;
-                vals.sym(&Sym::Records(names, sets))
+            Op::Subsets => match self.operand(w, kids[0])? {
+                Held::Val(of) => vals.sym(&Sym::Subsets(of)),
+                of => return Held::Subsets(of.into()).unlisted(),
+            },
+            Op::Seqs => match self.operand(w, kids[0])? {
+                Held::Val(of) => vals.sym(&Sym::Seqs(of)),
+                of => return Held::Seqs(of.into()).unlisted(),
+            },
+            Op::Functions => {
+                let dom = self.eval(w, kids[0])?;
+                match self.operand(w, kids[1])? {
+                    Held::Val(to) => vals.sym(&Sym::Functions(dom, to)),
+                    to => {
+                        self.is_set(dom)?;
+                        return Held::Functions(dom, to.into()).unlisted();
+                    }
+                }
             }
-            Op::Product => vals.sym(&Sym::Product(kids.iter().map(|&k| self.eval(w, k)).collect::<Out<_>>()?)),
+            Op::Records(names) => match self.set_operands(w, kids)? {
+                Ok(sets) => vals.sym(&Sym::Records(names, sets)),
+                Err(sets) => return Held::Records(names, sets).unlisted(),
+            },
+            Op::Product => match self.set_operands(w, kids)? {
+                Ok(sets) => vals.sym(&Sym::Product(sets)),
+                Err(sets) => return Held::Product(sets).unlisted(),
+            },
             Op::Arith(a) => {
                 let (x, y) = (self.int(w, kids[0])?, self.int(w, kids[1])?);
                 return self.arith(a, x, y);
@@ -718,7 +874,7 @@ impl Program {
                 if !base {
                     return Ok(false);
                 }
-                let other = self.eval(w, other)?;
+                let Held::Val(other) = self.operand(w, other)? else { return Ok(false) };
                 let Ok(all) = vals.elems(other) else { return Ok(false) };
                 if all.len() > FEW {
                     return Ok(false);
@@ -815,10 +971,10 @@ impl Program {
     }
 
     fn int(&self, w: &mut Worker, n: NodeId) -> Out<i32> {
-        let v = self.eval(w, n)?;
+        let v = self.eval(w, n).map_err(only_failed)?;
         match self.values.as_int(v) {
             Some(n) => Ok(n),
-            None => Err(self.place(n, Box::new(Fault { msg: format!("expected an integer, found {}", self.values.show(v)), at: None }))),
+            None => Err(self.place(n, Fault::new(format!("expected an integer, found {}", self.values.show(v))))),
         }
     }
 
@@ -885,101 +1041,97 @@ impl Program {
 
     /// Whether `v` is in the set `set` gives, without making the set where its parts say enough.
     fn is_in(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<bool> {
-        let mark = w.mark();
-        match self.is_in_set(w, v, set) {
-            Err(e) => {
-                w.back(mark);
-                if self.is_union(set) {
-                    return Err(e);
+        self.is_in_set(w, v, set)
+    }
+
+    /// Whether `v` is in a set that may not be written out, asked as TLC does.
+    fn has(&self, w: &mut Worker, set: &Held, v: Val) -> Out<bool> {
+        let vals = &self.values;
+        // What isn't a tuple is told from one as for any set of them.
+        let strange = |none: Sym| vals.contains(vals.sym(&none), v);
+        match set {
+            Held::Val(set) => vals.contains(*set, v),
+            Held::Filter(of, slot, test, frame) => {
+                if !self.has(w, of, v)? {
+                    return Ok(false);
                 }
-                // A part that fails for itself, and not because it is only too large to write out, is an error.
-                self.operand(w, set)?;
-                match self.is_in_parts(w, v, set)? {
-                    Some(is) => Ok(is),
-                    None => Err(e),
+                let v = vals.full(v)?;
+                let (from, failures) = (w.slots.len(), w.failed.len());
+                w.slots.extend(&*frame.slots);
+                let base = std::mem::replace(&mut w.base, from);
+                for (at, e) in &*frame.failed {
+                    w.slots[from + at] = Val(FAILED + 2 * small(w.failed.len().min(FAILURES)));
+                    w.failed.push(e.clone());
                 }
+                w.put(*slot, v);
+                let is = self.test(w, *test);
+                w.base = base;
+                w.slots.truncate(from);
+                w.failed.truncate(failures);
+                is
             }
-            ok => ok,
+            Held::Both(op, a, b) => Ok(match op {
+                Op::Cup => self.has(w, a, v)? || self.has(w, b, v)?,
+                Op::Cap => self.has(w, a, v)? && self.has(w, b, v)?,
+                _ => self.has(w, a, v)? && !self.has(w, b, v)?,
+            }),
+            Held::Union(sets) => match &**sets {
+                [one] => self.has(w, one, v),
+                all => match all.iter().map(Held::val).collect::<Option<Vec<_>>>() {
+                    Some(all) => self.any_has(&self.in_order(&all)?, v),
+                    None => fault("the sets of this UNION can't be put in order: one of them can't be listed"),
+                },
+            },
+            Held::Subsets(of) => self.all_in(w, vals.elems(v)?, |_| of),
+            // Whether it is a function with that domain, or can't be compared with one.
+            Held::Functions(dom, to) => Ok(vals.is_from(v, *dom)? && self.all_in(w, &self.pairs_of(v)?, |_| to)?),
+            Held::Seqs(of) => match vals.as_seq(v) {
+                Some(parts) => self.all_in(w, parts, |_| of),
+                None => strange(Sym::Seqs(EMPTY_SET)),
+            },
+            Held::Product(sets) => match vals.as_seq(v) {
+                Some(parts) => Ok(parts.len() == sets.len() && self.all_in(w, parts, |i| &sets[i])?),
+                None => strange(Sym::Product([].into())),
+            },
+            Held::Records(names, sets) => Ok(vals.has_fields(v, *names)? && self.all_in(w, &self.pairs_of(v)?, |i| &sets[i])?),
         }
     }
 
-    /// [`Program::is_in`] where the set has no value of its own, as `[S -> {n \in Nat : n > 0}]`, but its
-    /// parts say what is in it.
-    #[cold]
-    fn is_in_parts(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<Option<bool>> {
-        let kids = self.kids(set);
-        let vals = &self.values;
-        let op = self.nodes[set as usize].op;
-        Ok(match op {
-            Op::Once(_) | Op::Memo(_) => Some(self.is_in(w, v, kids[0])?),
-            Op::Call(f) if kids.is_empty() => {
-                let func = &self.funcs[f as usize];
-                let from = w.slots.len();
-                w.slots.resize(from + func.frame as usize, UNSET);
-                let base = std::mem::replace(&mut w.base, from);
-                let is = self.is_in(w, v, func.body);
-                w.base = base;
-                w.slots.truncate(from);
-                Some(is?)
+    /// Whether each of `all` is in the set for its place.
+    fn all_in<'h>(&self, w: &mut Worker, all: &[Val], set: impl Fn(usize) -> &'h Held) -> Out<bool> {
+        for (i, &v) in all.iter().enumerate() {
+            if !self.has(w, set(i), v)? {
+                return Ok(false);
             }
-            Op::Subsets => {
-                for &e in vals.elems(v)? {
-                    if !self.is_in(w, e, kids[0])? {
-                        return Ok(Some(false));
-                    }
-                }
-                Some(true)
+        }
+        Ok(true)
+    }
+
+    /// The values of a function, in the order of its domain.
+    fn pairs_of(&self, f: Val) -> Out<Vec<Val>> {
+        Ok(self.pairs(f)?.into_iter().map(|p| p.1).collect())
+    }
+
+    fn any_has(&self, sets: &[Val], v: Val) -> Out<bool> {
+        for &s in sets {
+            if self.values.contains(s, v)? {
+                return Ok(true);
             }
-            Op::Union if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) => {
-                for &k in self.kids(kids[0]) {
-                    if self.is_in(w, v, k)? {
-                        return Ok(Some(true));
-                    }
-                }
-                Some(false)
+        }
+        Ok(false)
+    }
+
+    /// Sets in the order that TLC asks them in, which needs sets that can be compared.
+    fn in_order(&self, sets: &[Val]) -> Out<Vec<Val>> {
+        let mut order: Vec<Val> = Vec::with_capacity(sets.len());
+        for &s in sets {
+            let mut at = order.len();
+            while at > 0 && self.values.order(s, order[at - 1])? == Ordering::Less {
+                at -= 1;
             }
-            Op::Functions => {
-                let dom = self.eval(w, kids[0])?;
-                // Whether it is a function with that domain, or can't be compared with one.
-                if !vals.is_from(v, dom)? {
-                    return Ok(Some(false));
-                }
-                for (_, y) in self.pairs(v)? {
-                    if !self.is_in(w, y, kids[1])? {
-                        return Ok(Some(false));
-                    }
-                }
-                Some(true)
-            }
-            Op::Seqs | Op::Product => {
-                // What isn't a tuple is told from one as for any set of them.
-                let all = Sym::Seqs(EMPTY_SET);
-                let Some(parts) = vals.as_seq(v) else {
-                    return vals.contains(vals.sym(&if op == Op::Seqs { all } else { Sym::Product([].into()) }), v).map(Some);
-                };
-                if op == Op::Product && parts.len() != kids.len() {
-                    return Ok(Some(false));
-                }
-                for (i, &x) in parts.iter().enumerate() {
-                    if !self.is_in(w, x, kids[if op == Op::Seqs { 0 } else { i }])? {
-                        return Ok(Some(false));
-                    }
-                }
-                Some(true)
-            }
-            Op::Records(names) => {
-                if !vals.has_fields(v, names)? {
-                    return Ok(Some(false));
-                }
-                for ((_, y), &k) in self.pairs(v)?.into_iter().zip(kids) {
-                    if !self.is_in(w, y, k)? {
-                        return Ok(Some(false));
-                    }
-                }
-                Some(true)
-            }
-            _ => None,
-        })
+            order.insert(at, s);
+        }
+        Ok(order)
     }
 
     fn is_in_value(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<bool> {
@@ -991,8 +1143,8 @@ impl Program {
             w.notes.read(var, false, Part::Has(v), Val::bool(is));
             return Ok(is);
         }
-        let set = self.eval(w, set)?;
-        self.values.contains(set, v)
+        let set = self.operand(w, set)?;
+        self.has(w, &set, v)
     }
 
     /// Whether `n` is a `UNION {S, T}`, whose parts are there to ask.
@@ -1014,10 +1166,11 @@ impl Program {
             op @ (Op::Cup | Op::Cap | Op::Minus) => self.is_in_both(w, v, op, kids),
             Op::Filter(s) => {
                 // Over a set that is written out, TLC works the whole filter out.
-                if self.operand(w, kids[1])?.is_some_and(|of| listed(&self.values, of)) {
+                let of = self.operand(w, kids[1])?;
+                if self.is_listed(&of) {
                     return self.is_in_value(w, v, set);
                 }
-                if !self.is_in(w, v, kids[1])? {
+                if !self.has(w, &of, v)? {
                     return Ok(false);
                 }
                 let v = self.values.full(v)?;
@@ -1027,15 +1180,13 @@ impl Program {
             // `v \in UNION {S, T}`: asks each, as writing them all out may take far longer.
             Op::Union => {
                 if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) {
-                    let parts = self.kids(kids[0]);
-                    if parts.len() > 1 {
-                        return self.is_in_union(w, v, set, parts);
-                    }
+                    return match self.kids(kids[0]) {
+                        [] => Ok(false),
+                        [one] => self.is_in(w, v, *one),
+                        parts => self.is_in_union(w, v, set, parts),
+                    };
                 }
-                match self.is_in_parts(w, v, set)? {
-                    Some(is) => Ok(is),
-                    None => self.is_in_value(w, v, set),
-                }
+                self.is_in_value(w, v, set)
             }
             Op::Once(_) | Op::Memo(_) if self.is_union(kids[0]) => self.is_in(w, v, kids[0]),
             _ => self.is_in_value(w, v, set),
@@ -1045,30 +1196,15 @@ impl Program {
     /// [`Program::is_in`] of a `UNION {S, T}`. TLC merges parts that are written out, which compares what is in them.
     /// Others it puts in order, which needs parts that can be compared, and asks each in turn.
     fn is_in_union(&self, w: &mut Worker, v: Val, set: NodeId, parts: &[NodeId]) -> Out<bool> {
-        let vals = &self.values;
         let mut sets = Vec::with_capacity(parts.len());
         for &k in parts {
-            sets.push(self.operand(w, k)?);
+            // One that has no value can't be put in order: this says why.
+            sets.push(self.eval(w, k)?);
         }
-        if sets.iter().all(|s| s.is_some_and(|s| vals.as_sym(s).is_none())) {
+        if sets.iter().all(|&s| self.values.as_sym(s).is_none()) {
             return self.is_in_value(w, v, set);
         }
-        let mut order: Vec<Val> = Vec::with_capacity(parts.len());
-        for (&k, s) in parts.iter().zip(sets) {
-            // One that has no value can't be put in order: this says why.
-            let s = s.map_or_else(|| self.eval(w, k), Ok)?;
-            let mut at = order.len();
-            while at > 0 && vals.order(s, order[at - 1])? == Ordering::Less {
-                at -= 1;
-            }
-            order.insert(at, s);
-        }
-        for s in order {
-            if vals.contains(s, v)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.any_has(&self.in_order(&sets)?, v)
     }
 
     /// [`Program::is_in`] of a `\cup`, `\cap` or `\`: both sides are worked out, whatever one of them says.
@@ -1079,15 +1215,15 @@ impl Program {
         };
         let mut side = |k: NodeId| match var(k) {
             // Not noted as read: what is asked of it below is.
-            Some(u) if w.state[u] != UNSET => Ok(Some(w.state[u])),
+            Some(u) if w.state[u] != UNSET => Ok(Held::Val(w.state[u])),
             _ => self.operand(w, k),
         };
         let sides = [side(kids[0])?, side(kids[1])?];
-        let is_listed = sides.map(|s| s.is_some_and(|s| listed(&self.values, s)));
-        let ask = |w: &mut Worker, i: usize| match sides[i] {
+        let is_listed = [self.is_listed(&sides[0]), self.is_listed(&sides[1])];
+        let ask = |w: &mut Worker, i: usize| match var(kids[i]) {
             // A variable is asked in the way that notes what is read of it.
-            Some(set) if var(kids[i]).is_none() => self.values.contains(set, v),
-            _ => self.is_in(w, v, kids[i]),
+            Some(_) => self.is_in(w, v, kids[i]),
+            None => self.has(w, &sides[i], v),
         };
         // Past here a variable's elements are looked at, and not only whether `v` is one: it is read whole.
         let whole = |w: &mut Worker| kids.iter().filter(|&&k| var(k).is_some()).try_for_each(|&k| self.eval(w, k).map(|_| ()));
@@ -1099,24 +1235,14 @@ impl Program {
         // TLC makes the set, which asks the other side about each element of the one that is written out, and not
         // only about `v`.
         if let Some((from, other)) = made
-            && let Some(list) = sides[from]
+            && let Some(list) = sides[from].val()
         {
             whole(w)?;
-            if let (true, Some(set)) = (is_listed[other], sides[other]) {
+            if let (true, Some(set)) = (is_listed[other], sides[other].val()) {
                 let both = if from == 0 { self.join(op, list, set) } else { self.join(op, set, list) }?;
                 return self.values.contains(both, v);
             }
-            let mut kept = Vec::new();
-            for &e in self.values.elems(list)? {
-                let is = match sides[other] {
-                    Some(set) => self.values.contains(set, e)?,
-                    None => self.is_in(w, e, kids[other])?,
-                };
-                if is == (op == Op::Cap) {
-                    kept.push(e);
-                }
-            }
-            return self.values.contains(self.values.sorted_set(&kept), v);
+            return self.values.contains(self.pick(w, list, &sides[other], op == Op::Cap)?, v);
         }
         if is_listed == [true, true] {
             // For a union it isn't made here, as that writes out a range: asking each side, after comparing an
@@ -1125,7 +1251,7 @@ impl Program {
             if self.values.as_int(v).is_none() && self.values.as_str(v).is_none() {
                 whole(w)?;
             }
-            if let (Some(x), Some(y)) = (sides[0].and_then(|s| self.first(s)), sides[1].and_then(|s| self.first(s))) {
+            if let (Some(x), Some(y)) = (sides[0].val().and_then(|s| self.first(s)), sides[1].val().and_then(|s| self.first(s))) {
                 self.values.eq(x, y)?;
             }
             let (a, b) = (ask(w, 0)?, ask(w, 1)?);
@@ -1148,63 +1274,69 @@ impl Program {
         }
     }
 
-    /// The elements of `from` that are in the set `of` gives, or those that aren't.
-    #[cold]
-    fn pick(&self, w: &mut Worker, from: Val, of: NodeId, there: bool) -> Out<Val> {
+    /// The set that a `\cup`, `\cap` or `\` gives.
+    fn both(&self, w: &mut Worker, op: Op, kids: &[NodeId]) -> Out<Held> {
+        let vals = &self.values;
+        let sides = (self.operand(w, kids[0])?, self.operand(w, kids[1])?);
+        Ok(match sides {
+            (Held::Val(a), Held::Val(b)) => Held::Val(self.join(op, a, b)?),
+            (Held::Val(v), _) | (_, Held::Val(v)) if self.is_set(v).is_err() => return self.is_set(v).map(|()| Held::Val(v)),
+            // One can't be written out, as `{n \in Nat : n > 0}`: it is asked about each element of the other.
+            (Held::Val(a), b) if op != Op::Cup && vals.elems(a).is_ok() => Held::Val(self.pick(w, a, &b, op == Op::Cap)?),
+            (a, Held::Val(b)) if op == Op::Cap && vals.elems(b).is_ok() => Held::Val(self.pick(w, b, &a, true)?),
+            // As in TLC, the set that is written out is asked first.
+            (a, b) if op != Op::Minus && self.is_listed(&b) => Held::Both(op, b.into(), a.into()),
+            (a, b) => Held::Both(op, a.into(), b.into()),
+        })
+    }
+
+    /// The elements of `from` that are in the set `of`, or those that aren't.
+    fn pick(&self, w: &mut Worker, from: Val, of: &Held, there: bool) -> Out<Val> {
         let mut kept = Vec::new();
         for &e in self.values.elems(from)? {
-            if self.is_in(w, e, of)? == there {
+            if self.has(w, of, e)? == there {
                 kept.push(e);
             }
         }
         Ok(self.values.sorted_set(&kept))
     }
 
-    /// The value of a set that is a part of another, or nothing if it has none only because it can't be written
-    /// out, as `{n \in Nat : n > 0}`: TLC holds that as it is. Any other failure is the spec's.
-    fn operand(&self, w: &mut Worker, set: NodeId) -> Out<Option<Val>> {
+    fn is_listed(&self, set: &Held) -> bool {
+        set.val().is_some_and(|s| listed(&self.values, s))
+    }
+
+    /// The value of a set that is a part of another, also where it can't be written out, as `{n \in Nat : n > 0}`:
+    /// TLC holds that as it is. Any other failure is the spec's.
+    fn operand(&self, w: &mut Worker, set: NodeId) -> Out<Held> {
         let mark = w.mark();
-        let e = match self.eval(w, set) {
-            Ok(v) => return Ok(Some(v)),
-            Err(e) => e,
-        };
-        w.back(mark);
-        let kids = self.kids(set);
-        match self.nodes[set as usize].op {
-            Op::Once(_) | Op::Memo(_) => return self.operand(w, kids[0]),
-            Op::Call(f) if kids.is_empty() => {
-                let func = &self.funcs[f as usize];
-                let from = w.slots.len();
-                w.slots.resize(from + func.frame as usize, UNSET);
-                let base = std::mem::replace(&mut w.base, from);
-                let is = self.operand(w, func.body);
-                w.base = base;
-                w.slots.truncate(from);
-                return is;
-            }
-            // A filter of a set that is written out fails for what its condition does.
-            Op::Filter(_) if !self.operand(w, kids[1])?.is_some_and(|of| listed(&self.values, of)) => {}
-            Op::Cup | Op::Cap | Op::Minus | Op::Functions | Op::Records(_) | Op::Product | Op::Subsets | Op::Seqs => {
-                for &k in kids {
-                    // What isn't a set is the failure.
-                    if self.operand(w, k)?.is_some_and(|v| self.values.as_set(v).is_none() && self.values.as_sym(v).is_none()) {
-                        return Err(e);
-                    }
+        match self.eval(w, set) {
+            Ok(v) => Ok(Held::Val(v)),
+            Err(mut e) => match e.held.take() {
+                Some(held) => {
+                    w.back(mark);
+                    Ok(*held)
                 }
-            }
-            Op::Union if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) => {
-                let mut written = true;
-                for &k in self.kids(kids[0]) {
-                    written &= self.operand(w, k)?.is_some_and(|s| self.values.as_sym(s).is_none());
-                }
-                // Then nothing was too large: what is in them can't be compared.
-                if written {
-                    return Err(e);
-                }
-            }
-            _ => return Err(e),
+                None => Err(e),
+            },
         }
-        Ok(None)
+    }
+
+    /// [`Program::operand`] for sets that are the parts of one: beside one that can't be written out, what isn't a
+    /// set is the failure.
+    fn set_operands(&self, w: &mut Worker, kids: &[NodeId]) -> Out<Parts> {
+        let sets = kids.iter().map(|&k| self.operand(w, k)).collect::<Out<Vec<_>>>()?;
+        if let Some(all) = sets.iter().map(Held::val).collect() {
+            return Ok(Ok(all));
+        }
+        for v in sets.iter().filter_map(Held::val) {
+            self.is_set(v)?;
+        }
+        Ok(Err(sets.into()))
+    }
+
+    /// Fails for what isn't a set.
+    fn is_set(&self, v: Val) -> Out<()> {
+        if self.values.as_set(v).is_none() && self.values.as_sym(v).is_none() { self.values.elems(v).map(drop) } else { Ok(()) }
     }
 
     /// Calls `f` with each value of the set `set` gives, in order, until it says to stop; whether it did.
@@ -1215,7 +1347,11 @@ impl Program {
             Op::Filter(s) => {
                 // Over a set that is written out, TLC works the whole filter out before anything is asked of
                 // it: an element that is never looked at can fail too.
-                if let Some(of) = self.operand(w, kids[1])?.filter(|&of| listed(&self.values, of)) {
+                let of = match self.operand(w, kids[1])? {
+                    Held::Val(of) => of,
+                    of => return Self::filtered(w, of, s, kids[0]).unlisted(),
+                };
+                if listed(&self.values, of) {
                     let mut kept = Vec::new();
                     self.each_of(w, of, &mut |p, w, v| {
                         w.put(s, v);
@@ -1232,7 +1368,11 @@ impl Program {
                     }
                     return Ok(false);
                 }
-                return self.each(w, kids[1], &mut |p, w, v| {
+                if let Err(e) = self.values.elems(of) {
+                    let held = Self::filtered(w, Held::Val(of), s, kids[0]);
+                    return if self.is_set(of).is_ok() { held.fault(e.msg) } else { Err(e) };
+                }
+                return self.each_of(w, of, &mut |p, w, v| {
                     w.put(s, v);
                     Ok(p.test(w, kids[0])? && f(p, w, v)?)
                 });
@@ -1251,12 +1391,25 @@ impl Program {
         if let Some(&Sym::Range(a, b)) = self.values.as_sym(set) {
             return self.each_in(w, a..=b, f);
         }
-        for &v in self.values.elems(set)? {
+        let all = match self.values.elems(set) {
+            Ok(all) => all,
+            Err(e) if self.values.as_sym(set).is_some() => return Held::Val(set).fault(e.msg),
+            Err(e) => return Err(e),
+        };
+        for &v in all {
             if f(self, w, v)? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The elements of `of` that pass a test, as it is in the frame of now.
+    #[cold]
+    fn filtered(w: &Worker, of: Held, slot: u32, test: NodeId) -> Held {
+        let slots = w.slots.get(w.base..).unwrap_or_default();
+        let failed = slots.iter().enumerate().filter_map(|(at, &v)| Some((at, w.failed.get(failed(v)?)?.clone())));
+        Held::Filter(of.into(), slot, test, Frame { failed: failed.collect(), slots: slots.into() })
     }
 
     fn each_in(&self, w: &mut Worker, range: RangeInclusive<i32>, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
@@ -1320,14 +1473,21 @@ impl Program {
             return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
         }
         let from = w.slots.len();
+        let failures = w.failed.len();
         for &a in args {
+            // One that failed already is the same here.
+            if let Op::Slot(s) = self.nodes[a as usize].op
+                && failed(w.slot(s)).is_some()
+            {
+                w.slots.push(w.slot(s));
+                continue;
+            }
             let mark = w.mark();
             let v = match self.eval(w, a).and_then(|v| self.values.full(v).or(Ok(v))) {
                 Ok(v) => v,
                 Err(e) => {
                     w.back(mark);
-                    w.failed = Some(e);
-                    FAILED
+                    w.fail(*e)
                 }
             };
             w.slots.push(v);
@@ -1345,6 +1505,7 @@ impl Program {
         w.depth -= 1;
         w.base = base;
         w.slots.truncate(from);
+        w.failed.truncate(failures);
         v
     }
 
@@ -1384,7 +1545,7 @@ impl Program {
         };
         let v = self.eval(w, n)?;
         // An argument that failed says so again only from its own error.
-        if !inputs.contains(&FAILED) {
+        if !inputs.iter().any(|&v| failed(v).is_some()) {
             w.memo[at] = Remembered { memo: m, inputs, value: v };
         }
         Ok(v)
@@ -1683,6 +1844,22 @@ impl Program {
         *(if INIT { &mut w.state } else { &mut w.next }) = target;
         w.notes.changes = had;
         Ok(false)
+    }
+}
+
+/// The failure of a part whose value is asked for: the set that it holds isn't what is around it.
+#[cold]
+#[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
+fn only_failed(mut e: Box<Fault>) -> Box<Fault> {
+    e.held = None;
+    e
+}
+
+/// Whether a node of this kind may give a set that can't be written out.
+fn makes_sets(op: Op) -> bool {
+    match op {
+        Op::Filter(_) | Op::Cup | Op::Cap | Op::Minus | Op::Union | Op::Subsets => true,
+        _ => matches!(op, Op::Seqs | Op::Functions | Op::Records(_) | Op::Product),
     }
 }
 
