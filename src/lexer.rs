@@ -1281,4 +1281,66 @@ mod tests {
         assert_eq!(error("---- MODULE M ----\n x \\foo y"), (2, 4, "an operator tlala doesn't know: `\\foo`".to_owned()));
         assert!(lex("no module").is_err());
     }
+
+    mod props {
+        use super::super::*;
+        use tear_pbt::prelude::*;
+
+        /// Bytes, pieces of TLA+ in any order, or both, with a module's header first or not.
+        fn garbage() -> Gen<Vec<u8>> {
+            let known: Vec<&str> = SYMBOLS.iter().chain(KEYWORDS).map(|&(s, _)| s).collect();
+            let piece = gens::frequency([
+                (4, gens::constant_from(known).map(|s| s.as_bytes().to_vec())),
+                (2, gens::constant_from(BACKSLASH.to_vec()).map(|(word, _)| format!("\\{word}").into_bytes())),
+                (
+                    4,
+                    gens::constant_from(vec![
+                        " ", "\n", "\t", "\r", "x", "1", "_", "\"", "\\", "(*", "*)", "\\*", "é", "\u{a0}", "<1>", "WF_",
+                    ])
+                    .map(|s| s.as_bytes().to_vec()),
+                ),
+                (1, gens::constant_from(vec!["---- MODULE M ----\n", "\n====\n", "----", "===="]).map(|s| s.as_bytes().to_vec())),
+                (1, gens::bytes_len(0..=6)),
+            ]);
+            let header = gens::constant_from(vec!["---- MODULE M ----\n", "---- MODULE M ----\nX == ", ""]);
+            gens::tuple((header, gens::vec(piece, 0..=40))).map(|(header, pieces)| [header.as_bytes(), &pieces.concat()].concat())
+        }
+
+        /// The tokens of any text are parts of it in order, that end with an `Eof`, and where it can't be
+        /// read as tokens is a place in it.
+        #[test]
+        fn any_text_is_tokens_in_order() {
+            property(garbage(), |cx, src: Vec<u8>| {
+                let source = Source::new(src);
+                let src = source.text.as_str();
+                let (toks, bad) = lex(&source);
+                let mut from = 0;
+                for t in &toks {
+                    prop_assert!(from <= t.at() && t.at() <= t.span.from && t.span.from <= t.span.to, "{t:?}");
+                    prop_assert!(src.get(t.span.from as usize..t.span.to as usize).is_some(), "{t:?} is no part of the text");
+                    from = t.span.to;
+                }
+                prop_assert_eq!(toks.iter().filter(|t| t.tok == Tok::Eof).count(), 1);
+                let end = toks[toks.len() - 1];
+                prop_assert_eq!(end.tok, Tok::Eof);
+                if let Some(e) = &bad {
+                    prop_assert_eq!(e.at, end.at());
+                    let (line, col) = place(src, e.at);
+                    prop_assert!(src.split('\n').nth(line - 1).is_some_and(|l| col <= l.chars().count() + 1), "{line}:{col}");
+                }
+                cx.collect(match &bad {
+                    Some(e) if e.msg.contains("isn't UTF-8") => "not UTF-8",
+                    Some(_) => "bad text",
+                    None => "tokens",
+                });
+            })
+            .cover("not UTF-8", 1.0)
+            .cover("bad text", 10.0)
+            .cover("tokens", 10.0)
+            .runs(1_000)
+            .seed(19)
+            .failure_dir("none")
+            .check();
+        }
+    }
 }
