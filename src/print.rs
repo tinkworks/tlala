@@ -49,8 +49,11 @@ enum Place {
     Unbound,
     /// What a proof's step says, where `CASE` would be a step of its own kind.
     Step,
-    /// An operator's argument, which may be an operator's symbol.
+    /// An operator's argument, which may be any operator's symbol but `\X`: that one is an argument only
+    /// in parentheses, or last in an instance's `WITH` before some units (`Parser::arg`).
     Arg,
+    /// In parentheses already.
+    Parenthesized,
     /// The operand to the left of an infix operator.
     Left(Prec),
     /// And to its right.
@@ -214,8 +217,7 @@ impl<'a> Printer<'a> {
             }
             Piece::Expr(e, place) if self.in_parentheses(e, place) => {
                 self.text("(");
-                // In them an operator's symbol stands as an argument does.
-                self.todo.push(Piece::Expr(e, Place::Arg));
+                self.todo.push(Piece::Expr(e, Place::Parenthesized));
                 self.text(")");
             }
             Piece::Expr(e, _) => self.expr(e),
@@ -746,8 +748,15 @@ impl<'a> Printer<'a> {
         // After a `CASE` without an `OTHER`, a `[]` that starts a definition, or another `CASE`'s arm, would
         // be one more arm. An operator's symbol could be taken for one applied to what follows.
         let alone = matches!(expr, Expr::Case(_, None) | Expr::Op(_)) || self.picks_symbol(e);
+        // `r.SUBSET` and then `y == 1` would be a definition of `SUBSET y`.
+        if let Expr::Field(_, name) = *expr
+            && matches!(t.word(name), "SUBSET" | "UNION" | "DOMAIN" | "ENABLED" | "UNCHANGED")
+        {
+            return !matches!(place, Place::Applied | Place::Parenthesized);
+        }
         match place {
-            Place::Arg => false,
+            Place::Arg => matches!(expr, Expr::Op(Tok::Times)),
+            Place::Parenthesized => false,
             Place::Alone => alone,
             Place::Unbound => alone || self.reads_as_bound(e),
             Place::Step => alone || matches!(expr, Expr::Case(..)),
@@ -1093,6 +1102,8 @@ mod tests {
             include_str!("../sany/corpus/proofs/ProofNested100.tla"),
             include_str!("../sany/corpus/operators/OperatorForms.tla"),
             include_str!("../sany/corpus/operators/InstanceSymbolBeforeDefinition.tla"),
+            include_str!("../sany/corpus/operators/InstanceSymbolBeforeProof.tla"),
+            include_str!("../sany/corpus/operators/LocalInLet.tla"),
             include_str!("../sany/corpus/operators/NumberForms.tla"),
             include_str!("../sany/corpus/operators/TheoremAfterNested.tla"),
             include_str!("../sany/corpus/precedence/Junctions.tla"),
@@ -1114,6 +1125,8 @@ mod tests {
             "[]<>p",
             "x' = [x EXCEPT ![a].b = @ + 1, !.c = 2]",
             "a \\X b \\X c",
+            "F(( \\X ), 1)",
+            "{( \\X )}",
             "(a \\X b) \\X c",
             "a - (b - c)",
             "-(-a)",
@@ -1167,6 +1180,17 @@ mod tests {
         }
     }
 
+    /// A field named as a prefix operator needs parentheses where a definition comes next (#50).
+    #[test]
+    fn a_field_named_as_an_operator_is_no_definition() {
+        for word in ["SUBSET", "UNION", "DOMAIN", "ENABLED", "UNCHANGED"] {
+            for body in ["(r.W)", "1 + (r.W)", "IF a THEN b ELSE (r.W)", "r.W.b", "\\A z \\in S : (r.W)", "LET q == (r.W) t == 1 IN t"] {
+                let src = format!("---- MODULE M ----\nx == {}\ny == 1\n====", body.replace('W', word));
+                round_trips(&src);
+            }
+        }
+    }
+
     /// Generated modules: every form the parser reads, as text, for it reads more than the printer writes.
     mod props {
         use super::*;
@@ -1176,6 +1200,7 @@ mod tests {
         type Drawn = std::result::Result<String, DrawAbort>;
 
         const NAMES: &[&str] = &["x", "y", "Next", "v_1", "1a", "_v", "ASSUME_x", "PROVE_n"];
+        const FIELDS: &[&str] = &["x", "Next", "v_1", "SUBSET", "ENABLED", "IN", "TRUE", "_", "THEN"];
         const ATOMS: &[&str] = &[
             "x",
             "y",
@@ -1300,7 +1325,7 @@ mod tests {
 
             fn update(&mut self, d: usize) -> Drawn {
                 let path =
-                    self.some("", |g| Ok(if g.below(2)? == 0 { format!(".{}", g.name()?) } else { format!("[{}]", g.exprs(d)?) }))?;
+                    self.some("", |g| Ok(if g.below(2)? == 0 { format!(".{}", g.pick(FIELDS)?) } else { format!("[{}]", g.exprs(d)?) }))?;
                 Ok(format!("!{path} = {}", self.expr(d)?))
             }
 
@@ -1325,7 +1350,7 @@ mod tests {
                     9 | 10 => format!("{}{}", self.operand(d)?, self.pick(POSTFIX)?),
                     11 | 12 => self.junction(d)?,
                     13 => format!("{}[{}]", self.operand(d)?, self.exprs(d)?),
-                    14 => format!("{}.{}", self.operand(d)?, self.name()?),
+                    14 => format!("{}.{}", self.operand(d)?, self.pick(FIELDS)?),
                     15 => format!("F({})", self.args(d)?),
                     16 => format!("{}({}, {})", self.pick(ALONE)?, self.arg(d)?, self.arg(d)?),
                     17 => format!("({})", self.pick(ALONE)?),

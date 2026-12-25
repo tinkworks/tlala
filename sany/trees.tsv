@@ -801,3 +801,129 @@ M!a ::b	reject
 M!"a"	reject
 WF_M!+(a)	reject
 [a]_M!1	reject
+# `\X` is an operator's symbol too, but no argument alone.
+\X	`\X`
+\X(a, b)	(\X a b)
+\X \X \X	(\X `\X` `\X`)
+a \X \X	(\X a `\X`)
+\X \X a	(\X `\X` a)
+\X + 1	(+ `\X` 1)
+-\X	(- `\X`)
+\X = \X	(= `\X` `\X`)
+{\X, 1}	({} `\X` 1)
+\X[1]	([] `\X` 1)
+\X a	reject
+F(\X)	reject
+F(\X, 1)	reject
+F(\X(a, b))	(F (\X a b))
+F(\X + 1)	(F (+ `\X` 1))
+F(\X \X a)	(F (\X `\X` a))
+F(\X[1])	(F ([] `\X` 1))
+F(1, \X.a)	(F 1 (. `\X` a))
+[\X]_a	([]_ `\X` a)
+[a]_\X	reject
+# `LOCAL` in a `LET`, which needs a definition.
+LET LOCAL a == 1 IN a	(let 1 a)
+LET a == 1 LOCAL b == 2 IN a	(let 1 2 a)
+LET LOCAL LOCAL a == 1 IN a	reject
+LET LOCAL IN 1	reject
+LET IN 1	reject
+# A `\` and letters are the longest operator they start with, or `\` and a name.
+a \XSUBSET S	(\X a (SUBSET S))
+a \X\X b	reject
+a \inS	(\in a S)
+a \inn	(\in a n)
+a \notinS	(\notin a S)
+a \subseteqS	(\subseteq a S)
+a \times2	(\X a 2)
+a \orb	(\o a rb)
+a \ob1	(\o a b1)
+a \o7	reject
+a \Ex \in S : b	reject
+\Ax \in S : x	(A (x \in S) x)
+a \landb	(\land a b)
+a \T	(\ a T)
+a \foo	(\ a foo)
+a \foo b	reject
+\foo a	reject
+F(\foo)	reject
+F(\Xa)	reject
+{x \inS : x}	(filter (x \in S) x)
+[x \inS|->x]	(fn (x \in S) x)
+# A field's name is a name, `@` or any reserved word; a record's later fields and a set of records take no reserved word but those that are names.
+a.@	(. a @)
+a.@.b	(. (. a @) b)
+a.@[1]	([] (. a @) 1)
+a.@(1)	reject
+a.@@b	reject
+1.@	(. 1 @)
+a.b.@'	(' (. (. a b) @))
+a.TRUE	(. a TRUE)
+a.STRING	(. a STRING)
+a.IN	(. a IN)
+a.WF_	(. a WF_)
+a.WF_b	reject
+a._	(. a _)
+a._.b	(. (. a _) b)
+a.LET.IN.b'	(' (. (. (. a LET) IN) b))
+a.\A	reject
+a.+	reject
+a.SUBSET¶Y == 1	reject
+a.IN¶Y == 1	(. a IN)
+IF a.THEN THEN a.ELSE ELSE a.b	(if (. a THEN) (. a ELSE) (. a b))
+[a EXCEPT !.@ = 1]	reject
+[a EXCEPT !.TRUE = 1]	(except a (.TRUE 1))
+[a EXCEPT !.IF.THEN[1]._ = 1]	(except a (.IF.THEN[1]._ 1))
+[a EXCEPT !.b = c.@]	(except a (.b (. c @)))
+[@ |-> 1]	(rec (@ 1))
+[@ : S]	(recs (@ S))
+[TRUE : S, @ : S]	(recs (TRUE S) (@ S))
+[IF |-> 1]	(rec (IF 1))
+[IF |-> 1, @ |-> 1, TRUE |-> 3]	(rec (IF 1) (@ 1) (TRUE 3))
+[a |-> 1, IF |-> 1]	reject
+[IF : S]	reject
+[a : S, IF : S]	reject
+# After `{` or `[`, names or any tuple and then `\in` are what a set or a function binds.
+f[TRUE \in S]	reject
+f[@ \in S]	reject
+f[a, TRUE \in S]	reject
+f[(TRUE \in S)]	([] f (\in true S))
+f[<<1, 2>> \in S]	reject
+f[1, <<1>> \in S]	([] f 1 (\in (<< 1) S))
+f[<<1>>]	([] f (<< 1))
+f[a][<<1>> \in S]	reject
+[TRUE \in S]_v	reject
+[(TRUE) \in S]_v	([]_ (\in true S) v)
+[<<1, 2>> \in S]_v	reject
+[<<1, <<2>> >> \in S]_v	reject
+[(<<1, 2>>) \in S]_v	([]_ (\in (<< 1 2) S) v)
+[<<1, 2>>[1] \in S]_v	([]_ (\in ([] (<< 1 2) 1) S) v)
+[<<1, 2>> = S]_v	([]_ (= (<< 1 2) S) v)
+[<<1, 2>> \in S -> T]	reject
+[<<v>>_v \in S]_v	([]_ (\in (<<>>_ v v) S) v)
+[<<1, <<v>>_v>> \in S]_w	([]_ (\in (<< 1 (<<>>_ v v)) S) w)
+[a |-> <<1>> \in S]	(rec (a (\in (<< 1) S)))
+[a EXCEPT ![<<1>> \in S] = 1]	(except a ([(\in (<< 1) S)] 1))
+{<<1, 2>> \in S}	reject
+{<<(a)>> \in S}	reject
+{<<1>>[1] \in S}	({} (\in ([] (<< 1) 1) S))
+{(<<1, 2>> \in S)}	({} (\in (<< 1 2) S))
+{a, <<1, 2>> \in S}	({} a (\in (<< 1 2) S))
+{TRUE \in S}	({} (\in true S))
+{TRUE \in S = T}	({} (\in true (= S T)))
+{TRUE, a \in S}	reject
+{(a) \in b : c \in d}	reject
+{((a) \in b) : c \in d}	(map (\in a b) (c \in d))
+{a.b \in S : c \in S}	reject
+# After a field named as what can have a name, SANY takes the next definition's `==` for that name.
+a.THEOREM¶Y == 1	reject
+a.LEMMA¶Y == 1	reject
+a.PROPOSITION¶Y == 1	reject
+a.COROLLARY¶Y == 1	reject
+a.ASSUMPTION¶Y == 1	reject
+a.AXIOM¶VARIABLE v¶Y == 1	reject
+[THEOREM |-> 1]¶Y == 1	reject
+[a EXCEPT !.AXIOM = 1]¶Y == 1	reject
+LET q == a.THEOREM r == 1 IN r	reject
+a.ASSUME¶Y == 1	(. a ASSUME)
+(a.SUBSET)¶Y == 1	(. a SUBSET)
