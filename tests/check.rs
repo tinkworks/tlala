@@ -180,3 +180,16 @@ fn no_deadlock_is_the_configs_check_deadlock() {
     assert_eq!(check(&spec, &config, &[]).status.code(), Some(11));
     assert_eq!(check(&spec, &config, &["--no-deadlock"]).status.code(), Some(0));
 }
+
+/// Finding what a definition reads ends too where the recursive operator is the instance's own. TLC passes this
+/// one, with 4 states; tlala refuses it by name, as the instance has a parameter.
+#[test]
+fn a_recursive_operator_of_an_instance_with_a_parameter_is_refused() {
+    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recursive-instance.cfg");
+    std::fs::write(&config, "INIT Init\nNEXT Next\nINVARIANT OwnAll\nCHECK_DEADLOCK FALSE\n").expect("write the config");
+    let out = check(&checks().join("Rounds.tla"), &config, &[]);
+    std::fs::remove_file(&config).expect("remove the config");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("the recursive `Down` of an instance in a LET can't be checked yet"), "{said}");
+}

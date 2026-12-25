@@ -97,6 +97,30 @@ impl<'t> Scope<'t> {
     fn primed(&self, primed: bool) -> Self {
         Self { primed, ..self.clone() }
     }
+
+    /// What tells the names here from others: two scopes of one place that [`Compiler::level`] makes anew have
+    /// the same.
+    fn around(&self) -> Around<'t> {
+        let (mut names, mut rest) = (Vec::new(), &self.names);
+        while let Some(l) = rest {
+            let plain = match &l.bind {
+                Bind::Const(_) => true,
+                // A `LET`'s: the place says which instance it is, and the names after it what is around that.
+                Bind::Instance(c) => match (&c.scope.names, &l.next) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !plain {
+                break;
+            }
+            names.push(l.name);
+            rest = &l.next;
+        }
+        (names, rest.as_ref().map_or(std::ptr::null(), Rc::as_ptr))
+    }
 }
 
 /// The function being compiled.
@@ -124,6 +148,9 @@ const DEEPEST: usize = 20_000;
 
 type Key = (usize, usize, u32);
 
+/// The names around an instance that say nothing but that they are there, and where the others start.
+type Around<'t> = (Vec<&'t str>, *const Local<'t>);
+
 /// The levels of the definitions that one being worked out uses, until they are certain: definitions that
 /// call each other are gone through again until none has more in it.
 #[derive(Default)]
@@ -147,6 +174,9 @@ struct Compiler<'t> {
     /// Contexts made already: a module's own, and an instance's.
     modules: HashMap<(usize, u32), usize>,
     instances: HashMap<(usize, usize, u32), usize>,
+    /// Those made only to know a level, which are the same in each round of it: their definitions' levels
+    /// are kept by the context. The scope is kept too, so that its names' addresses stay theirs.
+    level_instances: HashMap<(Key, bool, Around<'t>), (usize, Scope<'t>)>,
     funcs: HashMap<(Key, bool, bool), u32>,
     /// The constant definitions: each is worked out once.
     constants: HashMap<Key, (u32, u32)>,
@@ -217,6 +247,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         ctxs: Vec::new(),
         modules: HashMap::new(),
         instances: HashMap::new(),
+        level_instances: HashMap::new(),
         funcs: HashMap::new(),
         constants: HashMap::new(),
         inner: HashSet::new(),
@@ -578,6 +609,10 @@ impl<'t> Compiler<'t> {
         {
             return Ok(ctx);
         }
+        let around = (self.leveling && scope.names.is_some()).then(|| (at, scope.primed, scope.around()));
+        if let Some((ctx, _)) = around.as_ref().and_then(|a| self.level_instances.get(a)) {
+            return Ok(*ctx);
+        }
         let t = self.tree(scope.tree);
         let instance = &t[i];
         let name = t.text(instance.module);
@@ -585,6 +620,9 @@ impl<'t> Compiler<'t> {
         self.ctxs.push(HashMap::new());
         if scope.names.is_none() {
             self.instances.insert(at, ctx);
+        }
+        if let Some(around) = around {
+            self.level_instances.insert(around, (ctx, scope.clone()));
         }
         if scope.names.is_some() || self.inner.contains(&scope.ctx) {
             self.inner.insert(ctx);

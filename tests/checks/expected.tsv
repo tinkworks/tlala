@@ -44,6 +44,12 @@ Refine.cfg	0	pass	4	0
 Refine.name.cfg	0	pass	4	0
 Refine.namewrong.cfg	13	temporal property		4
 Refine.wrong.cfg	13	action property		5
+Rounds.bound.cfg	12	invariant BoundAll		3
+Rounds.inside.cfg	0	pass	4	0
+Rounds.insidefew.cfg	12	invariant CountedFewAll		3
+Rounds.let.cfg	0	pass	4	0
+Rounds.parameter.cfg	0	pass	4	0
+Rounds.parameterfew.cfg	12	invariant Few		3
 Start.argument.cfg	0	pass	2	0
 Start.both.cfg	0	pass	2	0
 Start.bound.cfg	0	pass	2	0
