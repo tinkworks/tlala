@@ -220,7 +220,8 @@ fn compare_parse_records_each_file_and_its_exit_code() {
         std::fs::remove_dir_all(&dir).expect("clear the test directory");
     }
     let ok = ("Ok.tla", "---- MODULE Ok ----\n====\n");
-    let good = pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == \\AA y : y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
+    let good =
+        pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == \\AA y : y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
     let bad = pinned_repo(&dir, "bad", &[("Bad.tla", "---- MODULE Bad ----\nX ==\n====\n")]);
     let none = pinned_repo(&dir, "none", &[("README.md", "no specs\n")]);
     let gone = format!("repo\tgone\tfile://{}\t{}\n", dir.join("gone").display(), "0".repeat(40));
@@ -242,7 +243,8 @@ fn compare_parse_records_each_file_and_its_exit_code() {
         (out.status.code(), table, String::from_utf8_lossy(&out.stderr).into_owned())
     };
 
-    let read = "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:6: temporal quantification is valid TLA+ that tlala doesn't read yet\n";
+    let read =
+        "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:6: temporal quantification is valid TLA+ that tlala doesn't read yet\n";
     let (code, table, err) = run(&good);
     assert_eq!((code, table.as_deref()), (Some(0), Some(read)), "{err}");
 
