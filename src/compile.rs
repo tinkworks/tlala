@@ -6,7 +6,7 @@
 
 #![expect(clippy::many_single_char_names, reason = "short names for the sets, functions and elements of short rules")]
 
-use crate::ast::{Bound, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, List, ModuleId, Name, Stmt, Theorem, Tree, Unit};
+use crate::ast::{Bound, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPartId, List, ModuleId, Name, Stmt, Theorem, Tree, Unit};
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
@@ -497,7 +497,11 @@ impl<'t> Compiler<'t> {
                         self.fact(ctx, tree, t.text(*name), *e);
                     }
                 }
-                Unit::Theorem(Theorem { name: Some(name), stmt: Stmt::Expr(e), .. }) => self.fact(ctx, tree, t.text(*name), *e),
+                Unit::Theorem(th) => {
+                    if let Theorem { name: Some(name), stmt: Stmt::Expr(e), .. } = **th {
+                        self.fact(ctx, tree, t.text(name), e);
+                    }
+                }
                 _ => {}
             }
         }
@@ -715,7 +719,7 @@ impl<'t> Compiler<'t> {
                 },
                 Expr::Let(defs, body) => {
                     let (mut all, mut inside) = (0, scope.clone());
-                    for d in t.list(defs) {
+                    for d in t.let_defs(defs) {
                         let def = &t[d];
                         let bind = if let Expr::Instance(i) = t[def.body] {
                             Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope: inside.clone() }))
@@ -1380,11 +1384,11 @@ impl<'t> Compiler<'t> {
     }
 
     /// The scope inside a `LET`, and the slots that keep the values of its definitions.
-    fn let_scope(&mut self, defs: List<DefId>, scope: &Scope<'t>) -> Out<(Scope<'t>, Vec<u32>)> {
+    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
         let mut inside = scope.clone();
         let mut lets = Vec::new();
-        for d in t.list(defs) {
+        for d in t.let_defs(defs) {
             let def = &t[d];
             let name = t.name(def.name);
             let body = match t[def.body] {
@@ -2108,7 +2112,7 @@ impl<'t> Compiler<'t> {
             }
             Expr::Let(defs, body) => {
                 let mut inside = scope.clone();
-                for d in t.list(defs) {
+                for d in t.let_defs(defs) {
                     let def = &t[d];
                     if !def.fn_bounds.is_empty() || matches!(t[def.body], Expr::Instance(_)) {
                         return fault("this LET in a temporal formula can't be checked yet");
@@ -2211,7 +2215,7 @@ fn mentions(t: &Tree, e: ExprId, name: &str) -> bool {
         }
         t.parts(e, &mut |p| todo.push(p));
         if let Expr::Let(defs, _) = t[e] {
-            todo.extend(t.list(defs).map(|d| t[d].body));
+            todo.extend(t.let_defs(defs).map(|d| t[d].body));
         }
     }
     false

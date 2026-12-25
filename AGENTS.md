@@ -25,6 +25,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/lexer.rs`: a file's bytes to text (`Source`: what isn't UTF-8 is an error outside comments), and
   text to tokens of 16 bytes, each with its place in the text and its column with tab
   stops; one `Tok` per operator, whatever its spelling. A line and column are counted only for an error.
+  `Tokens` reads them as the parser gets to them and holds a few at a time: to look further ahead than a
+  few, `reach` first.
 - `src/parser.rs`: tokens to `src/ast.rs`, by SANY's precedence ranges (`sany/operators.txt`, which a
   test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column,
   in brackets too. What tlala doesn't read yet is noted and parsed over, so a later syntax error wins.
@@ -48,6 +50,12 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
   difference gets a line in `tests/checks/values.tsv` or a config there.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
+- `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
+  tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`
+  it must reach.
+- `props` modules in `src/lexer.rs`, `src/parser.rs` and `src/print.rs`: property tests with
+  [tear](https://github.com/anomalyco/tear), at a fixed seed in `cargo t`. A longer search:
+  `PBT_SEED=7 PBT_MAX_RUNS=100000 cargo test --bin tlala props`. A bug they find gets a named regression test.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
   pinned corpus in CI;
@@ -78,7 +86,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    step as JSON lines; `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step (with the spec's variables mapped from the log), and names the first that isn't.
 4. **tear models from a spec**: a `tlala-tear` crate that turns a spec into a
-   [tear](https://crates.io/crates/tear-pbt) model test. tear generates sequences of the spec's
+   [tear](https://github.com/anomalyco/tear) model test. tear generates sequences of the spec's
    enabled actions, runs each on the Rust implementation, and after every step checks that a
    refinement mapping (implementation state to spec state) gives the state the spec reaches. A failure
    shrinks to the shortest such sequence.

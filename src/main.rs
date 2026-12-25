@@ -11,6 +11,8 @@ mod lexer;
 mod live;
 mod modules;
 mod parser;
+#[cfg_attr(not(test), expect(dead_code, reason = "trace validation and tear models (#7, #8) show a spec's state with it"))]
+mod print;
 mod program;
 mod recall;
 mod states;
@@ -221,7 +223,7 @@ fn parse_one(file: &Path) -> (u8, String) {
         Ok(s) => s,
         Err(e) => return (UNREADABLE, format!("{shown}: {e}")),
     };
-    match parser::parse(&src, module_name(file).as_deref()) {
+    match parser::parse(src, module_name(file).as_deref()) {
         Ok(m) => {
             let (constants, variables, defs) = (m.constants().count(), m.variables().count(), m.defs().count());
             let name = m.text(m.module().name);

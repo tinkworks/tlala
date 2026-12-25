@@ -114,7 +114,7 @@ fn wanted(tree: &Tree) -> Vec<&str> {
 
 fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
     let src = std::fs::read(path).map_err(|e| LoadError::Unreadable(path.to_owned(), e))?;
-    parser::parse(&src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))
+    parser::parse(src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))
 }
 
 /// The spec in `path`, first, and every module it needs from the same folder, by name.
