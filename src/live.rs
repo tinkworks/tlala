@@ -775,19 +775,26 @@ impl Search<'_> {
         let mut lasso = Lasso::Back(start);
         if states[start..].iter().all(|&s| s == states[start]) {
             states.truncate(start + 1);
+            // Repeats of a state on the way say nothing.
+            states.dedup();
             lasso = Lasso::Stays;
         } else {
             states.pop();
-            // Repeats of a state on the way say nothing.
+            // Repeats of a state on the way say nothing, nor does one at either end of the loop.
             let mut kept: Vec<u32> = Vec::new();
             let mut back = 0;
             for (i, s) in states.into_iter().enumerate() {
                 if i == start {
                     back = kept.len();
-                } else if kept.last() == Some(&s) {
+                }
+                if kept.last() == Some(&s) {
+                    back = back.min(kept.len() - 1);
                     continue;
                 }
                 kept.push(s);
+            }
+            while kept.len() > back + 1 && kept.last() == Some(&kept[back]) {
+                kept.pop();
             }
             states = kept;
             if let Lasso::Back(at) = &mut lasso {

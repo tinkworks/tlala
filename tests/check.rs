@@ -60,6 +60,31 @@ fn target_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs"));
 }
 
+/// Two invariants break in the same level, in states that different threads come to: the one that the config
+/// lists first is named, and the counts are the same, whatever the threads did. TLC with one worker names
+/// the one it comes to first, `Early`, and with several either.
+#[test]
+fn what_is_wrong_is_named_the_same_by_any_threads() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+        Next == \\/ x = 0 /\\ x' \\in 1..600 /\\ y' = 0\n        \\/ x > 0 /\\ y = 0 /\\ y' = 1 /\\ x' = x\n\
+        Late == ~(y = 1 /\\ x = 600)\nEarly == ~(y = 1 /\\ x = 1)\n====\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-named");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    std::fs::write(&tla, spec).expect("write the spec");
+    std::fs::write(&cfg, "INIT Init\nNEXT Next\nINVARIANTS Late Early\nCHECK_DEADLOCK FALSE\n").expect("write the config");
+    let mut all = Vec::new();
+    for workers in ["1", "2", "8", "8", "8", "8"] {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        let out = run.arg("check").arg(&tla).args(["--workers", workers]).output().expect("run tlala");
+        let said = text(&out);
+        assert!(said.contains("Error: Invariant Late is violated."), "{workers} workers: {said}");
+        all.push(said.lines().find(|l| l.contains("distinct states found")).expect("the counts").to_owned());
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(all.iter().all(|a| *a == all[0]), "{all:?}");
+}
+
 fn all_have_tlcs_answers(folder: &Path) {
     let table = std::fs::read_to_string(folder.join("expected.tsv")).expect("read the answers");
     let mut seen = 0;

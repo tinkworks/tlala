@@ -1,0 +1,8 @@
+# Broken specs where two invariants fail in the same level of the search. TLC names the one it comes to first, which
+# with several workers is either; tlala names the one the config lists first (src/check.rs, `sooner`). Tab separated.
+# Both are violated, by counterexamples of the same length. compare.py reports these as "another invariant at the
+# same depth", and fails if tlala names any other than the one here.
+# mutant	TLC 1.7.4	tlala
+reseetz/ReceiptProtocol/signature-unchecked	SignatureBeforeBody	AcceptedIsSigned
+simee/BrokerLease/revert-without-lock	NoForeignWrite	RevertComplete
+waaagh/DeviceLock/pc-guard-dropped-2	GuardExclusion	MutualExclusion

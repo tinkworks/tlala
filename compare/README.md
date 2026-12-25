@@ -135,6 +135,30 @@ Cases in `cases/` (results: `results/cases.tsv`); repo configs and mutants in RE
 longer than shortest on 6 configs and 5 mutants; `-workers 1`, tla-mc and tlx all gave the shortest
 (`results/baseline.tsv`, `tlc-w1`). The tables compare lengths with TLC's one-worker result.
 
+## tlala's own checker, where it differs from TLC on purpose
+
+`compare.py` runs `tlala check` too (`--tools tlala`, the binary `$TLALA` names). Two differences are
+its rules, not accidents:
+
+- **Which invariant is named.** Where several things are wrong in the same level of the search, TLC
+  names the one it comes to first, and with several workers that changes from run to run. tlala does
+  the level to its end and names, in this order: a deadlock, the invariants and then the action
+  properties as the config lists them, an error in evaluating. So it says the same on every run with
+  any number of workers, and the counts of states are the same too. On 3 of the 76 broken specs that
+  is another invariant than the one in TLC's record, with a counterexample of the same length; they
+  are listed in [same-depth.tsv](same-depth.tsv), and `compare.py report` fails if tlala names any
+  other. The report says "another invariant at the same depth" for these, for any tool.
+- **Which counterexample to a temporal property.** Of the loops that break it, tlala shows the one
+  fewest steps from an initial state, and goes around it by the nearest step each fairness condition
+  asks for. On the one such config and the 15 such broken specs it shows 2 to 17 states where TLC
+  shows 8 to 34, never more than TLC. TLC, given only the states of tlala's counterexample (a
+  `CONSTRAINT`), finds the property violated in each of the 16.
+
+Measured 2026-12-25 on an Apple M3 Max, 16 cores, macOS, with `TLALA=target/release/tlala python3 -I
+compare/compare.py run --tools tlala --jobs 3 --workers 3` and `... mutants --tools tlala --jobs 4
+--workers 2`, against the TLC results in `results/`. tlala's times, and its place in the tables
+above, are not measured here yet.
+
 ## Broken specs
 
 76 mutants in `mutants.tsv`, at least two per spec, in four kinds: a guard turned into TRUE (or the

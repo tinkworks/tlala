@@ -1,5 +1,7 @@
 //! Checks a program: every state that can be reached, breadth first, so that a counterexample is as short
 //! as there is. Each level of the search is split among threads, and is done before the next one starts.
+//! A level in which something is wrong is done to its end too: what is reported is then the same however
+//! the threads took turns ([`Search::sooner`]).
 
 use crate::eval::Worker;
 use crate::lexer::small;
@@ -243,11 +245,29 @@ impl Search<'_> {
         Ok(())
     }
 
-    /// Notes why the check stops, unless another thread was first.
+    /// Notes why the check stops after this level, unless what another thread found goes before it.
     fn stopped(&self, wrong: Stop, from: u32, next: Option<Vec<Val>>) {
         let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        found.get_or_insert(Found { wrong, from, next });
+        if found.as_ref().is_none_or(|known| self.sooner(&wrong) < self.sooner(&known.wrong)) {
+            *found = Some(Found { wrong, from, next });
+        }
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Of all that is wrong in one level, the least of these is reported: a deadlock, which is a state
+    /// sooner than the others, then the invariants and the properties of steps in the config's order,
+    /// then what couldn't be worked out. Which thread found what first says nothing.
+    fn sooner(&self, wrong: &Stop) -> (u8, usize) {
+        let place = |all: &[Named], name: &str| all.iter().position(|n| n.0 == name).unwrap_or(usize::MAX);
+        match wrong {
+            Ok(Wrong::Assumption(i)) => (0, *i),
+            Ok(Wrong::First(name)) => (1, place(&self.p.first, name)),
+            Ok(Wrong::Deadlock) => (2, 0),
+            Ok(Wrong::Invariant(name)) => (3, place(&self.p.invariants, name)),
+            Ok(Wrong::Step(name)) => (4, place(&self.p.steps, name)),
+            Ok(Wrong::Temporal(_)) => (5, 0),
+            Err(_) => (6, 0),
+        }
     }
 
     /// The first of `all` that doesn't hold in the worker's state.
@@ -371,17 +391,11 @@ impl Search<'_> {
                 list += 1;
                 continue;
             };
-            if self.stop.load(Ordering::Relaxed) {
-                break;
-            }
             batch.clear();
             for n in from..to {
                 self.states.get_near(n, &mut state, &mut path);
                 if let Err((stop, next)) = self.expand(w, &mut memory, &mut lately, (n, &state, &path), &mut batch) {
-                    // The states found before it come first, and one of them may break an invariant.
-                    self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
                     self.stopped(stop, n, next);
-                    break;
                 }
                 // Many steps from few states.
                 if batch.steps.len() >= FULL {
@@ -468,10 +482,9 @@ impl Search<'_> {
                 Ok(Some(wrong)) => Ok(wrong),
                 Err(e) => Err(e),
             };
-            let next = next.to_vec();
-            batch.steps.truncate(i);
-            batch.keys.truncate(i);
-            return Err((why, Some(next)));
+            // The step leads nowhere. The others are still looked at, for what is to be reported.
+            step.in_model = false;
+            self.stopped(why, n, Some(next.to_vec()));
         }
         Ok(())
     }
