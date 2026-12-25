@@ -41,6 +41,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `sany/corpus/precedence/`: bulleted lists. `scripts/precedence-cases.sh` adds a module per mix of
   two or three operators to the corpus. `sany/trees.tsv`: expressions with SANY's tree of each, from
   `sany/Tree.java`; a parser test holds tlala's trees to them.
+- `compare/parse.sh`: `tlala parse` on every spec of the repositories in `compare/pins.tsv`, recorded in
+  `compare/results/parse.tsv`.
 
 ## Next
 

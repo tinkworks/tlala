@@ -1,0 +1,25 @@
+file	exit	said
+mek/docs/verification/JobLease.tla	0	
+mek/docs/verification/Provenance.tla	0	
+rust-build/docs/verification/JobLease.tla	0	
+waaagh/docs/spec-review/blind-main-sync/MainSyncLock.tla	0	
+waaagh/docs/verification/JobLease.tla	0	
+waaagh/models/approval-refresh-lock/ApprovalRefreshFlock.tla	0	
+waaagh/models/approval-refresh-lock/ApprovalRefreshLock.tla	0	
+waaagh/models/approval-refresh-rollback/ApprovalRollback.tla	0	
+waaagh/models/device-lock/DeviceLock.tla	0	
+waaagh/models/hold-lock/HoldLock.tla	0	
+waaagh/models/lane-claim-lock/LaneClaimLock.tla	0	
+waaagh/models/merge-sensitive-lock/MergeSensitiveLock.tla	0	
+waaagh/models/mkdir-lock/FlockLock.tla	0	
+waaagh/models/mkdir-lock/MkdirLock.tla	0	
+waaagh/models/shared-build-lock/SharedBuildLock.tla	0	
+waaagh/models/slots-lock/SlotsLock.tla	0	
+reseetz/docs/verification/JobLease.tla	0	
+reseetz/docs/verification/ReceiptProtocol.tla	0	
+erk/docs/verification/JobLease.tla	0	
+erk/docs/verification/StreamingCarry.tla	0	
+tot/docs/verification/ModelSwap.tla	0	
+spectra/verification/tla/MCPublishCrates.tla	0	
+spectra/verification/tla/PublishCrates.tla	0	
+simee/docs/specs/BrokerLease.tla	0	
