@@ -70,7 +70,7 @@ cmd=${1:-}
 shift || true
 case "$cmd" in
   setup) setup ;;
-  run | mutants | shortest | cases | parse) python3 -I "$here/compare.py" "$cmd" "$@" ;;
+  run | mutants | shortest | cases) python3 -I "$here/compare.py" "$cmd" "$@" ;;
   small) python3 -I "$here/small.py" "$work/tools/tlc-1.7.4.jar" --check ;;
   report) report ;;
   all)
