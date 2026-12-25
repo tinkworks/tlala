@@ -753,7 +753,12 @@ impl Values {
 
     /// `f` with `new` of its value at `x` there; `f` itself if `x` isn't in its domain, as TLC has it.
     pub(crate) fn except(&self, f: Val, x: Val, new: impl FnOnce(Val) -> Out<Val>) -> Out<Val> {
-        let (Some(i), vals) = self.slot(f, self.full(x)?)? else { return Ok(f) };
+        let x = self.full(x)?;
+        let (slot, vals) = self.slot(f, x)?;
+        let Some(i) = slot else {
+            self.no_such_key(f, x)?;
+            return Ok(f);
+        };
         let v = new(vals[i])?;
         if v == vals[i] {
             return Ok(f);
@@ -772,6 +777,21 @@ impl Values {
             return Ok(changed(&mut few[..vals.len()]));
         }
         Ok(changed(&mut vals.to_vec()))
+    }
+
+    /// Fails where `x`, which `f`'s domain doesn't hold, is of a kind that the domain can't have, as TLC does.
+    fn no_such_key(&self, f: Val, x: Val) -> Out<()> {
+        match self.data(f) {
+            Some(Data::Seq(_)) if self.as_int(x).is_none() => {
+                fault(format!("a sequence is changed at {}, which isn't an integer", self.show(x)))
+            }
+            // TLC says nothing where the domain holds sets or functions.
+            Some(Data::Fun(d, _)) => match self.as_set(*d).and_then(<[Val]>::first) {
+                Some(&first) if self.kind(first).0 < 4 => self.eq(first, x).map(drop),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
     }
 
     // Showing.

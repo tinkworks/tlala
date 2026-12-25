@@ -5,8 +5,9 @@
 use crate::lexer::small;
 use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, Program, Root, VARS};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
-use crate::value::{Data, EMPTY_SEQ, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, fault};
+use crate::value::{Data, EMPTY_SEQ, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, Values, fault};
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 /// An argument whose value couldn't be worked out: an error only if it is read, as in TLC.
 const FAILED: Val = Val(u32::MAX - 3);
@@ -833,6 +834,8 @@ impl Program {
         // An infinite set is kept as a name: `Nat \ {0}`.
         let endless = |v: Val| matches!(vals.as_sym(v), Some(s) if !matches!(s, Sym::Range(..))) && vals.elems(v).is_err();
         if endless(a) || endless(b) && op != Op::Minus {
+            // As in TLC, the set that is written out is asked first.
+            let (a, b) = if op != Op::Minus && listed(vals, b) && !listed(vals, a) { (b, a) } else { (a, b) };
             return Ok(vals.sym(&match op {
                 Op::Cup => Sym::Cup(a, b),
                 Op::Cap => Sym::Cap(a, b),
@@ -863,6 +866,8 @@ impl Program {
         match self.is_in_set(w, v, set) {
             Err(e) => {
                 w.back(mark);
+                // A part that fails for itself, and not because it is only too large to write out, is an error.
+                self.operand(w, set)?;
                 match self.is_in_parts(w, v, set)? {
                     Some(is) => Ok(is),
                     None => Err(e),
@@ -890,8 +895,6 @@ impl Program {
                 w.slots.truncate(from);
                 Some(is?)
             }
-            Op::Minus => Some(self.is_in(w, v, kids[0])? && !self.is_in(w, v, kids[1])?),
-            Op::Cap => Some(self.is_in(w, v, kids[0])? && self.is_in(w, v, kids[1])?),
             Op::Subsets => {
                 for &e in vals.elems(v)? {
                     if !self.is_in(w, e, kids[0])? {
@@ -964,8 +967,12 @@ impl Program {
                     None => self.values.contains(self.values.sym(&Sym::Range(a, b)), v),
                 }
             }
-            Op::Cup => Ok(self.is_in(w, v, kids[0])? || self.is_in(w, v, kids[1])?),
+            op @ (Op::Cup | Op::Cap | Op::Minus) => self.is_in_both(w, v, op, kids),
             Op::Filter(s) => {
+                // Over a set that is written out, TLC works the whole filter out.
+                if self.operand(w, kids[1])?.is_some_and(|of| listed(&self.values, of)) {
+                    return self.is_in_value(w, v, set);
+                }
                 if !self.is_in(w, v, kids[1])? {
                     return Ok(false);
                 }
@@ -974,13 +981,109 @@ impl Program {
                 self.test(w, kids[0])
             }
             // `v \in UNION {S, T}`: asks each, as writing them all out may take far longer.
-            Op::Union => match self.is_in_parts(w, v, set)? {
-                Some(is) => Ok(is),
-                None => self.is_in_value(w, v, set),
-            },
+            Op::Union => {
+                if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) {
+                    for &k in self.kids(kids[0]) {
+                        self.operand(w, k)?;
+                    }
+                }
+                match self.is_in_parts(w, v, set)? {
+                    Some(is) => Ok(is),
+                    None => self.is_in_value(w, v, set),
+                }
+            }
             Op::Once(_) | Op::Memo(_) if self.is_union(kids[0]) => self.is_in(w, v, kids[0]),
             _ => self.is_in_value(w, v, set),
         }
+    }
+
+    /// [`Program::is_in`] of a `\cup`, `\cap` or `\`: both sides are worked out, whatever one of them says.
+    fn is_in_both(&self, w: &mut Worker, v: Val, op: Op, kids: &[NodeId]) -> Out<bool> {
+        let var = |k: NodeId| match self.nodes[k as usize].op {
+            Op::Var(u) => Some(u as usize),
+            _ => None,
+        };
+        let mut side = |k: NodeId| match var(k) {
+            // Not noted as read: what is asked of it below is.
+            Some(u) if w.state[u] != UNSET => Ok(Some(w.state[u])),
+            _ => self.operand(w, k),
+        };
+        let sides = [side(kids[0])?, side(kids[1])?];
+        let is_listed = sides.map(|s| s.is_some_and(|s| listed(&self.values, s)));
+        let ask = |w: &mut Worker, i: usize| match sides[i] {
+            // A variable is asked in the way that notes what is read of it.
+            Some(set) if var(kids[i]).is_none() => self.values.contains(set, v),
+            _ => self.is_in(w, v, kids[i]),
+        };
+        if is_listed == [true, true] {
+            // TLC makes the set of both, and asks only that. For a union it isn't made here, as that writes out
+            // a range: asking each side, after comparing an element of each, comes to the same.
+            if op != Op::Cup
+                && let [Some(a), Some(b)] = sides
+            {
+                let both = self.join(op, a, b)?;
+                return self.values.contains(both, v);
+            }
+            if let (Some(x), Some(y)) = (sides[0].and_then(|s| self.first(s)), sides[1].and_then(|s| self.first(s))) {
+                self.values.eq(x, y)?;
+            }
+            let (a, b) = (ask(w, 0)?, ask(w, 1)?);
+            return Ok(a || b);
+        }
+        // As in TLC, the side that is written out is asked first.
+        let (x, y) = if op != Op::Minus && is_listed[1] { (1, 0) } else { (0, 1) };
+        Ok(match op {
+            Op::Cup => ask(w, x)? || ask(w, y)?,
+            Op::Cap => ask(w, x)? && ask(w, y)?,
+            _ => ask(w, x)? && !ask(w, y)?,
+        })
+    }
+
+    /// An element of a set that is [`listed`], if it has one.
+    fn first(&self, set: Val) -> Option<Val> {
+        match self.values.as_sym(set) {
+            Some(&Sym::Range(a, _)) => Some(self.values.int(a)),
+            _ => self.values.as_set(set)?.first().copied(),
+        }
+    }
+
+    /// The value of a set that is a part of another, or nothing if it has none only because it can't be written
+    /// out, as `{n \in Nat : n > 0}`: TLC holds that as it is. Any other failure is the spec's.
+    fn operand(&self, w: &mut Worker, set: NodeId) -> Out<Option<Val>> {
+        let mark = w.mark();
+        let e = match self.eval(w, set) {
+            Ok(v) => return Ok(Some(v)),
+            Err(e) => e,
+        };
+        w.back(mark);
+        let kids = self.kids(set);
+        match self.nodes[set as usize].op {
+            Op::Once(_) | Op::Memo(_) => return self.operand(w, kids[0]),
+            Op::Call(f) if kids.is_empty() => {
+                let func = &self.funcs[f as usize];
+                let from = w.slots.len();
+                w.slots.resize(from + func.frame as usize, UNSET);
+                let base = std::mem::replace(&mut w.base, from);
+                let is = self.operand(w, func.body);
+                w.base = base;
+                w.slots.truncate(from);
+                return is;
+            }
+            // A filter of a set that is written out fails for what its condition does.
+            Op::Filter(_) if !self.operand(w, kids[1])?.is_some_and(|of| listed(&self.values, of)) => {}
+            Op::Cup | Op::Cap | Op::Minus | Op::Functions | Op::Records(_) | Op::Product | Op::Subsets | Op::Seqs => {
+                for &k in kids {
+                    self.operand(w, k)?;
+                }
+            }
+            Op::Union if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) => {
+                for &k in self.kids(kids[0]) {
+                    self.operand(w, k)?;
+                }
+            }
+            _ => return Err(e),
+        }
+        Ok(None)
     }
 
     /// Calls `f` with each value of the set `set` gives, in order, until it says to stop; whether it did.
@@ -989,6 +1092,25 @@ impl Program {
         let range = match self.nodes[set as usize].op {
             Op::Range => Some((self.int(w, kids[0])?, self.int(w, kids[1])?)),
             Op::Filter(s) => {
+                // Over a set that is written out, TLC works the whole filter out before anything is asked of
+                // it: an element that is never looked at can fail too.
+                if let Some(of) = self.operand(w, kids[1])?.filter(|&of| listed(&self.values, of)) {
+                    let mut kept = Vec::new();
+                    self.each_of(w, of, &mut |p, w, v| {
+                        w.put(s, v);
+                        if p.test(w, kids[0])? {
+                            kept.push(v);
+                        }
+                        Ok(false)
+                    })?;
+                    for v in kept {
+                        w.put(s, v);
+                        if f(self, w, v)? {
+                            return Ok(true);
+                        }
+                    }
+                    return Ok(false);
+                }
                 return self.each(w, kids[1], &mut |p, w, v| {
                     w.put(s, v);
                     Ok(p.test(w, kids[0])? && f(p, w, v)?)
@@ -997,17 +1119,28 @@ impl Program {
             _ => None,
         };
         let set = if range.is_none() { self.eval(w, set)? } else { UNSET };
-        let range = range.or_else(|| if let Some(Sym::Range(a, b)) = self.values.as_sym(set) { Some((*a, *b)) } else { None });
-        if let Some((a, b)) = range {
-            for n in a..=b {
-                if f(self, w, self.values.int(n))? {
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
+        match range {
+            Some((a, b)) => self.each_in(w, a..=b, f),
+            None => self.each_of(w, set, f),
+        }
+    }
+
+    /// [`Program::each`] of a set that there is a value of.
+    fn each_of(&self, w: &mut Worker, set: Val, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        if let Some(&Sym::Range(a, b)) = self.values.as_sym(set) {
+            return self.each_in(w, a..=b, f);
         }
         for &v in self.values.elems(set)? {
             if f(self, w, v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn each_in(&self, w: &mut Worker, range: RangeInclusive<i32>, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        for n in range {
+            if f(self, w, self.values.int(n))? {
                 return Ok(true);
             }
         }
@@ -1430,6 +1563,11 @@ impl Program {
         w.notes.changes = had;
         Ok(false)
     }
+}
+
+/// Whether TLC holds the set as a list of its elements: one that is written out, or a range.
+fn listed(vals: &Values, set: Val) -> bool {
+    matches!(vals.as_sym(set), None | Some(Sym::Range(..)))
 }
 
 /// Every order of `all[from..]`.

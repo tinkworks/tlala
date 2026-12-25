@@ -63,3 +63,20 @@ Start.recursive.cfg	0	pass	2	0
 Start.second.cfg	12	invariant AfterTwo		1
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
+Within.cap.cfg	75	error		0
+Within.chosen.cfg	75	error		0
+Within.cup.cfg	75	error		0
+Within.each.cfg	75	error		0
+Within.endless.cfg	75	error		0
+Within.filter.cfg	75	error		0
+Within.funs.cfg	75	error		0
+Within.lazy.cfg	0	pass	1	0
+Within.listed.cfg	75	error		0
+Within.minus.cfg	75	error		0
+Within.mixed.cfg	75	error		0
+Within.named.cfg	0	pass	1	0
+Within.nothing.cfg	75	error		0
+Within.recs.cfg	75	error		0
+Within.some.cfg	75	error		0
+Within.subset.cfg	75	error		0
+Within.union.cfg	75	error		0
