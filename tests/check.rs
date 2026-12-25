@@ -124,6 +124,33 @@ fn names_are_refused_where_tlc_refuses_them() {
     assert!(seen.iter().all(|&n| n > 25), "{seen:?}");
 }
 
+/// So is a name that isn't known, a wrong number of arguments, and an expression whose level doesn't fit.
+#[test]
+fn levels_are_refused_where_tlc_refuses_them() {
+    let table = std::fs::read_to_string(checks().join("levels.tsv")).expect("read the modules");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-levels");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    for module in ["LevelsBelow.tla", "LevelsConstant.tla", "LevelsState.tla"] {
+        std::fs::copy(checks().join(module), dir.join(module)).expect("copy a module");
+    }
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    let mut seen = [0, 0];
+    for line in table.lines().filter(|l| !l.starts_with("# ")) {
+        let (units, answer) = line.split_once('\t').unwrap_or_else(|| panic!("{line}"));
+        let units = units.replace(" ;; ", "\n");
+        let spec = format!("{HEAD}CONSTANT C, K(_)\nVARIABLE x, y\n{units}\nInit == x = 0 /\\ y = 0\nNext == UNCHANGED <<x, y>>\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        // The config leaves `C` without a value, so one that is taken isn't checked further.
+        let refused = answer == "refused";
+        assert_eq!(out.status.code() == Some(1), refused, "{line}: {}", text(&out));
+        assert!(out.status.code().is_some_and(|c| c < 6), "{line}: {}", text(&out));
+        seen[usize::from(refused)] += 1;
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// Each expression has TLC's value, and is an error where it is one in TLC.
@@ -336,8 +363,8 @@ fn a_recursive_operator_that_primes_its_parameter_is_refused() {
         let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
         let out = check_texts(&format!("primed-{test}"), &spec, config, &[("Held", held)]);
         let said = text(&out);
-        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
-        assert!(said.contains("the recursive `R` has primes"), "{test}: {said}");
+        assert_eq!(out.status.code(), Some(1), "{test}: {said}");
+        assert!(said.contains("argument 1 of the recursive `R` is primed"), "{test}: {said}");
     }
 }
 

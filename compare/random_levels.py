@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Whether tlala and SANY refuse the same modules: for names, numbers of arguments, and levels.
+
+    python3 -I compare/random_levels.py made <tlala> <tla2tools.jar> [--count N] [--seed N]
+    python3 -I compare/random_levels.py broken <tlala> <tla2tools.jar> <folder> [--count N] [--seed N]
+
+`made`: random modules, with others that they instantiate. `broken`: a spec from the folder, with one token of it
+changed. Prints how many each refuses, then the modules on which they differ, the shortest first; exits 1 if there
+are any. Modules that SANY's parser refuses, and those that use what tlala doesn't read yet, are only counted.
+"""
+
+import argparse
+import collections
+import difflib
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+JVMS = 4
+STANDARD = "Integers, Sequences, FiniteSets, TLC"
+
+
+def sany_share(jar, paths):
+    """What SANY says of each: `ok` or where it found an error, and the text."""
+    with tempfile.TemporaryDirectory() as tmp:
+        # SANY unpacks its modules into the temporary folder: runs at the same time must not share one.
+        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xss64m", f"-Djava.io.tmpdir={tmp}"]
+        r = subprocess.run([*cmd, str(HERE / "Sany.java"), jar], input="\n".join(paths) + "\n", capture_output=True, text=True)
+    said = [tuple(ln.split("\t", 1)) for ln in r.stdout.splitlines()]
+    if len(said) != len(paths):
+        sys.exit(f"SANY answers {len(said)} of {len(paths)}: {r.stderr[-500:]}")
+    return said
+
+
+def sany(jar, paths):
+    with ThreadPoolExecutor(JVMS) as pool:
+        shares = list(pool.map(lambda i: sany_share(jar, paths[i::JVMS]), range(min(JVMS, len(paths)))))
+    return [shares[i % JVMS][i // JVMS] for i in range(len(paths))]
+
+
+class Maker:
+    """Random modules. A name in scope is `(name, level, [how many arguments each of its parameters takes])`."""
+
+    def __init__(self, seed, noise=0.01):
+        self.r = random.Random(seed)
+        self.noise = noise
+        self.count = 0
+        # What an instance can be of, and which of the names that they declare the module has a definition of.
+        self.below, self.taken = [], set()
+
+    def name(self, prefix):
+        self.count += 1
+        return f"{prefix}{self.count}"
+
+    def pick(self, *of):
+        return self.r.choice(of)
+
+    def simple(self, level, scope):
+        names = [n[0] for n in scope if n[1] <= level and not n[2]]
+        return self.r.choice(names) if names and self.r.random() < 0.85 else self.pick("1", "TRUE", "{}", '"a"', "0")
+
+    def expr(self, level, depth, scope):
+        """An expression of at most this level, but for a few and for what operators do to their arguments."""
+        if self.r.random() < self.noise:
+            level = self.r.randrange(4)
+        if depth <= 0 or self.r.random() < 0.12:
+            return self.simple(level, scope)
+
+        def e(at=level):
+            return self.expr(at, depth - 1, scope)
+
+        v = min(level, 2)
+        forms = [
+            *[lambda: self.used(level, depth, scope)] * 3,
+            *[lambda: self.let(level, depth, scope)] * 2,
+            lambda: self.binding(level, depth, scope),
+            lambda: self.binding(level, depth, scope),
+            lambda: f"({e(v)} {self.pick('=', '#', chr(92) + 'in', chr(92) + 'cup', '+', '<', '*', '..', '-')} {e(v)})",
+            lambda: f"({e()} {self.pick('/' + chr(92), chr(92) + '/', '=>', '<=>')} {e()})",
+            lambda: f"(~{e()})",
+            lambda: f"<<{e(v)}, {e(v)}>>",
+            lambda: f"{{{e(v)}}}",
+            lambda: f"(IF {e()} THEN {e()} ELSE {e()})",
+            lambda: f"(CASE {e()} -> {e()} [] OTHER -> {e()})",
+            lambda: f"[a |-> {e(v)}]",
+            lambda: f"{e(v)}[{e(v)}]",
+            lambda: f"[{e(v)} EXCEPT ![{e(v)}] = {self.pick('@', e(v))}]",
+            lambda: f"[{e(v)} -> {e(v)}]",
+            lambda: f"({e(v)} \\X {e(v)})",
+            lambda: f"{self.pick('SUBSET', 'UNION', 'DOMAIN')} ({e(v)})",
+            lambda: f"{self.pick('Len', 'Head', 'Cardinality', 'ToString', 'PrintT', 'TLCEval', 'Seq')}({e(v)})",
+            lambda: f"Assert({e(v)}, {e(v)})",
+            lambda: f"SelectSeq({e(v)}, {self.arg(1, level, depth - 1, scope)})",
+        ]
+        if level >= 1:
+            forms += [lambda: f"(ENABLED ({e(2)}))"]
+        if level >= 2:
+            forms += [*[lambda: f"({e(1)})'"] * 2, lambda: f"(UNCHANGED ({e(1)}))", lambda: f"[{e(2)}]_({e(1)})"]
+        if level >= 3:
+            forms += [
+                lambda: f"({self.pick('[]', '<>')}({e(self.pick(0, 1, 1, 3))}))",
+                lambda: f"({e(1)} ~> {e(1)})",
+                lambda: f"([][{e(2)}]_({e(1)}))",
+                lambda: f"(<><<{e(2)}>>_({e(1)}))",
+                lambda: f"({self.pick('WF', 'SF')}_({e(1)})({e(2)}))",
+            ]
+        return self.r.choice(forms)()
+
+    def used(self, level, depth, scope):
+        names = [n for n in scope if n[2] and n[1] <= level]
+        if not names:
+            return self.expr(level, depth - 1, scope)
+        name, _, params = self.r.choice(names)
+        return f"{name}({', '.join(self.arg(a, level, depth - 1, scope) for a in params)})"
+
+    def binding(self, level, depth, scope):
+        b, v = self.name("b"), min(level, 2)
+        inner = [*scope, (b, 0, [])]
+        in_set = f"{b} \\in {self.expr(v, depth - 1, scope)}"
+        if self.r.random() < 0.5:
+            return f"({self.pick(chr(92) + 'A', chr(92) + 'E')} {in_set} : {self.expr(level, depth - 1, inner)})"
+        body = self.expr(v, depth - 1, inner)
+        choose = self.pick(f"(CHOOSE {in_set} : {body})", f"(CHOOSE {b} : {body})")
+        return self.pick(f"{{{in_set} : {body}}}", f"{{{body} : {in_set}}}", f"[{in_set} |-> {body}]", choose)
+
+    def let(self, level, depth, scope):
+        v, kind = min(level, 2), self.r.random()
+        p = self.name("p")
+        if kind < 0.1:
+            # An operator's symbol.
+            op, q = self.pick("\\oplus", "\\odot", "++"), self.name("q")
+            body = self.expr(v, depth - 1, [*scope, (op, 0, [0, 0]), (p, 0, []), (q, 0, [])])
+            return f"(LET RECURSIVE _{op}_ {p} {op} {q} == {body} IN {self.expr(level, depth - 1, [*scope, (op, v, [0, 0])])})"
+        if kind < 0.3:
+            # With other definitions before, between and after.
+            f = self.name("r")
+            inner, parts = [*scope], []
+            for at in range(4):
+                if at == 1:
+                    parts.append(f"RECURSIVE {f}(_)")
+                    inner = [*inner, (f, 0, [0])]
+                elif at == 3 or self.r.random() < 0.35:
+                    text, name = self.definition(v, depth - 1, inner)
+                    if at < 3:
+                        parts.append(text)
+                        inner = [*inner, name]
+                if at == 2:
+                    parts.append(f"{f}({p}) == {self.expr(v, depth - 1, [*inner, (p, 0, [])])}")
+                    inner = [*[n for n in inner if n[0] != f], (f, v, [0])]
+                if at == 3 and self.r.random() < 0.35:
+                    parts.append(text)
+                    inner = [*inner, name]
+            return f"(LET {' '.join(parts)} IN {self.expr(level, depth - 1, inner)})"
+        if kind < 0.38 and self.below:
+            lines, names = self.instance(self.pick(*self.below), scope, False)
+            return f"(LET {' '.join(lines)} IN {self.expr(level, depth - 1, [*scope, *names])})"
+        if kind < 0.5:
+            f = self.name("f")
+            body = self.expr(v, depth - 1, [*scope, (f, 0, []), (p, 0, [])])
+            bound = self.simple(v, scope)
+            return f"(LET {f}[{p} \\in {bound}] == {body} IN {self.expr(level, depth - 1, [*scope, (f, v, [])])})"
+        text, name = self.definition(level, depth - 1, scope)
+        return f"(LET {text} IN {self.expr(level, depth - 1, [*scope, name])})"
+
+    def arg(self, arity, level, depth, scope):
+        if arity == 0:
+            return self.expr(min(level, self.pick(0, 1, 1, 2)), depth, scope)
+        names = [n[0] for n in scope if n[2] == [0] * arity]
+        if names and self.r.random() < 0.6:
+            return self.r.choice(names)
+        params = [self.name("l") for _ in range(arity)]
+        return f"LAMBDA {', '.join(params)} : {self.expr(min(level, 2), depth, scope + [(p, 0, []) for p in params])}"
+
+    def params(self, arities, counts):
+        return [(self.name("p"), 0, [0] * self.pick(*arities)) for _ in range(self.pick(*counts))]
+
+    @staticmethod
+    def head(name, params):
+        shown = [p[0] + (f"({', '.join('_' * len(p[2]))})" if p[2] else "") for p in params]
+        return name + (f"({', '.join(shown)})" if params else "")
+
+    def definition(self, level, depth, scope):
+        name, params = self.name("d"), self.params((0, 0, 0, 1, 1, 2), (0, 0, 1, 1, 2, 3))
+        body = self.expr(level, depth, scope + params)
+        return f"{self.head(name, params)} == {body}", (name, level, [len(p[2]) for p in params])
+
+    def instance(self, module, scope, implicit):
+        """Its lines, and the names they give. `implicit`: a definition may stand in for what the `WITH` leaves out."""
+        name, declared, public = module
+        params = self.params((0, 0, 1), (0, 0, 1, 2))
+        inner = scope + params
+        given, lines = [], []
+        for what, level, arity in declared:
+            if implicit and what not in self.taken and self.r.random() < 0.12:
+                # Now and then with another number of arguments.
+                own = arity if self.r.random() < 0.7 else [0] * self.pick(0, 1, 2)
+                takes = [(self.name("p"), 0, []) for _ in own]
+                lines.append(f"{self.head(what, takes)} == {self.expr(min(level, 1), 2, scope + takes)}")
+                self.taken.add(what)
+            if what in self.taken and self.r.random() < 0.9:
+                continue
+            up = level if self.r.random() < 0.9 else 2
+            given.append(f"{what} <- {self.arg(len(arity), up, 2, inner) if arity else self.expr(up, 2, inner)}")
+        own = self.name("I")
+        lines += [f"{self.head(own, params)} == INSTANCE {name}" + (f" WITH {', '.join(given)}" if given else "")]
+        if not params:
+            return lines, [(f"{own}!{n}", level, takes) for n, level, takes in public]
+        # As an argument `I!Op` takes the arguments of both. It is nothing else: no expression has this level.
+        names = [(f"{own}!{n}", 4, [len(p[2]) for p in params] + takes) for n, _, takes in public]
+        for n, level, takes in public:
+            if self.r.random() < 0.4:
+                d = self.name("d")
+                of = ", ".join(self.arg(len(p[2]), 2, 1, scope) for p in params)
+                args = ", ".join(self.arg(a, 2, 1, scope) for a in takes)
+                lines.append(f"{d} == {own}({of})!{n}" + (f"({args})" if args else ""))
+                names.append((d, level, []))
+        return lines, names
+
+    def unit(self, scope):
+        """A unit's lines, and the names it gives."""
+        kind, level = self.r.random(), self.pick(0, 1, 1, 2, 2, 3)
+        v = min(level, 2)
+        if kind < 0.12:
+            f, g, p, q = self.name("r"), self.name("r"), self.name("p"), self.name("p")
+            both = [(f, 0, [0]), (g, 0, [0])]
+            lines = [f"RECURSIVE {f}(_), {g}(_)"]
+            if self.r.random() < 0.4:
+                d = self.name("d")
+                lines.append(f"{d} == {self.expr(v, 2, scope + both)}")
+                both.append((d, v, []))
+            for name, param in ((f, p), (g, q)):
+                lines.append(f"{name}({param}) == {self.expr(v, 2, [*scope, *both, (param, 0, [])])}")
+            return lines, [(f, v, [0]), (g, v, [0])]
+        if kind < 0.2:
+            f, p = self.name("f"), self.name("p")
+            body = self.expr(v, 2, [*scope, (f, 0, []), (p, 0, [])])
+            return [f"{f}[{p} \\in {self.simple(v, scope)}] == {body}"], [(f, v, [])]
+        if kind < 0.26:
+            return [f"ASSUME {self.expr(0, 2, scope)}"], []
+        if kind < 0.32:
+            return [f"THEOREM {self.expr(level, 2, scope)}"], []
+        text, name = self.definition(level, 3, scope)
+        return [text], [name]
+
+    def module(self, name, below):
+        constants = [(self.name("c"), 0, [0] * self.pick(0, 0, 1, 2)) for _ in range(self.r.randrange(3))]
+        variables = [(self.name("v"), 1, []) for _ in range(2 if name == "T" else self.r.randrange(3))]
+        lines = [f"---- MODULE {name} ----", f"EXTENDS {STANDARD}"]
+        lines += [f"CONSTANT {self.head(c[0], [('', 0, []) for _ in c[2]]).replace('(', '(_').replace(', ', ', _')}" for c in constants]
+        lines += [f"VARIABLE {v[0]}" for v in variables]
+        scope, public = constants + variables, []
+        self.below, self.taken = below, set()
+        for module in below:
+            for _ in range(self.r.randrange(1, 3)):
+                more, names = self.instance(module, scope, True)
+                lines += more
+                scope = scope + names
+        for _ in range(self.r.randrange(2, 7)):
+            more, names = self.unit(scope)
+            lines += more
+            scope = scope + names
+            public += names
+        lines += ["Init == TRUE", "Next == TRUE"] if name == "T" else []
+        return "\n".join([*lines, "====\n"]), (name, constants + variables, public)
+
+    def spec(self):
+        texts, below = {}, []
+        for name in ("Low", "Mid")[: self.pick(0, 0, 1, 1, 2)]:
+            texts[f"{name}.tla"], made = self.module(name, below if self.r.random() < 0.5 else [])
+            below.append(made)
+        texts["T.tla"], _ = self.module("T", below)
+        return texts
+
+
+TOKEN = re.compile(
+    r"\(\*.*?\*\)|\\\*[^\n]*|\"[^\"\n]*\"|[A-Za-z_]\w*|\\[a-zA-Z]+|/\\|\\/|\[\]|<>|~>|=>|<<|>>|==|[-+*/<>=#~'!@.,:()\[\]{}|]|\d+",
+    re.S,
+)
+RESERVED = set(
+    "MODULE EXTENDS CONSTANT CONSTANTS VARIABLE VARIABLES INSTANCE WITH LOCAL IF THEN ELSE LET IN CASE OTHER ASSUME THEOREM"
+    " CHOOSE EXCEPT DOMAIN SUBSET UNION ENABLED UNCHANGED RECURSIVE LAMBDA TRUE FALSE BOOLEAN STRING".split()
+)
+
+
+def broken(r, text):
+    """The text with one token changed, a definition moved, or an argument left out."""
+    start = re.search(r"MODULE[^\n]*\n", text).end()
+    tokens = [m for m in TOKEN.finditer(text, start) if not m[0].startswith(("(*", "\\*", '"'))]
+    names = [m for m in tokens if re.match(r"[A-Za-z_]", m[0]) and m[0] not in RESERVED]
+    if not names:
+        return text
+    at, other = r.choice(names), r.choice(names)[0]
+    before, after = text[: at.start()], text[at.end() :]
+    way = r.randrange(9)
+    if way < 3:
+        return before + other + after
+    if way == 3:
+        return f"{before}{at[0]}'{after}"
+    if way == 4:
+        return f"{before}({at[0]} + {other}'){after}"
+    if way == 5:
+        return f"{before}({r.choice(['[]', '<>', 'ENABLED ', 'UNCHANGED ', 'DOMAIN '])}{at[0]}){after}"
+    if way == 6:
+        between = [m for m in tokens if m[0] in ("=", "/\\", "\\/", "\\in", "=>", "+", "<", "\\cup")]
+        if between:
+            m = r.choice(between)
+            return text[: m.start()] + r.choice(["~>", "=>", "/\\", "\\cdot", "=", "\\cup", ":>"]) + text[m.end() :]
+    if way == 7:
+        lines = text.split("\n")
+        whole = [i for i, ln in enumerate(lines[:-1]) if re.match(r"[A-Za-z]\w*(\(.*\))? *==.*\S", ln) and not lines[i + 1].startswith(" ")]
+        if whole:
+            line = lines.pop(r.choice(whole))
+            lines.insert(min(r.choice(whole), len(lines) - 1), line)
+            return "\n".join(lines)
+    args = list(re.finditer(r", *\w+(?=[,)])", text[start:]))
+    if not args:
+        return text
+    m = r.choice(args)
+    return text[: start + m.start()] + text[start + m.end() :]
+
+
+def specs_of(folder):
+    """Its specs without proofs, whose modules aren't in the jar."""
+    for f in sorted(Path(folder).resolve().rglob("*.tla")):
+        text = f.read_text(errors="replace")
+        if len(text) < 60_000 and re.search(r"MODULE[^\n]*\n", text) and not re.search(r"TLAPS|Theorems|Induction|PROOF|\bBY\b|OBVIOUS", text):
+            yield f
+
+
+def tlala(binary, path, config):
+    try:
+        r = subprocess.run([binary, "check", path, "--config", config, "--workers", "1"], capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        return 0, ""
+    return r.returncode, (r.stderr or r.stdout).strip()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("what", choices=["made", "broken"])
+    p.add_argument("tlala")
+    p.add_argument("jar")
+    p.add_argument("folder", nargs="?")
+    p.add_argument("--count", type=int, default=1000)
+    p.add_argument("--seed", type=int, default=1)
+    a = p.parse_args()
+    if (a.what == "broken") != bool(a.folder):
+        p.error("`broken` takes a folder of specs, and `made` none")
+    binary, jar = str(Path(a.tlala).resolve()), str(Path(a.jar).resolve())
+    r = random.Random(a.seed)
+    whole = list(specs_of(a.folder)) if a.folder else []
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp, "T.cfg")
+        config.write_text("INIT Init\nNEXT Next\n")
+        paths, was = [], {}
+        for i in range(a.count):
+            folder = Path(tmp, str(i))
+            folder.mkdir()
+            if whole:
+                f = r.choice(whole)
+                for other in f.parent.glob("*.tla"):
+                    shutil.copy(other, folder)
+                (folder / f.name).write_text(broken(r, f.read_text(errors="replace")))
+                paths.append(str(folder / f.name))
+                was[paths[-1]] = f.read_text(errors="replace").splitlines()
+            else:
+                for name, text in Maker(r.random()).spec().items():
+                    (folder / name).write_text(text)
+                paths.append(str(folder / "T.tla"))
+        with ThreadPoolExecutor(8) as pool:
+            theirs = pool.submit(sany, jar, paths)
+            ours = list(pool.map(lambda f: tlala(binary, f, str(config)), paths))
+        seen, wrong = collections.Counter(), []
+        for path, (stage, says), (code, said) in zip(paths, theirs.result(), ours):
+            if stage not in ("ok", "Semantic"):
+                seen["not parsed by SANY"] += 1
+            elif code in (3, 4):
+                seen["not read by tlala"] += 1
+            elif (stage == "ok") == (code != 1) and 0 <= code < 100:
+                seen["refused" if code == 1 else "taken"] += 1
+            else:
+                if whole:
+                    now = Path(path).read_text(errors="replace").splitlines()
+                    texts = [path, *(ln for ln in difflib.unified_diff(was[path], now, n=0, lineterm="") if ln[:3] not in ("---", "+++"))]
+                else:
+                    texts = [f.read_text(errors="replace") for f in sorted(Path(path).parent.glob("*.tla"))]
+                wrong.append((sum(map(len, texts)), "\n".join([f"SANY: {stage} {says[:300]}", f"tlala: {code} {said[:200]}", *texts])))
+    print(", ".join(f"{n} {what}" for what, n in sorted(seen.items())) + f", {len(wrong)} differ")
+    for _, text in sorted(wrong)[:5]:
+        print(f"\n{text.replace(tmp, '')}")
+    sys.exit(1 if wrong else 0)
+
+
+if __name__ == "__main__":
+    main()

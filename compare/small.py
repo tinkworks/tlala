@@ -7,6 +7,7 @@
 tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
 TLA+ too, or `error`. `m1` and `m2` are model values.
 tests/checks/names.tsv: small modules, and whether TLC takes one (`ok`) or refuses a name in it (`refused`).
+tests/checks/levels.tsv: the same, for names that aren't known, numbers of arguments, and levels.
 tests/checks/expected.tsv and tests/specs/expected.tsv: each config there (`Spec.cfg`, or `Spec.what.cfg`
 of the same module), TLC's exit code, its verdict, the distinct states of a pass and the states of a counterexample. One worker, so that
 a counterexample is a shortest one. To add a case, add a line with the expression alone, or a config.
@@ -26,8 +27,18 @@ SPECS = HERE.parent / "tests" / "specs"
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 from compare import parse  # noqa: E402
+from random_levels import sany  # noqa: E402
 from random_specs import Run  # noqa: E402
 
+LEVELS = """---- MODULE T ----
+EXTENDS Integers, Sequences, FiniteSets, TLC
+CONSTANT C, K(_)
+VARIABLE x, y
+{}
+Init == x = 0 /\\ y = 0
+Next == UNCHANGED <<x, y>>
+====
+"""
 NAMES_CONFIG = "INIT Init\nNEXT Next\n"
 
 
@@ -68,6 +79,25 @@ def names(jar, row):
     return "refused" if code else "ok"
 
 
+def levels(jar, rows):
+    """Whether SANY, which reads specs for TLC, takes each of the modules of levels.tsv."""
+    paths = []
+    with tempfile.TemporaryDirectory() as d:
+        for i, units in enumerate(rows):
+            folder = Path(d, str(i))
+            folder.mkdir()
+            for f in CHECKS.glob("Levels*.tla"):
+                shutil.copy(f, folder)
+            text = LEVELS.format(units.replace(" ;; ", "\n"))
+            Path(folder, "T.tla").write_text(text)
+            paths.append(str(folder / "T.tla"))
+        said = sany(jar, paths)
+    odd = [r for r, (stage, _) in zip(rows, said) if stage not in ("ok", "Semantic")]
+    if odd:
+        sys.exit(f"SANY can't read {odd[0]}")
+    return ["ok" if stage == "ok" else "refused" for stage, _ in said]
+
+
 def answer(jar, cfg):
     text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent)
     r = parse(text, code)
@@ -88,9 +118,13 @@ def main():
     lines = (CHECKS / "names.tsv").read_text().splitlines()
     modules = [tuple(ln.split("\t")[:2]) for ln in lines if not ln.startswith("# ")]
     about = [ln for ln in lines if ln.startswith("# ")]
+    lines = (CHECKS / "levels.tsv").read_text().splitlines()
+    units = [ln.split("\t")[0] for ln in lines if not ln.startswith("# ")]
+    about_levels = [ln for ln in lines if ln.startswith("# ")]
     configs = sorted(CHECKS.glob("*.cfg")) + sorted(SPECS.glob("*.cfg"))
     run = Run(jar, None)
     with ThreadPoolExecutor(6) as pool:
+        refused = pool.submit(levels, jar, units)
         answers = pool.map(lambda c: answer(jar, c), configs)
         shares = [exprs[i::3] for i in range(3)]
         found = list(pool.map(lambda e: dict(zip(e, values(run, e))), shares))
@@ -100,6 +134,8 @@ def main():
     new = "\n".join(comments + [f"{e}\t{by[e]}" for e in exprs]) + "\n"
     files = {CHECKS / "values.tsv": new}
     files[CHECKS / "names.tsv"] = "\n".join(about + ["\t".join([*m, t]) for m, t in zip(modules, taken)]) + "\n"
+    rows = [f"{u}\t{a}" for u, a in zip(units, refused.result())]
+    files[CHECKS / "levels.tsv"] = "\n".join(about_levels + rows) + "\n"
     for folder in (CHECKS, SPECS):
         rows = [["config", "exit", "verdict", "distinct", "trace"], *(a for c, a in answers if c.parent == folder)]
         files[folder / "expected.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in rows)
