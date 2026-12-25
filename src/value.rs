@@ -587,6 +587,32 @@ impl Values {
         }
     }
 
+    /// How TLC puts two sets in order that it may hold as they are, as `[S -> T]`: by size, then by what is in
+    /// them. Two of `Nat` and `Int`, or of `Seq(S)`, are asked about without that; any other infinite set fails.
+    pub(crate) fn order(&self, a: Val, b: Val) -> Out<Ordering> {
+        match (self.as_sym(a), self.as_sym(b)) {
+            (Some(Sym::Nat | Sym::Int), Some(Sym::Nat | Sym::Int)) | (Some(Sym::Strings), Some(Sym::Strings)) => Ok(Ordering::Equal),
+            (Some(Sym::Seqs(x)), Some(Sym::Seqs(y))) | (Some(Sym::Subsets(x)), Some(Sym::Subsets(y))) => self.order(*x, *y),
+            _ => match (self.count(a), self.count(b)) {
+                (Some(x), Some(y)) if x != y => Ok(x.cmp(&y)),
+                _ => self.cmp(self.full(a)?, self.full(b)?),
+            },
+        }
+    }
+
+    /// How many elements a set has, where that is known without writing it out.
+    fn count(&self, set: Val) -> Option<u64> {
+        let all = |sets: &[Val]| sets.iter().try_fold(1_u64, |n, &s| n.checked_mul(self.count(s)?));
+        match self.as_sym(set) {
+            None => u64::try_from(self.as_set(set)?.len()).ok(),
+            Some(Sym::Range(a, b)) => Some(u64::try_from(i64::from(*b) - i64::from(*a) + 1).unwrap_or(0)),
+            Some(Sym::Records(_, sets) | Sym::Product(sets)) => all(sets),
+            Some(Sym::Functions(dom, to)) => self.count(*to)?.checked_pow(u32::try_from(self.count(*dom)?).ok()?),
+            Some(Sym::Subsets(of)) => 1_u64.checked_shl(u32::try_from(self.count(*of)?).ok()?),
+            Some(_) => None,
+        }
+    }
+
     /// A sequence against a function: by size, then by domain, which differ.
     fn cmp_seq(&self, x: &[Val], dom: Val, y: &[Val]) -> Out<Ordering> {
         let size = x.len().cmp(&y.len());

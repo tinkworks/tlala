@@ -6,12 +6,14 @@
 
 tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
 TLA+ too, or `error`.
+tests/checks/names.tsv: small modules, and whether TLC takes one (`ok`) or refuses a name in it (`refused`).
 tests/checks/expected.tsv and tests/specs/expected.tsv: each config there (`Spec.cfg`, or `Spec.what.cfg`
 of the same module), TLC's exit code, its verdict, the distinct states of a pass and the states of a counterexample. One worker, so that
 a counterexample is a shortest one. To add a case, add a line with the expression alone, or a config.
 """
 
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 from compare import parse  # noqa: E402
 
+NAMES_CONFIG = "INIT Init\nNEXT Next\n"
 HEAD = "EXTENDS Integers, Sequences, FiniteSets, TLC\n"
 
 
@@ -56,6 +59,22 @@ def values(jar, exprs):
     return out
 
 
+def names(jar, row):
+    """Whether TLC takes a module of names.tsv."""
+    extends, units = row
+    units = units.replace(" ;; ", "\n")
+    with tempfile.TemporaryDirectory() as d:
+        for f in CHECKS.glob("Names*.tla"):
+            shutil.copy(f, d)
+        text = f"EXTENDS {extends}\nVARIABLE x\n{units}\nInit == x = 0\nNext == x' = x\n"
+        Path(d, "T.tla").write_text(f"---- MODULE T ----\n{text}====\n")
+        Path(d, "T.cfg").write_text(NAMES_CONFIG)
+        text, code = tlc(jar, "T.tla", "T.cfg", d)
+    if code not in (0, 150):
+        sys.exit(text)
+    return "refused" if code else "ok"
+
+
 def answer(jar, cfg):
     text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent)
     r = parse(text, code)
@@ -73,15 +92,20 @@ def main():
     old = (CHECKS / "values.tsv").read_text()
     exprs = [ln.split("\t")[0] for ln in old.splitlines() if ln and not ln.startswith("# ")]
     comments = [ln for ln in old.splitlines() if ln.startswith("# ")]
+    lines = (CHECKS / "names.tsv").read_text().splitlines()
+    modules = [tuple(ln.split("\t")[:2]) for ln in lines if not ln.startswith("# ")]
+    about = [ln for ln in lines if ln.startswith("# ")]
     configs = sorted(CHECKS.glob("*.cfg")) + sorted(SPECS.glob("*.cfg"))
     with ThreadPoolExecutor(4) as pool:
         answers = pool.map(lambda c: answer(jar, c), configs)
         shares = [exprs[i::3] for i in range(3)]
         found = list(pool.map(lambda e: dict(zip(e, values(jar, e))), shares))
         answers = list(zip(configs, answers))
+        taken = list(pool.map(lambda m: names(jar, m), modules))
     by = {k: v for f in found for k, v in f.items()}
     new = "\n".join(comments + [f"{e}\t{by[e]}" for e in exprs]) + "\n"
     files = {CHECKS / "values.tsv": new}
+    files[CHECKS / "names.tsv"] = "\n".join(about + ["\t".join([*m, t]) for m, t in zip(modules, taken)]) + "\n"
     for folder in (CHECKS, SPECS):
         rows = [["config", "exit", "verdict", "distinct", "trace"], *(a for c, a in answers if c.parent == folder)]
         files[folder / "expected.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in rows)

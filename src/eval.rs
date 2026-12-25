@@ -6,6 +6,7 @@ use crate::lexer::small;
 use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, Program, Root, VARS};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
 use crate::value::{Data, EMPTY_SEQ, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, Values, fault};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
@@ -866,6 +867,9 @@ impl Program {
         match self.is_in_set(w, v, set) {
             Err(e) => {
                 w.back(mark);
+                if self.is_union(set) {
+                    return Err(e);
+                }
                 // A part that fails for itself, and not because it is only too large to write out, is an error.
                 self.operand(w, set)?;
                 match self.is_in_parts(w, v, set)? {
@@ -983,8 +987,9 @@ impl Program {
             // `v \in UNION {S, T}`: asks each, as writing them all out may take far longer.
             Op::Union => {
                 if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) {
-                    for &k in self.kids(kids[0]) {
-                        self.operand(w, k)?;
+                    let parts = self.kids(kids[0]);
+                    if parts.len() > 1 {
+                        return self.is_in_union(w, v, set, parts);
                     }
                 }
                 match self.is_in_parts(w, v, set)? {
@@ -995,6 +1000,35 @@ impl Program {
             Op::Once(_) | Op::Memo(_) if self.is_union(kids[0]) => self.is_in(w, v, kids[0]),
             _ => self.is_in_value(w, v, set),
         }
+    }
+
+    /// [`Program::is_in`] of a `UNION {S, T}`. TLC merges parts that are written out, which compares what is in them.
+    /// Others it puts in order, which needs parts that can be compared, and asks each in turn.
+    fn is_in_union(&self, w: &mut Worker, v: Val, set: NodeId, parts: &[NodeId]) -> Out<bool> {
+        let vals = &self.values;
+        let mut sets = Vec::with_capacity(parts.len());
+        for &k in parts {
+            sets.push(self.operand(w, k)?);
+        }
+        if sets.iter().all(|s| s.is_some_and(|s| vals.as_sym(s).is_none())) {
+            return self.is_in_value(w, v, set);
+        }
+        let mut order: Vec<Val> = Vec::with_capacity(parts.len());
+        for (&k, s) in parts.iter().zip(sets) {
+            // One that has no value can't be put in order: this says why.
+            let s = s.map_or_else(|| self.eval(w, k), Ok)?;
+            let mut at = order.len();
+            while at > 0 && vals.order(s, order[at - 1])? == Ordering::Less {
+                at -= 1;
+            }
+            order.insert(at, s);
+        }
+        for s in order {
+            if vals.contains(s, v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// [`Program::is_in`] of a `\cup`, `\cap` or `\`: both sides are worked out, whatever one of them says.
@@ -1015,14 +1049,41 @@ impl Program {
             Some(set) if var(kids[i]).is_none() => self.values.contains(set, v),
             _ => self.is_in(w, v, kids[i]),
         };
-        if is_listed == [true, true] {
-            // TLC makes the set of both, and asks only that. For a union it isn't made here, as that writes out
-            // a range: asking each side, after comparing an element of each, comes to the same.
-            if op != Op::Cup
-                && let [Some(a), Some(b)] = sides
-            {
-                let both = self.join(op, a, b)?;
+        // Past here a variable's elements are looked at, and not only whether `v` is one: it is read whole.
+        let whole = |w: &mut Worker| kids.iter().filter(|&&k| var(k).is_some()).try_for_each(|&k| self.eval(w, k).map(|_| ()));
+        let made = match (op, is_listed) {
+            (Op::Minus | Op::Cap, [true, _]) => Some((0, 1)),
+            (Op::Cap, [_, true]) => Some((1, 0)),
+            _ => None,
+        };
+        // TLC makes the set, which asks the other side about each element of the one that is written out, and not
+        // only about `v`.
+        if let Some((from, other)) = made
+            && let Some(list) = sides[from]
+        {
+            whole(w)?;
+            if let (true, Some(set)) = (is_listed[other], sides[other]) {
+                let both = if from == 0 { self.join(op, list, set) } else { self.join(op, set, list) }?;
                 return self.values.contains(both, v);
+            }
+            let mut kept = Vec::new();
+            for &e in self.values.elems(list)? {
+                let is = match sides[other] {
+                    Some(set) => self.values.contains(set, e)?,
+                    None => self.is_in(w, e, kids[other])?,
+                };
+                if is == (op == Op::Cap) {
+                    kept.push(e);
+                }
+            }
+            return self.values.contains(self.values.sorted_set(&kept), v);
+        }
+        if is_listed == [true, true] {
+            // For a union it isn't made here, as that writes out a range: asking each side, after comparing an
+            // element of each, comes to the same. Two values that `v` compares with compare with each other, if
+            // it has no parts.
+            if self.values.as_int(v).is_none() && self.values.as_str(v).is_none() {
+                whole(w)?;
             }
             if let (Some(x), Some(y)) = (sides[0].and_then(|s| self.first(s)), sides[1].and_then(|s| self.first(s))) {
                 self.values.eq(x, y)?;
@@ -1077,8 +1138,13 @@ impl Program {
                 }
             }
             Op::Union if matches!(self.nodes[kids[0] as usize].op, Op::SetOf) => {
+                let mut written = true;
                 for &k in self.kids(kids[0]) {
-                    self.operand(w, k)?;
+                    written &= self.operand(w, k)?.is_some_and(|s| self.values.as_sym(s).is_none());
+                }
+                // Then nothing was too large: what is in them can't be compared.
+                if written {
+                    return Err(e);
                 }
             }
             _ => return Err(e),

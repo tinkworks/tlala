@@ -10,6 +10,7 @@ mod inputs;
 mod lexer;
 mod live;
 mod modules;
+mod names;
 mod parser;
 #[cfg_attr(not(test), expect(dead_code, reason = "trace validation and tear models (#7, #8) show a spec's state with it"))]
 mod print;
@@ -112,6 +113,12 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool) -> u
             return UNSUPPORTED;
         }
     };
+    if let Err(w) = names::check(&sources, &by_name) {
+        let s = &sources[w.source];
+        let (line, col) = s.tree.place(w.at);
+        eprintln!("{}:{line}:{col}: {}", s.path.display(), w.msg);
+        return SYNTAX;
+    }
     let show = |e: &value::Fault| match e.at {
         Some((tree, at)) => {
             let s = &sources[tree as usize];

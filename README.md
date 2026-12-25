@@ -28,7 +28,7 @@ missed by chance.
 | Exit code | |
 |---|---|
 | 0 | no error |
-| 1 | a syntax error in the spec or the config |
+| 1 | a syntax error in the spec or the config, or a name that is used twice |
 | 2 | a wrong command line |
 | 3 | a file that can't be read |
 | 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), or a module it doesn't have |
@@ -41,8 +41,8 @@ variables; a recursive operator that may prime a parameter given a variable; and
 with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 231 expressions, 69 of them errors, 129 small
-configs in `tests/checks`, and the target specs in `tests/specs`. `compare/small.py` writes them. For all of tinkworks'
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 371 expressions, 154 of them errors, 146 small
+configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
 
 ## Parse

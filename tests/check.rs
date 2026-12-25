@@ -88,6 +88,34 @@ fn all_have_tlcs_answers(folder: &Path) {
     assert_eq!(seen, configs.count(), "each config has a line in expected.tsv");
 }
 
+/// A name that is used twice is refused where TLC refuses it, as a syntax error, and taken where TLC takes it.
+#[test]
+fn names_are_refused_where_tlc_refuses_them() {
+    let table = std::fs::read_to_string(checks().join("names.tsv")).expect("read the modules");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-names");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    for f in std::fs::read_dir(checks()).expect("list the checks").flatten() {
+        if f.file_name().to_string_lossy().starts_with("Names") {
+            std::fs::copy(f.path(), dir.join(f.file_name())).expect("copy a module");
+        }
+    }
+    let mut seen = [0, 0];
+    for line in table.lines().filter(|l| !l.starts_with("# ")) {
+        let row: Vec<&str> = line.split('\t').collect();
+        let [extends, units, answer] = row[..] else { panic!("{line}") };
+        let units = units.replace(" ;; ", "\n");
+        let spec = format!("---- MODULE T ----\nEXTENDS {extends}\nVARIABLE x\n{units}\nInit == x = 0\nNext == x' = x\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        let refused = answer == "refused";
+        assert_eq!(out.status.code(), Some(i32::from(refused)), "{line}: {}", text(&out));
+        seen[usize::from(refused)] += 1;
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(seen.iter().all(|&n| n > 25), "{seen:?}");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// Each expression has TLC's value, and is an error where it is one in TLC.
@@ -139,11 +167,11 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 }
 
-/// Listing the union fails halfway, and its parts are asked instead: what was listed by then is no part of the
-/// set around it. TLC lists the union too, and stops there.
+/// Listing the union fails halfway, and the other side has the answer: what was listed by then is no part of the
+/// set around it.
 #[test]
 fn a_set_that_cannot_be_listed_leaves_nothing_behind() {
-    let sum = "ASSUME {i \\in 1..4 : i \\in ((UNION {{0, 1}, {n \\in Nat : n > 2}}) \\ {4})} = {1, 3}\n";
+    let sum = "ASSUME {i \\in 1..2 : i \\in ({1, 2} \\cup (UNION {{0, 1}, {n \\in Nat : n > 2}}))} = {1, 2}\n";
     let out = check_text("caught", &format!("{HEAD}{sum}====\n"), "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }

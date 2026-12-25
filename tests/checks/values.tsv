@@ -230,3 +230,143 @@ IsFiniteSet(0..2000000000)	TRUE
 5 \in ({"a"} \ {"a"})	FALSE
 "a" \in ({1, 2} \cap {3})	FALSE
 "a" \in ({1, 2} \ {1, 2})	FALSE
+UNION {{1}, {"a"}}	error
+UNION {{1}, {"a","b"}}	error
+UNION {{1,2}, {1,"a"}}	error
+UNION {{"a",1}, {1}}	error
+UNION {{1}, {}, {"a"}}	error
+UNION {1..2, {"a","b"}}	error
+UNION {1..2, {"a","b","c"}}	error
+1 \in UNION {1..2, {"a","b","c"}}	TRUE
+1 \in UNION {1..3, {"a","b"}}	error
+"a" \in UNION {1..3, {"a","b"}}	TRUE
+"a" \in UNION {1..2, {"a","b","c"}}	error
+1 \in UNION {1..2, {"a"}}	error
+3 \in UNION {1..2, {"a"}}	error
+1 \in UNION {1..2, 2..3}	TRUE
+5 \in UNION {1..2, 2..3}	FALSE
+1 \in UNION {1..2, {1}}	TRUE
+1 \in UNION {Nat}	TRUE
+1 \in UNION {Nat, Nat}	TRUE
+1 \in UNION {Nat, Int}	TRUE
+1 \in UNION {Nat, 1..2}	error
+1 \in UNION {1..2, Nat}	error
+1 \in UNION {Nat, STRING}	error
+1 \in UNION {{}, Nat}	error
+<<1>> \in UNION {Seq({1}), {<<1>>}}	error
+<<1>> \in UNION {Seq({1}), Seq({2})}	TRUE
+[a |-> 1] \in UNION {[a : {1}], [a : {2}]}	TRUE
+[a |-> 1] \in UNION {[a : {1}], [b : {2}]}	TRUE
+[a |-> 1] \in UNION {[a : {1}], [b : {1,2}]}	TRUE
+[a |-> 1] \in UNION {[a : Nat], [b : {2}]}	error
+[a |-> 1] \in UNION {[a : Nat], {[a |-> 1]}}	error
+[a |-> 1] \in UNION {[a : Nat], [a : Nat]}	error
+{1} \in UNION {SUBSET {1}, SUBSET {2}}	TRUE
+{1} \in UNION {SUBSET {1}, SUBSET {1, 2}}	TRUE
+{1} \in UNION {SUBSET {1}, SUBSET {"a"}}	error
+{1} \in UNION {SUBSET {1}, SUBSET Nat}	error
+{1} \in UNION {SUBSET Nat, SUBSET Int}	TRUE
+{1} \in UNION {SUBSET Nat}	TRUE
+{1} \in UNION {SUBSET {1}, {{1}}}	TRUE
+{1} \in UNION {SUBSET {1}, {{2}}}	TRUE
+[i \in {1} |-> 2] \in UNION {[{1} -> {2}], [{1} -> {3}]}	TRUE
+[i \in {1} |-> 2] \in UNION {[{1} -> Nat], [{1} -> {3}]}	error
+[i \in {1} |-> 2] \in UNION {[{1} -> Nat], [{2} -> Nat]}	error
+[i \in {1} |-> 2] \in UNION {[{1} -> Nat]}	TRUE
+<<1,2>> \in UNION {{1} \X {2}, {2} \X {1}}	TRUE
+<<1,2>> \in UNION {{1} \X {2}, {2} \X {1, 2}}	TRUE
+<<1,2>> \in UNION {Nat \X {2}, {2} \X {1, 2}}	error
+1 \in UNION {{x \in Nat : x > 0}, {1}}	error
+1 \in UNION {{x \in Nat : x > 0}}	TRUE
+1 \in UNION {{x \in 1..2 : x > 0}, {"a"}}	error
+1 \in UNION {{x \in 1..2 : x > 0}, {2}}	TRUE
+1 \in UNION {Nat \cup {-1}, {1}}	error
+1 \in UNION {{1} \cup {2}, {3}}	TRUE
+1 \in UNION {{1} \cup {2}, {"a"}}	error
+1 \in UNION {{x : x \in {1}}, {"a"}}	error
+1 \in UNION {{x, "a"} : x \in {1}}	error
+1 \in UNION {{x} : x \in {1, 2}}	TRUE
+1 \in UNION {1..x : x \in {1, 2}}	TRUE
+1 \in UNION {{y \in Nat : y > x} : x \in {0, 1}}	error
+1 \in UNION {UNION {{1}}, {2}}	TRUE
+1 \in UNION {UNION {1..2, 3..4}, {2}}	TRUE
+1 \in UNION SUBSET {1, 2}	TRUE
+1 \in UNION {{1}, 2}	error
+1 \in UNION {{1}, {2}, {1 \div 0}}	error
+1 \in UNION {1..2, {1 \div 0}}	error
+1 \in UNION {}	FALSE
+1 \in UNION {{TRUE}, {1}}	error
+1 \in UNION {{<<1>>}, {1}}	error
+1 \in UNION {STRING, STRING}	error
+"a" \in UNION {STRING, STRING}	TRUE
+<<1>> \in UNION {Nat, Seq({1})}	error
+<<1>> \in UNION {Seq({1}), Nat}	error
+1 \in UNION {Seq({1}), Nat}	error
+<<1>> \in UNION {Seq({1}), Seq({"a"})}	error
+<<1>> \in UNION {Seq({"a"}), Seq({1})}	error
+<<1>> \in UNION {Seq(Nat), Seq(Int)}	TRUE
+<<1>> \in UNION {Seq(Nat), Seq({1})}	error
+<<1>> \in UNION {Seq(Nat), Seq(STRING)}	error
+<<1>> \in UNION {Seq(STRING), Seq(Nat)}	error
+<<1>> \in UNION {Seq({1}), STRING}	error
+"a" \in UNION {STRING, Seq({1})}	error
+{1} \in UNION {SUBSET Nat, SUBSET STRING}	error
+{1} \in UNION {SUBSET Nat, SUBSET {1}}	error
+{1} \in UNION {SUBSET Nat, Nat}	error
+{1} \in UNION {SUBSET Nat, SUBSET Nat}	TRUE
+{<<1>>} \in UNION {SUBSET Seq({1}), SUBSET Seq({2})}	TRUE
+-1 \in UNION {Nat, Int}	TRUE
+-1 \in UNION {Int, Nat}	TRUE
+"a" \in UNION {Nat, Int}	error
+{1} \in UNION {SUBSET [a : Nat], SUBSET Nat}	error
+1 \in UNION {Nat, UNION {Nat, Int}}	error
+1 \in UNION {Nat, Nat, {1}}	error
+<<1>> \in UNION {{1} \X {1}, {1} \X {1}}	FALSE
+<<1,1>> \in UNION {{1} \X {1}, {<<1,1>>}}	TRUE
+<<1,1>> \in UNION {{1} \X {1}, {<<"a",1>>}}	error
+<<1,1>> \in UNION {{1} \X {1}, {1..1}}	error
+[a |-> 1] \in UNION {[a : {1}], {[a |-> "x"]}}	error
+[a |-> 1] \in UNION {[a : {1}], [a : {"x"}]}	error
+[a |-> 1] \in UNION {[a : {1}], [a : {"x", "y"}]}	TRUE
+[a |-> 1] \in UNION {[a : {1,2}], [a : {"x"}]}	error
+[a |-> 1] \in UNION {[a : {1,2}], [b : {"x"}]}	TRUE
+[a |-> "x"] \in UNION {[a : {1,2}], [a : {"x"}]}	TRUE
+[i \in {1} |-> 2] \in UNION {[{1} -> {2}], [{1} -> {"x"}]}	error
+[i \in {1} |-> 2] \in UNION {[{1} -> {2}], [{"y"} -> {2}]}	error
+[i \in {1} |-> 2] \in UNION {[{1} -> {2}], [{1,2} -> {2}]}	TRUE
+[i \in {1} |-> 2] \in UNION {[{1} -> {2, 3}], [{1,2} -> {2, 3}]}	TRUE
+{1} \subseteq UNION {{1}, {"a"}}	error
+{1} \subseteq UNION {1..2, {"a"}}	error
+{1} \subseteq UNION {Nat, {1}}	error
+{1} \in SUBSET UNION {Nat, {1}}	error
+[i \in {1} |-> 2] \in [{1} -> UNION {{2}, {"a"}}]	error
+[i \in {1} |-> 2] \in [{1} -> UNION {Nat, {1}}]	error
+[a |-> 1] \in [a : UNION {1..2, {"a"}}]	error
+1 \in (UNION {Nat, {1}}) \cup {2}	error
+1 \in {2} \cup UNION {{1}, {"a"}}	error
+1 \in {x \in UNION {Nat, {1}} : x > 0}	error
+\A y \in {1} : y \in UNION {{y}, {"a"}}	error
+\E y \in {1} : y \in UNION {1..y, {"a"}}	error
+1 \notin UNION {{2}, {"a"}}	error
+1 \notin UNION {{2}, Nat}	error
+2 \in ({9} \ {n \in Nat : n > "a"})	error
+2 \in ({9} \cap {n \in Nat : n > "a"})	error
+2 \in ({n \in Nat : n > "a"} \cap {9})	error
+2 \in ({} \ {n \in Nat : n > "a"})	FALSE
+2 \in ({9} \ Nat)	FALSE
+2 \in ({9, 2} \ Nat)	FALSE
+2 \in ({9, 2} \cap Nat)	TRUE
+2 \in (Nat \cap {9, 2})	TRUE
+2 \in ({"a"} \ Nat)	error
+2 \in ({"a"} \cap Nat)	error
+2 \in (Nat \ {"a"})	error
+2 \in (Nat \ {9})	TRUE
+2 \in (1..3 \cap Nat)	TRUE
+2 \in (1..3 \ {n \in Nat : n > 1})	FALSE
+2 \in ({9} \ UNION {{0, 1}, {n \in Nat : n > 2}})	error
+2 \in ({9} \cap UNION {{0, 1}, {n \in Nat : n > 2}})	error
+{i \in 1..4 : i \in ((UNION {{0, 1}, {n \in Nat : n > 2}}) \ {4})}	error
+{i \in 1..2 : i \in ({1, 2} \cup (UNION {{0, 1}, {n \in Nat : n > 2}}))}	{1, 2}
+2 \in ({<<1, "a">>} \ (Nat \X Nat))	error
+<<1, 2>> \in ({<<1, 3>>} \cap [1..2 -> {n \in Nat : 1 \div (n - 3) > 0}])	FALSE
+2 \in ({9} \cup {n \in Nat : n > 1})	TRUE

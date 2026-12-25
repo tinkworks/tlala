@@ -35,6 +35,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `src/config.rs`, `src/modules.rs`: a TLC config, and a spec with the modules it extends.
+- `src/names.rs`: refuses a name that is already in use where it is defined, declared or bound, as SANY does. Only for
+  `check`: `parse` reads the same files as SANY's parser alone.
 - `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,
   operators written out where they are used, and each action is split from what it tests.
   `src/inputs.rs` finds what each part reads, so that `src/eval.rs` works a part out once for the same inputs.
@@ -48,7 +50,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   initial state.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
-  difference gets a line in `tests/checks/values.tsv` or a config there.
+  difference gets a line in `tests/checks/values.tsv` or `names.tsv`, or a config there.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
 - `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
   tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`

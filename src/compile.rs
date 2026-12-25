@@ -141,6 +141,8 @@ const PRIMES: u8 = 2;
 const TEMPORAL: u8 = 4;
 /// A prime under an `ENABLED`: of a parameter, it is still of the argument.
 const ENABLED_PRIMES: u8 = 8;
+/// It reads a register (`TLCGet`), which a step may change: not the same each time, though it reads no variable.
+const REGISTERS: u8 = 16;
 
 /// The most levels an operator is copied into another before it becomes a function.
 const COPIES: usize = 5;
@@ -615,6 +617,9 @@ impl<'t> Compiler<'t> {
                                 let next = crate::lexer::small(VARS) - self.p.mapped.min(crate::lexer::small(VARS));
                                 Bind::Mapped(next, ctx, Rc::new(bind))
                             }
+                        } else if let Some(Bind::Var(v)) = self.ctxs[ctx].get(name) {
+                            // Declared twice, here or in a module this one extends, it is still one.
+                            Bind::Var(*v)
                         } else {
                             self.p.vars.push(name.to_owned());
                             Bind::Var(crate::lexer::small(self.p.vars.len() - 1))
@@ -985,6 +990,7 @@ impl<'t> Compiler<'t> {
             }
             Bind::Recursive(r) => r.level,
             Bind::Def(g) => return self.global_level(g),
+            Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS,
             _ => 0,
         })
     }

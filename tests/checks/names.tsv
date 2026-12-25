@@ -1,0 +1,117 @@
+# What a module extends, its units (` ;; ` between lines), and whether TLC takes it or says that a name is
+# used twice. Each also declares `VARIABLE x` before them, and an Init and a Next after.
+Naturals	A == 1 ;; A == 2	refused
+Naturals	A == 1 ;; A == 1	refused
+Naturals	x == 1	refused
+Naturals	CONSTANT C ;; VARIABLE C	refused
+Naturals	VARIABLE x	ok
+Naturals	A(x) == x	refused
+Naturals	A == 1 ;; F(A) == A	refused
+Naturals	F(A) == A ;; A == 1	ok
+Naturals	A == 1 ;; B == \A A \in {1} : TRUE	refused
+Naturals	B == \A x \in {1} : TRUE	refused
+Naturals	B == \A i \in {1} : \E i \in {2} : TRUE	refused
+Naturals	B == LET q == 1 q == 2 IN q	refused
+Naturals	A == 1 ;; B == LET A == 2 IN A	refused
+Naturals	B(q) == LET q == 2 IN q	refused
+NamesTwo	Two == 5	refused
+NamesTwo	Hid == 5	ok
+NamesTwo, NamesOver	A == Two	ok
+NamesTwo, NamesToo	A == 1	ok
+Naturals	Nat == 1	refused
+Naturals	a + b == 1	refused
+Naturals	A[i \in {1}] == i ;; A == 1	refused
+Naturals	I == INSTANCE NamesTwo ;; I == 1	refused
+Naturals	INSTANCE NamesTwo ;; Two == 1	refused
+Naturals	F(a, a) == 1	refused
+Naturals	B == {<<i,i>> : i \in {1}, i \in {2}}	refused
+Naturals	THEOREM T == TRUE ;; T == 1	refused
+Naturals	Len(s) == 1	ok
+Naturals	F(Nat) == 1	refused
+Naturals	B == \A A \in {1} : TRUE ;; A == 1	ok
+Naturals	B == (LET q == 1 IN q) + (LET q == 2 IN q)	ok
+NamesTwo	F(Two) == 1	refused
+NamesTwo, NamesOther	A == 1	ok
+NamesTwo, NamesTakes	A == 1	ok
+Naturals	INSTANCE NamesTwo ;; INSTANCE NamesTwo	ok
+Naturals	INSTANCE NamesTwo ;; INSTANCE NamesToo	ok
+Naturals	INSTANCE NamesTwo ;; INSTANCE NamesOther	ok
+NamesTwo	INSTANCE NamesTwo	ok
+NamesTwice	A9 == 1	refused
+Naturals	CONSTANT D ;; D == 1	refused
+Naturals, NamesState	A == 1	ok
+Naturals	RECURSIVE G(_) ;; G(n) == IF n = 0 THEN 0 ELSE G(n-1)	ok
+Naturals	RECURSIVE G(_) ;; RECURSIVE G(_) ;; G(n) == IF n = 0 THEN 0 ELSE G(n-1)	refused
+Naturals	B == \A i \in {i \in {1} : TRUE} : TRUE	ok
+Naturals	B == {i \in {i \in {1} : TRUE} : TRUE}	ok
+Naturals	B == {i : i \in {i : i \in {1}}}	ok
+Naturals	B == \A i \in {1}, j \in {i \in {1} : TRUE} : TRUE	ok
+Naturals	B == [i \in {i \in {1} : TRUE} |-> i]	ok
+Naturals	B[i \in {i \in {1} : TRUE}] == i	ok
+Naturals	B == CHOOSE i \in {i \in {1} : TRUE} : TRUE	ok
+Naturals	A == 1 ;; H(P(_)) == P(1) ;; B == H(LAMBDA A : A)	refused
+Naturals	H(P(_)) == P(1) ;; B(q) == H(LAMBDA q : q)	refused
+Naturals	A(A) == 1	refused
+Naturals	B == LET B == 1 IN B	ok
+Naturals	B == LET q == LET r == 1 IN r r == 2 IN q + r	ok
+Naturals	B == LET RECURSIVE g(_) g(n) == IF n = 0 THEN 0 ELSE g(n-1) IN g(1)	ok
+Naturals	B == LET g(q) == q h(q) == q IN g(1) + h(1)	ok
+Naturals	a \prec b == a < b ;; c \prec d == c < d	refused
+Naturals	a \leq b == TRUE	refused
+Naturals	A == 1 ;; B == {<<A, 1>> : A \in {1}}	refused
+TLC	P1(_+_, a) == a	ok
+Naturals	THEOREM T == TRUE ;; THEOREM T == TRUE	ok
+Naturals	ASSUME T == TRUE ;; T == 1	refused
+Naturals	B == \A i : \A i : TRUE	refused
+Naturals	B == LET I == INSTANCE NamesTwo IN I!Two ;; I == 1	ok
+Naturals	I == 1 ;; B == LET I == INSTANCE NamesTwo IN I!Two	refused
+Naturals	A == 1 ;; B == [A |-> 2]	ok
+Naturals	B == \A STRING \in {1} : TRUE	refused
+Naturals	LOCAL INSTANCE NamesTwo ;; Two == 1	refused
+Naturals	J(q) == INSTANCE NamesOpen WITH K <- q, y <- x ;; A == J(1)!F6(1)	ok
+Naturals	J(x) == INSTANCE NamesOpen WITH K <- 1, y <- x	refused
+Naturals	A == 1 ;; ---- MODULE Inner ---- ;; A == 2 ;; ==== ;; B == 1	refused
+Naturals	---- MODULE Inner ---- ;; A == 2 ;; ==== ;; A == 1	ok
+Naturals	B == [i \in {1} |-> [i \in {2} |-> i]]	refused
+Naturals	F(f) == [f EXCEPT ![1] = LET f == 1 IN f]	refused
+Naturals	B == \A <<i, i>> \in {<<1,1>>} : TRUE	refused
+Naturals	B == \A <<i, x>> \in {<<1,1>>} : TRUE	refused
+Sequences	Tail(s) == 1	refused
+TLC	Print(a,b) == 1	refused
+Integers	Int == 1	refused
+Integers	Nat == 1	refused
+Sequences	Nat == 1	ok
+Sequences	a + b == 1	ok
+FiniteSets	Nat == 1	ok
+FiniteSets	Len(s) == 1	ok
+TLC	Nat == 1	ok
+TLC	Len(s) == 1	ok
+TLC	Cardinality(s) == 1	ok
+Integers	a / b == 1	ok
+Naturals	-. a == 1	ok
+Integers	-. a == 1	refused
+Naturals	Two == 1 ;; INSTANCE NamesTwo	ok
+Naturals	Two == 2 ;; INSTANCE NamesTwo	ok
+Naturals, NamesSaid	T9 == 1	refused
+Naturals, NamesSaid	A9 == 1	refused
+Naturals, NamesSaid	K9 == 1	refused
+Naturals	INSTANCE NamesOpen WITH K <- 1, y <- x ;; K == 2	ok
+NamesOpen	y == 1	refused
+Naturals	a \cup b == 1	refused
+Naturals	a = b == TRUE	refused
+Naturals	A == 1 ;; B(A(_)) == 1	refused
+Naturals	A == 1 ;; B == CHOOSE A : TRUE	refused
+Naturals	A == 1 ;; THEOREM \A A \in {1} : TRUE	refused
+Naturals	A == 1 ;; ASSUME \A A \in {1} : TRUE	refused
+Naturals	THEOREM TRUE ;; <1> DEFINE A == 1 ;; <1> QED OBVIOUS ;; A == 1	ok
+Naturals	A == 1 ;; J == INSTANCE NamesOpen WITH K <- {A \in {1} : TRUE}, y <- x	refused
+Naturals	f[i \in {1}, i \in {2}] == 1	refused
+Naturals	f[f \in {1}] == 1	refused
+Naturals	A == 1 ;; B == A:: 1	ok
+Naturals	B == \A i \in {1} : L(i):: TRUE ;; L == 1	ok
+Naturals	RECURSIVE x(_) ;; x(n) == 1	refused
+Naturals	G(n) == 1 ;; RECURSIVE G(_)	refused
+Naturals	RECURSIVE G(_) ;; B == 1	refused
+Naturals	---- MODULE Inner ---- ;; Q == 1 ;; ==== ;; EXT == INSTANCE Inner ;; Q == 2	ok
+Naturals	---- MODULE Inner ---- ;; Q == 1 ;; ==== ;; Inner == 2	ok
+Naturals	B == LET RECURSIVE x(_) x(n) == 1 IN 1	refused

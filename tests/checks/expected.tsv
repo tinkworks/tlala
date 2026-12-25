@@ -1,4 +1,6 @@
 config	exit	verdict	distinct	trace
+Again.cfg	0	pass	3	0
+Again.more.cfg	12	invariant Below		4
 Assume.cfg	0	pass	2	0
 Assume.false.cfg	10	error		0
 Assume.fault.cfg	255	error		1
@@ -78,6 +80,14 @@ Reach.ownscoped.cfg	12	invariant JL		2
 Reach.root.cfg	12	invariant RL		2
 Reach.rootin.cfg	12	invariant IL		2
 Reach.value.cfg	12	invariant IL		2
+Reads.both.cfg	0	pass	9760	0
+Reads.cap.cfg	0	pass	9760	0
+Reads.capright.cfg	0	pass	9760	0
+Reads.cup.cfg	0	pass	9760	0
+Reads.minus.cfg	0	pass	9760	0
+Reads.minusright.cfg	0	pass	9760	0
+Reads.natural.cfg	0	pass	9760	0
+Reads.union.cfg	0	pass	9760	0
 Recursion.cfg	0	pass	40	0
 Recursion.deadlock.cfg	11	deadlock		1
 Recursion.first.cfg	12	invariant NotTen		1
@@ -86,6 +96,13 @@ Refine.cfg	0	pass	4	0
 Refine.name.cfg	0	pass	4	0
 Refine.namewrong.cfg	13	temporal property		4
 Refine.wrong.cfg	13	action property		5
+Registers.argument.cfg	12	invariant Argument		4
+Registers.function.cfg	12	invariant Function		4
+Registers.inside.cfg	12	invariant Inside		4
+Registers.named.cfg	12	invariant Named		4
+Registers.quantified.cfg	12	invariant Quantified		4
+Registers.setting.cfg	12	invariant Named		2
+Registers.twice.cfg	12	invariant Twice		4
 Rounds.bound.cfg	12	invariant BoundAll		3
 Rounds.inside.cfg	0	pass	4	0
 Rounds.insidefew.cfg	12	invariant CountedFewAll		3

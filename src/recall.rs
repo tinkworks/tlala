@@ -1538,6 +1538,30 @@ mod tests {
         assert!(reached.forgotten > 0 && reached.plain > 0 && reached.apart > 0 && reached.off > 0, "{reached:?}");
     }
 
+    /// The same on every small spec that TLC finds no error of evaluation in. Not those with registers, which hold
+    /// what was evaluated before.
+    #[test]
+    fn remembering_finds_the_steps_of_the_small_specs() {
+        let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).expect("the answers");
+        let mut specs = 0;
+        for line in table.lines().skip(1) {
+            let row: Vec<&str> = line.split('\t').collect();
+            let (config, name) = (row[0], row[0].split('.').next().expect("a name"));
+            if name == "Registers" || !["0", "11", "12", "13"].contains(&row[1]) {
+                continue;
+            }
+            specs += 1;
+            let p = load(&dir.join(format!("{name}.tla")), &dir.join(config));
+            for limits in TRIED {
+                limit::NOW.set(limits);
+                compare(&p, 300, &format!("{config} live {}", limits.live), &mut Reached::default());
+            }
+        }
+        limit::NOW.set(LIMITS);
+        assert!(specs > 80, "{specs}");
+    }
+
     /// The same on other specs: `TLALA_DIFF` names a file of `spec config` lines, `TLALA_DIFF_STATES` how
     /// far to go in each. A spec that doesn't load or compile is named and passed over.
     #[test]
