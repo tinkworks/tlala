@@ -67,7 +67,14 @@ pub(crate) fn prove(file: &Path, allowed: &[String]) -> Result<Proved, Failure> 
     let mut why = Vec::new();
     let audit = dir.0.join("audit.lean");
     std::fs::write(&audit, AUDIT).map_err(|e| Failure::Tool(format!("{}: {e}", audit.display())))?;
-    let (ok, said) = lean.run("lean", &[audit.as_os_str()])?;
+    // Lean's kernel once more, on what was compiled: a tactic can put a theorem in without the kernel seeing it.
+    // Beside the audit, as neither needs the other.
+    let (audited, checked) = std::thread::scope(|s| {
+        let checked = s.spawn(|| lean.run("leanchecker", &[OsStr::new(MODULE)]));
+        let audited = lean.run("lean", &[audit.as_os_str()]);
+        (audited, checked.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    });
+    let (ok, said) = audited?;
     if !ok {
         return Err(Failure::Tool(format!("Lean can't say what the proofs rest on:\n{said}")));
     }
@@ -76,8 +83,7 @@ pub(crate) fn prove(file: &Path, allowed: &[String]) -> Result<Proved, Failure> 
     if unfinished && !why.iter().any(|w| w.ends_with("`sorry`")) {
         why.push("an `example` in it is unfinished (`sorry`)".to_owned());
     }
-    // Lean's kernel once more, on what was compiled: a tactic can put a theorem in without the kernel seeing it.
-    let (ok, said) = lean.run("leanchecker", &[OsStr::new(MODULE)])?;
+    let (ok, said) = checked?;
     if !ok {
         why.push(format!("leanchecker doesn't accept it:\n{}", said.trim_end()));
     }
