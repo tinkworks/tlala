@@ -248,6 +248,21 @@ keywords {
 }
 
 impl Tok {
+    /// Whether it can be a field's name, after `.` or before `|->`: a name, `@`, or a reserved word, `_`, `WF_`
+    /// and `[]ASSUME` among them, as in SANY; but not one of [`Tok::names_theorem`].
+    pub(crate) const fn names_field(self) -> bool {
+        // The reserved words are the last of the tokens.
+        matches!(self, Tok::Ident | Tok::At | Tok::Underscore | Tok::WeakFair | Tok::StrongFair | Tok::BoxAssume | Tok::BoxProve)
+            || (self as u8 >= Tok::Action as u8 && !self.names_theorem())
+    }
+
+    /// A word whose statement can have a name, `THEOREM T == …`. SANY's lexer looks for that `==` after a field
+    /// `r.THEOREM` too, and takes the next definition's for it: `x == r.THEOREM` and then `y == 1` is an error
+    /// to SANY, though `x == r.THEOREM` alone isn't. To tlala such a field always is.
+    pub(crate) const fn names_theorem(self) -> bool {
+        matches!(self, Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary | Tok::Assumption | Tok::Axiom)
+    }
+
     /// The token in an error message.
     pub(crate) fn shown(self, text: &str) -> String {
         match self {
@@ -444,7 +459,8 @@ pub(crate) const SYMBOLS: &[(&str, Tok)] = &[
     ("~", Tok::Not),
 ];
 
-/// `\word` operators, by first letter.
+/// `\word` operators, by first letter, and there each after those it starts with: the lexer takes the last
+/// that matches.
 pub(crate) const BACKSLASH: &[(&str, Tok)] = &[
     ("A", Tok::Forall),
     ("AA", Tok::ForallTemporal),
@@ -809,7 +825,7 @@ impl Lexer<'_> {
             b'\t'..=b'\r' => self.any(),
             b'_' if self.after_bracket() => self.take(1, Tok::Underscore),
             b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.word(c),
-            b'\\' => self.backslash()?,
+            b'\\' => self.backslash(),
             b'(' if self.at(1) == b'*' => self.block_comment()?,
             b'"' => self.string()?,
             b'-' if self.starts("----") => {
@@ -863,13 +879,13 @@ impl Lexer<'_> {
     }
 
     /// What starts with a backslash: a comment, a number, a named operator, `\/` or `\` itself.
-    fn backslash(&mut self) -> Result<(), LexError> {
+    fn backslash(&mut self) {
         let next = self.at(1);
         if next == b'*' {
             while self.b.get(self.pos).is_some_and(|&c| c != b'\n') {
                 self.any();
             }
-            return Ok(());
+            return;
         }
         let number = self.number_len(next);
         if number > 0 {
@@ -877,17 +893,17 @@ impl Lexer<'_> {
         } else if CLASS[usize::from(next)] & LETTER != 0 {
             let n = self.class_run(1, LETTER);
             let word = &self.b[self.pos + 1..][..n];
-            let Some(&(_, tok)) = starting(BACKSLASH, &BACKSLASH_BY, next).iter().find(|(w, _)| same(w.as_bytes(), word)) else {
-                return Self::bad(self.pos, format!("an operator tlala doesn't know: `\\{}`", &self.src[self.pos + 1..][..n]));
-            };
-            self.take(1 + n, tok);
+            // As SANY's lexer takes the longest: `\inS` is `\in` and `S`, and `\foo` is `\` and `foo` (#50).
+            let known = starting(BACKSLASH, &BACKSLASH_BY, next).iter();
+            let longest = known.rev().find(|(w, _)| word.get(..w.len()).is_some_and(|start| same(w.as_bytes(), start)));
+            let (len, tok) = longest.map_or((0, Tok::Setminus), |&(w, tok)| (w.len(), tok));
+            self.take(1 + len, tok);
         } else if next == b'/' {
             self.take(2, Tok::Or);
             self.bullet();
         } else {
             self.take(1, Tok::Setminus);
         }
-        Ok(())
     }
 
     /// A character that isn't ASCII: white space, or no part of TLA+.
@@ -1108,7 +1124,18 @@ mod tests {
         }
         assert_eq!(toks(r"\oplus \ominus \odot \oslash \otimes"), r"(+) (-) (.) (/) (\X)");
         assert_eq!(toks("x^+^*' F(-) a---b"), "id:x ^+ ^* ' id:F (-) id:a -- - id:b");
-        assert!(lex("---- MODULE M ----\nx \\mod y\n====").is_err(), "SANY's lexer doesn't know `\\mod`");
+    }
+
+    /// SANY's lexer takes the longest operator that the letters after a `\` start with, and `\` alone if
+    /// there is none (#50).
+    #[test]
+    fn a_backslash_word_is_the_longest_operator_it_starts_with() {
+        for &(name, op) in BACKSLASH {
+            assert_eq!(toks(&format!("a \\{name}Q")), format!("id:a {} id:Q", op.text()), "\\{name}");
+        }
+        assert_eq!(toks(r"\XSUBSET S \inn \subseteqS \sqsubb"), r"\X SUBSET id:S \in id:n \subseteq id:S \ id:sqsubb");
+        assert_eq!(toks(r"\AAAx \Ex \orb \ob1 \b1b"), r"\AA id:Ax \E id:x \o id:rb \o id:b1 num:\b1 id:b");
+        assert_eq!(toks(r"S \T x \mod y"), r"id:S \ id:T id:x \ id:mod id:y");
     }
 
     /// Each reserved word is a token of its own, and a name that only starts with one is a name.
@@ -1278,7 +1305,6 @@ mod tests {
     #[test]
     fn errors_say_where() {
         assert_eq!(error("---- MODULE M ----\n  (* open"), (2, 3, "a `(*` comment that never ends".to_owned()));
-        assert_eq!(error("---- MODULE M ----\n x \\foo y"), (2, 4, "an operator tlala doesn't know: `\\foo`".to_owned()));
         assert!(lex("no module").is_err());
     }
 
