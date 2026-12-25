@@ -48,8 +48,6 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
   difference gets a line in `tests/checks/values.tsv` or a config there.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
-- `RELEASING.md`, `.github/workflows/release.yml`, `green.yml`: releases, the same in every tool; change them in
-  the template (rust-build's new-tool skill), never here.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
   pinned corpus in CI;
