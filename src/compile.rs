@@ -187,6 +187,11 @@ struct Compiler<'t> {
     constants: HashMap<Key, (u32, u32)>,
     /// What the config has in place of a definition, by its tree and number.
     replaced: HashMap<(usize, u32), Bind<'t>>,
+    /// What a line that names a module (`Op <- [M]Other`) has in place of it.
+    scoped: HashMap<(usize, u32), Bind<'t>>,
+    /// What `I!Op` is where the config replaces `Op`, by the context of `I` and the name: as in TLC, `Op` as
+    /// it is written, or what a line that names a module says.
+    members: HashMap<(usize, &'t str), Bind<'t>>,
     /// What it has in place of a name in one module, by its tree and number: a name of a definition that the
     /// module has a copy of.
     renamed: HashMap<(usize, u32), Vec<(&'t str, Bind<'t>)>>,
@@ -263,6 +268,8 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         funcs: HashMap::new(),
         constants: HashMap::new(),
         replaced: HashMap::new(),
+        scoped: HashMap::new(),
+        members: HashMap::new(),
         renamed: HashMap::new(),
         inner: HashSet::new(),
         enabled: None,
@@ -567,6 +574,10 @@ impl<'t> Compiler<'t> {
             if let Some(bind) = self.chosen(&all)? {
                 self.replaced.insert(def, bind);
             }
+            let scoped: Lines<'t> = all.into_iter().filter(|(_, c)| !precedence(c).0).collect();
+            if let Some(bind) = self.chosen(&scoped)? {
+                self.scoped.insert(def, bind);
+            }
         }
         for ((tree, module, name), (_, all)) in copies {
             if let Some(bind) = self.chosen(&all)? {
@@ -668,7 +679,7 @@ impl<'t> Compiler<'t> {
                     } else {
                         Bind::Def(Rc::new(Global { ctx, tree, def: *d }))
                     };
-                    let bind = self.replaced.get(&(tree, d.number().get())).cloned().unwrap_or(bind);
+                    let bind = self.in_place(ctx, name, (tree, d.number().get()), bind);
                     self.ctxs[ctx].insert(name, bind);
                 }
                 Unit::Instance { instance, .. } => {
@@ -681,6 +692,7 @@ impl<'t> Compiler<'t> {
                     }
                     let scope = Scope { names: None, ctx, tree, primed: false };
                     let inner = self.instance_ctx(*instance, &scope)?;
+                    self.copies(name, tree, inner, ctx);
                     self.export(inner, ctx);
                 }
                 Unit::Assume(name, e) => {
@@ -727,6 +739,23 @@ impl<'t> Compiler<'t> {
     fn fact(&mut self, ctx: usize, tree: usize, name: &'t str, e: ExprId) {
         let scope = Scope { names: None, ctx, tree, primed: false };
         self.ctxs[ctx].insert(name, Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope })));
+    }
+
+    /// What the config has in place of the definition `at`, or `bind`; and notes what `I!Op` is where they differ.
+    fn in_place(&mut self, ctx: usize, name: &'t str, at: (usize, u32), bind: Bind<'t>) -> Bind<'t> {
+        let Some(replaced) = self.replaced.get(&at) else { return bind };
+        self.members.insert((ctx, name), self.scoped.get(&at).cloned().unwrap_or(bind));
+        replaced.clone()
+    }
+
+    /// Where an instance of the module `name` has its own copy of the definitions, its names are what `I!Op` is.
+    fn copies(&mut self, name: &str, tree: usize, inner: usize, ctx: usize) {
+        if self.module(name, tree).is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new())) {
+            let own: Vec<_> = self.members.iter().filter(|((c, _), _)| *c == inner).map(|(&(_, n), b)| (n, b.clone())).collect();
+            for (name, bind) in own {
+                self.ctxs[ctx].entry(name).or_insert(bind);
+            }
+        }
     }
 
     /// Gives `to` the names that `from` has.
@@ -858,7 +887,11 @@ impl<'t> Compiler<'t> {
         };
         let ctx = self.instance_ctx(i, &inside)?;
         let name = t.word(part);
-        match self.ctxs[ctx].get(name) {
+        match self.members.get(&(ctx, name)).or_else(|| self.ctxs[ctx].get(name)) {
+            Some(&Bind::Other(other)) => match self.ctxs[0].get(other) {
+                Some(b) if !matches!(b, Bind::Other(_)) => Ok(b.clone()),
+                _ => fault(format!("`{other}`, which the config gives, isn't defined")),
+            },
             Some(b) => Ok(b.clone()),
             None => fault(format!("the module of `{}` has no `{name}`", t.word(head))),
         }
