@@ -2,8 +2,11 @@
 //! are part of tlala.
 
 use crate::ast::{Expr, Tree, Unit};
+use crate::config::{Config, Constant, Given};
+use crate::lexer::{self, Tok, Token, Tokens};
 use crate::parser::{self, ParseError};
 use crate::program::{Arith, Lib};
+use crate::value::Values;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -90,11 +93,123 @@ pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, 
     })
 }
 
-/// The names of the modules that a tree's modules extend or instantiate.
-fn wanted(tree: &Tree) -> Vec<&str> {
+/// The names in the standard modules, in the order they are in TLC's: it meets these too.
+fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
+    match name {
+        "Naturals" => ("Naturals Nat a b n", &[]),
+        "Integers" => ("Integers Naturals Int a 0", &["Naturals"]),
+        "Sequences" => ("Sequences Naturals Seq S 1 n Nat Len s t i Append e Head Tail SubSeq m SelectSeq Test F 0", &["Naturals"]),
+        "FiniteSets" => ("FiniteSets Naturals Sequences IsFiniteSet S seq Seq s n 1 Len Cardinality CS T 0 x", &["Naturals", "Sequences"]),
+        "TLC" => (
+            "TLC Naturals Sequences FiniteSets Print out val PrintT Assert v JavaTime n Nat TLCGet i TLCSet d e x f g \
+             Permutations S w SortSeq s Op Perm p 1 Len j RandomElement Any ToString a b STRING TLCEval",
+            &["Naturals", "Sequences", "FiniteSets"],
+        ),
+        _ => ("", &[]),
+    }
+}
+
+fn given(values: &Values, g: &Given) {
+    match g {
+        Given::Str(s) => _ = values.str(s),
+        Given::Model(s) => {
+            values.str(s);
+            values.model(s);
+        }
+        Given::Set(all) => all.iter().for_each(|g| given(values, g)),
+        Given::Int(_) | Given::Bool(_) => {}
+    }
+}
+
+/// The tokens of a module's text.
+fn tokens(source: &lexer::Source) -> impl Iterator<Item = Token> {
+    let mut all = Tokens::new(source);
+    std::iter::from_fn(move || {
+        let t = *all.get(0);
+        (t.tok != Tok::Eof).then(|| {
+            all.skip(1);
+            t
+        })
+    })
+}
+
+/// The values of a spec, with its strings and model values made in the order TLC first meets them, which is
+/// the order it has them in, in a set and for `CHOOSE`: those of the config, then every name and number of
+/// the modules as they are read, and then their strings, a module's after those of the modules it uses.
+pub(crate) fn values(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config) -> Values {
+    let values = Values::new();
+    // TLC has these before it reads anything.
+    for name in ["STRING", "FALSE", "TRUE", "BOOLEAN"] {
+        values.str(name);
+    }
+
+    let mut constants: Vec<_> = config.constants.iter().collect();
+    constants.sort_by_key(|c| c.2);
+    for (name, constant, _) in constants {
+        values.str(name);
+        match constant {
+            Constant::Value { value, .. } => given(&values, value),
+            Constant::Is { name, .. } => _ = values.str(name),
+        }
+    }
+
+    // The modules as they are read: the main one, those it extends and instantiates, and so on.
+    let mut read: Vec<&str> = vec![sources[0].tree.text(sources[0].tree.module().name)];
+    let mut uses: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut at = 0;
+    while at < read.len() {
+        let more: Vec<&str> = if let Some(&i) = by_name.get(read[at]) {
+            let tree = &sources[i].tree;
+            let source = lexer::Source::new(tree.source().as_bytes());
+            for t in tokens(&source) {
+                if matches!(t.tok, Tok::Ident | Tok::Num) {
+                    values.str(t.text(&source.text));
+                }
+            }
+            let more = used(tree);
+            uses.insert(i, more.iter().filter_map(|&m| by_name.get(m).copied()).collect());
+            more
+        } else {
+            let (names, more) = standard_names(read[at]);
+            names.split_whitespace().for_each(|n| _ = values.str(n));
+            more.to_vec()
+        };
+        for m in more {
+            if !read.contains(&m) {
+                read.push(m);
+            }
+        }
+        at += 1;
+    }
+
+    // Strings, each module's after those of the modules it uses.
+    let mut seen = vec![false; sources.len()];
+    let mut todo = vec![(0, false)];
+    while let Some((i, ready)) = todo.pop() {
+        if ready {
+            let tree = &sources[i].tree;
+            let source = lexer::Source::new(tree.source().as_bytes());
+            for t in tokens(&source) {
+                if t.tok == Tok::Str {
+                    values.str(&lexer::unescaped(t.span.of(&source.text)));
+                }
+            }
+        } else if !std::mem::replace(&mut seen[i], true) {
+            todo.push((i, true));
+            todo.extend(uses.get(&i).into_iter().flatten().rev().map(|&m| (m, false)));
+        }
+    }
+    values
+}
+
+/// The names of the modules that a tree's modules extend or instantiate, standard ones and nested ones too.
+/// Those extended come first.
+fn used(tree: &Tree) -> Vec<&str> {
     let mut names = Vec::new();
     for module in tree.modules() {
         names.extend(module.extends.iter().map(|&m| tree.text(m)));
+    }
+    for module in tree.modules() {
         for unit in &module.units {
             match unit {
                 Unit::Instance { instance, .. } => names.push(tree.text(tree[*instance].module)),
@@ -107,6 +222,12 @@ fn wanted(tree: &Tree) -> Vec<&str> {
             }
         }
     }
+    names
+}
+
+/// The names of the modules that are to be read from files for a tree's.
+fn wanted(tree: &Tree) -> Vec<&str> {
+    let mut names = used(tree);
     let nested: Vec<&str> = tree.modules().iter().map(|m| tree.text(m.name)).collect();
     names.retain(|n| standard(n).is_none() && !nested.contains(n));
     names

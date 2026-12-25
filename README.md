@@ -41,7 +41,7 @@ variables; a recursive operator that may prime a parameter given a variable; and
 with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 206 expressions, 55 of them errors, 105 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 231 expressions, 69 of them errors, 129 small
 configs in `tests/checks`, and the target specs in `tests/specs`. `compare/small.py` writes them. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
 

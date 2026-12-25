@@ -548,8 +548,8 @@ impl Values {
         Ok(false)
     }
 
-    /// One order over all values that are written out: model values, then integers, strings, sets by size
-    /// and then elements, and functions by size, then domain, then values. TLC orders sets so too.
+    /// One order over all values that are written out: model values, then integers, strings (both in the order
+    /// they were made), sets by size and then elements, and functions by size, then domain, then values. TLC orders sets so too.
     pub(crate) fn cmp(&self, a: Val, b: Val) -> Out<Ordering> {
         if a == b {
             return Ok(Ordering::Equal);
@@ -571,7 +571,8 @@ impl Values {
         };
         match (self.data(a), self.data(b)) {
             (Some(Data::Bool(x)), Some(Data::Bool(y))) => Ok(x.cmp(y)),
-            (Some(Data::Str(x)), Some(Data::Str(y))) | (Some(Data::Model(x)), Some(Data::Model(y))) => Ok(x.cmp(y)),
+            // By which was made first, as TLC orders them by where it first meets them (`modules::values`).
+            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => Ok(a.0.cmp(&b.0)),
             (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => each(x, y),
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) => {
                 let size = x.len().cmp(&y.len());
@@ -752,7 +753,12 @@ impl Values {
 
     /// `f` with `new` of its value at `x` there; `f` itself if `x` isn't in its domain, as TLC has it.
     pub(crate) fn except(&self, f: Val, x: Val, new: impl FnOnce(Val) -> Out<Val>) -> Out<Val> {
-        let (Some(i), vals) = self.slot(f, self.full(x)?)? else { return Ok(f) };
+        let x = self.full(x)?;
+        let (slot, vals) = self.slot(f, x)?;
+        let Some(i) = slot else {
+            self.no_such_key(f, x)?;
+            return Ok(f);
+        };
         let v = new(vals[i])?;
         if v == vals[i] {
             return Ok(f);
@@ -771,6 +777,21 @@ impl Values {
             return Ok(changed(&mut few[..vals.len()]));
         }
         Ok(changed(&mut vals.to_vec()))
+    }
+
+    /// Fails where `x`, which `f`'s domain doesn't hold, is of a kind that the domain can't have, as TLC does.
+    fn no_such_key(&self, f: Val, x: Val) -> Out<()> {
+        match self.data(f) {
+            Some(Data::Seq(_)) if self.as_int(x).is_none() => {
+                fault(format!("a sequence is changed at {}, which isn't an integer", self.show(x)))
+            }
+            // TLC says nothing where the domain holds sets or functions.
+            Some(Data::Fun(d, _)) => match self.as_set(*d).and_then(<[Val]>::first) {
+                Some(&first) if self.kind(first).0 < 4 => self.eq(first, x).map(drop),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
     }
 
     // Showing.
