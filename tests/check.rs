@@ -141,6 +141,9 @@ fn expressions_have_tlcs_values() {
 }
 
 const SPEC: &str = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nOK == x < 2\n====\n";
+/// Two modules with a module `Z` of their own.
+const TWINS: &str = "---- MODULE A ----\n---- MODULE Z ----\nF == 1\n====\nI == INSTANCE Z\n====\n\
+                     ---- MODULE B ----\n---- MODULE Z ----\nF == 2\n====\nI == INSTANCE Z\n====\n";
 const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
 
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
@@ -152,6 +155,7 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ("config", SPEC.to_owned(), "INIT Init\nNEXT Next\nINVARIANTE OK\n", 1, "T.cfg:3: "),
         ("module", SPEC.replace("Naturals", "Naturals, Bags2"), CONFIG, 4, "no `Bags2.tla`"),
         ("temporal", SPEC.replace("x < 2", "\\EE y : y = x"), CONFIG, 4, "T.tla:6:7: "),
+        ("twins", SPEC.replace("OK ==", &format!("{TWINS}OK ==")), CONFIG, 4, "T.tla:13:13: two modules in this file are named `Z`"),
         ("name", SPEC.to_owned(), "INIT Init\nNEXT Nxt\n", 5, "`Nxt`"),
         ("value", SPEC.replace("x < 2", "x < \"a\""), CONFIG, 5, "T.tla:6:11: expected an integer, found \"a\""),
         ("unassigned", SPEC.replace("Init == x = 0", "Init == x = x"), CONFIG, 5, "x"),

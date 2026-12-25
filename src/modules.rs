@@ -237,7 +237,15 @@ fn wanted(tree: &Tree) -> Vec<&str> {
 
 fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
     let src = std::fs::read(path).map_err(|e| LoadError::Unreadable(path.to_owned(), e))?;
-    parser::parse(src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))
+    let tree = parser::parse(src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))?;
+    // One is looked for by its name alone.
+    let all = tree.modules();
+    if let Some(m) = all.iter().enumerate().find(|(i, m)| all[..*i].iter().any(|o| tree.text(o.name) == tree.text(m.name))) {
+        let (line, col) = tree.place(m.1.name.from);
+        let msg = format!("two modules in this file are named `{}`, and tlala can't tell them apart", tree.text(m.1.name));
+        return Err(LoadError::Wrong(path.to_owned(), ParseError { line, col, msg, unsupported: true }));
+    }
+    Ok(tree)
 }
 
 /// The spec in `path`, first, and every module it needs from the same folder, by name.

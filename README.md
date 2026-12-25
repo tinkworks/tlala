@@ -31,7 +31,7 @@ missed by chance.
 | 1 | a syntax error in the spec or the config, or a name that is used twice |
 | 2 | a wrong command line |
 | 3 | a file that can't be read |
-| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), or a module it doesn't have |
+| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), a module it doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
 
