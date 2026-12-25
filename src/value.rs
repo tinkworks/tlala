@@ -548,8 +548,8 @@ impl Values {
         Ok(false)
     }
 
-    /// One order over all values that are written out: model values, then integers, strings, sets by size
-    /// and then elements, and functions by size, then domain, then values. TLC orders sets so too.
+    /// One order over all values that are written out: model values, then integers, strings (both in the order
+    /// they were made), sets by size and then elements, and functions by size, then domain, then values. TLC orders sets so too.
     pub(crate) fn cmp(&self, a: Val, b: Val) -> Out<Ordering> {
         if a == b {
             return Ok(Ordering::Equal);
@@ -571,7 +571,8 @@ impl Values {
         };
         match (self.data(a), self.data(b)) {
             (Some(Data::Bool(x)), Some(Data::Bool(y))) => Ok(x.cmp(y)),
-            (Some(Data::Str(x)), Some(Data::Str(y))) | (Some(Data::Model(x)), Some(Data::Model(y))) => Ok(x.cmp(y)),
+            // By which was made first, as TLC orders them by where it first meets them (`modules::values`).
+            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => Ok(a.0.cmp(&b.0)),
             (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => each(x, y),
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) => {
                 let size = x.len().cmp(&y.len());

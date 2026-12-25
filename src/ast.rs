@@ -232,6 +232,11 @@ impl Tree {
         span.of(&self.src)
     }
 
+    /// The whole file.
+    pub(crate) fn source(&self) -> &str {
+        &self.src
+    }
+
     /// What a string holds.
     pub(crate) fn string(&self, inside: Span) -> Cow<'_, str> {
         unescaped(self.text(inside))

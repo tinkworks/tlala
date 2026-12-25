@@ -212,7 +212,7 @@ fn key(g: &Global) -> Key {
 pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config) -> Out<Program> {
     let none = Root { id: 0, frame: 0 };
     let p = Program {
-        values: Values::new(),
+        values: crate::modules::values(sources, by_name, config),
         nodes: Vec::new(),
         places: Vec::new(),
         kids: Vec::new(),
@@ -1183,6 +1183,8 @@ impl<'t> Compiler<'t> {
         if let Some(twice) = all.windows(2).find(|w| w[0].0 == w[1].0) {
             return fault(format!("the field `{}` is there twice", twice[0].0));
         }
+        // In the order the record holds them, which isn't by name.
+        all.sort_by_key(|f| self.p.values.str(f.0).0);
         let mut names: Vec<Val> = all.iter().map(|f| self.p.values.str(f.0)).collect();
         let names = self.p.values.set(&mut names)?;
         Ok((names, self.exprs(all.iter().map(|f| f.1), scope)?))

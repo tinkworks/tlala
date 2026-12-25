@@ -27,6 +27,7 @@ Level.letrecursive.cfg	0	pass	2	0
 Level.recursive.cfg	12	invariant RecursiveFew		3
 Level.three.cfg	0	pass	4	0
 Level.threefew.cfg	12	invariant ThreeFew		3
+Met.cfg	0	pass	1	0
 Names.cfg	0	pass	702	0
 Names.few.cfg	12	invariant Few		6
 Names.fewsymmetry.cfg	12	invariant Few		6
@@ -50,6 +51,7 @@ Rounds.insidefew.cfg	12	invariant CountedFewAll		3
 Rounds.let.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
+Seen.cfg	0	pass	1	0
 Start.argument.cfg	0	pass	2	0
 Start.both.cfg	0	pass	2	0
 Start.bound.cfg	0	pass	2	0
