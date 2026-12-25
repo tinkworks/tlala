@@ -337,3 +337,38 @@ fn a_recursive_operator_that_primes_its_parameter_is_refused() {
         assert!(said.contains("the recursive `R` has primes"), "{test}: {said}");
     }
 }
+
+/// What tlala can't work out as TLC does is refused, never answered with something else of the same name or place.
+#[test]
+fn what_would_be_read_wrong_is_refused() {
+    let held = "---- MODULE Held ----\nEXTENDS Naturals\nCONSTANT c\n\
+                f[n \\in 0..1] == IF n = 0 THEN (IF \\A k \\in {0} : k = 0 THEN c ELSE 0) ELSE f[n - 1]\nIs == c\n====\n";
+    for (defs, config, says) in [
+        ("I(c) == INSTANCE Held\nInv == x = 1 => I(1)!f[1] = 0", "", "the recursive `f` of an instance in a LET"),
+        (
+            "G(m) == LET RECURSIVE A(_), B(_)\n A(n) == IF n = 0 THEN 0 ELSE B(n - 1)\n B(n) == IF n = 0 THEN 1 ELSE A(n - 1)\n \
+             IN A(m)\nB(n) == 0\nInv == G(x) = 0",
+            "",
+            "`B` is used in its LET before",
+        ),
+        (
+            "J(c) == INSTANCE Held\nG(m) == LET f[n \\in 0..1] == IF n = 0 THEN 1 ELSE J(f[n - 1])!Is IN f[m]\n\
+             f[n \\in 0..1] == 0\nInv == x = 1 => G(x) = 0",
+            "",
+            "`f` is used in its LET before",
+        ),
+        (
+            "P == LET RECURSIVE F(_) F(n) == IF n = 0 THEN 1 ELSE F(n - 1) IN [](x < F(1))\nF(n) == 9\nInv == TRUE",
+            "PROPERTY P\n",
+            "`F` is used in its LET before",
+        ),
+        ("E == ENABLED (x = 0)\nP == [][E']_x\nInv == TRUE", "PROPERTY P\n", "`ENABLED` in the next state"),
+        ("Op == x = 0 /\\ TRUE\nOther == TRUE /\\ TRUE\nInv == Op!1", "CONSTANT Op <- Other\n", "a part of `Op`, which the config"),
+    ] {
+        let spec = format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{held}{defs}\nInit == x = 0\nNext == x' = 1 - x\n====\n");
+        let out = check_text("wrong", &spec, &format!("INIT Init\nNEXT Next\nINVARIANT Inv\n{config}"));
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{defs}: {said}");
+        assert!(said.contains(says), "{defs}: {said}");
+    }
+}
