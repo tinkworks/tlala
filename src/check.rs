@@ -335,6 +335,8 @@ impl Search<'_> {
             for n in from..(from + BATCH).min(to) {
                 self.states.get(n, &mut state, &mut path);
                 if let Err((stop, next)) = self.expand(w, &mut memory, &mut lately, (n, &state, &path), &mut batch) {
+                    // The states found before it come first, and one of them may break an invariant.
+                    self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
                     self.stopped(stop, n, next);
                     break;
                 }
@@ -440,10 +442,19 @@ impl Search<'_> {
             w.next.clear();
             w.next.extend_from_slice(next);
             in_model = in_model && (memory.hold(p, w, Kind::ActionConstraint, changed) || self.broken(w, &p.action_constraints)?.is_none());
-            if !memory.hold(p, w, Kind::Step, changed)
-                && let Some(name) = self.broken(w, &p.steps)?
-            {
-                return Ok((Some(Wrong::Step(name.to_owned())), in_model));
+            if !memory.hold(p, w, Kind::Step, changed) {
+                let broken = self.broken(w, &p.steps);
+                if !matches!(broken, Ok(None)) {
+                    // TLC looks at the state it leads to before the step.
+                    w.state.clear();
+                    w.state.extend_from_slice(next);
+                    if let Some(name) = self.broken(w, &p.invariants)? {
+                        return Ok((Some(Wrong::Invariant(name.to_owned())), in_model));
+                    }
+                }
+                if let Some(name) = broken? {
+                    return Ok((Some(Wrong::Step(name.to_owned())), in_model));
+                }
             }
         }
         Ok((None, in_model))

@@ -104,6 +104,17 @@ impl Worker {
         self.slots[at] = v;
     }
 
+    /// Where the stack and the noted changes end, to go [`back`](Self::back) to when an error is caught.
+    fn mark(&self) -> (usize, usize) {
+        (self.stack.len(), self.notes.changes.len())
+    }
+
+    /// Takes off what was being worked out when it failed, so that it is no part of what goes on.
+    fn back(&mut self, (stack, changes): (usize, usize)) {
+        self.stack.truncate(stack);
+        self.notes.changes.truncate(changes);
+    }
+
     fn enter(&mut self, frame: u32) {
         self.base = 0;
         self.stack.clear();
@@ -203,7 +214,9 @@ impl Program {
 
     /// The arguments that a named action has now, for a counterexample.
     pub(crate) fn arguments(&self, w: &mut Worker, args: &[(String, NodeId)]) -> Vec<(String, Val)> {
-        args.iter().filter_map(|(name, n)| Some((name.clone(), self.eval(w, *n).ok()?))).collect()
+        let mark = w.mark();
+        let mut value = |n| self.eval(w, n).inspect_err(|_| w.back(mark)).ok();
+        args.iter().filter_map(|(name, n)| Some((name.clone(), value(*n)?))).collect()
     }
 
     #[cold]
@@ -533,8 +546,12 @@ impl Program {
     /// noting what they are: then that is in [`Worker::part`].
     fn unchanged(&self, w: &mut Worker, kids: &[NodeId]) -> Out<bool> {
         let (Op::Prime(v), Op::Var(u)) = (self.nodes[kids[0] as usize].op, self.nodes[kids[1] as usize].op) else { return Ok(false) };
+        // First, as a variable of an instance has a next value, but none in the state.
+        if u != v {
+            return Ok(false);
+        }
         let (is, next) = (w.state[v as usize], w.next[v as usize]);
-        if u != v || is == UNSET || next == UNSET {
+        if is == UNSET || next == UNSET {
             return Ok(false);
         }
         if next == SAME {
@@ -663,9 +680,12 @@ impl Program {
                 w.notes.changes.push(Change { var, how: How::At(x, new) });
             }
             op @ (Op::Cup | Op::Minus) => {
+                let had = w.notes.changes.len();
                 let (base, other) = if self.changes(w, var, kids[0])? {
                     (true, kids[1])
                 } else {
+                    // What that side noted before it was given up.
+                    w.notes.changes.truncate(had);
                     (op == Op::Cup && self.changes(w, var, kids[1])?, kids[0])
                 };
                 if !base {
@@ -836,11 +856,15 @@ impl Program {
 
     /// Whether `v` is in the set `set` gives, without making the set where its parts say enough.
     fn is_in(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<bool> {
+        let mark = w.mark();
         match self.is_in_set(w, v, set) {
-            Err(e) => match self.is_in_parts(w, v, set)? {
-                Some(is) => Ok(is),
-                None => Err(e),
-            },
+            Err(e) => {
+                w.back(mark);
+                match self.is_in_parts(w, v, set)? {
+                    Some(is) => Ok(is),
+                    None => Err(e),
+                }
+            }
             ok => ok,
         }
     }
@@ -1040,9 +1064,11 @@ impl Program {
         }
         let from = w.slots.len();
         for &a in args {
+            let mark = w.mark();
             let v = match self.eval(w, a).and_then(|v| self.values.full(v).or(Ok(v))) {
                 Ok(v) => v,
                 Err(e) => {
+                    w.back(mark);
                     w.failed = Some(e);
                     FAILED
                 }
@@ -1178,14 +1204,7 @@ impl Program {
                 },
                 _ => size(vals.elems(a)?.len()),
             },
-            Lib::IsFiniteSet => match vals.as_sym(a) {
-                Some(Sym::Nat | Sym::Int | Sym::Strings) => FALSE,
-                Some(_) => Val::bool(vals.elems(a).is_ok()),
-                None => {
-                    vals.elems(a)?;
-                    TRUE
-                }
-            },
+            Lib::IsFiniteSet => Val::bool(vals.is_finite(a)?),
             Lib::ToString => vals.str(&vals.show(a)),
             Lib::Print => {
                 println!("{}  {}", vals.show(a), vals.show(b));

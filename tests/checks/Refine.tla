@@ -13,6 +13,10 @@ Wrong == Init /\ [][Low \/ Skip]_vars /\ WF_vars(Low \/ Skip)
 C == INSTANCE Counter WITH n <- 2 * hi + lo, Max <- 3
 D(m) == INSTANCE Counter WITH n <- lo, Max <- m
 Refines == C!Spec
+\* What is given for the variable is a name for one.
+bar == hi
+H == INSTANCE Counter WITH n <- bar, Max <- 1
+Tops == H!Spec
 Bounded == C!Bounded /\ D(1)!Bounded /\ (LET E == INSTANCE Counter WITH n <- hi, Max <- 1 IN E!Bounded)
 Parts == /\ hi \in 0..1
          /\ lo \in 0..1

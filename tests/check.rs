@@ -139,6 +139,15 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 }
 
+/// Listing the union fails halfway, and its parts are asked instead: what was listed by then is no part of the
+/// set around it. TLC lists the union too, and stops there.
+#[test]
+fn a_set_that_cannot_be_listed_leaves_nothing_behind() {
+    let sum = "ASSUME {i \\in 1..4 : i \\in ((UNION {{0, 1}, {n \\in Nat : n > 2}}) \\ {4})} = {1, 3}\n";
+    let out = check_text("caught", &format!("{HEAD}{sum}====\n"), "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
 /// How many threads look makes no difference to the answer, nor to how much there is.
 #[test]
 fn threads_do_not_change_the_answer() {

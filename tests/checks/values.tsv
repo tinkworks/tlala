@@ -183,3 +183,25 @@ Nat \subseteq Int	error
 TRUE \in {1}	error
 [x \in {1, 2} |-> x][TRUE]	error
 Append(<<>>, "a")[1]	"a"
+IsFiniteSet(SUBSET (1..30))	TRUE
+IsFiniteSet([1..30 -> 1..9])	TRUE
+IsFiniteSet([a : 1..100000, b : 1..100000])	TRUE
+IsFiniteSet((1..100000) \X (1..100000))	TRUE
+IsFiniteSet(SUBSET Nat)	FALSE
+IsFiniteSet([1..2 -> Nat])	FALSE
+IsFiniteSet([Nat -> 1..2])	FALSE
+IsFiniteSet([a : 1..2, b : Nat])	FALSE
+IsFiniteSet((1..2) \X Nat)	FALSE
+IsFiniteSet(Nat \cup {1})	FALSE
+IsFiniteSet(SUBSET (1..30) \cup {{1}})	TRUE
+IsFiniteSet(Nat \cap 1..3)	TRUE
+IsFiniteSet(1..3 \cap Nat)	TRUE
+IsFiniteSet(Nat \cap Int)	error
+IsFiniteSet(Nat \ {0})	FALSE
+IsFiniteSet(1..3 \ Nat)	TRUE
+IsFiniteSet(Nat \ Int)	error
+IsFiniteSet(Seq({1}))	FALSE
+IsFiniteSet(Seq({}))	FALSE
+IsFiniteSet([{} -> Nat])	FALSE
+IsFiniteSet([Nat -> {}])	FALSE
+IsFiniteSet(0..2000000000)	TRUE

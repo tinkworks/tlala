@@ -637,7 +637,7 @@ impl<'t> Compiler<'t> {
         } else if self.leveling {
             c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)))
         } else {
-            let (inside, lets) = self.arguments(&c, &args, scope)?;
+            let (inside, lets) = self.arguments(&c, &args, scope, false)?;
             if !lets.is_empty() {
                 return fault("an instance's argument that isn't a name or a constant isn't read yet");
             }
@@ -671,7 +671,7 @@ impl<'t> Compiler<'t> {
         let inside = if self.leveling {
             of.params.iter().fold(of.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)))
         } else {
-            let (inside, lets) = self.arguments(&of, args, scope)?;
+            let (inside, lets) = self.arguments(&of, args, scope, false)?;
             if !lets.is_empty() {
                 return unread();
             }
@@ -1013,7 +1013,7 @@ impl<'t> Compiler<'t> {
                 self.node(Op::Case(other.is_some()), &parts)
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope)?;
+                let (inside, lets) = self.let_scope(defs, scope, false)?;
                 let body = self.expr(body, &inside)?;
                 self.let_node(&lets, body)
             }
@@ -1267,7 +1267,7 @@ impl<'t> Compiler<'t> {
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
-                let (inside, lets) = self.arguments(c, args, scope)?;
+                let (inside, lets) = self.arguments(c, args, scope, false)?;
                 if self.copying.len() > 200 {
                     return fault("an operator that takes an operator uses itself: that can't be checked yet");
                 }
@@ -1348,8 +1348,9 @@ impl<'t> Compiler<'t> {
         })
     }
 
-    /// The scope of an operator's body with these arguments, and the slots that keep their values.
-    fn arguments(&mut self, c: &Closure<'t>, args: &[ExprId], scope: &Scope<'t>) -> Out<(Scope<'t>, Vec<u32>)> {
+    /// The scope of an operator's body with these arguments, and the slots that keep their values. `init` is
+    /// whether the body is a part of an `Init` (see [`Compiler::kept`]).
+    fn arguments(&mut self, c: &Closure<'t>, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         if args.len() != c.params.len() {
             return fault(format!("{} arguments for an operator that takes {}", args.len(), c.params.len()));
         }
@@ -1363,16 +1364,18 @@ impl<'t> Compiler<'t> {
             } else {
                 let of = Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() });
                 let node = self.expr(e, scope)?;
-                self.kept(node, of, &mut lets)
+                self.kept(node, of, init, &mut lets)
             };
             inside = inside.with(name, bind);
         }
         Ok((inside, lets))
     }
 
-    /// Binds a name to `node`, whose value is kept in a slot unless it is there already.
-    fn kept(&mut self, node: NodeId, of: Rc<Closure<'t>>, lets: &mut Vec<u32>) -> Bind<'t> {
+    /// Binds a name to `node`, whose value is kept in a slot unless it is there already. An `Init` gives its
+    /// variables one value after another, so there what reads them is worked out at each use.
+    fn kept(&mut self, node: NodeId, of: Rc<Closure<'t>>, init: bool, lets: &mut Vec<u32>) -> Bind<'t> {
         let node = match self.p.nodes[node as usize].op {
+            _ if init && self.reads_variables(node) => node,
             Op::Const(_) | Op::Slot(_) | Op::Lazy(_) | Op::Var(_) | Op::Prime(_) => node,
             _ => {
                 let slot = self.slots(1);
@@ -1383,8 +1386,27 @@ impl<'t> Compiler<'t> {
         Bind::Lazy(self.frame(), node, of)
     }
 
-    /// The scope inside a `LET`, and the slots that keep the values of its definitions.
-    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>) -> Out<(Scope<'t>, Vec<u32>)> {
+    /// Whether the value of `node` may depend on the variables. It looks at what was compiled, for
+    /// [`Compiler::level`] doesn't see what a recursive definition or a function's bound reads.
+    fn reads_variables(&self, node: NodeId) -> bool {
+        let (mut todo, mut seen) = (vec![node], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            match self.p.nodes[n as usize].op {
+                Op::Var(_) | Op::Enabled(_) => return true,
+                Op::Call(f) | Op::CallSelf(f) => todo.push(self.p.funcs[f as usize].body),
+                _ => {}
+            }
+            todo.extend(self.p.kids(n));
+        }
+        false
+    }
+
+    /// The scope inside a `LET`, and the slots that keep the values of its definitions. `init` is whether its
+    /// body is a part of an `Init` (see [`Compiler::kept`]).
+    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
         let mut inside = scope.clone();
         let mut lets = Vec::new();
@@ -1405,7 +1427,7 @@ impl<'t> Compiler<'t> {
                 Bind::Op(of)
             } else {
                 let node = self.body(body, &inside)?;
-                self.kept(node, of, &mut lets)
+                self.kept(node, of, init, &mut lets)
             };
             inside = inside.with(name, bind);
         }
@@ -1622,7 +1644,7 @@ impl<'t> Compiler<'t> {
             }
             let body = if def.fn_bounds.is_empty() { Body::Expr(def.body) } else { Body::Function(g.def) };
             let c = Closure { params: params(t, def), body, scope: inside };
-            let (inside, lets) = self.arguments(&c, args, scope)?;
+            let (inside, lets) = self.arguments(&c, args, scope, false)?;
             self.copying.push(key(g));
             let node = self.body(body, &inside);
             self.copying.pop();
@@ -1801,7 +1823,7 @@ impl<'t> Compiler<'t> {
                 Ok(self.add_act(Act::Case(all, other)))
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope)?;
+                let (inside, lets) = self.let_scope(defs, scope, init)?;
                 let body = self.act(body, &inside, init, spine)?;
                 Ok(self.let_act(&lets, body))
             }
@@ -1941,7 +1963,7 @@ impl<'t> Compiler<'t> {
                     body: Body::Expr(def.body),
                     scope: Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false },
                 };
-                let (inside, lets) = self.arguments(&c, args, scope)?;
+                let (inside, lets) = self.arguments(&c, args, scope, init)?;
                 self.copying.push(key(&g));
                 let body = self.act(def.body, &inside, init, spine);
                 let mut shown = Vec::new();
@@ -1963,7 +1985,7 @@ impl<'t> Compiler<'t> {
             }
             Bind::Op(c) => {
                 let Body::Expr(inner) = c.body else { return self.guard(e, scope) };
-                let (inside, lets) = self.arguments(&c, args, scope)?;
+                let (inside, lets) = self.arguments(&c, args, scope, init)?;
                 let body = self.act(inner, &inside, init, spine)?;
                 Ok(self.let_act(&lets, body))
             }

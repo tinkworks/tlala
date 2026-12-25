@@ -328,6 +328,43 @@ impl Values {
         }
     }
 
+    /// Whether a set is finite, by its parts as in TLC: `[{} -> Nat]` isn't.
+    pub(crate) fn is_finite(&self, v: Val) -> Out<bool> {
+        let Some(s) = self.as_sym(v) else { return self.elems(v).map(|_| true) };
+        let all = |sets: &[Val]| -> Out<bool> {
+            for &s in sets {
+                if !self.is_finite(s)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        let unknown = || fault(format!("can't tell whether {} is finite", self.show_sym(s)));
+        match s {
+            Sym::Range(..) => Ok(true),
+            Sym::Nat | Sym::Int | Sym::Strings | Sym::Seqs(_) => Ok(false),
+            Sym::Subsets(of) => self.is_finite(*of),
+            Sym::Functions(a, b) | Sym::Cup(a, b) => all(&[*a, *b]),
+            Sym::Records(_, sets) | Sym::Product(sets) => all(sets),
+            Sym::Cap(a, b) => {
+                if self.is_finite(*a)? || self.is_finite(*b)? {
+                    Ok(true)
+                } else {
+                    unknown()
+                }
+            }
+            Sym::Minus(a, b) => {
+                if self.is_finite(*a)? {
+                    Ok(true)
+                } else if self.is_finite(*b)? {
+                    Ok(false)
+                } else {
+                    unknown()
+                }
+            }
+        }
+    }
+
     /// The same value with nothing in it left to write out: a [`Sym`] becomes the set it stands for.
     pub(crate) fn full(&self, v: Val) -> Out<Val> {
         let Some(Data::Sym(s)) = self.data(v) else { return Ok(v) };
