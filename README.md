@@ -75,12 +75,12 @@ each in turn, by the peak that `wait4` gives, which is what `/usr/bin/time` prin
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
 all files: the parser, and SANY's rule that a module is named as its file, as tlala reads only the file it
-is given) on 11,693 files: `tests/specs`,
+is given) on 11,700 files: `tests/specs`,
 `sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's;
 in `sany/corpus/proofs` 45 proof probes: two that SANY accepts and 43 mistakes it rejects, such as
-a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 54 probes of
-operator symbols, numbers, labels, `!`, `LAMBDA`, module headers and names, nested modules and instances: five that
-SANY accepts and 49 mistakes it rejects, such as a label before a definition or `LOCAL LOCAL`; in `sany/corpus/nesting` 300 nested
+a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 61 probes of
+operator symbols, numbers, labels, `!`, `LAMBDA`, module headers and names, nested modules and instances: six that
+SANY accepts and 55 mistakes it rejects, such as a label before a definition or `LOCAL LOCAL`; in `sany/corpus/nesting` 300 nested
 parentheses, which both parse; in `sany/corpus/precedence` two files of bulleted lists that both parse, a
 conflict inside one bullet and a bracket left of its bullet; in `sany/corpus/encoding` a byte order mark and
 Latin-1 comments, which both read, and three files that both reject for such a character outside a comment), the 11,149 modules `scripts/precedence-cases.sh` writes (every pair
@@ -89,7 +89,7 @@ after each infix and prefix one, each prefix operator before each, each synonym 
 and every triple of a dozen operators from across the table: SANY rejects 3,420 of them) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
 against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
-All 11,693 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
+All 11,700 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
 empty. CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now:
 delete its line, so the list only shrinks. A tlala built from `8e03b66`, before #30, disagreed on
 2,044 of the generated modules, each one SANY rejects (same machine and day as below, the script
@@ -115,7 +115,7 @@ which is one more JVM run.
   each logged step against the specification's next-state relation. A model says what a design
   promises; this says whether the code that ships keeps it on the runs it had.
 
-- **Model tests from a spec**: [tear](https://crates.io/crates/tear-pbt) generates runs of the spec's
+- **Model tests from a spec**: [tear](https://github.com/anomalyco/tear) generates runs of the spec's
   actions, drives the Rust implementation through them, and checks it against the spec after every
   step.
 - **One map from code to proofs**: which invariant is model-checked, tested on real runs, or proved

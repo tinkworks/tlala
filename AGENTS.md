@@ -34,6 +34,12 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   each other by number, with no pointers and no copied text: read an item with `tree[id]`. Nothing walks
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
+- `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
+  tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`
+  it must reach.
+- `props` modules in `src/lexer.rs`, `src/parser.rs` and `src/print.rs`: property tests with
+  [tear](https://github.com/anomalyco/tear), at a fixed seed in `cargo t`. A longer search:
+  `PBT_SEED=7 PBT_MAX_RUNS=100000 cargo test --bin tlala props`. A bug they find gets a named regression test.
 - `tests/cli.rs`: runs the built binary.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
@@ -72,7 +78,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    step as JSON lines; `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step (with the spec's variables mapped from the log), and names the first that isn't.
 7. **tear models from a spec**: a `tlala-tear` crate that turns a spec into a
-   [tear](https://crates.io/crates/tear-pbt) model test. tear generates sequences of the spec's
+   [tear](https://github.com/anomalyco/tear) model test. tear generates sequences of the spec's
    enabled actions, runs each on the Rust implementation, and after every step checks that a
    refinement mapping (implementation state to spec state) gives the state the spec reaches. A failure
    shrinks to the shortest such sequence.

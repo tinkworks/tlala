@@ -4,6 +4,8 @@
 mod ast;
 mod lexer;
 mod parser;
+#[cfg_attr(not(test), expect(dead_code, reason = "trace validation and tear models (#7, #8) show a spec's state with it"))]
+mod print;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
