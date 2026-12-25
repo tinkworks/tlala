@@ -98,6 +98,8 @@ Lent.function.cfg	0	pass	4	0
 Lent.many.cfg	0	pass	4	0
 Lent.passed.cfg	12	invariant Passed		4
 Lent.read.cfg	0	pass	4	0
+LetFunctions.cfg	0	pass	5	0
+LetFunctions.low.cfg	12	invariant Low		2
 Level.argument.cfg	0	pass	2	0
 Level.bound.cfg	12	invariant BoundFew		3
 Level.cycle.cfg	0	pass	4	0
@@ -146,6 +148,9 @@ Names.few.cfg	12	invariant Few		6
 Names.fewsymmetry.cfg	12	invariant Few		6
 Names.symmetry.cfg	0	pass	130	0
 Names.view.cfg	0	pass	31	0
+Negates.cfg	0	pass	5	0
+Negates.deep.cfg	12	invariant NotDeep		4
+Negates.low.cfg	12	invariant Low		5
 Never.action.cfg	151	error		0
 Never.constraint.cfg	151	error		0
 Never.init.cfg	151	error		0
@@ -232,6 +237,11 @@ Taken.two.cfg	0	pass	2	0
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
+Unused.always.cfg	13	temporal property		3
+Unused.can.cfg	0	pass	2	0
+Unused.let.cfg	13	temporal property		3
+Unused.select.cfg	13	action property Select		2
+Unused.selected.cfg	0	pass	2	0
 Within.cap.cfg	75	error		0
 Within.chosen.cfg	75	error		0
 Within.cup.cfg	75	error		0
