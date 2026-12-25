@@ -6,15 +6,15 @@ edition = "2024"
 rust-version = "1.100"
 license = "FSL-1.1-ALv2"
 repository = "https://github.com/tinkworks/tlala"
-publish = false
+include = ["/src/**", "/README.md", "/LICENSE-*"]
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
 [dev-dependencies]
 # Property tests: it shrinks a failure and prints a token that replays it. Not on crates.io: the commit
-# tinkworks/waaagh pins.
-tear-pbt = { version = "0.1.0", git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
+# tinkworks/waaagh pins. Without a version it is dropped when the crate is published.
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
 
 [lints.rust]
 unsafe_code = "forbid"
