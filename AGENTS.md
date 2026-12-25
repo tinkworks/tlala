@@ -32,6 +32,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `tests/cli.rs`: runs the built binary.
+- `RELEASING.md`, `.github/workflows/release.yml`, `green.yml`: releases, the same in every tool; change them in
+  the template (rust-build's new-tool skill), never here.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
   pinned corpus in CI;
