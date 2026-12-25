@@ -6,6 +6,9 @@
 //! A token is 16 bytes and names a place in the text: nothing is copied out of it, and a line and column
 //! are counted only for an error ([`place`]). The text is read as bytes; a symbol or word is looked up
 //! among those with its first byte.
+//!
+//! Tokens are read as the parser gets to them, and dropped after it: [`Tokens`] holds a few of them, however
+//! long the text is (#37).
 
 use std::borrow::Cow;
 
@@ -567,8 +570,17 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    pub(crate) fn new(bytes: &[u8]) -> Self {
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    /// Bytes that are UTF-8, as nearly every file's are, become the text as they are: a copy would double
+    /// what a long text takes (#37).
+    pub(crate) fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        let mut bytes = bytes.into();
+        if bytes.starts_with(b"\xEF\xBB\xBF") {
+            bytes.drain(..3);
+        }
+        let bytes = match String::from_utf8(bytes) {
+            Ok(text) => return Self { text, not_utf8: Vec::new() },
+            Err(e) => e.into_bytes(),
+        };
         let mut src = Self { text: String::with_capacity(bytes.len()), not_utf8: Vec::new() };
         for chunk in bytes.utf8_chunks() {
             src.text.push_str(chunk.valid());
@@ -581,24 +593,119 @@ impl Source {
     }
 }
 
-/// The tokens of the first module in `source`, ending with `End` (or `Eof` if it has none) and `Eof`, and
-/// the first text that is no token, if any: the tokens then stop there, with an `Eof` at its place. So
-/// the parser can say whether a syntax error comes before it.
+/// How far past the next token [`Tokens::get`] can always look; further, after [`Tokens::reach`].
+const AHEAD: usize = 4;
+
+/// How many tokens are read at a time.
+const BATCH: usize = 1024;
+
+/// The tokens of the first module in a text, ending with `End` (or `Eof` if it has none) and `Eof`: those
+/// from the next one on, read as they are asked for.
+///
+/// Text that is no token ends them, with an `Eof` at its place ([`Tokens::bad`]). So the parser can say
+/// whether a syntax error comes before it.
+pub(crate) struct Tokens<'a> {
+    /// Its `out` holds the tokens that are read and not dropped yet.
+    lexer: Lexer<'a>,
+    /// Where the next token is in `out`; past its end, the next token is the last, an `Eof`.
+    next: usize,
+    /// How many tokens were dropped from `out`.
+    dropped: usize,
+    /// Whether the last token, an `Eof`, is read.
+    done: bool,
+    bad: Option<LexError>,
+}
+
+impl<'a> Tokens<'a> {
+    pub(crate) fn new(source: &'a Source) -> Self {
+        let src = source.text.as_str();
+        let out = Vec::with_capacity(BATCH + 2 * AHEAD);
+        let lexer = Lexer { src, b: src.as_bytes(), not_utf8: &source.not_utf8, pos: 0, stop: 1, depth: 0, out };
+        let mut toks = Self { lexer, next: 0, dropped: 0, done: false, bad: None };
+        if src.len() > MAX_TEXT {
+            toks.end(Some(LexError { at: 0, msg: "a text of more than 1 GiB is too long".into() }));
+        } else if toks.lexer.skip_to_module() {
+            toks.reach(AHEAD);
+        } else {
+            let msg = "no module: start it with a `---- MODULE Name ----` line and end it with `====`".into();
+            toks.end(Some(LexError { at: 0, msg }));
+        }
+        toks
+    }
+
+    /// The token `k` after the next, or the last one, an `Eof`, past the end.
+    pub(crate) fn get(&self, k: usize) -> &Token {
+        let out = &self.lexer.out;
+        debug_assert!(self.done || self.next + k < out.len(), "a look {k} tokens ahead, which aren't read");
+        &out[(self.next + k).min(out.len() - 1)]
+    }
+
+    /// Moves over `n` tokens, at most [`AHEAD`].
+    pub(crate) fn skip(&mut self, n: usize) {
+        debug_assert!(n <= AHEAD, "a skip over {n} tokens, which may not be read");
+        self.next += n;
+        if self.next + AHEAD >= self.lexer.out.len() && !self.done {
+            self.refill();
+        }
+    }
+
+    /// How many tokens were moved over.
+    pub(crate) fn count(&self) -> usize {
+        self.dropped + self.next
+    }
+
+    /// Reads on until [`Tokens::get`] can give the token `k` after the next.
+    pub(crate) fn reach(&mut self, k: usize) {
+        while self.next + k >= self.lexer.out.len() && !self.done {
+            self.read();
+        }
+    }
+
+    /// The first text that is no token, if the tokens read so far end at it.
+    pub(crate) fn bad(self) -> Option<LexError> {
+        self.bad
+    }
+
+    /// Drops the tokens before the next and reads on. The next one stays, so the lexer sees the token
+    /// before its place ([`Lexer::after_bracket`]).
+    #[cold]
+    fn refill(&mut self) {
+        self.lexer.out.drain(..self.next);
+        self.dropped += self.next;
+        self.next = 0;
+        self.reach(AHEAD);
+    }
+
+    /// Reads [`BATCH`] tokens more, or to the end.
+    fn read(&mut self) {
+        let enough = self.lexer.out.len() + BATCH;
+        while self.lexer.out.len() < enough {
+            match self.lexer.step() {
+                Ok(true) => {}
+                Ok(false) => return self.end(None),
+                Err(bad) => return self.end(Some(bad)),
+            }
+        }
+    }
+
+    fn end(&mut self, bad: Option<LexError>) {
+        let at = bad.as_ref().map_or(small(self.lexer.pos), |e| e.at);
+        self.lexer.out.push(Token { span: Span { from: at, to: at }, stop: self.lexer.stop, tok: Tok::Eof, bullet: false });
+        self.done = true;
+        self.bad = bad;
+    }
+}
+
+/// All the tokens of `source`, and the first text that is no token, if any.
+#[cfg(test)]
 pub(crate) fn lex(source: &Source) -> (Vec<Token>, Option<LexError>) {
-    let src = source.text.as_str();
-    // Room for the tokens of most specs, without taking much for a long text that has few.
-    let room = (src.len() / 4 + 8).min(1 << 20);
-    let mut lx = Lexer { src, b: src.as_bytes(), not_utf8: &source.not_utf8, pos: 0, stop: 1, out: Vec::with_capacity(room) };
-    let bad = if src.len() > MAX_TEXT {
-        Some(LexError { at: 0, msg: "a text of more than 1 GiB is too long".into() })
-    } else if lx.skip_to_module() {
-        lx.run().err()
-    } else {
-        Some(LexError { at: 0, msg: "no module: start it with a `---- MODULE Name ----` line and end it with `====`".into() })
-    };
-    let at = bad.as_ref().map_or(small(lx.pos), |e| e.at);
-    lx.out.push(Token { span: Span { from: at, to: at }, stop: lx.stop, tok: Tok::Eof, bullet: false });
-    (lx.out, bad)
+    let mut toks = Tokens::new(source);
+    let mut all = vec![*toks.get(0)];
+    while all.last().is_some_and(|t| t.tok != Tok::Eof) {
+        toks.skip(1);
+        all.push(*toks.get(0));
+    }
+    (all, toks.bad())
 }
 
 struct Lexer<'a> {
@@ -608,6 +715,8 @@ struct Lexer<'a> {
     not_utf8: &'a [(u32, u8)],
     pos: usize,
     stop: u32,
+    /// How many modules are open: a nested module's `====` doesn't end the text that is read.
+    depth: u32,
     out: Vec<Token>,
 }
 
@@ -692,36 +801,32 @@ impl Lexer<'_> {
         Self::bad(self.pos, format!("byte 0x{byte:02X} isn't UTF-8, which only a comment may hold: save the file as UTF-8"))
     }
 
-    fn run(&mut self) -> Result<(), LexError> {
-        // How many modules are open: a nested module's `====` doesn't end the text that is read.
-        let mut depth = 0_u32;
-        while let Some(&c) = self.b.get(self.pos) {
-            match c {
-                b' ' => self.plain(self.run_of(0, b' ')),
-                b'\t'..=b'\r' => self.any(),
-                b'_' if self.after_bracket() => self.take(1, Tok::Underscore),
-                b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.word(c),
-                b'\\' => self.backslash()?,
-                b'(' if self.at(1) == b'*' => self.block_comment()?,
-                b'"' => self.string()?,
-                b'-' if self.starts("----") => {
-                    let dashes = self.run_of(0, b'-');
-                    let module = self.module_follows(dashes);
-                    depth += u32::from(module > 0);
-                    self.take(dashes + module, if module > 0 { Tok::Begin } else { Tok::Dashes });
-                }
-                b'=' if self.starts("====") => {
-                    self.take(self.run_of(0, b'='), Tok::End);
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                }
-                0..=0x7F => self.symbol(c)?,
-                _ => self.wide()?,
+    /// Moves over a token, white space or a comment; says whether there may be more of the module.
+    fn step(&mut self) -> Result<bool, LexError> {
+        let Some(&c) = self.b.get(self.pos) else { return Ok(false) };
+        match c {
+            b' ' => self.plain(self.run_of(0, b' ')),
+            b'\t'..=b'\r' => self.any(),
+            b'_' if self.after_bracket() => self.take(1, Tok::Underscore),
+            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.word(c),
+            b'\\' => self.backslash()?,
+            b'(' if self.at(1) == b'*' => self.block_comment()?,
+            b'"' => self.string()?,
+            b'-' if self.starts("----") => {
+                let dashes = self.run_of(0, b'-');
+                let module = self.module_follows(dashes);
+                self.depth += u32::from(module > 0);
+                self.take(dashes + module, if module > 0 { Tok::Begin } else { Tok::Dashes });
             }
+            b'=' if self.starts("====") => {
+                self.take(self.run_of(0, b'='), Tok::End);
+                self.depth = self.depth.saturating_sub(1);
+                return Ok(self.depth > 0);
+            }
+            0..=0x7F => self.symbol(c)?,
+            _ => self.wide()?,
         }
-        Ok(())
+        Ok(true)
     }
 
     fn symbol(&mut self, c: u8) -> Result<(), LexError> {
@@ -1089,6 +1194,38 @@ mod tests {
         assert_eq!(bad.map(|e| place(src, e.at)), Some((2, 8)));
     }
 
+    /// However long the text, only a few of its tokens are held at a time, and none is lost or read twice
+    /// where the parser looks far ahead (#37).
+    #[test]
+    fn a_long_text_is_read_a_few_tokens_at_a_time() {
+        let n = 50 * BATCH;
+        let src = Source::new(format!("---- MODULE M ----\n{}\n====", "x ".repeat(n)));
+        let mut toks = Tokens::new(&src);
+        let mut last = toks.get(0).at();
+        while toks.get(0).tok != Tok::Eof {
+            toks.skip(1);
+            assert!(toks.get(0).at() > last, "token {}", toks.count());
+            last = toks.get(0).at();
+            assert!(toks.lexer.out.capacity() <= 2 * BATCH, "room for {} tokens", toks.lexer.out.capacity());
+        }
+        // `Begin`, the name, `Dashes` and `End` around them.
+        assert_eq!(toks.count(), n + 4);
+
+        let mut toks = Tokens::new(&src);
+        toks.reach(3 * BATCH);
+        assert_eq!((toks.get(3).at(), toks.get(3 * BATCH).at()), (19, 19 + small(2 * (3 * BATCH - 3))));
+        toks.reach(usize::MAX / 2);
+        assert_eq!(toks.get(n + 3).tok, Tok::End);
+    }
+
+    /// A text that is UTF-8 isn't copied (#37).
+    #[test]
+    fn a_file_becomes_the_text_in_place() {
+        let bytes = b"---- MODULE M ----\n====".to_vec();
+        let at = bytes.as_ptr();
+        assert_eq!(Source::new(bytes).text.as_ptr(), at);
+    }
+
     /// Tabs reach to the next multiple of 8, as in SANY; the column to show counts characters.
     #[test]
     fn tab_stops_are_every_8_columns() {
@@ -1116,7 +1253,7 @@ mod tests {
     #[test]
     fn bytes_that_are_not_utf8_are_an_error_outside_comments() {
         let lexed = |body: &[u8]| {
-            let src = Source::new(&[b"\xE9 ---- MODULE M ----\n", body, b"\n====\n\xE9"].concat());
+            let src = Source::new([b"\xE9 ---- MODULE M ----\n", body, b"\n====\n\xE9"].concat());
             let (toks, bad) = super::lex(&src);
             bad.map_or(Ok(toks), |e| Err((place(&src.text, e.at), e.msg)))
         };
@@ -1150,31 +1287,31 @@ mod tests {
         use tear_pbt::prelude::*;
 
         /// Bytes, pieces of TLA+ in any order, or both, with a module's header first or not.
-        fn garbage() -> Gen<String> {
+        fn garbage() -> Gen<Vec<u8>> {
             let known: Vec<&str> = SYMBOLS.iter().chain(KEYWORDS).map(|&(s, _)| s).collect();
             let piece = gens::frequency([
-                (4, gens::constant_from(known).map(str::to_owned)),
-                (2, gens::constant_from(BACKSLASH.to_vec()).map(|(word, _)| format!("\\{word}"))),
+                (4, gens::constant_from(known).map(|s| s.as_bytes().to_vec())),
+                (2, gens::constant_from(BACKSLASH.to_vec()).map(|(word, _)| format!("\\{word}").into_bytes())),
                 (
                     4,
                     gens::constant_from(vec![
                         " ", "\n", "\t", "\r", "x", "1", "_", "\"", "\\", "(*", "*)", "\\*", "é", "\u{a0}", "<1>", "WF_",
                     ])
-                    .map(str::to_owned),
+                    .map(|s| s.as_bytes().to_vec()),
                 ),
-                (1, gens::constant_from(vec!["---- MODULE M ----\n", "\n====\n", "----", "===="]).map(str::to_owned)),
-                (1, gens::bytes_len(0..=6).map(|b| String::from_utf8_lossy(&b).into_owned())),
+                (1, gens::constant_from(vec!["---- MODULE M ----\n", "\n====\n", "----", "===="]).map(|s| s.as_bytes().to_vec())),
+                (1, gens::bytes_len(0..=6)),
             ]);
             let header = gens::constant_from(vec!["---- MODULE M ----\n", "---- MODULE M ----\nX == ", ""]);
-            gens::tuple((header, gens::vec(piece, 0..=40))).map(|(header, pieces)| header.to_owned() + &pieces.concat())
+            gens::tuple((header, gens::vec(piece, 0..=40))).map(|(header, pieces)| [header.as_bytes(), &pieces.concat()].concat())
         }
 
         /// The tokens of any text are parts of it in order, that end with an `Eof`, and where it can't be
         /// read as tokens is a place in it.
         #[test]
         fn any_text_is_tokens_in_order() {
-            property(garbage(), |cx, src: String| {
-                let source = Source::new(src.as_bytes());
+            property(garbage(), |cx, src: Vec<u8>| {
+                let source = Source::new(src);
                 let src = source.text.as_str();
                 let (toks, bad) = lex(&source);
                 let mut from = 0;
@@ -1191,8 +1328,13 @@ mod tests {
                     let (line, col) = place(src, e.at);
                     prop_assert!(src.split('\n').nth(line - 1).is_some_and(|l| col <= l.chars().count() + 1), "{line}:{col}");
                 }
-                cx.collect(if bad.is_some() { "bad text" } else { "tokens" });
+                cx.collect(match &bad {
+                    Some(e) if e.msg.contains("isn't UTF-8") => "not UTF-8",
+                    Some(_) => "bad text",
+                    None => "tokens",
+                });
             })
+            .cover("not UTF-8", 1.0)
             .cover("bad text", 10.0)
             .cover("tokens", 10.0)
             .runs(1_000)

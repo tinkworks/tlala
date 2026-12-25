@@ -64,7 +64,7 @@ fn parse_one(file: &Path) -> u8 {
             return UNREADABLE;
         }
     };
-    let m = match parser::parse(&src, module_name(file).as_deref()) {
+    let m = match parser::parse(src, module_name(file).as_deref()) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{shown}:{}:{}: {}", e.line, e.col, e.msg);

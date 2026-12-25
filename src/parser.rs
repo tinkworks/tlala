@@ -6,7 +6,7 @@ use crate::ast::{
     AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, LetPart, List,
     Module, ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
 };
-use crate::lexer::{Source, Span, Tok, Token, lex, place, step_is_ref, step_level};
+use crate::lexer::{Source, Span, Tok, Token, Tokens, place, step_is_ref, step_level};
 use std::num::NonZeroU32;
 use std::sync::{OnceLock, mpsc};
 
@@ -38,7 +38,7 @@ type Result<T> = std::result::Result<T, Box<Fail>>;
 /// It runs on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
 /// whatever the caller's stack is. One thread serves every parse: a new thread for each made a
 /// parse of a target spec take twice as long (#36).
-pub(crate) fn parse(src: &[u8], file: Option<&str>) -> std::result::Result<Tree, ParseError> {
+pub(crate) fn parse(src: impl Into<Vec<u8>>, file: Option<&str>) -> std::result::Result<Tree, ParseError> {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
         let (jobs, todo) = mpsc::channel::<Job>();
@@ -76,11 +76,10 @@ fn parse_here(src: Source, file: Option<&str>) -> std::result::Result<Tree, Pars
 
 /// The tree of `source`, but for its text.
 fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
-    let (toks, bad) = lex(source);
     let src = source.text.as_str();
     let mut p = Parser {
         src,
-        pos: 0,
+        toks: Tokens::new(source),
         fence: NO_FENCE,
         levels: Vec::new(),
         defbreaks: None,
@@ -88,13 +87,14 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
         last_op: VOID,
         bare: false,
         unread: None,
-        tree: Tree::new(toks.len()),
+        tree: Tree::new(src.len()),
         pending: Vec::new(),
-        toks,
+        source,
     };
     let parsed = p.module();
-    // The tokens stop at text that is no token, so a syntax error is before it or there.
-    if let Some(bad) = bad
+    // The tokens stop at text that is no token, so a syntax error is before it or there. A module that
+    // parsed is read to its end.
+    if let Some(bad) = p.toks.bad()
         && !parsed.as_ref().is_err_and(|e| e.at < bad.at)
     {
         return Err(Box::new(Fail { at: bad.at, msg: bad.msg, unsupported: false }));
@@ -325,8 +325,9 @@ const NO_FENCE: Fence = Fence { stop: 0, at: 0 };
 
 struct Parser<'a> {
     src: &'a str,
-    toks: Vec<Token>,
-    pos: usize,
+    source: &'a Source,
+    /// The tokens from the next one on.
+    toks: Tokens<'a>,
     /// The bullet of the innermost junction list being read. Brackets inside an item don't lift its
     /// fence: SANY rejects a token of an item that isn't right of its bullet, a closing bracket
     /// included (`checkIndentation`).
@@ -334,8 +335,8 @@ struct Parser<'a> {
     /// The levels of the proofs being read, innermost last: a proof's step number `<n>`, or `-1`
     /// before its first step (SANY's `proofLevelStack`).
     levels: Vec<i64>,
-    /// Where a definition starts, by token index, sorted; worked out the first time it is asked for.
-    defbreaks: Option<Vec<usize>>,
+    /// The byte each definition starts at, sorted; worked out the first time it is asked for.
+    defbreaks: Option<Vec<u32>>,
     /// How many levels deep the parser is (see [`MAX_DEPTH`]).
     depth: usize,
     /// The operator symbol read last, wherever it stood but on the left of a definition's `==`, or
@@ -358,50 +359,44 @@ const MAX_PROOF_DEPTH: usize = 100;
 
 /// Where each definition starts: the token before which SANY's lexer puts its `DEFBREAK`, worked
 /// back from each `==` as SANY's `belchDEF` does. A proof step that starts there is a definition.
-fn defbreaks(toks: &[Token]) -> Vec<usize> {
-    let is = |i: usize, f: fn(Tok) -> bool| toks.get(i).is_some_and(|t| f(t.tok));
-    let ident = |t: Tok| t == Tok::Ident;
+///
+/// It reads the text again, and keeps of it only the last three tokens and the brackets that are open.
+fn defbreaks(source: &Source) -> Vec<u32> {
+    let mut toks = Tokens::new(source);
+    let start = *toks.get(0);
+    // The three tokens before `t`, the last first.
+    let (mut a, mut b, mut c) = (start, start, start);
+    // For each `(` and `[` that is open, where a definition starts whose parameters it opens: at the name
+    // before it, if there is one.
+    let mut open = Vec::new();
+    // The same for the last `)` or `]`; the start of the module if nothing opened it.
+    let mut closed = start.at();
     let mut out = Vec::new();
-    for eq in 1..toks.len() {
-        if toks[eq].tok != Tok::DefEq {
-            continue;
-        }
-        let mut t = eq - 1;
-        match toks[t].tok {
-            Tok::RParen | Tok::RBracket => {
-                let mut depth = 1;
-                while let Some(prev) = t.checked_sub(1) {
-                    t = prev;
-                    match toks[t].tok {
-                        Tok::LParen | Tok::LBracket if depth == 1 => break,
-                        Tok::LParen | Tok::LBracket => depth -= 1,
-                        Tok::RParen | Tok::RBracket => depth += 1,
-                        _ => {}
+    loop {
+        let t = *toks.get(0);
+        match t.tok {
+            Tok::Eof => break,
+            Tok::LParen | Tok::LBracket => open.push(if a.tok == Tok::Ident { a.at() } else { t.at() }),
+            Tok::RParen | Tok::RBracket => closed = open.pop().unwrap_or(start.at()),
+            Tok::DefEq => out.push(match a.tok {
+                Tok::RParen | Tok::RBracket => closed,
+                // `x ++ y ==` or `-. x ==`, but not `WITH - <- x` and the like.
+                Tok::Ident if operator(b.tok) && !postfix(b.tok) && (infix(b.tok).is_none() || c.tok == Tok::Ident) => {
+                    if c.tok == Tok::LeftArrow {
+                        a.at()
+                    } else if infix(b.tok).is_some() {
+                        c.at()
+                    } else {
+                        b.at()
                     }
                 }
-                if t > 0 && is(t - 1, ident) {
-                    t -= 1;
-                }
-            }
-            Tok::Ident => {
-                if t > 0
-                    && is(t - 1, operator)
-                    && !postfix(toks[t - 1].tok)
-                    && (infix(toks[t - 1].tok).is_none() || (t > 1 && is(t - 2, ident)))
-                {
-                    let name = t;
-                    t -= 1;
-                    if t > 0 && toks[t - 1].tok == Tok::LeftArrow {
-                        t = name;
-                    } else if infix(toks[t].tok).is_some() {
-                        t -= 1;
-                    }
-                }
-            }
-            tok if operator(tok) => t = t.saturating_sub(1),
+                tok if operator(tok) => b.at(),
+                _ => a.at(),
+            }),
             _ => {}
         }
-        out.push(t);
+        (a, b, c) = (t, a, b);
+        toks.skip(1);
     }
     out.sort_unstable();
     out.dedup();
@@ -440,7 +435,7 @@ fn assume_kw(tok: Tok) -> bool {
 
 impl<'a> Parser<'a> {
     fn raw(&self) -> &Token {
-        &self.toks[self.pos.min(self.toks.len() - 1)]
+        self.toks.get(0)
     }
 
     /// The byte the next token is at.
@@ -455,8 +450,14 @@ impl<'a> Parser<'a> {
 
     /// The token `k` after the next, or `Eof` where [`Parser::peek`] would say so.
     fn peek_at(&self, k: usize) -> Tok {
-        let t = &self.toks[(self.pos + k).min(self.toks.len() - 1)];
+        let t = self.toks.get(k);
         if self.fenced(t) { Tok::Eof } else { t.tok }
+    }
+
+    /// [`Parser::peek_at`] for a `k` that grows with the text, as in a list of names.
+    fn look(&mut self, k: usize) -> Tok {
+        self.toks.reach(k);
+        self.peek_at(k)
     }
 
     /// Whether `t` can't belong to the junction item being read, for its column.
@@ -481,13 +482,20 @@ impl<'a> Parser<'a> {
 
     fn eat(&mut self, tok: Tok) -> bool {
         let yes = self.is(tok);
-        self.pos += usize::from(yes);
+        if yes {
+            self.toks.skip(1);
+        }
         yes
     }
 
     #[cold]
     fn fail<T>(&self, msg: impl Into<String>) -> Result<T> {
-        Err(Box::new(Fail { at: self.at(), msg: msg.into(), unsupported: false }))
+        Self::fail_at(self.at(), msg)
+    }
+
+    #[cold]
+    fn fail_at<T>(at: u32, msg: impl Into<String>) -> Result<T> {
+        Err(Box::new(Fail { at, msg: msg.into(), unsupported: false }))
     }
 
     /// Notes that `what`, at the next token, isn't read yet, unless something before it wasn't.
@@ -507,7 +515,7 @@ impl<'a> Parser<'a> {
             return self.fail(format!("expected a name, found {}", self.found()));
         }
         let name = self.raw().span;
-        self.pos += 1;
+        self.toks.skip(1);
         Ok(name)
     }
 
@@ -571,7 +579,7 @@ impl<'a> Parser<'a> {
             after_module = false;
             match self.peek() {
                 Tok::End => {
-                    self.pos += 1;
+                    self.toks.skip(1);
                     return Ok(self.tree.add(Module { name, extends, units }));
                 }
                 Tok::Eof => {
@@ -582,7 +590,7 @@ impl<'a> Parser<'a> {
                     units.push(Unit::Module(self.module()?));
                     after_module = true;
                 }
-                Tok::Dashes => self.pos += 1,
+                Tok::Dashes => self.toks.skip(1),
                 Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary
                     if nested && self.peek_at(1) == Tok::Ident && self.peek_at(2) == Tok::DefEq =>
                 {
@@ -596,36 +604,36 @@ impl<'a> Parser<'a> {
     fn unit(&mut self) -> Result<Unit> {
         match self.peek() {
             Tok::Constant | Tok::Constants => {
-                self.pos += 1;
+                self.toks.skip(1);
                 Ok(Unit::Constants(self.comma_list(Self::decl)?))
             }
             Tok::Variable | Tok::Variables => {
-                self.pos += 1;
+                self.toks.skip(1);
                 Ok(Unit::Variables(self.comma_list(Self::ident)?))
             }
             Tok::Assume | Tok::Assumption | Tok::Axiom => {
-                self.pos += 1;
+                self.toks.skip(1);
                 let name = self.label();
                 Ok(Unit::Assume(name, self.expr()?))
             }
             Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary => {
-                self.pos += 1;
+                self.toks.skip(1);
                 let name = self.label();
                 let stmt = self.statement()?;
                 let proof = if self.begins_proof()? { Some(self.proof()?) } else { None };
-                Ok(Unit::Theorem(Theorem { name, stmt, proof }))
+                Ok(Unit::Theorem(Box::new(Theorem { name, stmt, proof })))
             }
             Tok::Use if self.peek_at(1) == Tok::Only => self.fail("`USE ONLY` is only for a step of a proof"),
             kw @ (Tok::Use | Tok::Hide) => {
-                self.pos += 1;
-                Ok(Unit::Use(self.use_body(kw == Tok::Hide)?))
+                self.toks.skip(1);
+                Ok(Unit::Use(Box::new(self.use_body(kw == Tok::Hide)?)))
             }
             Tok::Recursive => {
-                self.pos += 1;
+                self.toks.skip(1);
                 Ok(Unit::Recursive(self.comma_list(Self::decl)?))
             }
             Tok::Local => {
-                self.pos += 1;
+                self.toks.skip(1);
                 if self.is(Tok::Instance) {
                     return Ok(Unit::Instance { local: true, instance: self.instance()? });
                 }
@@ -644,7 +652,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         let name = self.raw().span;
-        self.pos += 2;
+        self.toks.skip(2);
         Some(name)
     }
 
@@ -692,7 +700,7 @@ impl<'a> Parser<'a> {
         } else {
             return None;
         };
-        self.pos += len;
+        self.toks.skip(len);
         self.last_op = symbol_prec(op);
         Some(Decl { name: Name::Op(op), arity })
     }
@@ -721,18 +729,18 @@ impl<'a> Parser<'a> {
         let mut fn_bounds = List::EMPTY;
         let first = self.peek();
         let name = if definable_prefix(first) {
-            self.pos += 1;
+            self.toks.skip(1);
             params.push(self.word()?);
             Name::Op(first)
         } else {
             let first = self.word()?;
             let op = self.peek();
             if infix(op).is_some() && self.peek_at(1) == Tok::Ident {
-                self.pos += 1;
+                self.toks.skip(1);
                 params = vec![first, self.word()?];
                 Name::Op(op)
             } else if postfix(op) {
-                self.pos += 1;
+                self.toks.skip(1);
                 params.push(first);
                 Name::Op(op)
             } else {
@@ -777,7 +785,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => return p.fail(format!("expected a name or an operator to replace, found {}", p.found())),
                 };
-                p.pos += 1;
+                p.toks.skip(1);
                 p.expect(Tok::LeftArrow)?;
                 Ok((name, p.arg()?))
             })?;
@@ -802,13 +810,13 @@ impl<'a> Parser<'a> {
         let mut labels = Vec::new();
         while self.is(Tok::Ident) && self.peek_at(1) == Tok::ColonColon {
             labels.push(self.ident()?);
-            self.pos += 1;
+            self.toks.skip(1);
         }
         if !assume_kw(self.peek()) {
             return self.fail(format!("expected `ASSUME`, found {}", self.found()));
         }
         let word = self.peek();
-        self.pos += 1;
+        self.toks.skip(1);
         let assume = self.comma_list(|p| {
             let nested = assume_kw(p.peek()) || (p.peek_at(1) == Tok::ColonColon && assume_kw(p.peek_at(2)));
             Ok(match p.peek() {
@@ -830,7 +838,7 @@ impl<'a> Parser<'a> {
             return self.fail(format!("expected `PROVE` or `,`, found {}", self.found()));
         }
         let words = (word, self.peek());
-        self.pos += 1;
+        self.toks.skip(1);
         let prove = self.expr()?;
         Ok(self.tree.add(AssumeProve { labels, words, assume, prove }))
     }
@@ -851,7 +859,7 @@ impl<'a> Parser<'a> {
                 return self.fail(format!("expected `NEW`, found {}", self.found()));
             }
         } else {
-            self.pos += 1;
+            self.toks.skip(1);
         }
         let level = if level.is_empty() { "CONSTANT" } else { level };
         if level == "VARIABLE" {
@@ -863,7 +871,7 @@ impl<'a> Parser<'a> {
             if decl.arity > 0 {
                 return self.fail(format!("`{}` takes arguments, so it can't be in a set", self.name(decl.name)));
             }
-            self.pos += 1;
+            self.toks.skip(1);
             set = Some(self.expr()?);
         }
         Ok(NewDecl { level, decl, set })
@@ -957,7 +965,7 @@ impl<'a> Parser<'a> {
         if terminal(first) || (first == Tok::Proof && terminal(second)) {
             self.eat(Tok::Proof);
             let obvious = self.is(Tok::Obvious);
-            self.pos += 1;
+            self.toks.skip(1);
             return Ok(if obvious { Proof::Obvious } else { Proof::Omitted });
         }
         self.eat(Tok::Proof);
@@ -982,7 +990,7 @@ impl<'a> Parser<'a> {
             let what = if qed { "the `QED` step" } else { "this step" };
             return self.fail(format!("{what} has the wrong level for its proof: `{name}`"));
         }
-        self.pos += 1;
+        self.toks.skip(1);
         let (body, takes_proof) = if qed {
             self.expect(Tok::Qed)?;
             (StepBody::Qed, true)
@@ -1020,7 +1028,7 @@ impl<'a> Parser<'a> {
         if tok == Tok::Instance {
             return Ok((StepBody::Instance(self.instance()?), false));
         }
-        self.pos += 1;
+        self.toks.skip(1);
         Ok(match tok {
             kw @ (Tok::Use | Tok::Hide) => (StepBody::Use(self.use_body(kw == Tok::Hide)?), false),
             Tok::Have => (StepBody::Have(self.expr()?), false),
@@ -1039,13 +1047,13 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether `x, y, z` and then `tok` come next.
-    fn names_then(&self, tok: Tok) -> bool {
+    fn names_then(&mut self, tok: Tok) -> bool {
         let mut k = 0;
         loop {
-            if self.peek_at(k) != Tok::Ident {
+            if self.look(k) != Tok::Ident {
                 return false;
             }
-            match self.peek_at(k + 1) {
+            match self.look(k + 1) {
                 Tok::Comma => k += 2,
                 t => return t == tok,
             }
@@ -1091,7 +1099,7 @@ impl<'a> Parser<'a> {
         }
         let mut defs = Vec::new();
         if matches!(self.peek(), Tok::Def | Tok::Defs) {
-            self.pos += 1;
+            self.toks.skip(1);
             defs = self.comma_list(Self::fact)?;
         }
         Ok(Use { hide, only, facts, defs })
@@ -1127,27 +1135,31 @@ impl<'a> Parser<'a> {
     ///
     /// The parts are SANY's `BangExt`: `!Op`, `!Op(x)` or `!+(x, y)`, `!(x)`, and `!1`, `!<<`, `!>>`,
     /// `!:` or `!@`. `what` names them where they aren't read yet.
-    fn applied(&mut self, head: ExprId, first: usize, left: Prec, what: &str) -> Result<ExprId> {
+    fn applied(&mut self, head: ExprId, first: Token, left: Prec, what: &str) -> Result<ExprId> {
+        // Where a label starts, and where its arguments do.
+        let mut label = Some((first, self.toks.count()));
         let mut args = self.op_args()?;
-        let mut label_at = Some(first);
         while self.is(Tok::Bang) {
             self.unsupported(what);
-            self.pos += 1;
-            let part = self.pos;
+            self.toks.skip(1);
+            let (part, after) = (*self.raw(), self.toks.count() + 1);
             args = self.bang_part(left)?;
             // SANY's parser takes `M!L(x) ::` for a label, but not `M!L ::`.
-            label_at = (!args.is_empty() && self.toks[part].tok != Tok::LParen).then_some(part);
+            label = (!args.is_empty() && part.tok != Tok::LParen).then_some((part, after));
         }
         if self.is(Tok::ColonColon) {
-            return match label_at {
-                Some(at) => self.labeled(head, args, first, at, left),
+            return match label {
+                Some((at, after)) => {
+                    let len = self.toks.count() - after;
+                    self.labeled(head, args, len, first, at, left)
+                }
                 None => self.fail("a label is a name, not `M!Op`: `L::`"),
             };
         }
         if args.is_empty() {
             return Ok(head);
         }
-        Ok(self.tree.node(self.toks[first].at(), Expr::Call(head, args)))
+        Ok(self.tree.node(first.at(), Expr::Call(head, args)))
     }
 
     /// What `!` picks, and the arguments after it.
@@ -1162,14 +1174,14 @@ impl<'a> Parser<'a> {
         match tok {
             Tok::LParen => return self.op_args(),
             Tok::Num | Tok::LAngle | Tok::RAngle | Tok::Colon => {
-                self.pos += 1;
+                self.toks.skip(1);
                 return Ok(List::EMPTY);
             }
             Tok::At if left != SUBSCRIPT => {
-                self.pos += 1;
+                self.toks.skip(1);
                 return Ok(List::EMPTY);
             }
-            _ if named || left == SUBSCRIPT => self.pos += 1,
+            _ if named || left == SUBSCRIPT => self.toks.skip(1),
             _ => {
                 if !op_symbol(tok) && tok != Tok::Times {
                     let found = self.found();
@@ -1184,7 +1196,7 @@ impl<'a> Parser<'a> {
                         tok.text()
                     ));
                 }
-                self.pos += 1;
+                self.toks.skip(1);
                 self.last_op = symbol_prec(tok);
             }
         }
@@ -1196,7 +1208,7 @@ impl<'a> Parser<'a> {
     fn starts_expr(&self, k: usize) -> bool {
         let tok = self.peek_at(k);
         match tok {
-            Tok::Step => step_is_ref(self.toks[self.pos + k].span.of(self.src)),
+            Tok::Step => step_is_ref(self.toks.get(k).span.of(self.src)),
             Tok::Ident | Tok::Num | Tok::Str | Tok::At | Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::LAngle => true,
             _ => name_kw(tok) || form_kw(tok) || operator(tok),
         }
@@ -1209,8 +1221,8 @@ impl<'a> Parser<'a> {
 
     /// Whether a definition starts `k` tokens ahead.
     fn defbreak_at(&mut self, k: usize) -> bool {
-        let at = self.pos.saturating_add(k);
-        let starts = self.defbreaks.get_or_insert_with(|| defbreaks(&self.toks));
+        let at = self.toks.get(k).at();
+        let starts = self.defbreaks.get_or_insert_with(|| defbreaks(self.source));
         starts.binary_search(&at).is_ok()
     }
 
@@ -1244,7 +1256,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 Tok::Dot => {
-                    self.pos += 1;
+                    self.toks.skip(1);
                     let field = self.named()?;
                     e = self.tree.node(at, Expr::Field(e, field));
                     bare = false;
@@ -1261,7 +1273,7 @@ impl<'a> Parser<'a> {
                 Order::Conflict => return self.conflict(left, right),
                 Order::Right => {}
             }
-            self.pos += 1;
+            self.toks.skip(1);
             self.last_op = right;
             bare = tok != Tok::Times;
             let expr = match tok {
@@ -1293,7 +1305,7 @@ impl<'a> Parser<'a> {
 
     /// `f[a, b]`, from its `[`.
     fn apply(&mut self, f: ExprId, at: u32) -> Result<ExprId> {
-        self.pos += 1;
+        self.toks.skip(1);
         if self.binds_next() {
             return self.fail("SANY can't read `f[x \\in S]`: add parentheses, `f[(x \\in S)]`");
         }
@@ -1325,7 +1337,7 @@ impl<'a> Parser<'a> {
     /// `WF_v(A)` or, if `strong`, `SF_v(A)`. In `WF_f(x)(A)` the subscript is `f(x)`.
     fn fair(&mut self, strong: bool) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let named = !matches!(self.peek(), Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::LAngle);
         let sub = self.subscript()?;
         let (sub, action) = match self.tree[sub] {
@@ -1347,7 +1359,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The expression after the label `head(args)`, with `::` next. `head` is the token `first`; the label
-    /// starts at the token `at`, the same but after a `!`.
+    /// starts at the token `at`, the same but after a `!`. Its arguments take `len` tokens, parentheses too.
     ///
     /// A label takes all that follows, so under an operator it can change how the expression groups:
     /// `a * b + c` is a sum, `a * L:: b + c` a product. SANY rejects that, and so does tlala. As in
@@ -1356,25 +1368,27 @@ impl<'a> Parser<'a> {
     /// the label isn't all below that of the operator symbol *read last* in the expression. That is
     /// mostly its own operator, but not in `a * L:: b + c ^ d`, which SANY and tlala read as
     /// `a * (b + (c ^ d))`.
-    fn labeled(&mut self, head: ExprId, args: List<ExprId>, first: usize, at: usize, left: Prec) -> Result<ExprId> {
+    fn labeled(&mut self, head: ExprId, args: List<ExprId>, len: usize, first: Token, at: Token, left: Prec) -> Result<ExprId> {
         if left == SUBSCRIPT {
             return self.fail("a subscript takes no label: add parentheses, `_(L:: v)`");
         }
         // A name each and nothing more, parentheses either: `L(x, y)` is one token, then two for each.
         let names = self.tree.list(args).all(|a| matches!(self.tree[a], Expr::Name(_) | Expr::Step(_) | Expr::Bool(_) | Expr::At));
-        if !names || (!args.is_empty() && self.pos - at != 2 * self.tree.list(args).len() + 2) {
+        if !names || (!args.is_empty() && len != 2 * self.tree.list(args).len() + 1) {
             return self.fail("a label's arguments are names: `P(x, y) ::`");
         }
-        self.pos += 1;
+        self.toks.skip(1);
         let e = self.expr()?;
         // SANY takes the operator before the label as it first read it, a prefix minus as infix.
         let before = if left == NEG { symbol_prec(Tok::Minus) } else { left };
         if self.bare && before.hi >= self.last_op.lo {
-            self.pos = at;
-            let (name, op) = (self.toks[first].text(self.src), if left == NEG { Tok::Minus } else { left.op }.text());
-            return self.fail(format!("the label `{name}` changes what `{op}` applies to: add parentheses after it, `{name}:: (...)`"));
+            let (name, op) = (first.text(self.src), if left == NEG { Tok::Minus } else { left.op }.text());
+            return Self::fail_at(
+                at.at(),
+                format!("the label `{name}` changes what `{op}` applies to: add parentheses after it, `{name}:: (...)`"),
+            );
         }
-        let first = self.toks[first].at();
+        let first = first.at();
         let label = if args.is_empty() { head } else { self.tree.node(first, Expr::Call(head, args)) };
         Ok(self.tree.node(first, Expr::Label(label, e)))
     }
@@ -1388,11 +1402,11 @@ impl<'a> Parser<'a> {
 
     /// What starts an expression: all of it, but for the operators, `[...]` and `.field` after it.
     fn prefix(&mut self, left: Prec) -> Result<ExprId> {
-        let (tok, at, first) = (self.peek(), self.at(), self.pos);
-        let span = self.raw().span;
+        let (tok, at, first) = (self.peek(), self.at(), *self.raw());
+        let span = first.span;
         match tok {
             Tok::Ident => {
-                self.pos += 1;
+                self.toks.skip(1);
                 let name = self.tree.node(at, Expr::Name(span));
                 // Most names stand alone.
                 if !matches!(self.peek(), Tok::LParen | Tok::Bang | Tok::ColonColon) {
@@ -1402,18 +1416,18 @@ impl<'a> Parser<'a> {
             }
             Tok::Num => Ok(self.number()),
             Tok::Str => {
-                self.pos += 1;
+                self.toks.skip(1);
                 Ok(self.tree.node(at, Expr::Str(span)))
             }
             Tok::LParen => {
-                self.pos += 1;
+                self.toks.skip(1);
                 let e = self.expr()?;
                 self.expect(Tok::RParen)?;
                 Ok(e)
             }
             Tok::And | Tok::Or if self.raw().bullet => self.junction(tok),
             _ if prefix_operator(tok) => {
-                self.pos += 1;
+                self.toks.skip(1);
                 self.last_op = symbol_prec(tok);
                 let operand = self.operand(prefix_prec(tok))?;
                 Ok(self.tree.node(at, Expr::Prefix(tok, operand)))
@@ -1434,7 +1448,7 @@ impl<'a> Parser<'a> {
                 if span.of(self.src).as_bytes()[1] == b'+' {
                     return self.fail("`<+>` can't name a step: write its level");
                 }
-                self.pos += 1;
+                self.toks.skip(1);
                 let step = self.tree.node(at, Expr::Step(span));
                 self.applied(step, first, left, "a part of a step `<1>2!1`")
             }
@@ -1458,7 +1472,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => return self.fail(format!("expected an expression, found {}", self.found())),
                 };
-                self.pos += 1;
+                self.toks.skip(1);
                 let head = self.tree.node(at, alone);
                 self.applied(head, first, left, "`!`")
             }
@@ -1469,14 +1483,14 @@ impl<'a> Parser<'a> {
     fn number(&mut self) -> ExprId {
         let one = |p: &mut Self| {
             let (at, span) = (p.at(), p.raw().span);
-            p.pos += 1;
+            p.toks.skip(1);
             p.tree.node(at, Expr::Num(span))
         };
         let at = self.at();
         let whole = one(self);
         // A decimal, which SANY reads here and not in its lexer: `1 . 5` is one, `.5` isn't.
         if self.is(Tok::Dot) && self.peek_at(1) == Tok::Num {
-            self.pos += 1;
+            self.toks.skip(1);
             let after = one(self);
             return self.tree.node(at, Expr::Decimal(whole, after));
         }
@@ -1490,7 +1504,7 @@ impl<'a> Parser<'a> {
         if temporal {
             self.unsupported("temporal quantification");
         }
-        self.pos += 1;
+        self.toks.skip(1);
         let bounds = if temporal { self.names()? } else { self.names_or_bounds()? };
         if temporal && self.is(Tok::In) {
             let op = tok.text();
@@ -1503,7 +1517,7 @@ impl<'a> Parser<'a> {
 
     fn choose(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let var = self.pattern()?;
         let set = if self.eat(Tok::In) { Some(self.expr()?) } else { None };
         self.expect(Tok::Colon)?;
@@ -1514,7 +1528,7 @@ impl<'a> Parser<'a> {
 
     fn if_then_else(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let condition = self.expr()?;
         self.expect(Tok::Then)?;
         let then = self.expr()?;
@@ -1526,7 +1540,7 @@ impl<'a> Parser<'a> {
 
     fn let_in(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let mark = self.pending.len();
         while !self.is(Tok::LetIn) {
             let part =
@@ -1534,7 +1548,7 @@ impl<'a> Parser<'a> {
             let part = self.tree.add(part);
             self.pending.push(part.number());
         }
-        self.pos += 1;
+        self.toks.skip(1);
         let parts = self.close(mark);
         let body = self.expr()?;
         Ok(self.tree.node(at, Expr::Let(parts, body)))
@@ -1543,7 +1557,7 @@ impl<'a> Parser<'a> {
     /// `<<a, b>>` or `<<A>>_v`.
     fn angle(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let items = if self.is(Tok::RAngle) { List::EMPTY } else { self.listed(Self::expr)? };
         self.expect(Tok::RAngle)?;
         if self.eat(Tok::Underscore) {
@@ -1573,7 +1587,7 @@ impl<'a> Parser<'a> {
         let missed =
             matches!(self.peek_at(1), Tok::Use | Tok::Hide | Tok::Lemma | Tok::Proposition | Tok::Corollary | Tok::LetIn | Tok::Step);
         if op_symbol(tok) && (prefix_operator(tok) || self.raw().bullet) && (!self.starts_expr(1) || self.defbreak_at(1)) && !missed {
-            self.pos += 1;
+            self.toks.skip(1);
             self.last_op = symbol_prec(tok);
             return Ok(self.tree.node(at, Expr::Op(tok)));
         }
@@ -1586,7 +1600,7 @@ impl<'a> Parser<'a> {
         let mark = self.pending.len();
         loop {
             self.fence = Fence { stop, at: self.at() };
-            self.pos += 1;
+            self.toks.skip(1);
             let item = self.expr()?;
             self.fence = around;
             self.pending.push(item.number());
@@ -1601,7 +1615,7 @@ impl<'a> Parser<'a> {
 
     fn case(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let mark = self.pending.len();
         let mut other = None;
         loop {
@@ -1650,33 +1664,33 @@ impl<'a> Parser<'a> {
 
     /// Whether names or a tuple of names, and then `\in`, come next. After `{` or `[` SANY takes that
     /// for the start of `{x \in S : p}` or `[x \in S |-> e]` whatever follows, and so does tlala.
-    fn binds_next(&self) -> bool {
+    fn binds_next(&mut self) -> bool {
         let tuple = self.is(Tok::LAngle);
         let mut k = usize::from(tuple);
         loop {
             // After a comma comes a name: `{a, \in(x, S)}` binds nothing. `<<>>` is a tuple too.
-            if self.peek_at(k) == Tok::Ident {
+            if self.look(k) == Tok::Ident {
                 k += 1;
             } else if !tuple || k > 1 {
                 return false;
             }
-            if self.peek_at(k) != Tok::Comma {
+            if self.look(k) != Tok::Comma {
                 break;
             }
             k += 1;
         }
         if tuple {
-            if self.peek_at(k) != Tok::RAngle {
+            if self.look(k) != Tok::RAngle {
                 return false;
             }
             k += 1;
         }
-        self.peek_at(k) == Tok::In
+        self.look(k) == Tok::In
     }
 
     fn braces(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         if self.eat(Tok::RBrace) {
             return Ok(self.tree.node(at, Expr::SetEnum(List::EMPTY)));
         }
@@ -1721,7 +1735,7 @@ impl<'a> Parser<'a> {
 
     fn brackets(&mut self) -> Result<ExprId> {
         let at = self.at();
-        self.pos += 1;
+        self.toks.skip(1);
         let sep = self.peek_at(1);
         if self.is(Tok::Ident) && matches!(sep, Tok::MapsTo | Tok::Colon) {
             let fields = self.fields(sep)?;
@@ -1922,6 +1936,23 @@ mod tests {
         sx(&parse(&format!("---- MODULE M ----\nX ==\n{src}\n====")).unwrap())
     }
 
+    /// The tokens are read a batch at a time (#37): what the parser looks ahead for, and where a definition
+    /// or a label starts, is found wherever a batch ends.
+    #[test]
+    fn a_batch_of_tokens_can_end_anywhere() {
+        let names = (0..3000).map(|i| format!("x{i}")).collect::<Vec<_>>().join(", ");
+        for pad in 1000..1050 {
+            let pad = "+ 1 ".repeat(pad / 2) + if pad % 2 == 0 { "" } else { "'" };
+            let src = format!(
+                "---- MODULE M ----\nP == 1 {pad}\nA == L(a, b):: c\nB == [x, y \\in S |-> <<{{x \\in S : y}}, {{x, y}}>>]\n\
+                 THEOREM T == 1\n<1>1. f[x \\in S] == 2\n<1> a ++ b == 3\n<1>2. QED BY <1>1 DEF P, A\n\
+                 C == \\A {names} \\in S : x0\nD == \\E {names} : x0\n===="
+            );
+            let m = parse(&src).unwrap_or_else(|e| panic!("{}:{}: {}", e.line, e.col, e.msg));
+            assert_eq!(m.defs().count(), 5);
+        }
+    }
+
     #[test]
     fn precedence_follows_the_book() {
         assert_eq!(body("a /\\ b => c \\/ d"), "(=> (/\\ a b) (\\/ c d))");
@@ -2051,7 +2082,7 @@ mod tests {
 
     /// The token the lexer makes of an operator's name.
     fn token(name: &str) -> Tok {
-        let (toks, _) = lex(&Source::new(format!("---- MODULE M ----\n{name}\n====").as_bytes()));
+        let (toks, _) = crate::lexer::lex(&Source::new(format!("---- MODULE M ----\n{name}\n====").as_bytes()));
         assert_eq!(toks.len(), 6, "{name} is one token: {toks:?}");
         toks[3].tok
     }
@@ -2575,7 +2606,7 @@ mod tests {
     }
 
     fn theorems(m: &Tree) -> Vec<&Theorem> {
-        m.module().units.iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(t) } else { None }).collect()
+        m.module().units.iter().filter_map(|u| if let Unit::Theorem(t) = u { Some(&**t) } else { None }).collect()
     }
 
     fn steps(proof: Option<&Proof>) -> Vec<&Step> {
@@ -2838,25 +2869,27 @@ mod tests {
         use super::*;
         use tear_pbt::prelude::*;
 
-        /// Either a module, or an error whose line and column are in `src`, its end included.
-        fn answers(src: &str) -> std::result::Result<Tree, ParseError> {
-            let parsed = parse(src);
+        /// Either a module, or an error whose line and column are in the text of `src`, its end included.
+        fn answers(src: &[u8]) -> std::result::Result<Tree, ParseError> {
+            let parsed = super::super::parse(src, None);
             if let Err(e) = &parsed {
-                let line = src.split('\n').nth(e.line.wrapping_sub(1));
+                let text = Source::new(src).text;
+                let line = text.split('\n').nth(e.line.wrapping_sub(1));
                 assert!(line.is_some_and(|l| (1..=l.chars().count() + 1).contains(&e.col)), "not a place in the text: {e:?}");
             }
             parsed
         }
 
-        /// Any bytes, as they are and as what follows a definition's `==`. What isn't UTF-8 is read as
-        /// `\u{fffd}`: `tlala parse` refuses such a file before it gets here.
+        /// Any bytes, UTF-8 or not, as they are, as what follows a definition's `==`, and in a comment.
         #[test]
         fn any_bytes_are_a_module_or_an_error_in_them() {
-            property(gens::bytes_len(0..=64), |_cx, bytes: Vec<u8>| {
-                let text = String::from_utf8_lossy(&bytes);
-                let _ = answers(&text);
-                let _ = answers(&format!("---- MODULE M ----\nX == {text}\n===="));
+            property(gens::bytes_len(0..=64), |cx, bytes: Vec<u8>| {
+                let _ = answers(&bytes);
+                let _ = answers(&[b"---- MODULE M ----\nX == 1 \\* ", &bytes[..], b"\n===="].concat());
+                let parsed = answers(&[b"---- MODULE M ----\nX == ", &bytes[..], b"\n===="].concat());
+                cx.collect(if parsed.is_err_and(|e| e.msg.contains("isn't UTF-8")) { "not UTF-8" } else { "other" });
             })
+            .cover("not UTF-8", 10.0)
             .runs(1_000)
             .seed(19)
             .failure_dir("none")
@@ -2888,7 +2921,7 @@ mod tests {
                     let to = to % (chars.len() + 1);
                     chars.splice(to..to, part);
                 }
-                cx.collect(if answers(&chars.into_iter().collect::<String>()).is_ok() { "module" } else { "error" });
+                cx.collect(if answers(chars.into_iter().collect::<String>().as_bytes()).is_ok() { "module" } else { "error" });
             })
             .cover("module", 1.0)
             .cover("error", 30.0)
