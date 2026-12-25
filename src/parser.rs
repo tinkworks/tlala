@@ -6,7 +6,7 @@ use crate::ast::{
     AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, LetPart, List,
     Module, ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
 };
-use crate::lexer::{Source, Span, Tok, Token, Tokens, place, step_is_ref, step_level};
+use crate::lexer::{BACKSLASH, Source, Span, Tok, Token, Tokens, place, step_is_ref, step_level};
 use std::num::NonZeroU32;
 use std::sync::{OnceLock, mpsc};
 
@@ -86,12 +86,17 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
         depth: 0,
         last_op: VOID,
         bare: false,
+        opened: 0,
+        angle_actions: 0,
         unread: None,
         tree: Tree::new(src.len()),
         pending: Vec::new(),
         source,
     };
-    let parsed = p.module();
+    let mut parsed = p.module();
+    if let Err(e) = &mut parsed {
+        unknown_operator(src, e);
+    }
     // The tokens stop at text that is no token, so a syntax error is before it or there. A module that
     // parsed is read to its end.
     if let Some(bad) = p.toks.bad()
@@ -112,6 +117,21 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
     match p.unread {
         Some(e) => Err(e),
         None => Ok(p.tree),
+    }
+}
+
+/// Adds to `e` what the lexer made of `\mod`, if that is the last thing before it but for a name on the same
+/// line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50).
+#[cold]
+fn unknown_operator(src: &str, e: &mut Fail) {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let at = e.at as usize;
+    let Some(from) = src[..at].rfind('\\').map(|i| i + 1) else { return };
+    let name = &src[from..][..src[from..].find(|c| !word(c)).unwrap_or(src.len() - from)];
+    let known = !name.starts_with(|c: char| c.is_ascii_alphabetic()) || BACKSLASH.iter().any(|(w, _)| name.starts_with(w));
+    let between = src.get(from + name.len()..at).unwrap_or("").trim_end();
+    if !known && between.trim_start_matches(' ').chars().all(word) {
+        e.msg = format!("{} (there is no operator `\\{name}`: it is read as `\\ {name}`)", e.msg);
     }
 }
 
@@ -311,6 +331,9 @@ fn op_symbol(tok: Tok) -> bool {
     tok != Tok::Times && (infix(tok).is_some() || postfix(tok) || prefix_operator(tok) || tok == Tok::NegDot)
 }
 
+/// The error for `{<<1, 2>> \in S}` and its like.
+const TUPLE_BINDS: &str = "SANY takes `<<…>> \\in` after `{` or `[` for names and their set: add parentheses, `(<<1, 2>> \\in S)`";
+
 /// A bullet of the junction list being read.
 #[derive(Clone, Copy)]
 struct Fence {
@@ -345,6 +368,11 @@ struct Parser<'a> {
     /// Whether the expression read last is an infix (not `\X`) or postfix operator's with no
     /// parentheses around it. The tree doesn't say, and only [`Parser::labeled`] asks.
     bare: bool,
+    /// Where the expression after the last `{` or `[` starts: a tuple there, and then `\in`, is only read as
+    /// names (see [`Parser::angle`]).
+    opened: u32,
+    /// How many `<<A>>_v` were read.
+    angle_actions: u32,
     /// The first place with TLA+ that tlala doesn't read yet. The parser goes on after it, as SANY's
     /// grammar has it, so that a syntax error later on is found; the tree holds something else there,
     /// and nobody gets it.
@@ -1265,7 +1293,7 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Dot => {
                     self.toks.skip(1);
-                    let field = self.named()?;
+                    let field = self.field()?;
                     e = self.tree.node(at, Expr::Field(e, field));
                     bare = false;
                     continue;
@@ -1317,6 +1345,7 @@ impl<'a> Parser<'a> {
         if self.binds_next() {
             return self.fail("SANY can't read `f[x \\in S]`: add parentheses, `f[(x \\in S)]`");
         }
+        self.opened = self.at();
         let args = self.listed(Self::expr)?;
         self.expect(Tok::RBracket)?;
         self.last_op = APPLY;
@@ -1566,8 +1595,13 @@ impl<'a> Parser<'a> {
     }
 
     /// `<<a, b>>` or `<<A>>_v`.
+    ///
+    /// Right after `{` or `[`, SANY takes `<<…>> \in` for names and their set, as [`Parser::binds_next`]
+    /// does, whatever is in the tuple. It looks for the `>>` that ends the tuple without counting the one of
+    /// an `<<A>>_v` inside, so with one of those it finds none.
     fn angle(&mut self) -> Result<ExprId> {
         let at = self.at();
+        let (opens, actions) = (at == self.opened, self.angle_actions);
         self.toks.skip(1);
         let items = if self.is(Tok::RAngle) { List::EMPTY } else { self.listed(Self::expr)? };
         self.expect(Tok::RAngle)?;
@@ -1575,8 +1609,12 @@ impl<'a> Parser<'a> {
             let Some(action) = self.tree.only(items) else {
                 return self.fail("`<<A>>_v` takes one action");
             };
+            self.angle_actions += 1;
             let sub = self.subscript()?;
             return Ok(self.tree.node(at, Expr::AngleAction(action, sub)));
+        }
+        if opens && actions == self.angle_actions && self.is(Tok::In) {
+            return self.fail(TUPLE_BINDS);
         }
         Ok(self.tree.node(at, Expr::Tuple(items)))
     }
@@ -1679,6 +1717,17 @@ impl<'a> Parser<'a> {
         Ok(self.tree.node(at, Expr::Name(name)))
     }
 
+    /// A field's name as a node of its own: a name, `@` or a reserved word, as in SANY (#50).
+    fn field(&mut self) -> Result<ExprId> {
+        let (at, span) = (self.at(), self.raw().span);
+        // SANY's lexer finds `SUBSET y ==` in `x == r.SUBSET` and then `y == 1`.
+        if !self.peek().names_field() || (operator(self.peek()) && self.at_defbreak()) {
+            return self.fail(format!("expected a field's name, found {}", self.found()));
+        }
+        self.toks.skip(1);
+        Ok(self.tree.node(at, Expr::Name(span)))
+    }
+
     /// `x` or `<<x, y>>`.
     fn pattern(&mut self) -> Result<ExprId> {
         let at = self.at();
@@ -1688,6 +1737,20 @@ impl<'a> Parser<'a> {
             return Ok(self.tree.node(at, Expr::Tuple(names)));
         }
         self.named()
+    }
+
+    /// What [`Parser::binds_next`] found after `{`: `x` or `<<x, y>>`, or a reserved word or `@`, and then the
+    /// token too: `{TRUE \in S}` is a set, but `{TRUE \in S : p}` binds no name.
+    fn member(&mut self) -> Result<(ExprId, Option<Token>)> {
+        let word = *self.raw();
+        let alone = match self.peek() {
+            Tok::At => Expr::At,
+            tok @ (Tok::True | Tok::False) => Expr::Bool(tok == Tok::True),
+            Tok::Boolean | Tok::String => Expr::Name(word.span),
+            _ => return Ok((self.pattern()?, None)),
+        };
+        self.toks.skip(1);
+        Ok((self.tree.node(word.at(), alone), Some(word)))
     }
 
     /// A bound of one name or tuple.
@@ -1703,7 +1766,8 @@ impl<'a> Parser<'a> {
         let mut k = usize::from(tuple);
         loop {
             // After a comma comes a name: `{a, \in(x, S)}` binds nothing. `<<>>` is a tuple too.
-            if self.look(k) == Tok::Ident {
+            let next = self.look(k);
+            if next == Tok::Ident || next == Tok::At || name_kw(next) {
                 k += 1;
             } else if !tuple || k > 1 {
                 return false;
@@ -1731,21 +1795,29 @@ impl<'a> Parser<'a> {
         // As in SANY, what follows `{x \in` is a set up to the `:`, `,` or `}`, whatever operators are in
         // it: `{x \in S = T}` is `{x \in (S = T)}`. Read once, so nesting takes no more time (#44).
         let first = if self.binds_next() {
-            let var = self.pattern()?;
+            let (var, word) = self.member()?;
             if self.is(Tok::Comma) {
                 return self.fail("SANY can't read `{a, x \\in S}`: add parentheses, `{a, (x \\in S)}`");
             }
             let member_at = self.at();
             self.expect(Tok::In)?;
             let set = self.expr()?;
+            if let (Some(word), true) = (word, self.is(Tok::Colon)) {
+                return Self::fail_at(word.at(), format!("`{}` can't be bound: write a name", word.text(self.src)));
+            }
             if self.eat(Tok::Colon) {
                 let bound = self.bound_one(var, Some(set));
                 let pred = self.expr()?;
                 self.expect(Tok::RBrace)?;
                 return Ok(self.tree.node(at, Expr::SetFilter(bound, pred)));
             }
+            // SANY's parser takes it, and all of SANY then says "Unexpected token found".
+            if matches!(self.tree[var], Expr::Tuple(_)) {
+                return Self::fail_at(member_at, TUPLE_BINDS);
+            }
             self.tree.node(member_at, Expr::Infix(Tok::In, var, set))
         } else {
+            self.opened = self.at();
             self.expr()?
         };
         if self.is(Tok::Colon) && self.bare && matches!(self.tree[first], Expr::Infix(Tok::In, ..)) {
@@ -1770,8 +1842,10 @@ impl<'a> Parser<'a> {
     fn brackets(&mut self) -> Result<ExprId> {
         let at = self.at();
         self.toks.skip(1);
-        let sep = self.peek_at(1);
-        if self.is(Tok::Ident) && matches!(sep, Tok::MapsTo | Tok::Colon) {
+        let (first, sep) = (self.peek(), self.peek_at(1));
+        // As in SANY, any reserved word can name the first field of a record, but not a later one.
+        let name = first == Tok::Ident || first == Tok::At || name_kw(first);
+        if (name && sep == Tok::Colon) || (first.names_field() && sep == Tok::MapsTo) {
             let fields = self.fields(sep)?;
             self.expect(Tok::RBracket)?;
             return Ok(self.tree.node(at, if sep == Tok::Colon { Expr::RecordSet(fields) } else { Expr::Record(fields) }));
@@ -1784,6 +1858,7 @@ impl<'a> Parser<'a> {
             self.expect(Tok::RBracket)?;
             return Ok(self.tree.node(at, Expr::Function(bounds, body)));
         }
+        self.opened = self.at();
         let first = self.expr()?;
         if self.eat(Tok::Arrow) {
             let range = self.expr()?;
@@ -1805,11 +1880,13 @@ impl<'a> Parser<'a> {
         self.fail("`[A]` needs a subscript: `[A]_vars`")
     }
 
-    /// `a |-> e, b |-> f` or `a : S, b : T`: pairs of a name and an expression.
+    /// `a |-> e, b |-> f` or `a : S, b : T`: pairs of a name and an expression. The caller looked at the first
+    /// name.
     fn fields(&mut self, sep: Tok) -> Result<List<ExprId>> {
         let mark = self.pending.len();
         loop {
-            let name = self.named()?;
+            let first = self.pending.len() == mark;
+            let name = if first || self.is(Tok::At) || name_kw(self.peek()) { self.field()? } else { self.named()? };
             self.pending.push(name.number());
             self.expect(sep)?;
             let value = self.expr()?;
@@ -1831,7 +1908,10 @@ impl<'a> Parser<'a> {
                 self.expect(Tok::RBracket)?;
                 self.tree.node(at, Expr::Tuple(args))
             } else if self.eat(Tok::Dot) {
-                self.named()?
+                if self.is(Tok::At) {
+                    return self.fail("a field in `EXCEPT` can't be named `@`");
+                }
+                self.field()?
             } else {
                 break;
             };
@@ -2269,7 +2349,7 @@ mod tests {
             let (line, col, msg, unsupported) = error(&format!("x == {unread}\ny == \\EE z : 1"));
             assert!(unsupported && line == 2, "{unread}: {line}:{col}: {msg}");
             for (bad, line, col) in
-                [("y == (1 +", 4, 1), ("y == \\foo", 3, 6), ("y == \"a", 3, 6), ("INSTANCE Naturals\ny == (1 +", 5, 1), ("y == 1 2", 3, 8)]
+                [("y == (1 +", 4, 1), ("y == ;", 3, 6), ("y == \"a", 3, 6), ("INSTANCE Naturals\ny == (1 +", 5, 1), ("y == 1 2", 3, 8)]
             {
                 let (l, c, msg, unsupported) = error(&format!("x == {unread}\n{bad}"));
                 assert_eq!((l, c, unsupported), (line, col, false), "{unread}, {bad}: {msg}");
@@ -2292,12 +2372,43 @@ mod tests {
     /// The first error in the text is the one to say, whether it is in a token or between tokens.
     #[test]
     fn a_syntax_error_wins_over_bad_text_after_it() {
-        assert_eq!(error("x = = 1\ny == \\foo"), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false));
-        let (line, col, msg, _) = error("x == 1 +\ny == \\foo z = ");
+        assert_eq!(error("x = = 1\ny == ;"), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false));
+        let (line, col, msg, _) = error("x == 1 +\ny == ; z = ");
         assert_eq!((line, col), (3, 3), "{msg}");
-        let (line, col, msg, _) = error("x == 1 + \\foo\ny = 2");
-        assert_eq!((line, col, msg.as_str()), (2, 10, "an operator tlala doesn't know: `\\foo`"));
+        let (line, col, msg, _) = error("x == 1 + ;\ny = 2");
+        assert_eq!((line, col, msg.as_str()), (2, 10, "unexpected character `;`"));
         assert_eq!(error("x == 1 (* a\n* b").2, "a `(*` comment that never ends");
+    }
+
+    /// `\mod` is `\` and a name to SANY, and the error says so, where it is one (#50).
+    #[test]
+    fn an_operator_that_there_isnt_is_named_in_the_error() {
+        let hint = "(there is no operator `\\mod`: it is read as `\\ mod`)";
+        for src in ["x == a \\mod b", "x == a \\mod b + 1", "x == \\mod a", "x == (a \\mod 2)", "x == a \\mod\n  b c"] {
+            let msg = error(src).2;
+            assert!(msg.ends_with(hint) != src.contains('\n'), "{src}: {msg}");
+        }
+        for src in ["x == a \\ mod b", "x == a \\in b c", "x == a \\inS c", "x == a \\"] {
+            assert!(!error(src).2.contains("no operator"), "{src}: {}", error(src).2);
+        }
+        assert_eq!(body("S \\T"), "(\\ S T)");
+    }
+
+    /// Words that SANY's parser takes for bound names and all of SANY rejects, and `<<a, b>> \in S` alone in
+    /// braces; `@` it takes, and tlala doesn't (#50).
+    #[test]
+    fn reserved_words_and_tuples_in_braces_bind_nothing() {
+        for src in ["{TRUE \\in S : p}", "{@ \\in S : p}", "[STRING \\in S |-> 1]", "\\A TRUE \\in S : p"] {
+            assert!(
+                error(&format!("x == {src}")).2.contains(if src.starts_with('{') { "can't be bound" } else { "expected a name" }),
+                "{src}"
+            );
+        }
+        for src in ["{<<a, b>> \\in S}", "{<<a, b>> \\in S, c}", "{<<a, 1>> \\in S}", "{<<a, 1>> \\in S : p}", "f[<<a, 1>> \\in S]"] {
+            assert!(error(&format!("x == {src}")).2.contains("add parentheses, `(<<1, 2>>"), "{src}");
+        }
+        assert_eq!(body("{(<<a, b>> \\in S)}"), "({} (\\in (<< a b) S))");
+        assert_eq!(body("{<<a, b>> \\in S : p}"), "(filter (<<a b>> \\in S) p)");
     }
 
     /// A module is named as its file, as far as the file's module goes; a syntax error anywhere, and

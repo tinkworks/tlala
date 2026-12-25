@@ -12,7 +12,10 @@ nested modules and `INSTANCE`. Operators have SANY's precedence ranges and assoc
 bulleted list's items are expressions of their own, so `/\` bullets may hold `\/`; all of an item is right
 of its bullet, what is in brackets too, with tab stops every 8 columns. `LAMBDA` is only a whole argument
 of an operator or what an instance's `WITH` puts in. `[A]` with no subscript is an error: SANY's parser
-takes it, and SANY then rejects it all the same. `S \X T \X U` is one
+takes it, and SANY then rejects it all the same. So is `{<<a, b>> \in S}` with no `:`. A `\` and letters are
+the longest operator they start with, or `\` and a name: `S \inT` is `S \in T`, and `S \T` is `S \ T`. A
+field may be named `@` or a reserved word (`r.IN`), as in SANY; a bound name may not, though SANY lets
+`@` be one. `S \X T \X U` is one
 set of triples and `(S \X T) \X U` a set of pairs. A label takes all that follows it, so where that
 would change what the operator before it applies to (`a * L:: b + c`) it needs parentheses after it,
 and a subscript (`[A]_v`, `WF_v(A)`) is a name or in brackets, `[A]_(-v)`: both as in SANY. The plan
@@ -98,8 +101,8 @@ rejects it. A tlala built from `8e03b66`, before #30, disagreed on
 2,044 of the generated modules, each one SANY rejects (same machine and day as below, the script
 run on a release build of that commit).
 
-Whether both say yes isn't enough: `sany/trees.tsv` has 810 expressions (products, lists in brackets, `LAMBDA`, a label under each
-kind of operator, subscripts, bounds) with the tree SANY's parser makes of each, or `reject` for the 382 it
+Whether both say yes isn't enough: `sany/trees.tsv` has 894 expressions (products, lists in brackets, `LAMBDA`, a label under each
+kind of operator, subscripts, bounds, fields) with the tree SANY's parser makes of each, or `reject` for the 413 it
 rejects. `sany/Tree.java` writes it, `cargo t` holds tlala's trees to it and the script checks that it is
 still what SANY says.
 
