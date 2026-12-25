@@ -9,7 +9,7 @@ use crate::recall::{Here, Kind, Memory, Next};
 use crate::states::{Key, Lately, NONE, Path, States};
 use crate::value::{Data, Fault, Out, UNSET, Val};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// What is wrong with a spec.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +69,9 @@ const BATCH: u32 = 64;
 const FULL: usize = 1 << 12;
 
 /// Steps from some states, to look up together.
+/// Ranges of states for threads to take, and how many of them are taken.
+type Work = (Vec<(u32, u32)>, AtomicUsize);
+
 #[derive(Default)]
 struct Batch {
     /// The states, each with where its steps start.
@@ -80,6 +83,12 @@ struct Batch {
     vals: Vec<Val>,
     /// Steps to new states, and the numbers of these.
     new: Vec<(u32, u32)>,
+    /// The values of the states the steps are from, one after the other.
+    parents: Vec<Val>,
+    /// The rows that steps make anew, each with its place.
+    rows: Vec<(u32, u32)>,
+    /// The numbers for this thread's new states.
+    block: crate::states::Block,
 }
 
 struct Step {
@@ -89,6 +98,8 @@ struct Step {
     view: Option<Val>,
     /// Which of the batch's values are its state's, or [`NONE`].
     vals: u32,
+    /// Which of the batch's rows are new in its state.
+    rows: (u32, u32),
 }
 
 impl Batch {
@@ -97,6 +108,8 @@ impl Batch {
         self.steps.clear();
         self.keys.clear();
         self.vals.clear();
+        self.parents.clear();
+        self.rows.clear();
     }
 
     /// Adds a step from the worker's state, with the values of the next one if something in it `matters`.
@@ -111,7 +124,9 @@ impl Batch {
             }
         }
         self.keys.push(next.key);
-        self.steps.push(Step { changed: next.changed, in_model: true, view: None, vals });
+        let from = small(self.rows.len());
+        self.rows.extend_from_slice(next.rows);
+        self.steps.push(Step { changed: next.changed, in_model: true, view: None, vals, rows: (from, small(self.rows.len())) });
     }
 }
 
@@ -179,7 +194,7 @@ fn run(p: &Program, options: &Options) -> Report {
         trace: Vec::new(),
         lasso: None,
         generated: s.generated.load(Ordering::Relaxed),
-        distinct: s.states.len(),
+        distinct: s.states.count(),
         depth,
     };
     if let Some(found) = found {
@@ -261,8 +276,11 @@ impl Search<'_> {
 
     /// Adds one state; whether it is new.
     fn add_one(&self, w: &mut Worker, state: &[Val]) -> Out<bool> {
-        let (key, view) = self.key(w, &mut Lately::new(), state)?;
-        let (_, new) = self.states.add(&self.states.room(1), key, NONE, view);
+        let mut lately = w.lately.take().unwrap_or_else(|| Box::new(Lately::new()));
+        let key = self.key(w, &mut lately, state);
+        w.lately = Some(lately);
+        let (key, view) = key?;
+        let (_, new) = self.states.add(&self.states.room(1), key, NONE, view, None);
         self.states.done(usize::from(!new));
         Ok(new)
     }
@@ -301,32 +319,44 @@ impl Search<'_> {
     fn levels(&self, workers: &mut [Worker]) -> u32 {
         let mut from = 0;
         let mut depth = 0;
+        // The states of the level, as the thread that found them has them: a thread goes on from its own
+        // first, which are like those it has just worked on.
+        let mut lists: Vec<Vec<(u32, u32)>> = vec![Vec::new(); workers.len()];
         loop {
             let to = self.states.len();
             if from == to || self.stop.load(Ordering::Relaxed) {
                 return depth;
             }
             depth += 1;
-            let taken = AtomicU32::new(from);
-            if to - from < ALONE || workers.len() == 1 {
-                self.level(&mut workers[0], &taken, to);
+            if lists.iter().all(Vec::is_empty) {
+                // They were numbered one by one.
+                lists[0] = (from..to).step_by(BATCH as usize).map(|n| (n, (n + BATCH).min(to))).collect();
+            }
+            let count: u32 = lists.iter().flatten().map(|r| r.1 - r.0).sum();
+            let work: Vec<Work> = lists.iter_mut().map(|l| (std::mem::take(l), AtomicUsize::new(0))).collect();
+            let made: Vec<Mutex<Vec<(u32, u32)>>> = workers.iter().map(|_| Mutex::default()).collect();
+            if count < ALONE || workers.len() == 1 {
+                self.level(&mut workers[0], 0, &work, &made);
             } else {
                 std::thread::scope(|s| {
-                    for w in workers.iter_mut() {
-                        let taken = &taken;
-                        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || self.level(w, taken, to));
+                    for (me, w) in workers.iter_mut().enumerate() {
+                        let (work, made) = (&work, &made);
+                        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || self.level(w, me, work, made));
                         if let Err(e) = thread {
                             panic!("start a thread to check on: {e}");
                         }
                     }
                 });
             }
+            for (list, made) in lists.iter_mut().zip(made) {
+                *list = made.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
             from = to;
         }
     }
 
     /// Takes states of a level until none is left.
-    fn level(&self, w: &mut Worker, taken: &AtomicU32, to: u32) {
+    fn level(&self, w: &mut Worker, me: usize, work: &[Work], made: &[Mutex<Vec<(u32, u32)>>]) {
         let mut state = Vec::new();
         let mut path = Path::default();
         let mut generated = 0;
@@ -334,14 +364,19 @@ impl Search<'_> {
         let mut batch = Batch::default();
         let mut lately = w.lately.take().unwrap_or_else(|| Box::new(Lately::new()));
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(self.p, w, self.next, self.states.places())));
-        loop {
-            let from = taken.fetch_add(BATCH, Ordering::Relaxed);
-            if from >= to || self.stop.load(Ordering::Relaxed) {
+        let mut list = 0;
+        while list < work.len() {
+            let (ranges, taken) = &work[(me + list) % work.len()];
+            let Some(&(from, to)) = ranges.get(taken.fetch_add(1, Ordering::Relaxed)) else {
+                list += 1;
+                continue;
+            };
+            if self.stop.load(Ordering::Relaxed) {
                 break;
             }
             batch.clear();
-            for n in from..(from + BATCH).min(to) {
-                self.states.get(n, &mut state, &mut path);
+            for n in from..to {
+                self.states.get_near(n, &mut state, &mut path);
                 if let Err((stop, next)) = self.expand(w, &mut memory, &mut lately, (n, &state, &path), &mut batch) {
                     // The states found before it come first, and one of them may break an invariant.
                     self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
@@ -354,6 +389,11 @@ impl Search<'_> {
                 }
             }
             self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
+        }
+        self.states.close(&mut batch.block);
+        let mut mine = made[me].lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &(from, to) in &batch.block.taken {
+            mine.extend((from..to).step_by(BATCH as usize).map(|n| (n, (n + BATCH).min(to))));
         }
         w.memory = Some(memory);
         w.lately = Some(lately);
@@ -374,6 +414,7 @@ impl Search<'_> {
     ) -> Result<(), (Stop, Option<Vec<Val>>)> {
         let (n, state, near) = from;
         batch.from.push((n, batch.steps.len()));
+        batch.parents.extend_from_slice(state);
         let Some(next) = self.next else { return Ok(()) };
         let p = self.p;
         // A step has a key without its values, unless that is of something made of them.
@@ -484,7 +525,7 @@ impl Search<'_> {
             for i in first..last {
                 let step = &batch.steps[i];
                 let (at, new) = if step.in_model {
-                    let (at, new) = self.states.add(&keys, batch.keys[i], n, step.view);
+                    let (at, new) = self.states.add(&keys, batch.keys[i], n, step.view, Some(&mut batch.block));
                     if self.steps.is_some() {
                         steps.to.push(at);
                     }
@@ -501,7 +542,14 @@ impl Search<'_> {
             for (i, at) in batch.new.drain(..) {
                 let step = &batch.steps[i as usize];
                 // With a symmetry, the state in the store may be another than the one that was found.
-                if step.vals == NONE {
+                if step.vals == NONE && self.p.symmetry.is_empty() && self.p.view.is_none() {
+                    // The state it came from, with the rows that the step made anew.
+                    w.state.clear();
+                    w.state.extend_from_slice(&batch.parents[f * vars..(f + 1) * vars]);
+                    for &(place, row) in &batch.rows[step.rows.0 as usize..step.rows.1 as usize] {
+                        self.states.put_row(place, row, &mut w.state);
+                    }
+                } else if step.vals == NONE {
                     self.states.get(at, &mut w.state, &mut path);
                 } else {
                     w.state.clear();

@@ -69,6 +69,24 @@ impl<const W: usize> Rows<W> {
         n
     }
 
+    /// Room for `count` rows that one thread will [`Rows::put`]: the number of the first.
+    pub(crate) fn take(&self, count: u32) -> u32 {
+        self.len.fetch_add(count, Ordering::Relaxed)
+    }
+
+    /// Gives back the numbers from `from` to `end`, if they are the last that were given out.
+    pub(crate) fn give_back(&self, from: u32, end: u32) -> bool {
+        self.len.compare_exchange(end, from, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    }
+
+    pub(crate) fn put(&self, n: u32, row: [u32; W]) {
+        let new = || (0..ROWS).map(|_| [const { AtomicU32::new(0) }; W]).collect();
+        let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
+        for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
+            to.store(from, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn get(&self, n: u32) -> [u32; W] {
         let row = &self.chunks[n as usize / ROWS].get().expect("a number is given out once its row is in place")[n as usize % ROWS];
         std::array::from_fn(|i| row[i].load(Ordering::Relaxed))
