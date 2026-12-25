@@ -10,7 +10,7 @@ fn prints_its_version() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), concat!("tlala ", env!("CARGO_PKG_VERSION")));
 }
 
-fn tlala_parse(name: &str, src: &str) -> std::process::Output {
+fn tlala_parse(name: &str, src: impl AsRef<[u8]>) -> std::process::Output {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli");
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let file = dir.join(name);
@@ -63,7 +63,7 @@ fn parse_holds_a_module_to_its_file() {
         ("Name.txt", "Other", 0),
         ("tla", "Other", 0),
     ] {
-        let out = tlala_parse(file, &format!("---- MODULE {module} ----\nx == 1\n====\n"));
+        let out = tlala_parse(file, format!("---- MODULE {module} ----\nx == 1\n====\n"));
         assert_eq!(out.status.code(), Some(code), "{file}: {out:?}");
         assert_eq!(out.stdout.is_empty(), code == 1, "{file}: {out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -72,6 +72,28 @@ fn parse_holds_a_module_to_its_file() {
     let out = tlala_parse("Cut.tla", "---- MODULE Cut ----\nx == 1\n");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cut.tla:3:1: module `Cut` has no end"), "{out:?}");
+}
+
+/// A file with a byte order mark, or with bytes that aren't UTF-8 in comments, is read; elsewhere such a
+/// byte is a syntax error at its place, not a file that can't be read (#34).
+#[test]
+fn parse_reads_files_that_are_not_plain_utf8() {
+    let out = tlala_parse("Bom.tla", b"\xEF\xBB\xBF---- MODULE Bom ----\nx == 1\n====\n");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    // The mark takes no column.
+    let out = tlala_parse("BomOther.tla", b"\xEF\xBB\xBF---- MODULE Bom ----\nx == 1\n====\n");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("BomOther.tla:1:13: module `Bom`"), "{out:?}");
+
+    let out = tlala_parse("Latin.tla", b"\xE9\n---- MODULE Latin ----\n\\* abc\xE9\nx == (* \xE9 *) 1\n====\n\xE9\n");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for (src, place) in [(&b"abc\xE9 == 1"[..], "2:4"), (b"x == (* \xE9 *) \"abc\xE9\"", "2:18")] {
+        let out = tlala_parse("Latin.tla", [b"---- MODULE Latin ----\n", src, b"\n====\n"].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&format!("Latin.tla:{place}: byte 0xE9 isn't UTF-8")), "{err}");
+    }
 }
 
 /// Standard input has no name to hold the module to.
@@ -102,7 +124,7 @@ fn parse_of_a_missing_file_is_its_own_exit_code() {
 #[test]
 fn parse_of_too_deep_nesting_is_an_error_at_its_place() {
     let n = 100_000;
-    let out = tlala_parse("Deep.tla", &format!("---- MODULE Deep ----\nX == {}1{}\n====\n", "(".repeat(n), ")".repeat(n)));
+    let out = tlala_parse("Deep.tla", format!("---- MODULE Deep ----\nX == {}1{}\n====\n", "(".repeat(n), ")".repeat(n)));
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(out.stdout.is_empty(), "{out:?}");
     // The module is one level and the body another, so the 4,000th parenthesis, at column 4,005,
@@ -114,7 +136,7 @@ fn parse_of_too_deep_nesting_is_an_error_at_its_place() {
 /// A flat chain is a tree as deep as it is long: it parses, and the tree drops (#36).
 #[test]
 fn parse_of_a_million_terms_succeeds() {
-    let out = tlala_parse("Long.tla", &format!("---- MODULE Long ----\nX == 1{}\n====\n", " + 1".repeat(1_000_000)));
+    let out = tlala_parse("Long.tla", format!("---- MODULE Long ----\nX == 1{}\n====\n", " + 1".repeat(1_000_000)));
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("module Long, 0 constants, 0 variables, 1 definitions"));
 }
@@ -135,11 +157,11 @@ fn parse_reads_number_forms_and_closure_postfixes() {
     let forms =
         [r"\b101", r"\o17", r"\hFF", "1.5", "1 .5", "1. 5", r"\b1.5", "1..5", "r.1a", "1.5e3", "S^+", "S^*", "S^#", r"S^+ \cup T^*"];
     for e in forms {
-        let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
+        let out = tlala_parse("Num.tla", format!("---- MODULE Num ----\nX == {e}\n====\n"));
         assert_eq!(out.status.code(), Some(0), "{e}: {}", String::from_utf8_lossy(&out.stderr));
     }
     for e in [".5", "1.", "1.5.6", "r.1", r"\b102"] {
-        let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
+        let out = tlala_parse("Num.tla", format!("---- MODULE Num ----\nX == {e}\n====\n"));
         assert_eq!(out.status.code(), Some(1), "{e}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
@@ -162,4 +184,82 @@ fn parse_table_has_a_line_for_every_file() {
     let rows: Vec<Vec<&str>> = said.lines().map(|l| l.split('\t').collect()).collect();
     let short: Vec<_> = rows.iter().map(|r| (r[0], r[1], r.len())).collect();
     assert_eq!(short, [("Good.tla", "0", 3), ("Bad.tla", "1", 3), ("None.tla", "3", 3)], "{said}");
+}
+
+/// Commits `files` to a new repository `name` in `dir`, and returns its line of a pins file.
+#[cfg(unix)]
+fn pinned_repo(dir: &std::path::Path, name: &str, files: &[(&str, &str)]) -> String {
+    let repo = dir.join(name);
+    std::fs::create_dir_all(&repo).expect("make the repository");
+    for (file, src) in files {
+        std::fs::write(repo.join(file), src).expect("write a file");
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("git prints UTF-8").trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "specs"]);
+    format!("repo\t{name}\tfile://{}\t{}\n", repo.display(), git(&["rev-parse", "HEAD"]))
+}
+
+/// `compare/parse.sh` records every file's exit code and names what isn't read yet. It fails on a syntax
+/// error, and on a repository it can't fetch or that has no spec, where it writes no table (#18).
+#[cfg(unix)]
+#[test]
+fn compare_parse_records_each_file_and_its_exit_code() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("compare-parse");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear the test directory");
+    }
+    let ok = ("Ok.tla", "---- MODULE Ok ----\n====\n");
+    let good = pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == I!Y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
+    let bad = pinned_repo(&dir, "bad", &[("Bad.tla", "---- MODULE Bad ----\nX ==\n====\n")]);
+    let none = pinned_repo(&dir, "none", &[("README.md", "no specs\n")]);
+    let gone = format!("repo\tgone\tfile://{}\t{}\n", dir.join("gone").display(), "0".repeat(40));
+
+    // The exit code, the table if there is one, and what went to stderr.
+    let run = |pins: &str| {
+        std::fs::write(dir.join("pins.tsv"), pins).expect("write the pins");
+        let out = Command::new("bash")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/compare/parse.sh"))
+            .args([env!("CARGO_BIN_EXE_tlala"), "pins.tsv", "table.tsv"])
+            .current_dir(&dir)
+            .env("COMPARE_DIR", "work")
+            .output()
+            .expect("run compare/parse.sh");
+        let table = std::fs::read_to_string(dir.join("table.tsv")).ok();
+        if table.is_some() {
+            std::fs::remove_file(dir.join("table.tsv")).expect("remove the table");
+        }
+        (out.status.code(), table, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let read = "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:7: `!`, as in an instance's operator `M!Op`, \
+                is valid TLA+ that tlala doesn't read yet\n";
+    let (code, table, err) = run(&good);
+    assert_eq!((code, table.as_deref()), (Some(0), Some(read)), "{err}");
+
+    let (code, table, err) = run(&format!("{good}{bad}"));
+    let table = table.expect("a table with the failure in it");
+    assert_eq!(code, Some(1), "{err}");
+    assert!(table.starts_with(read) && table.contains("\nbad/Bad.tla\t1\t3:1: expected an expression"), "{table}");
+
+    for (pins, says) in [
+        (format!("{good}{none}"), "none has no .tla file"),
+        (format!("{good}{gone}"), "gone can't be fetched"),
+        ("# nothing\n".to_owned(), "names no repository"),
+    ] {
+        let (code, table, err) = run(&pins);
+        assert_eq!((code, table), (Some(1), None), "{err}");
+        assert!(err.contains(says), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
