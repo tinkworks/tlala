@@ -9,7 +9,7 @@ fn prints_its_version() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), concat!("tlala ", env!("CARGO_PKG_VERSION")));
 }
 
-fn tlala_parse(name: &str, src: &str) -> std::process::Output {
+fn tlala_parse(name: &str, src: impl AsRef<[u8]>) -> std::process::Output {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli");
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let file = dir.join(name);
@@ -62,7 +62,7 @@ fn parse_holds_a_module_to_its_file() {
         ("Name.txt", "Other", 0),
         ("tla", "Other", 0),
     ] {
-        let out = tlala_parse(file, &format!("---- MODULE {module} ----\nx == 1\n====\n"));
+        let out = tlala_parse(file, format!("---- MODULE {module} ----\nx == 1\n====\n"));
         assert_eq!(out.status.code(), Some(code), "{file}: {out:?}");
         assert_eq!(out.stdout.is_empty(), code == 1, "{file}: {out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -71,6 +71,28 @@ fn parse_holds_a_module_to_its_file() {
     let out = tlala_parse("Cut.tla", "---- MODULE Cut ----\nx == 1\n");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cut.tla:3:1: module `Cut` has no end"), "{out:?}");
+}
+
+/// A file with a byte order mark, or with bytes that aren't UTF-8 in comments, is read; elsewhere such a
+/// byte is a syntax error at its place, not a file that can't be read (#34).
+#[test]
+fn parse_reads_files_that_are_not_plain_utf8() {
+    let out = tlala_parse("Bom.tla", b"\xEF\xBB\xBF---- MODULE Bom ----\nx == 1\n====\n");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    // The mark takes no column.
+    let out = tlala_parse("BomOther.tla", b"\xEF\xBB\xBF---- MODULE Bom ----\nx == 1\n====\n");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("BomOther.tla:1:13: module `Bom`"), "{out:?}");
+
+    let out = tlala_parse("Latin.tla", b"\xE9\n---- MODULE Latin ----\n\\* abc\xE9\nx == (* \xE9 *) 1\n====\n\xE9\n");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for (src, place) in [(&b"abc\xE9 == 1"[..], "2:4"), (b"x == (* \xE9 *) \"abc\xE9\"", "2:18")] {
+        let out = tlala_parse("Latin.tla", [b"---- MODULE Latin ----\n", src, b"\n====\n"].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&format!("Latin.tla:{place}: byte 0xE9 isn't UTF-8")), "{err}");
+    }
 }
 
 /// Standard input has no name to hold the module to.
@@ -101,7 +123,7 @@ fn parse_of_a_missing_file_is_its_own_exit_code() {
 #[test]
 fn parse_of_too_deep_nesting_is_an_error_at_its_place() {
     let n = 100_000;
-    let out = tlala_parse("Deep.tla", &format!("---- MODULE Deep ----\nX == {}1{}\n====\n", "(".repeat(n), ")".repeat(n)));
+    let out = tlala_parse("Deep.tla", format!("---- MODULE Deep ----\nX == {}1{}\n====\n", "(".repeat(n), ")".repeat(n)));
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(out.stdout.is_empty(), "{out:?}");
     // The module is one level and the body another, so the 4,000th parenthesis, at column 4,005,
@@ -113,7 +135,7 @@ fn parse_of_too_deep_nesting_is_an_error_at_its_place() {
 /// A flat chain is a tree as deep as it is long: it parses, and the tree drops (#36).
 #[test]
 fn parse_of_a_million_terms_succeeds() {
-    let out = tlala_parse("Long.tla", &format!("---- MODULE Long ----\nX == 1{}\n====\n", " + 1".repeat(1_000_000)));
+    let out = tlala_parse("Long.tla", format!("---- MODULE Long ----\nX == 1{}\n====\n", " + 1".repeat(1_000_000)));
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("module Long, 0 constants, 0 variables, 1 definitions"));
 }
@@ -134,11 +156,11 @@ fn parse_reads_number_forms_and_closure_postfixes() {
     let forms =
         [r"\b101", r"\o17", r"\hFF", "1.5", "1 .5", "1. 5", r"\b1.5", "1..5", "r.1a", "1.5e3", "S^+", "S^*", "S^#", r"S^+ \cup T^*"];
     for e in forms {
-        let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
+        let out = tlala_parse("Num.tla", format!("---- MODULE Num ----\nX == {e}\n====\n"));
         assert_eq!(out.status.code(), Some(0), "{e}: {}", String::from_utf8_lossy(&out.stderr));
     }
     for e in [".5", "1.", "1.5.6", "r.1", r"\b102"] {
-        let out = tlala_parse("Num.tla", &format!("---- MODULE Num ----\nX == {e}\n====\n"));
+        let out = tlala_parse("Num.tla", format!("---- MODULE Num ----\nX == {e}\n====\n"));
         assert_eq!(out.status.code(), Some(1), "{e}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }

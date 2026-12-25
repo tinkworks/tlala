@@ -10,9 +10,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// Exit codes: 0 every file parsed; 1 a spec has a syntax error, nests too deep or isn't named as its
-/// file; 2 the command line is wrong (clap's); 3 a file can't be read; 4 a spec uses TLA+ that tlala
-/// doesn't read yet, and has no error.
+/// Exit codes: 0 every file parsed; 1 a spec has a syntax error, nests too deep, isn't named as its
+/// file or has bytes that aren't UTF-8 outside its comments; 2 the command line is wrong (clap's); 3 a file
+/// can't be read; 4 a spec uses TLA+ that tlala doesn't read yet, and has no error.
 const SYNTAX: u8 = 1;
 const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
@@ -55,7 +55,7 @@ fn module_name(file: &Path) -> Option<String> {
 /// Parses one file and prints what it holds; returns its exit code.
 fn parse_one(file: &Path) -> u8 {
     let shown = file.display();
-    let src = match std::fs::read_to_string(file) {
+    let src = match std::fs::read(file) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{shown}: {e}");
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn every_target_spec_parses() {
         for src in super::SPECS {
-            if let Err(e) = super::parser::parse(src, None) {
+            if let Err(e) = super::parser::parse(src.as_bytes(), None) {
                 let line = src.lines().nth(e.line - 1).unwrap_or("");
                 panic!("{}:{}: {}\n{line}", e.line, e.col, e.msg);
             }

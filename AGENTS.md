@@ -22,7 +22,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 ## Map
 
 - `src/main.rs`: the command line, its exit codes, and the test that every target spec parses.
-- `src/lexer.rs`: text to tokens of 16 bytes, each with its place in the text and its column with tab
+- `src/lexer.rs`: a file's bytes to text (`Source`: what isn't UTF-8 is an error outside comments), and
+  text to tokens of 16 bytes, each with its place in the text and its column with tab
   stops; one `Tok` per operator, whatever its spelling. A line and column are counted only for an error.
 - `src/parser.rs`: tokens to `src/ast.rs`, by SANY's precedence ranges (`sany/operators.txt`, which a
   test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column,
@@ -38,6 +39,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `sany/known-gaps.tsv` lists the files they disagree on, and only shrinks. `sany/corpus/proofs/`
   and `sany/corpus/operators/`: proofs, and operator symbols, numbers, labels, nested modules and instances,
   that SANY accepts and mistakes it rejects, one per file; `sany/corpus/nesting/`: nesting both parse;
+  `sany/corpus/encoding/`: byte order marks and bytes that aren't UTF-8;
   `sany/corpus/precedence/`: bulleted lists. `scripts/precedence-cases.sh` adds a module per mix of
   two or three operators to the corpus. `sany/trees.tsv`: expressions with SANY's tree of each, from
   `sany/Tree.java`; a parser test holds tlala's trees to them.
