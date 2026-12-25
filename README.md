@@ -66,6 +66,11 @@ release builds, the median of 15 runs of each in turn:
 /usr/bin/time -l target/release/tlala parse target/Big.tla # GNU time: -v
 ```
 
+Tokens are read as the parser gets to them, so a long module takes the memory of its text and its tree. With
+`seq 14200` for `seq 400` (72 MB) it takes 0.4 s and 220 MB at most; before that, at `e11a53c`, 0.5 s and
+463 MB. Measured 2026-12-25 on a 4-core Intel Xeon x86-64 Linux VM, on release builds, the median of 5 runs of
+each in turn, by the peak that `wait4` gives, which is what `/usr/bin/time` prints.
+
 ## Compared with SANY in CI
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for

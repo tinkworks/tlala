@@ -25,6 +25,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/lexer.rs`: a file's bytes to text (`Source`: what isn't UTF-8 is an error outside comments), and
   text to tokens of 16 bytes, each with its place in the text and its column with tab
   stops; one `Tok` per operator, whatever its spelling. A line and column are counted only for an error.
+  `Tokens` reads them as the parser gets to them and holds a few at a time: to look further ahead than a
+  few, `reach` first.
 - `src/parser.rs`: tokens to `src/ast.rs`, by SANY's precedence ranges (`sany/operators.txt`, which a
   test holds it to), and overlapping ranges are an error; junction lists end at their bullets' column,
   in brackets too. What tlala doesn't read yet is noted and parsed over, so a later syntax error wins.
