@@ -57,6 +57,7 @@ struct Recursive {
     domain: Option<NodeId>,
     /// Whether it is of the next state.
     primed: bool,
+    level: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -123,6 +124,20 @@ const DEEPEST: usize = 20_000;
 
 type Key = (usize, usize, u32);
 
+/// The levels of the definitions that one being worked out uses, until they are certain: definitions that
+/// call each other are gone through again until none has more in it.
+#[derive(Default)]
+struct Leveling {
+    /// What is found so far, never too much.
+    found: HashMap<Key, u8>,
+    /// The definitions reached in this round, and whether each is done.
+    reached: HashMap<Key, bool>,
+    /// Whether one was used before it was done.
+    cyclic: bool,
+    /// Whether this round found more than the one before.
+    more: bool,
+}
+
 struct Compiler<'t> {
     sources: &'t [Source],
     by_name: &'t HashMap<String, usize>,
@@ -144,12 +159,19 @@ struct Compiler<'t> {
     /// The body of `Next`, to know it where a fairness condition is of it.
     next: Option<(ExprId, usize, usize)>,
     levels: HashMap<Key, u8>,
+    /// The levels being worked out.
+    leveled: Leveling,
     copying: Vec<Key>,
     frames: Vec<Frame>,
     frame_ids: u32,
     at: (u32, u32),
     depth: usize,
     assumes: Vec<(ExprId, usize, usize)>,
+}
+
+/// The level of what is in `scope`: where that is primed, a variable is its next value.
+fn in_scope(level: u8, scope: &Scope) -> u8 {
+    if scope.primed && level & LEVEL_VARS != 0 { level | PRIMES } else { level }
 }
 
 fn key(g: &Global) -> Key {
@@ -202,6 +224,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         leveling: false,
         next: None,
         levels: HashMap::new(),
+        leveled: Leveling::default(),
         copying: Vec::new(),
         frames: Vec::new(),
         frame_ids: 0,
@@ -725,7 +748,7 @@ impl<'t> Compiler<'t> {
                             Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope: inside.clone() }))
                         } else {
                             let recursive = inside.with(t.name(def.name), Bind::Const(FALSE));
-                            all |= c.level(def.body, &c.opaque(&recursive, def))?;
+                            all |= c.def_level(def, &inside, &recursive)?;
                             Bind::Const(FALSE)
                         };
                         inside = inside.with(t.name(def.name), bind);
@@ -744,6 +767,22 @@ impl<'t> Compiler<'t> {
             }
             Ok(all)
         })
+    }
+
+    /// The level of `def`: of its body, with the names of `within`, and of the sets that bound it if it is a
+    /// function, which are in `scope`.
+    fn def_level(&mut self, def: &Def, scope: &Scope<'t>, within: &Scope<'t>) -> Out<u8> {
+        let level = self.level(def.body, &self.opaque(within, def))?;
+        Ok(level | self.bounds_level(def, scope)?)
+    }
+
+    fn bounds_level(&mut self, def: &Def, scope: &Scope<'t>) -> Out<u8> {
+        let t = self.tree(scope.tree);
+        let mut level = 0;
+        for set in t.list(def.fn_bounds).filter_map(|b| t[b].set) {
+            level |= self.level(set, scope)?;
+        }
+        Ok(level)
     }
 
     /// `scope` with `def`'s parameters, which say nothing of what they are.
@@ -779,30 +818,58 @@ impl<'t> Compiler<'t> {
             Bind::Var(_) => LEVEL_VARS,
             Bind::Mapped(_, b) => return self.bind_level(b),
             Bind::Lazy(_, _, c) | Bind::Op(c) => {
-                let t = self.tree(c.scope.tree);
-                let body = match c.body {
-                    Body::Expr(e) => e,
-                    Body::Function(d) => t[d].body,
+                let scope = c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)));
+                let level = match c.body {
+                    Body::Expr(e) => self.level(e, &scope)?,
+                    Body::Function(d) => self.def_level(&self.tree(c.scope.tree)[d], &scope, &scope)?,
                     Body::Instance(_) => return Ok(0),
                 };
-                let scope = c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)));
-                let primed = if c.scope.primed { PRIMES } else { 0 };
-                let level = self.level(body, &scope)?;
-                if level & LEVEL_VARS != 0 { level | primed } else { level }
+                in_scope(level, &c.scope)
             }
-            Bind::Def(g) => {
-                if let Some(&level) = self.levels.get(&key(g)) {
-                    return Ok(level);
-                }
-                self.levels.insert(key(g), 0);
-                let def = &self.tree(g.tree)[g.def];
-                let scope = self.opaque(&Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false }, def);
-                let level = self.level(def.body, &scope)?;
-                self.levels.insert(key(g), level);
-                level
-            }
+            Bind::Recursive(r) => r.level,
+            Bind::Def(g) => return self.global_level(g),
             _ => 0,
         })
+    }
+
+    fn global_level(&mut self, g: &Global) -> Out<u8> {
+        if let Some(&level) = self.levels.get(&key(g)) {
+            return Ok(level);
+        }
+        if !self.leveled.reached.is_empty() {
+            return self.level_once(g);
+        }
+        // The first one asked for: what it uses is certain when it is.
+        let level = loop {
+            let level = self.level_once(g);
+            let round = &mut self.leveled;
+            round.reached.clear();
+            let again = std::mem::take(&mut round.cyclic) & std::mem::take(&mut round.more);
+            if level.is_err() || !again {
+                break level;
+            }
+        };
+        let found = std::mem::take(&mut self.leveled.found);
+        if level.is_ok() {
+            self.levels.extend(found);
+        }
+        level
+    }
+
+    /// The level of `g` as far as this round knows: each definition is gone through once in a round.
+    fn level_once(&mut self, g: &Global) -> Out<u8> {
+        let known = self.leveled.found.get(&key(g)).copied().unwrap_or(0);
+        if let Some(&done) = self.leveled.reached.get(&key(g)) {
+            self.leveled.cyclic |= !done;
+            return Ok(known);
+        }
+        self.leveled.reached.insert(key(g), false);
+        let scope = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+        let level = known | self.def_level(&self.tree(g.tree)[g.def], &scope, &scope)?;
+        self.leveled.reached.insert(key(g), true);
+        self.leveled.found.insert(key(g), level);
+        self.leveled.more |= level != known;
+        Ok(level)
     }
 
     // Nodes.
@@ -1387,7 +1454,7 @@ impl<'t> Compiler<'t> {
     }
 
     /// Whether the value of `node` may depend on the variables. It looks at what was compiled, for
-    /// [`Compiler::level`] doesn't see what a recursive definition or a function's bound reads.
+    /// [`Compiler::level`] doesn't say what a value bound to a node reads.
     fn reads_variables(&self, node: NodeId) -> bool {
         let (mut todo, mut seen) = (vec![node], HashSet::new());
         while let Some(n) = todo.pop() {
@@ -1423,7 +1490,7 @@ impl<'t> Compiler<'t> {
                 Bind::Instance(of)
             } else if mentions(t, def.body, name) {
                 self.recursive_let(name, def, &inside)?
-            } else if !def.params.is_empty() || self.level(def.body, &inside)? & (PRIMES | TEMPORAL) != 0 {
+            } else if !def.params.is_empty() || self.def_level(def, &inside, &inside)? & (PRIMES | TEMPORAL) != 0 {
                 Bind::Op(of)
             } else {
                 let node = self.body(body, &inside)?;
@@ -1437,14 +1504,16 @@ impl<'t> Compiler<'t> {
     /// Makes a function of a `LET`'s operator or function that uses itself.
     fn recursive_let(&mut self, name: &'t str, def: &'t Def, scope: &Scope<'t>) -> Out<Bind<'t>> {
         let t = self.tree(scope.tree);
-        if self.level(def.body, &self.opaque(scope, def).with(name, Bind::Const(FALSE)))? & (PRIMES | TEMPORAL) != 0 {
+        let level = self.level(def.body, &self.opaque(scope, def).with(name, Bind::Const(FALSE)))?;
+        if level & (PRIMES | TEMPORAL) != 0 {
             return fault(format!("the recursive `{name}` has primes: that can't be checked yet"));
         }
+        let level = in_scope(level | self.bounds_level(def, scope)?, scope);
         let func = self.new_func(name, if def.fn_bounds.is_empty() { def.params.len() } else { 1 });
         let domain = if def.fn_bounds.is_empty() { None } else { Some(self.domain(def, scope)?) };
         self.enter(self.p.funcs[func as usize].params, CAPTURED);
         let primed = scope.primed;
-        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), domain: None, primed }));
+        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), domain: None, primed, level }));
         // Inside, the function's domain is worked out again where it is asked for.
         let mut inside = scope.with(name, me);
         let body = if def.fn_bounds.is_empty() {
@@ -1469,7 +1538,7 @@ impl<'t> Compiler<'t> {
         f.captured = crate::lexer::small(frame.captured.len());
         // The values it captures go after its arguments.
         let captured = self.node(Op::SeqOf, &frame.captured);
-        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, domain, primed })))
+        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, domain, primed, level })))
     }
 
     fn new_func(&mut self, name: &str, params: usize) -> u32 {
