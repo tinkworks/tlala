@@ -9,6 +9,7 @@
 #   compare/run.sh mutants    check each broken spec of compare/mutants.tsv with every tool
 #   compare/run.sh shortest   rerun TLC with one worker where a Rust checker's counterexample is shorter
 #   compare/run.sh cases      the small cases of compare/cases/ (one construct each)
+#   compare/run.sh parse      tlala parse on every module, into compare/results/parse.tsv
 #   compare/run.sh report     write compare/results/*.tsv from the runs, then RESULTS.md
 #
 # Needs: git, curl, java 11+, python3, cargo (1.88+) and a C compiler (tlx builds tree-sitter).
