@@ -155,6 +155,13 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ("name", SPEC.to_owned(), "INIT Init\nNEXT Nxt\n", 5, "`Nxt`"),
         ("value", SPEC.replace("x < 2", "x < \"a\""), CONFIG, 5, "T.tla:6:11: expected an integer, found \"a\""),
         ("unassigned", SPEC.replace("Init == x = 0", "Init == x = x"), CONFIG, 5, "x"),
+        (
+            "nested",
+            SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
+            CONFIG,
+            5,
+            "an instance in a LET of a module within this one",
+        ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
     ] {

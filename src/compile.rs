@@ -229,6 +229,8 @@ struct Compiler<'t> {
     at: (u32, u32),
     depth: usize,
     assumes: Vec<(ExprId, usize, usize)>,
+    /// The constants that the config puts another name in place of, and the modules they are in.
+    put_in: Vec<(&'t str, usize, usize)>,
 }
 
 /// The level of what is in `scope`: where that is primed, a variable is its next value.
@@ -257,6 +259,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         mapped: 0,
         unused: Vec::new(),
         no_behavior: false,
+        constants: Vec::new(),
         assumes: Vec::new(),
         init: none,
         next: None,
@@ -306,6 +309,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         at: (0, 0),
         depth: 0,
         assumes: Vec::new(),
+        put_in: Vec::new(),
     };
     c.all().map_err(|mut e| {
         e.at.get_or_insert(c.at);
@@ -334,6 +338,7 @@ impl<'t> Compiler<'t> {
         self.lines_count(root)?;
         self.lines_hold(root)?;
         let scope = Scope { names: None, ctx: root, tree: 0, primed: false };
+        self.constants_first()?;
         for (e, ctx, tree) in std::mem::take(&mut self.assumes) {
             let scope = Scope { names: None, ctx, tree, primed: false };
             let root = self.root(|c| c.expr(e, &scope))?;
@@ -612,6 +617,19 @@ impl<'t> Compiler<'t> {
             || m.extends.iter().any(|&e| self.module(t.text(e), tree).is_some_and(|(tree, m)| self.declares(tree, m, seen)))
     }
 
+    /// What the config has in place of the constants, which TLC works out before the first state.
+    fn constants_first(&mut self) -> Out<()> {
+        for (name, ctx, tree) in std::mem::take(&mut self.put_in) {
+            let scope = Scope { names: None, ctx, tree, primed: false };
+            let Some(bind) = self.find(name, &scope) else {
+                return fault(format!("the config has something in place of the constant `{name}` that the spec doesn't define"));
+            };
+            let root = self.root(|c| c.used(&bind, &[], &scope))?;
+            self.p.constants.push(root);
+        }
+        Ok(())
+    }
+
     /// Fails where a line of the config replaces what isn't there.
     fn lines_count(&mut self, root: usize) -> Out<()> {
         for (name, c, line) in &self.config.constants {
@@ -677,13 +695,6 @@ impl<'t> Compiler<'t> {
                 && takes != wants
             {
                 return wrong("which takes another number of arguments");
-            }
-            if let (Some(_), Some(0), Bind::Def(g)) = (declared, takes, &by.bind) {
-                let scope = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
-                let body = self.tree(g.tree)[g.def].body;
-                if self.level(body, &scope)? != 0 {
-                    return wrong("a constant, and it isn't one");
-                }
             }
         }
         Ok(())
@@ -989,6 +1000,9 @@ impl<'t> Compiler<'t> {
                         } else {
                             self.given_constant(name)?
                         };
+                        if with.is_none() && d.arity == 0 && matches!(bind, Bind::Other(_)) {
+                            self.put_in.push((name, ctx, tree));
+                        }
                         self.put(ctx, name, Entry::declared(bind, tree, place_of(d)));
                     }
                 }
@@ -1149,7 +1163,7 @@ impl<'t> Compiler<'t> {
             moved: RefCell::default(),
         };
         let Some((tree, module)) = self.module(name, scope.tree) else { return fault(format!("no module `{name}`")) };
-        if module != self.tree(tree).main_module() && scope.names.is_some() {
+        if module != self.tree(tree).main_module() && !self.named.contains(&(scope.tree, i.number().get())) {
             return fault("an instance in a LET of a module within this one: SANY fails for that");
         }
         self.fill(ctx, tree, module, Some(&with))?;
