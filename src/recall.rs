@@ -113,9 +113,9 @@ struct Piece {
     rest: u32,
     /// How often that happened.
     rests: u32,
-    /// For `<<A>>_v` as it is asked of steps: the variables of `v`. The piece is `A`, and the whole holds
-    /// only of a step that changes one of them.
-    moves: u128,
+    /// For `<<A>>_v` as it is asked of steps: the variables of `v`, in its order. The piece is `A`, and the
+    /// whole holds only of a step that changes one of them.
+    moves: Vec<u32>,
 }
 
 impl Piece {
@@ -600,7 +600,7 @@ impl Memory {
             plain: reach.unsteady,
             rest: 0,
             rests: 0,
-            moves: 0,
+            moves: Vec::new(),
         }
     }
 
@@ -1255,9 +1255,8 @@ impl Memory {
         self.frame = literals.iter().map(|l| l.0.frame).chain([self.frame]).max().unwrap_or(0);
         self.literals.clear();
         for l in literals {
-            let (node, moves) = angle(p, l.0.id).filter(|_| l.1).unwrap_or((l.0.id, 0));
+            let (node, moves) = angle(p, l.0.id).filter(|_| l.1).unwrap_or((l.0.id, Vec::new()));
             let mut piece = self.piece(p, Vec::new(), What::Test(node));
-            piece.when = if l.1 { must_stay(p, node, 0) } else { 0 };
             piece.moves = moves;
             self.literals.push(piece);
         }
@@ -1270,11 +1269,9 @@ impl Memory {
         }
         self.another();
         let mut all = std::mem::take(&mut self.literals);
-        // One that only holds of steps that leave some variables as they are doesn't of a step that changes one
-        // of them; `<<A>>_v` doesn't of a step that changes none of `v`.
-        let may = |l: &Piece| l.when & changed == 0 && (l.moves == 0 || l.moves & changed != 0);
-        let done = all.iter_mut().enumerate().filter(|l| which(l.0) && may(l.1)).try_for_each(|(i, l)| {
-            row[i / 64] |= u64::from(self.holds(p, w, l)?) << (i % 64);
+        let done = all.iter_mut().enumerate().filter(|l| which(l.0)).try_for_each(|(i, l)| {
+            let holds = (l.moves.is_empty() || moved(p, w, &l.moves, changed)?) && self.holds(p, w, l)?;
+            row[i / 64] |= u64::from(holds) << (i % 64);
             Ok(())
         });
         self.literals = all;
@@ -1331,46 +1328,40 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
     matches!(p.nodes[n as usize].op, Op::Or).then(|| same(p, p.kids(n)[0])).flatten()
 }
 
+/// Whether a step that changes the variables in `changed` changes one of `vars`. Each is compared, up to the
+/// first that differs, as `~(v' = v)` does: two values that can't be compared are an error.
+fn moved(p: &Program, w: &Worker, vars: &[u32], changed: u128) -> Out<bool> {
+    for &v in vars.iter().filter(|&&v| changed >> v & 1 == 1) {
+        if !p.values.eq(w.next[v as usize], w.state[v as usize])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `<<A>>_v` as it is compiled, `~(v' = v) /\ A` with the tuple compared part by part: `A`, and the variables
-/// of `v`.
-fn angle(p: &Program, n: NodeId) -> Option<(NodeId, u128)> {
-    fn same(p: &Program, n: NodeId) -> Option<u128> {
+/// of `v` in the order in which they are compared.
+fn angle(p: &Program, n: NodeId) -> Option<(NodeId, Vec<u32>)> {
+    fn same(p: &Program, n: NodeId, vars: &mut Vec<u32>) -> bool {
         let kids = p.kids(n);
         match p.nodes[n as usize].op {
-            Op::And => kids.iter().try_fold(0, |all, &k| Some(all | same(p, k)?)),
+            Op::And => kids.iter().all(|&k| same(p, k, vars)),
             Op::Eq => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
-                (Op::Prime(v), Op::Var(u)) if u == v => Some(1 << v),
-                _ => None,
+                (Op::Prime(v), Op::Var(u)) if u == v => {
+                    vars.push(v);
+                    true
+                }
+                _ => false,
             },
-            _ => None,
+            _ => false,
         }
     }
     let kids = p.kids(n);
     if !matches!(p.nodes[n as usize].op, Op::And) || kids.len() != 2 || !matches!(p.nodes[kids[0] as usize].op, Op::Not) {
         return None;
     }
-    Some((kids[1], same(p, p.kids(kids[0])[0])?))
-}
-
-/// The variables that a step leaves as they are whenever the condition `n` holds of it: those that every way
-/// to make it hold says are unchanged.
-fn must_stay(p: &Program, n: NodeId, depth: u32) -> u128 {
-    if depth > 64 {
-        return 0;
-    }
-    let kids = p.kids(n);
-    match p.nodes[n as usize].op {
-        Op::And => kids.iter().fold(0, |all, &k| all | must_stay(p, k, depth + 1)),
-        Op::Or => kids.iter().fold(u128::MAX, |all, &k| all & must_stay(p, k, depth + 1)),
-        Op::Eq => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
-            (Op::Prime(v), Op::Var(u)) if u == v => 1 << v,
-            _ => 0,
-        },
-        Op::If => must_stay(p, kids[1], depth + 1) & must_stay(p, kids[2], depth + 1),
-        Op::Memo(_) | Op::Let(_) | Op::Exists(_) => must_stay(p, kids[0], depth + 1),
-        Op::Call(f) => must_stay(p, p.funcs[f as usize].body, depth + 1),
-        _ => 0,
-    }
+    let mut vars = Vec::new();
+    same(p, p.kids(kids[0])[0], &mut vars).then_some((kids[1], vars))
 }
 
 /// The value of a part of `whole`.

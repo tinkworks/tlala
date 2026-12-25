@@ -245,6 +245,9 @@ Taken.two.cfg	0	pass	2	0
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
+Unlike.stays.cfg	255	error		0
+Unlike.turned.cfg	75	error		0
+Unlike.turns.cfg	255	error		0
 Unused.always.cfg	13	temporal property		3
 Unused.can.cfg	0	pass	2	0
 Unused.let.cfg	13	temporal property		3

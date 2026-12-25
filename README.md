@@ -68,7 +68,7 @@ one definition that both modules have.
 **Not found yet:** SANY refuses a spec for a level error, as `[](x' = 0)` or an `Init` with a prime in it. tlala doesn't look for
 those: it takes such a spec, or fails only when it comes to that part.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 268 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 271 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. For all of tinkworks'
