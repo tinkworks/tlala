@@ -15,6 +15,7 @@ mod parser;
 #[cfg_attr(not(test), expect(dead_code, reason = "trace validation and tear models (#7, #8) show a spec's state with it"))]
 mod print;
 mod program;
+mod prove;
 mod recall;
 mod states;
 mod table;
@@ -33,6 +34,10 @@ const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
 /// For `check`: the spec or its config asks for something that has no value.
 const EVALUATION: u8 = 5;
+/// For `prove`: Lean isn't there or didn't do its work.
+const TOOL: u8 = 6;
+/// For `prove`: Lean takes the file, but it doesn't prove what it says.
+const UNPROVED: u8 = 14;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -67,6 +72,15 @@ enum Cmd {
         #[arg(long)]
         no_deadlock: bool,
     },
+    /// Check Lean 4 proofs with the Lean that is installed: no error, no `sorry`, and no axiom but Lean's own.
+    Prove {
+        /// `.lean` files. One in a Lake project has what it imports built first.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// An axiom that the proofs may use too, by its full name.
+        #[arg(long, value_name = "NAME")]
+        allow_axiom: Vec<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -77,7 +91,40 @@ fn main() -> ExitCode {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock)
         }
+        Cmd::Prove { files, allow_axiom } => files.iter().map(|f| prove_one(f, &allow_axiom)).max().unwrap_or(0),
     })
+}
+
+/// Checks one file of proofs and prints the answer; returns its exit code.
+fn prove_one(file: &Path, allowed: &[String]) -> u8 {
+    let shown = file.display();
+    match prove::prove(file, allowed) {
+        Ok(p) => {
+            let axioms: Vec<&str> = p.axioms.iter().map(String::as_str).collect();
+            let axioms = if axioms.is_empty() { "no axiom".to_owned() } else { axioms.join(", ") };
+            let s = if p.theorems == 1 { "" } else { "s" };
+            println!("{shown}: {} theorem{s} proved, resting on {axioms}", p.theorems);
+            0
+        }
+        Err(prove::Failure::Unreadable(e)) => {
+            eprintln!("{shown}: {e}");
+            UNREADABLE
+        }
+        Err(prove::Failure::Tool(e)) => {
+            eprintln!("{shown}: {}", e.trim_end());
+            TOOL
+        }
+        Err(prove::Failure::Wrong(said)) => {
+            eprintln!("{shown}: Lean finds an error:\n{}", said.trim_end());
+            SYNTAX
+        }
+        Err(prove::Failure::Unproved(why)) => {
+            for w in why {
+                eprintln!("{shown}: {w}");
+            }
+            UNPROVED
+        }
+    }
 }
 
 /// Checks one spec and prints the answer as TLC does; returns its exit code.

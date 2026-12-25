@@ -4,7 +4,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
 **Status: it parses and checks.** `tlala check <spec.tla>` checks a spec as its TLC config says.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
-`file:line:col: message`. Trace validation, below, isn't built.
+`file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
+Trace validation, below, isn't built.
 
 ## Check
 
@@ -75,6 +76,36 @@ configs in `tests/checks`, which of 115 small modules it refuses for a name that
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+## Prove
+
+```bash
+tlala prove docs/verification/Provenance.lean
+tlala prove proofs/Main.lean --allow-axiom Mine.assumed    # an axiom you mean to assume
+```
+
+It runs the Lean 4 that is installed, at the version the project's `lean-toolchain` names: no JVM here either. In a Lake
+project it has Lake build what the file imports first. With Mathlib, run `lake exe cache get` before, or Lake builds that too.
+
+Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tlala prove` exits 0 only if
+
+- Lean finds no error;
+- nothing in the file rests on `sorry`, not through what it imports either;
+- nothing rests on an axiom but `propext`, `Classical.choice`, `Quot.sound` and those you allow. `native_decide` adds
+  an axiom, so it is refused;
+- `leanchecker`, which comes with Lean, accepts the compiled file: Lean's kernel, once more, without the tactics;
+- there is a theorem in it.
+
+| Exit code | |
+|---|---|
+| 0 | every proof holds |
+| 1 | Lean finds an error |
+| 3 | a file that can't be read |
+| 6 | Lean isn't installed, or didn't do what it was asked |
+| 14 | Lean takes the file, but one of the points above fails: each is named |
+
+It doesn't say whether a theorem means what you think it does, and a file of proofs can run code while Lean reads it, as a
+build script can: check only files you trust.
 
 ## Parse
 
@@ -199,7 +230,7 @@ which is one more JVM run.
   on the code by Lean, on which version of the code.
 
 It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
-[Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that, and tlala records them.
+[Aeneas](https://github.com/AeneasVerif/aeneas) translates it and Lean proves, and `tlala prove` runs Lean.
 
 ## Compared with the other checkers
 
