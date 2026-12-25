@@ -1,0 +1,269 @@
+//! Finds what each part of a program depends on, and marks the parts worth remembering: one that depends
+//! on nothing is worked out once ([`Op::Once`]), and a loop that depends on a few variables and slots is
+//! looked up by their values ([`Op::Memo`]). A state is mostly like the one before it, so most of what a
+//! spec asks about it was asked before.
+
+use crate::lexer::small;
+use crate::program::{Act, ActId, INPUTS, Input, Lib, Node, NodeId, Op, Program, VARS};
+use crate::value::{Out, fault};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// What a part depends on, and roughly how many nodes working it out takes.
+#[derive(Clone, Default, PartialEq, Debug)]
+struct Needs {
+    /// The slots it reads that aren't set inside it, sorted.
+    slots: Vec<u32>,
+    vars: u128,
+    primes: u128,
+    /// It doesn't have the same value each time: `RandomElement(S)`, or prints.
+    impure: bool,
+    cost: u32,
+}
+
+impl Needs {
+    fn add(&mut self, other: &Needs) {
+        self.slots.extend(&other.slots);
+        self.slots.sort_unstable();
+        self.slots.dedup();
+        self.vars |= other.vars;
+        self.primes |= other.primes;
+        self.impure |= other.impure;
+        self.cost = self.cost.saturating_add(other.cost);
+    }
+
+    fn without(&mut self, first: u32, n: u32) {
+        self.slots.retain(|s| !(first..first + n).contains(s));
+    }
+
+    fn is_constant(&self) -> bool {
+        self.slots.is_empty() && self.vars == 0 && self.primes == 0 && !self.impure
+    }
+
+    fn inputs(&self) -> Option<Vec<Input>> {
+        let of = |set: u128| (0..128).filter(move |i| set >> i & 1 == 1);
+        let all: Vec<Input> = (self.slots.iter().map(|&s| Input::Slot(s)))
+            .chain(of(self.vars).map(Input::Var))
+            .chain(of(self.primes).map(Input::Prime))
+            .collect();
+        (!self.impure && all.len() <= INPUTS).then_some(all)
+    }
+}
+
+/// What a loop's body counts for: how often it runs isn't known.
+const TURNS: u32 = 8;
+/// The least that remembering is worth: a look-up takes as long as a few nodes.
+const WORTH: u32 = 40;
+
+struct Finder<'p> {
+    p: &'p Program,
+    nodes: Vec<Option<Needs>>,
+    funcs: Vec<Needs>,
+}
+
+impl Finder<'_> {
+    fn node(&mut self, n: NodeId) -> Needs {
+        if let Some(known) = &self.nodes[n as usize] {
+            return known.clone();
+        }
+        let op = self.p.nodes[n as usize].op;
+        let kids = self.p.kids(n);
+        let mut all = Needs::default();
+        let first = match op {
+            Op::Forall(s) | Op::Exists(s) | Op::Choose(s) | Op::Filter(s) | Op::Map(s) | Op::Function(s) => {
+                Some((s, small(kids.len()) - 1))
+            }
+            Op::SelectSeq(s) => Some((s, 1)),
+            Op::SortSeq(s) => Some((s, 2)),
+            _ => None,
+        };
+        if let Some((slot, n)) = first {
+            all = self.node(kids[0]);
+            all.without(slot, n);
+            all.cost = all.cost.saturating_mul(TURNS);
+            for &set in &kids[1..] {
+                all.add(&self.node(set));
+            }
+        } else {
+            for &k in kids {
+                all.add(&self.node(k));
+            }
+        }
+        all.cost = all.cost.saturating_add(1);
+        match op {
+            Op::Slot(s) => all.add(&Needs { slots: vec![s], ..Needs::default() }),
+            Op::Var(v) => all.vars |= 1 << v,
+            Op::Prime(v) => all.primes |= 1 << v,
+            Op::Let(s) | Op::Except(s) => all.without(s, 1),
+            Op::Call(f) => all.add(&self.funcs[f as usize].clone()),
+            Op::CallSelf(f) => {
+                all.add(&self.funcs[f as usize].clone());
+                let func = &self.p.funcs[f as usize];
+                all.add(&Needs { slots: (func.params..func.params + func.captured).collect(), cost: WORTH, ..Needs::default() });
+            }
+            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::JavaTime) | Op::Fail(_) => {
+                all.impure = true;
+            }
+            Op::Subsets | Op::Functions | Op::Records(_) | Op::Product | Op::Union | Op::Range => all.cost = all.cost.saturating_add(8),
+            Op::Enabled(a) => {
+                let mut act = self.act(a);
+                act.primes = 0;
+                all.add(&act);
+            }
+            _ => {}
+        }
+        self.nodes[n as usize] = Some(all.clone());
+        all
+    }
+
+    fn act(&mut self, a: ActId) -> Needs {
+        let mut all = Needs::default();
+        match &self.p.acts[a as usize] {
+            Act::All(acts) | Act::Any(acts) => {
+                for &a in acts {
+                    all.add(&self.act(a));
+                }
+            }
+            Act::If(c, a, b) => {
+                all = self.node(*c);
+                all.add(&self.act(*a));
+                all.add(&self.act(*b));
+            }
+            Act::Case(arms, other) => {
+                for &(c, a) in arms {
+                    all.add(&self.node(c));
+                    all.add(&self.act(a));
+                }
+                if let Some(o) = other {
+                    all.add(&self.act(*o));
+                }
+            }
+            Act::Exists(slot, sets, body) | Act::Forall(slot, sets, body) => {
+                all = self.act(*body);
+                all.without(*slot, small(sets.len()));
+                all.cost = all.cost.saturating_mul(TURNS);
+                for &s in sets {
+                    all.add(&self.node(s));
+                }
+            }
+            Act::Let(slot, a) => {
+                all = self.act(*a);
+                all.without(*slot, 1);
+            }
+            Act::Guard(n) | Act::Set(_, n) | Act::In(_, n) => all = self.node(*n),
+            Act::Same(v) => all.vars |= 1 << v,
+            Act::Named(_, args, a) => {
+                all = self.act(*a);
+                for (_, n) in args {
+                    all.add(&self.node(*n));
+                }
+            }
+        }
+        all
+    }
+}
+
+/// Puts an [`Op::Once`] or an [`Op::Memo`] around the parts of `p` that are worth it.
+pub(crate) fn remember(p: &mut Program) -> Out<()> {
+    if p.vars.len() + p.mapped as usize > VARS {
+        return fault(format!("the spec has {} variables: tlala checks up to {VARS}", p.vars.len() + p.mapped as usize));
+    }
+    // What a function needs may be what it needs itself: go round until nothing is new.
+    let mut funcs = vec![Needs::default(); p.funcs.len()];
+    let needs = loop {
+        let mut f = Finder { p, nodes: vec![None; p.nodes.len()], funcs: funcs.clone() };
+        let found: Vec<Needs> = (0..p.funcs.len())
+            .map(|i| {
+                let mut n = f.node(p.funcs[i].body);
+                n.slots.clear();
+                n
+            })
+            .collect();
+        let same = |a: &Needs, b: &Needs| a.vars == b.vars && a.primes == b.primes && a.impure == b.impure;
+        if found.iter().zip(&funcs).all(|(a, b)| same(a, b)) {
+            for n in 0..p.nodes.len() {
+                f.node(small(n));
+            }
+            break f.nodes;
+        }
+        funcs = found;
+    };
+    let needs: Vec<Needs> = needs.into_iter().map(Option::unwrap_or_default).collect();
+    let mut w = Wrapper { needs, done: HashMap::new() };
+    for n in 0..p.nodes.len() {
+        let node = p.nodes[n];
+        if w.needs[n].is_constant() {
+            continue;
+        }
+        for k in node.first..node.first + node.len {
+            let kid = p.kids[k as usize];
+            p.kids[k as usize] = w.wrap(p, kid);
+        }
+    }
+    for i in 0..p.funcs.len() {
+        let body = p.funcs[i].body;
+        p.funcs[i].body = w.wrap(p, body);
+    }
+    let mut acts = std::mem::take(&mut p.acts);
+    for a in &mut acts {
+        match a {
+            Act::If(n, ..) | Act::Guard(n) | Act::Set(_, n) | Act::In(_, n) => *n = w.wrap(p, *n),
+            Act::Case(arms, _) => arms.iter_mut().for_each(|(n, _)| *n = w.wrap(p, *n)),
+            Act::Exists(_, sets, _) | Act::Forall(_, sets, _) => sets.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
+            Act::Named(_, args, _) => args.iter_mut().for_each(|(_, n)| *n = w.wrap(p, *n)),
+            Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Same(_) => {}
+        }
+    }
+    p.acts = acts;
+    let mut roots = std::mem::take(&mut p.invariants);
+    for (_, root) in &mut roots {
+        root.id = w.wrap(p, root.id);
+    }
+    p.invariants = roots;
+    Ok(())
+}
+
+struct Wrapper {
+    needs: Vec<Needs>,
+    done: HashMap<NodeId, NodeId>,
+}
+
+impl Wrapper {
+    /// `n`, or a node that remembers it.
+    fn wrap(&mut self, p: &mut Program, n: NodeId) -> NodeId {
+        if let Some(&done) = self.done.get(&n) {
+            return done;
+        }
+        let needs = &self.needs[n as usize];
+        let op = p.nodes[n as usize].op;
+        let is_loop = matches!(
+            op,
+            Op::Forall(_) | Op::Exists(_) | Op::Choose(_) | Op::Filter(_) | Op::Map(_) | Op::Function(_) | Op::SelectSeq(_) | Op::Union
+        ) || matches!(op, Op::Call(f) if p.funcs[f as usize].params + p.funcs[f as usize].captured > 0)
+            || matches!(op, Op::And | Op::Or | Op::Let(_) | Op::Implies | Op::If | Op::Case(_) | Op::Enabled(_));
+        let with = if needs.is_constant() {
+            if let Op::Const(_) = op {
+                None
+            } else {
+                p.once.push(OnceLock::new());
+                Some(Op::Once(small(p.once.len() - 1)))
+            }
+        } else if is_loop && needs.cost >= WORTH {
+            needs.inputs().map(|inputs| {
+                p.memos.push(inputs);
+                Op::Memo(small(p.memos.len() - 1))
+            })
+        } else {
+            None
+        };
+        let out = with.map_or(n, |op| {
+            let first = small(p.kids.len());
+            p.kids.push(n);
+            p.nodes.push(Node { op, first, len: 1 });
+            p.places.push(p.places[n as usize]);
+            small(p.nodes.len() - 1)
+        });
+        self.done.insert(n, out);
+        out
+    }
+}

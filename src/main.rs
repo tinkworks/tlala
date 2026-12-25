@@ -1,9 +1,21 @@
 //! Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
-#[expect(dead_code, reason = "the evaluator (#3) reads the tree; parse only counts it")]
+#[expect(dead_code, reason = "proofs are read but not checked")]
 mod ast;
+mod check;
+mod compile;
+mod config;
+mod eval;
+mod inputs;
 mod lexer;
+mod live;
+mod modules;
 mod parser;
+mod program;
+mod recall;
+mod states;
+mod table;
+mod value;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,6 +28,8 @@ use clap::{Parser, Subcommand};
 const SYNTAX: u8 = 1;
 const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
+/// For `check`: the spec or its config asks for something that has no value.
+const EVALUATION: u8 = 5;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -31,16 +45,151 @@ enum Cmd {
         /// `.tla` files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Print one line for each file: its path, the exit code it alone would give, and what is said of
+        /// it, with tabs between them.
+        #[arg(long)]
+        table: bool,
+    },
+    /// Check a spec as a TLC config says: every state it can reach, or a shortest way to one that is wrong.
+    Check {
+        /// The `.tla` file.
+        spec: PathBuf,
+        /// The config; without one, the spec's name with `.cfg`.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// How many threads to use; without it, one for each core.
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Don't mind a state without a next one, as `CHECK_DEADLOCK FALSE` in a config.
+        #[arg(long)]
+        no_deadlock: bool,
     },
 }
 
 fn main() -> ExitCode {
-    let Cli { cmd: Cmd::Parse { files } } = Cli::parse();
-    let mut worst = 0;
-    for file in &files {
-        worst = worst.max(parse_one(file));
+    let cli = Cli::parse();
+    ExitCode::from(match cli.cmd {
+        Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
+        Cmd::Check { spec, config, workers, no_deadlock } => {
+            let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
+            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock)
+        }
+    })
+}
+
+/// Checks one spec and prints the answer as TLC does; returns its exit code.
+fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool) -> u8 {
+    let started = std::time::Instant::now();
+    let text = match std::fs::read_to_string(config) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{}: {e}", config.display());
+            return UNREADABLE;
+        }
+    };
+    let config_file = config;
+    let config = match config::parse(&text) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}:{}: {}", config.display(), e.line, e.msg);
+            return SYNTAX;
+        }
+    };
+    let (sources, by_name) = match modules::load(spec, module_name(spec).as_deref()) {
+        Ok(s) => s,
+        Err(modules::LoadError::Unreadable(path, e)) => {
+            eprintln!("{}: {e}", path.display());
+            return UNREADABLE;
+        }
+        Err(modules::LoadError::Wrong(path, e)) => {
+            eprintln!("{}:{}:{}: {}", path.display(), e.line, e.col, e.msg);
+            return if e.unsupported { UNSUPPORTED } else { SYNTAX };
+        }
+        Err(modules::LoadError::Missing(name, path)) => {
+            eprintln!("{}: there is no `{name}.tla` beside it, and tlala has no module `{name}`", path.display());
+            return UNSUPPORTED;
+        }
+    };
+    let show = |e: &value::Fault| match e.at {
+        Some((tree, at)) => {
+            let s = &sources[tree as usize];
+            let (line, col) = s.tree.place(at);
+            format!("{}:{line}:{col}: {}", s.path.display(), e.msg)
+        }
+        None => format!("{}: {}", spec.display(), e.msg),
+    };
+    // Compiling goes as deep as the spec nests.
+    let program = std::thread::scope(|s| {
+        let run = || compile::compile(&sources, &by_name, &config);
+        match std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).map(std::thread::ScopedJoinHandle::join) {
+            Ok(Ok(p)) => p,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(e) => panic!("start a thread to compile on: {e}"),
+        }
+    });
+    let p = match program {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", show(&e));
+            return EVALUATION;
+        }
+    };
+    for (name, line) in &p.unused {
+        eprintln!("{}:{line}: warning: the spec has no `{name}`", config_file.display());
     }
-    ExitCode::from(worst)
+    if let Some((name, line)) = &config.symmetry
+        && !p.temporal.is_empty()
+    {
+        eprintln!("{}:{line}: note: `{name}` isn't used, as there is a temporal property", config_file.display());
+    }
+    let deadlock = !no_deadlock && config.check_deadlock.unwrap_or(true);
+    let report = check::check(&p, &check::Options { workers, deadlock });
+    let code = if let Some(fault) = &report.fault {
+        println!("Error: {}", show(fault));
+        EVALUATION
+    } else {
+        answer(report.wrong.as_ref())
+    };
+    print_rest(&report);
+    println!("Finished in {:.2} s with {workers} workers.", started.elapsed().as_secs_f64());
+    code
+}
+
+/// Prints what was found, and returns its exit code: TLC's.
+fn answer(wrong: Option<&check::Wrong>) -> u8 {
+    let (code, text) = match wrong {
+        None => (0, "Model checking completed. No error has been found.".to_owned()),
+        Some(check::Wrong::Assumption(i)) => (10, format!("Error: assumption {} is false.", i + 1)),
+        Some(check::Wrong::Deadlock) => (11, "Error: Deadlock reached.".to_owned()),
+        Some(check::Wrong::Invariant(name)) => (12, format!("Error: Invariant {name} is violated.")),
+        Some(check::Wrong::First(name)) => (12, format!("Error: Property {name} is violated by the initial state.")),
+        Some(check::Wrong::Temporal(name)) => (13, format!("Error: Temporal property {name} is violated.")),
+        Some(check::Wrong::Step(name)) => (13, format!("Error: Action property {name} is violated.")),
+    };
+    println!("{text}");
+    code
+}
+
+/// Prints the behavior that shows what is wrong, and how much was looked at.
+fn print_rest(report: &check::Report) {
+    for (i, (action, state)) in report.trace.iter().enumerate() {
+        println!("State {}: <{action}>", i + 1);
+        for (name, value) in state {
+            println!("/\\ {name} = {value}");
+        }
+        println!();
+    }
+    match report.lasso {
+        Some(check::Lasso::Stays) => println!("State {}: Stuttering\n", report.trace.len() + 1),
+        Some(check::Lasso::Back(at)) => println!("Back to state {}.\n", at + 1),
+        None => {}
+    }
+    println!(
+        "{} states generated, {} distinct states found.",
+        check::grouped(report.generated),
+        check::grouped(u64::from(report.distinct))
+    );
+    println!("The depth of the complete state graph search is {}.", report.depth);
 }
 
 /// What the module in `file` must be named, as SANY has it: the file's name as given, without its
@@ -52,32 +201,34 @@ fn module_name(file: &Path) -> Option<String> {
     name.get(stem..)?.eq_ignore_ascii_case(".tla").then(|| name[..stem].to_owned())
 }
 
-/// Parses one file and prints what it holds; returns its exit code.
-fn parse_one(file: &Path) -> u8 {
+/// Parses one file and prints what [`parse_one`] says of it; returns its exit code.
+fn tell(file: &Path, table: bool) -> u8 {
+    let (code, said) = parse_one(file);
+    if table {
+        println!("{}\t{code}\t{}", file.display(), said.replace(['\t', '\n'], " "));
+    } else if code == 0 {
+        println!("{said}");
+    } else {
+        eprintln!("{said}");
+    }
+    code
+}
+
+/// What a file's module holds, or its first error, with the exit code.
+fn parse_one(file: &Path) -> (u8, String) {
     let shown = file.display();
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("{shown}: {e}");
-            return UNREADABLE;
-        }
+        Err(e) => return (UNREADABLE, format!("{shown}: {e}")),
     };
-    let m = match parser::parse(&src, module_name(file).as_deref()) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("{shown}:{}:{}: {}", e.line, e.col, e.msg);
-            return if e.unsupported { UNSUPPORTED } else { SYNTAX };
+    match parser::parse(&src, module_name(file).as_deref()) {
+        Ok(m) => {
+            let (constants, variables, defs) = (m.constants().count(), m.variables().count(), m.defs().count());
+            let name = m.text(m.module().name);
+            (0, format!("{shown}: module {name}, {constants} constants, {variables} variables, {defs} definitions"))
         }
-    };
-    let said = format!(
-        "{shown}: module {}, {} constants, {} variables, {} definitions",
-        m.text(m.module().name),
-        m.constants().count(),
-        m.variables().count(),
-        m.defs().count()
-    );
-    println!("{said}");
-    0
+        Err(e) => (if e.unsupported { UNSUPPORTED } else { SYNTAX }, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
+    }
 }
 
 /// The specs tlala must read: copies of tinkworks' own (tests/specs/README.md).

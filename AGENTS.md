@@ -31,7 +31,19 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   each other by number, with no pointers and no copied text: read an item with `tree[id]`. Nothing walks
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
-- `tests/cli.rs`: runs the built binary.
+- `src/config.rs`, `src/modules.rs`: a TLC config, and a spec with the modules it extends.
+- `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,
+  operators written out where they are used, and each action is split from what it tests.
+  `src/inputs.rs` finds what each part reads, so that `src/eval.rs` works a part out once for the same inputs.
+- `src/value.rs`, `src/table.rs`: values. Equal values have one number, so comparing them is comparing
+  numbers, and sets are sorted in TLC's order. Large sets (`SUBSET S`, `Nat`) stay unwritten until listed.
+- `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A state is kept
+  whole, in rows it shares with others, never as a fingerprint.
+- `src/live.rs`: temporal properties, on the graph of the states found.
+- `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
+  `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
+  difference gets a line in `tests/checks/values.tsv` or a config there.
+- `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
 - `tests/specs/`: copies of the target specs, with where each came from.
 - `scripts/sany-compare.sh`, `sany/`: `tlala parse` against SANY's parser, and its rule for a module's name, on a
   pinned corpus in CI;
@@ -52,29 +64,21 @@ In this order. Each step ends with a number measured against TLC on the same spe
    primes, `UNCHANGED`, `[][Next]_vars`. `tlala parse <spec.tla>` exits 0 or prints the first error
    at its line and column. Targets: mek's `JobLease.tla` and `Provenance.tla`, reseetz's
    `ReceiptProtocol.tla`, tot's `ModelSwap.tla`.
-2. **Read a TLC config**: `CONSTANT(S)` with model values and sets of them, `INIT`/`NEXT` or
-   `SPECIFICATION`, `INVARIANT(S)`, `CONSTRAINT`. Unknown keys are errors.
-3. **Evaluate**: values (booleans, integers, strings, model values, sets, functions, records,
-   sequences) and the standard modules those specs use: Naturals, Integers, Sequences, FiniteSets,
-   TLC.
-4. **Check safety**: breadth-first search over the next-state relation from every initial state,
-   deduplicated by fingerprint; each invariant checked in every state; a violation prints the
-   shortest trace. Report distinct states found and compare with TLC's count.
-5. **Parity in CI**: every target spec and safety config, the result and the state count matched
-   against TLC's, recorded with the machine and date.
-6. **Trace validation**: a `tlala-trace` crate a Rust program uses to write its state after each
+2. **Check.** Done: TLC's config, its standard modules, breadth-first search in parallel, symmetry, temporal
+   properties, and `cargo t` holding the target specs to TLC's answers. What is left: `POSTCONDITION`,
+   `VIEW` with symmetry or a temporal property, and `\AA`/`\EE`.
+3. **Trace validation**: a `tlala-trace` crate a Rust program uses to write its state after each
    step as JSON lines; `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step (with the spec's variables mapped from the log), and names the first that isn't.
-7. **tear models from a spec**: a `tlala-tear` crate that turns a spec into a
+4. **tear models from a spec**: a `tlala-tear` crate that turns a spec into a
    [tear](https://crates.io/crates/tear-pbt) model test. tear generates sequences of the spec's
    enabled actions, runs each on the Rust implementation, and after every step checks that a
    refinement mapping (implementation state to spec state) gives the state the spec reaches. A failure
    shrinks to the shortest such sequence.
-8. **Link code, proofs and specs**: an attribute on a Rust type names the spec variables its fields
-   map to, used by both 6 and 7. A manifest names which Lean theorem (Aeneas or hand-written) covers
+5. **Link code, proofs and specs**: an attribute on a Rust type names the spec variables its fields
+   map to, used by both 3 and 4. A manifest names which Lean theorem (Aeneas or hand-written) covers
    which spec invariant, with the SHA-256 of the code it was proved on, so `tlala check` reports
    every invariant as model-checked, tested on runs, proved on code, or none.
-9. **Later**: parallel search, symmetry, liveness (`<>`, `~>`, fairness).
 
 ## Validate
 

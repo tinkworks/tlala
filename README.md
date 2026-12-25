@@ -2,8 +2,51 @@
 
 Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
-**Status: it parses.** `tlala parse <spec.tla>...` reads each module and says what it holds, or
-prints the first error as `file:line:col: message`. It checks nothing yet. It reads TLAPS proofs as
+**Status: it parses and checks.** `tlala check <spec.tla>` checks a spec as its TLC config says.
+`tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
+`file:line:col: message`. Trace validation, below, isn't built.
+
+## Check
+
+```bash
+tlala check tests/specs/JobLease.tla                                     # with JobLease.cfg beside it
+tlala check tests/specs/JobLease.tla --config tests/specs/JobLease.liveness.cfg --workers 4
+```
+
+It looks at every state the spec can reach, on all cores, and prints `No error has been found` with the
+number of distinct states, or a shortest way to a state that is wrong. It checks `ASSUME`s, invariants,
+deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties (`[][A]_v`), and temporal
+properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
+but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
+`CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
+Integers, Sequences, FiniteSets and TLC (TLAPS and its theorems count as empty); any other must be
+beside the spec, `Bags`, `Reals` and those of CommunityModules too.
+
+Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
+missed by chance.
+
+| Exit code | |
+|---|---|
+| 0 | no error |
+| 1 | a syntax error in the spec or the config |
+| 2 | a wrong command line |
+| 3 | a file that can't be read |
+| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), or a module it doesn't have |
+| 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
+| 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
+
+TLC has other codes (75, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; `VIEW` with
+`SYMMETRY` or a temporal property; `\cdot`; decimal numbers; temporal quantification; more than 128
+variables. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
+PlusCal is read as a comment: translate it first.
+
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 184 expressions, 53 of them errors, 28 small
+configs in `tests/checks`, and the target specs in `tests/specs`. `compare/small.py` writes them. For all of tinkworks'
+specs see [below](#compared-with-the-other-checkers).
+
+## Parse
+
+It reads TLAPS proofs as
 SANY's parser does, step numbering included, but doesn't check them; and every operator symbol in
 SANY's table, defined, declared (`CONSTANT _**_`) or passed as an argument (`Fold(+, 0, S)`), labels,
 nested modules and `INSTANCE`. Operators have SANY's precedence ranges and associativity
@@ -23,7 +66,7 @@ tlala parse tests/specs/*.tla
 
 Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, nesting too deep, or a module
 that isn't named as its `.tla` file; 2 a wrong command line; 3 a file that can't be read; 4 valid TLA+ that
-tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`): the rest of the module is parsed first, and an
+tlala doesn't read yet (`\AA`/`\EE`): the rest of the module is parsed first, and an
 error in it is exit 1.
 
 Nesting more than 4,000 levels deep is exit 1, at the token that starts the level past them. A
@@ -87,7 +130,7 @@ which is one more JVM run.
 - **A model checker for the TLA+ that real specifications use**, in one Rust binary with no JVM:
   the safety configs of the specifications in tinkworks' repositories (mek's `JobLease.tla` and
   `Provenance.tla`, reseetz's `ReceiptProtocol.tla`, tot's `ModelSwap.tla`), with the same answer
-  and the same number of distinct states as TLC.
+  and the same number of distinct states as TLC. Built: `tlala check`.
 - **Trace validation**: a Rust program logs its state changes through a small crate, and tlala checks
   each logged step against the specification's next-state relation. A model says what a design
   promises; this says whether the code that ships keeps it on the runs it had.
@@ -101,7 +144,9 @@ which is one more JVM run.
 It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
 [Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that, and tlala records them.
 
-## Rust checkers instead of TLC
+## Compared with the other checkers
+
+@@MAC@@
 
 [compare/](compare/README.md) runs TLC 1.7.4, tla-mc 0.4.3 and tlx 0.3.2 on the 120 configs of the
 specs in eight tinkworks repositories, and on 76 broken versions of them. tlx gave TLC's verdict and exit code on all 120 configs, the same number of distinct states on the 57 passing

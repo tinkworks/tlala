@@ -1,0 +1,173 @@
+//! `tlala check` against TLC 1.7.4's answers, which `compare/small.py` records in `tests/checks/`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn checks() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks")
+}
+
+fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    run.arg("check").arg(spec).arg("--config").arg(config).args(["--workers", "2"]).args(more).output().expect("run tlala")
+}
+
+/// Writes a module and its config to a folder of the test's own, and checks it.
+fn check_text(test: &str, spec: &str, config: &str) -> Output {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    std::fs::write(&tla, spec).expect("write the spec");
+    std::fs::write(&cfg, config).expect("write the config");
+    let out = check(&tla, &cfg, &[]);
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    out
+}
+
+fn text(out: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// The number before ` distinct states found`.
+fn distinct(said: &str) -> Option<String> {
+    let before = said.split(" distinct states found").next()?;
+    Some(before.rsplit(' ').next()?.replace(',', ""))
+}
+
+fn trace(said: &str) -> usize {
+    said.lines().filter(|l| l.starts_with("State ") && !l.ends_with(": Stuttering")).count()
+}
+
+/// Every small spec: TLC's verdict and exit code, the distinct states of a pass, and the states of a
+/// counterexample, but not of one to a temporal property, where several are as good.
+#[test]
+fn small_specs_have_tlcs_answers() {
+    all_have_tlcs_answers(&checks());
+}
+
+/// The same for the specs that tlala is for, in tests/specs. Not here, as it takes seconds: reseetz's
+/// `ReceiptProtocol`, and mek's `Provenance.deep.cfg` (compare/README.md).
+#[test]
+fn target_specs_have_tlcs_answers() {
+    all_have_tlcs_answers(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs"));
+}
+
+fn all_have_tlcs_answers(folder: &Path) {
+    let table = std::fs::read_to_string(folder.join("expected.tsv")).expect("read the answers");
+    let mut seen = 0;
+    for line in table.lines().skip(1) {
+        let row: Vec<&str> = line.split('\t').collect();
+        let [config, exit, verdict, states, length] = row[..] else { panic!("{line}") };
+        let spec = format!("{}.tla", config.split('.').next().expect("a name"));
+        let out = check(&folder.join(spec), &folder.join(config), &[]);
+        let said = text(&out);
+        let code = out.status.code().expect("an exit code").to_string();
+        let found = match verdict {
+            "pass" => said.contains("No error has been found") && distinct(&said).as_deref() == Some(states),
+            "deadlock" => said.contains("Deadlock reached") && trace(&said).to_string() == length,
+            "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
+            "temporal property" => said.contains("Error: Temporal property"),
+            // TLC has other codes for an error in evaluating, and for a config that names nothing.
+            "error" if exit == "10" => said.contains("Error: assumption"),
+            "error" => {
+                assert_eq!(code, "5", "{config}: {said}");
+                seen += 1;
+                continue;
+            }
+            _ => {
+                said.to_lowercase().contains(&format!("error: {} is violated", verdict.to_lowercase()))
+                    && trace(&said).to_string() == length
+            }
+        };
+        assert!(found && code == exit, "{line}, but tlala exits {code}: {said}");
+        seen += 1;
+    }
+    let configs = std::fs::read_dir(folder)
+        .expect("list the checks")
+        .filter(|f| f.as_ref().is_ok_and(|f| f.path().extension().is_some_and(|e| e == "cfg")));
+    assert_eq!(seen, configs.count(), "each config has a line in expected.tsv");
+}
+
+const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
+
+/// Each expression has TLC's value, and is an error where it is one in TLC.
+#[test]
+fn expressions_have_tlcs_values() {
+    let table = std::fs::read_to_string(checks().join("values.tsv")).expect("read the values");
+    let rows: Vec<(&str, &str)> = table.lines().filter(|l| !l.starts_with("# ")).filter_map(|l| l.split_once('\t')).collect();
+    assert!(rows.len() > 150);
+    // TLC's value is TLA+ too. An assumption that is false is named by its number.
+    let good: Vec<_> = rows.iter().filter(|r| r.1 != "error").collect();
+    let all = good.iter().fold(String::new(), |all, (e, v)| all + "ASSUME (" + e + ") = (" + v + ")\n");
+    let out = check_text("values", &format!("{HEAD}{all}====\n"), "");
+    let said = text(&out);
+    let wrong = said.lines().find(|l| l.starts_with("Error")).unwrap_or_default();
+    let number = wrong.split(' ').find_map(|w| w.parse::<usize>().ok());
+    assert!(out.status.success(), "{wrong} {:?}", number.and_then(|n| good.get(n - 1)));
+    for (i, (e, _)) in rows.iter().filter(|r| r.1 == "error").enumerate() {
+        let out = check_text(&format!("error{i}"), &format!("{HEAD}ASSUME PrintT(ToString({e}))\n====\n"), "");
+        assert_eq!(out.status.code(), Some(5), "{e}: {}", text(&out));
+    }
+}
+
+const SPEC: &str = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nOK == x < 2\n====\n";
+const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
+
+/// What can't be checked is never a pass: each kind has its exit code, and says where.
+#[test]
+fn what_cannot_be_checked_has_its_own_exit_code() {
+    for (test, spec, config, code, said) in [
+        ("fine", SPEC.to_owned(), CONFIG, 0, "2 distinct states found"),
+        ("syntax", SPEC.replace("x < 2", "x < "), CONFIG, 1, "T.tla:7:1: "),
+        ("config", SPEC.to_owned(), "INIT Init\nNEXT Next\nINVARIANTE OK\n", 1, "T.cfg:3: "),
+        ("module", SPEC.replace("Naturals", "Naturals, Bags2"), CONFIG, 4, "no `Bags2.tla`"),
+        ("temporal", SPEC.replace("x < 2", "\\EE y : y = x"), CONFIG, 4, "T.tla:6:7: "),
+        ("name", SPEC.to_owned(), "INIT Init\nNEXT Nxt\n", 5, "`Nxt`"),
+        ("value", SPEC.replace("x < 2", "x < \"a\""), CONFIG, 5, "T.tla:6:11: expected an integer, found \"a\""),
+        ("unassigned", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "x"),
+        ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
+    ] {
+        let out = check_text(test, &spec, config);
+        let all = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{test}: {all}");
+        assert!(all.contains(said), "{test}: {all}");
+        assert_eq!(all.contains("No error has been found"), code == 0, "{test}: {all}");
+    }
+    let out = check(Path::new("no-such-file.tla"), &checks().join("Clock.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let out = check(&checks().join("Clock.tla"), Path::new("no-such-file.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+}
+
+/// How many threads look makes no difference to the answer, nor to how much there is.
+#[test]
+fn threads_do_not_change_the_answer() {
+    for config in ["Names.cfg", "Names.few.cfg", "Names.symmetry.cfg", "Clock.cfg"] {
+        let spec = checks().join(format!("{}.tla", config.split('.').next().expect("a name")));
+        let answers: Vec<_> = ["1", "3", "8"]
+            .iter()
+            .map(|n| {
+                let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+                    .arg("check")
+                    .arg(&spec)
+                    .arg("--config")
+                    .arg(checks().join(config))
+                    .args(["--workers", n])
+                    .output()
+                    .expect("run tlala");
+                let said = text(&out);
+                // A search that stops at a violation has seen more or fewer states by then.
+                let states = if out.status.success() { distinct(&said) } else { None };
+                (out.status.code(), said.lines().next().map(str::to_owned), trace(&said), states)
+            })
+            .collect();
+        assert!(answers.iter().all(|a| *a == answers[0]), "{config}: {answers:?}");
+    }
+}
+
+#[test]
+fn no_deadlock_is_the_configs_check_deadlock() {
+    let (spec, config) = (checks().join("Clock.tla"), checks().join("Clock.stops.cfg"));
+    assert_eq!(check(&spec, &config, &[]).status.code(), Some(11));
+    assert_eq!(check(&spec, &config, &["--no-deadlock"]).status.code(), Some(0));
+}

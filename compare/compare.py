@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run every TLA+ spec and config of tinkworks' repositories on TLC 1.7.4, tla-mc and tlx, and compare.
+"""Run every TLA+ spec and config of tinkworks' repositories on TLC 1.7.4, tla-mc, tlx and tlala, and compare.
 
 Called by compare/run.sh, which first fetches the repositories, the jars and the two Rust checkers.
 Standard library only. Subcommands:
@@ -10,6 +10,9 @@ Standard library only. Subcommands:
   report                  write compare/results/*.tsv and compare/results/RESULTS.md
 
 Filters: --repo NAME (repeatable), --cfg SUBSTRING, --tools a,b, --timeout SECONDS, --fresh.
+--workers N gives every tool N threads (default: every core). --jobs N checks N configs at a time, for
+answers only: the times then depend on what runs beside them, so take times with one job.
+`tlala` is this repository's own, built with `cargo build --release`, or the binary that $TLALA names.
 A finished (tool, config) pair is kept in the jsonl, so an interrupted run resumes.
 """
 
@@ -22,6 +25,7 @@ import statistics
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,8 +36,10 @@ REPOS = WORK / "repos"
 RESULTS = HERE / "results"
 
 # Every tool, as a column of the table. `tlc` is the reference: TLC 1.7.4, the version the repositories pin.
-ALL_TOOLS = ["tlc", "tla-mc", "tlx", "tlx-default", "tlc-1.8.0"]
-DEFAULT_TOOLS = ["tlc", "tla-mc", "tlx", "tlx-default"]
+ALL_TOOLS = ["tlc", "tla-mc", "tlx", "tlx-default", "tlala", "tlc-1.8.0"]
+DEFAULT_TOOLS = ["tlc", "tla-mc", "tlx", "tlx-default", "tlala"]
+TLALA = os.environ.get("TLALA") or str(ROOT / "target" / "release" / "tlala")
+WORKERS = "auto"
 REPEAT_UNDER_SECONDS = 30  # a run this fast is repeated: the median of three
 
 # How each repository runs TLC (read from its scripts, 2026-12-20): which flags change the answer.
@@ -157,17 +163,23 @@ def tool_cmd(tool, e, spec, cfg, mdir):
     jar = {"tlc": TOOLS / "tlc-1.7.4.jar", "tlc-w1": TOOLS / "tlc-1.7.4.jar",
            "tlc-1.8.0": TOOLS / "tlc-1.8.0.jar"}.get(tool)
     if jar:
-        cmd = ["java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC"]
+        # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
+        cmd = ["java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={os.path.dirname(mdir)}", "-cp", str(jar), "tlc2.TLC"]
         if e["deadlock_off"]:
             cmd.append("-deadlock")
         if tool == "tlc-1.8.0":
             cmd += ["-noGenerateSpecTE"]
-        return cmd + ["-workers", "1" if tool == "tlc-w1" else "auto", "-metadir", mdir, "-config", cfg, spec]
+        return cmd + ["-workers", "1" if tool == "tlc-w1" else WORKERS, "-metadir", mdir, "-config", cfg, spec]
     if tool == "tla-mc":
         # tla-mc has no -deadlock flag: the cfg's CHECK_DEADLOCK FALSE says the same (written by prepare()).
-        return [str(TOOLS / "bin" / "tla-mc"), "-metadir", mdir, "-config", cfg, spec]
+        cmd = [str(TOOLS / "bin" / "tla-mc"), "-metadir", mdir, "-config", cfg]
+        return cmd + ([] if WORKERS == "auto" else ["-workers", WORKERS]) + [spec]
+    if tool == "tlala":
+        cmd = [TLALA, "check", spec, "--config", cfg]
+        cmd += [] if WORKERS == "auto" else ["--workers", WORKERS]
+        return cmd + (["--no-deadlock"] if e["deadlock_off"] else [])
     if tool in ("tlx", "tlx-default"):
-        cmd = [str(TOOLS / "bin" / "tlx"), "check", spec, "-config", cfg, "-workers", "auto"]
+        cmd = [str(TOOLS / "bin" / "tlx"), "check", spec, "-config", cfg, "-workers", WORKERS]
         if tool == "tlx":
             cmd.append("-tlc")
         if e["deadlock_off"]:
@@ -237,7 +249,7 @@ def run_once(cmd, cwd, timeout):
     else:
         rc = -os.WTERMSIG(status)
     text = out.read_text(errors="replace")
-    return dict(rc=rc, wall=wall, rss_mb=ru.ru_maxrss / 1024, out=text, timeout=status == "timeout")
+    return dict(rc=rc, wall=wall, rss_mb=ru.ru_maxrss / (1024 * 1024 if sys.platform == "darwin" else 1024), out=text, timeout=status == "timeout")
 
 
 NUM = r"([\d,]+)"
@@ -334,6 +346,13 @@ def selected(entries, a):
     return out
 
 
+def each(jobs, work, items):
+    """Calls `work` for each item, `jobs` at a time."""
+    with ThreadPoolExecutor(jobs) as pool:
+        for _ in pool.map(work, items):
+            pass
+
+
 def cmd_run(a):
     entries, _ = collect()
     path = WORK / "baseline.jsonl"
@@ -341,7 +360,8 @@ def cmd_run(a):
         path.unlink()
     done = load(path)
     tools = a.tools.split(",")
-    for e in selected(entries, a):
+
+    def check(e):
         ref = None
         for tool in tools:
             key = f"{tool}|{e['repo']}|{e['cfg']}"
@@ -352,13 +372,15 @@ def cmd_run(a):
             t = a.timeout
             if tool != "tlc" and ref:
                 t = int(min(a.timeout, max(120, 10 * ref["wall"])))
-            res = measure_with_fallback(tool, e, t)
+            res = measure_with_fallback(tool, e, t, repeat=a.jobs == 1)
             res.update(key=key, tool=tool, repo=e["repo"], cfg=e["cfg"], when=time.strftime("%Y-%m-%d"))
             append(path, res)
             if tool == "tlc":
                 ref = res
             print(f"{key}: {res['verdict']} distinct={res.get('distinct')} trace={res['trace']} "
                   f"rc={res['rc']} {res['wall']:.2f}s {res['rss_mb']:.0f}MB n={res['n']}", flush=True)
+
+    each(a.jobs, check, selected(entries, a))
 
 
 def cmd_cases(a):
@@ -370,7 +392,7 @@ def cmd_cases(a):
         for off in ([False, True] if stem == "NoDeadlockFlag" else [False]):
             e = dict(repo="cases", cfg=cfg.name, spec=stem + ".tla", src=str(HERE / "cases"), jar="1.7.4",
                      alias=cfg.read_text().find("ALIAS") >= 0, pluscal=False, deadlock_off=off)
-            for tool in ["tlc", "tla-mc", "tlx", "tlx-default"]:
+            for tool in DEFAULT_TOOLS:
                 res = measure_with_fallback(tool, e, 120, repeat=False)
                 v = res["verdict"] + (" (ALIAS line removed)" if res.get("alias_stripped") else "")
                 if tool == "tla-mc" and off and res["verdict"].startswith("error"):
@@ -393,7 +415,7 @@ def cmd_shortest(a):
             if ref["tool"] != "tlc" or ref["verdict"] == "pass" or ref["verdict"].startswith(("error", "TIMEOUT")) or is_live(ref["verdict"]):
                 continue
             ident = k.split("|", 1)[1]
-            others = [done.get(f"{t}|{ident}") for t in ("tla-mc", "tlx")]
+            others = [done.get(f"{t}|{ident}") for t in ("tla-mc", "tlx", "tlala")]
             if not any(o and o["verdict"] == ref["verdict"] and o["trace"] != ref["trace"] for o in others):
                 continue
             key = "tlc-w1|" + ident
@@ -419,25 +441,28 @@ def cmd_mutants(a):
     if a.fresh and path.exists():
         path.unlink()
     done = load(path)
+    chosen = []
     for row in read_tsv(HERE / "mutants.tsv"):
         m = dict(zip(["id", "repo", "spec", "kind", "cfg", "old", "new", "note"], row))
-        if a.repo and m["repo"] not in a.repo:
+        if (a.repo and m["repo"] not in a.repo) or (a.cfg and a.cfg not in m["id"]):
             continue
-        if a.cfg and a.cfg not in m["id"]:
-            continue
-        e = by.get((m["repo"], m["cfg"]))
-        if e is None:
+        if (m["repo"], m["cfg"]) not in by:
             die(f"mutant {m['id']}: no such config {m['repo']}:{m['cfg']}")
+        chosen.append(m)
+
+    def check(m):
         for tool in a.tools.split(","):
             key = f"{tool}|{m['id']}"
             if key in done:
                 continue
-            res = measure_with_fallback(tool, e, a.timeout, mutant=m, repeat=False)
+            res = measure_with_fallback(tool, by[(m["repo"], m["cfg"])], a.timeout, mutant=m, repeat=False)
             res.update(key=key, tool=tool, id=m["id"], repo=m["repo"], cfg=m["cfg"], kind=m["kind"],
                        when=time.strftime("%Y-%m-%d"))
             append(path, res)
             print(f"{key}: {res['verdict']} distinct={res.get('distinct')} trace={res['trace']} rc={res['rc']} "
                   f"{res['wall']:.1f}s", flush=True)
+
+    each(a.jobs, check, chosen)
 
 
 # ---------------------------------------------------------------- the report
@@ -485,7 +510,7 @@ def cmd_report(a):
     base = load(WORK / "baseline.jsonl")
     mut = load(WORK / "mutants.jsonl")
     RESULTS.mkdir(exist_ok=True)
-    tools = ["tlc", "tlc-w1", "tla-mc", "tlx", "tlx-default"]
+    tools = ["tlc", "tlc-w1", "tla-mc", "tlx", "tlx-default", "tlala"]
     # results/baseline.tsv: one row per config and tool.
     rows = ["\t".join(["repo", "config", "tool", "verdict", "distinct_states", "trace_states", "exit", "wall_s_median",
                        "runs", "peak_rss_mb", "agrees_with_tlc", "note"])]
@@ -566,7 +591,11 @@ def main():
     ap.add_argument("--tools", default=",".join(DEFAULT_TOOLS))
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--fresh", action="store_true")
+    ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--workers", default="auto")
     a = ap.parse_args()
+    global WORKERS
+    WORKERS = a.workers
     WORK.mkdir(parents=True, exist_ok=True)
     if a.cmd == "collect":
         entries, skipped = collect()

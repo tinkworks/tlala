@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""TLC 1.7.4's answers for the small specs that `cargo t` holds tlala to.
+
+    python3 -I compare/small.py <tla2tools.jar>            write them
+    python3 -I compare/small.py <tla2tools.jar> --check    say whether they are still what TLC says
+
+tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
+TLA+ too, or `error`.
+tests/checks/expected.tsv and tests/specs/expected.tsv: each config there (`Spec.cfg`, or `Spec.what.cfg`
+of the same module), TLC's exit code, its verdict, the distinct states of a pass and the states of a counterexample. One worker, so that
+a counterexample is a shortest one. To add a case, add a line with the expression alone, or a config.
+"""
+
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECKS = HERE.parent / "tests" / "checks"
+SPECS = HERE.parent / "tests" / "specs"
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+from compare import parse  # noqa: E402
+
+HEAD = "EXTENDS Integers, Sequences, FiniteSets, TLC\n"
+
+
+def tlc(jar, spec, cfg, cwd):
+    with tempfile.TemporaryDirectory() as meta:
+        # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
+        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}", "-cp", jar]
+        cmd += ["tlc2.TLC", "-workers", "1"]
+        r = subprocess.run(cmd + ["-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
+    return r.stdout + r.stderr, r.returncode
+
+
+def values(jar, exprs):
+    """TLC stops at the first error, so what is after it is asked again."""
+    out = []
+    while len(out) < len(exprs):
+        todo = exprs[len(out):]
+        with tempfile.TemporaryDirectory() as d:
+            lines = "".join(f'ASSUME PrintT("@" \\o ToString({e}))\n' for e in todo)
+            Path(d, "Values.tla").write_text(f"---- MODULE Values ----\n{HEAD}{lines}====\n")
+            Path(d, "Values.cfg").write_text("")
+            text, _ = tlc(jar, "Values.tla", "Values.cfg", d)
+        said = [re.sub(r'\\(.)', r'\1', ln[2:-1]) for ln in text.splitlines() if ln.startswith('"@')]
+        if "Semantic error" in text or "Parsing or semantic analysis failed" in text:
+            sys.exit(text)
+        out += said[: len(todo)]
+        if len(said) < len(todo):
+            out.append("error")
+    return out
+
+
+def answer(jar, cfg):
+    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent)
+    r = parse(text, code)
+    if r["verdict"].startswith("error"):
+        # TLC names an action property of an instance by its place in the text.
+        r["verdict"] = "action property" if "Error: Action property " in text else "error"
+    # TLC doesn't number a state that is initial.
+    if "is violated by the initial state" in text:
+        r["trace"] = 1
+    return [cfg.name, code, r["verdict"], r.get("distinct", "") if r["verdict"] == "pass" else "", r["trace"]]
+
+
+def main():
+    jar = str(Path(sys.argv[1]).resolve())
+    old = (CHECKS / "values.tsv").read_text()
+    exprs = [ln.split("\t")[0] for ln in old.splitlines() if ln and not ln.startswith("# ")]
+    comments = [ln for ln in old.splitlines() if ln.startswith("# ")]
+    configs = sorted(CHECKS.glob("*.cfg")) + sorted(SPECS.glob("*.cfg"))
+    with ThreadPoolExecutor(4) as pool:
+        answers = pool.map(lambda c: answer(jar, c), configs)
+        shares = [exprs[i::3] for i in range(3)]
+        found = list(pool.map(lambda e: dict(zip(e, values(jar, e))), shares))
+        answers = list(zip(configs, answers))
+    by = {k: v for f in found for k, v in f.items()}
+    new = "\n".join(comments + [f"{e}\t{by[e]}" for e in exprs]) + "\n"
+    files = {CHECKS / "values.tsv": new}
+    for folder in (CHECKS, SPECS):
+        rows = [["config", "exit", "verdict", "distinct", "trace"], *(a for c, a in answers if c.parent == folder)]
+        files[folder / "expected.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in rows)
+    if "--check" in sys.argv:
+        wrong = [str(f) for f, now in files.items() if f.read_text() != now]
+        print("small: TLC's answers are" + (" not the recorded ones: " + ", ".join(wrong) if wrong else " the recorded ones"))
+        sys.exit(1 if wrong else 0)
+    for f, now in files.items():
+        f.write_text(now)
+
+
+if __name__ == "__main__":
+    main()

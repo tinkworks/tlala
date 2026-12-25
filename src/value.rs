@@ -1,0 +1,828 @@
+//! Values, each kept once: a [`Val`] is a number, and two are the same value when the numbers are.
+//!
+//! A small integer is in the number itself; anything else is an item of the [`Values`] that made it. Sets
+//! are sorted, a function with the domain `1..n` is a sequence, and what a set, a function or a sequence
+//! holds is written out. A set that isn't (`Nat`, `[S -> T]`, `SUBSET S`) is a [`Sym`], and only
+//! [`Values::full`] writes it out.
+
+#![expect(clippy::many_single_char_names, reason = "short names for the sets, functions and elements of short rules")]
+
+use crate::table::{Index, Items, hash};
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// What went wrong while a spec was evaluated, and where: the module's number and the byte in its text.
+#[derive(Debug, Clone)]
+pub(crate) struct Fault {
+    pub(crate) msg: String,
+    pub(crate) at: Option<(u32, u32)>,
+}
+
+pub(crate) type Out<T> = Result<T, Box<Fault>>;
+
+#[cold]
+pub(crate) fn fault<T>(msg: impl Into<String>) -> Out<T> {
+    Err(Box::new(Fault { msg: msg.into(), at: None }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Val(pub(crate) u32);
+
+/// No value: a variable or a local that has none yet.
+pub(crate) const UNSET: Val = Val(u32::MAX - 1);
+pub(crate) const FALSE: Val = Val(0);
+pub(crate) const TRUE: Val = Val(2);
+/// `<<>>`, which is also the function with no domain.
+pub(crate) const EMPTY_SEQ: Val = Val(4);
+pub(crate) const EMPTY_SET: Val = Val(6);
+
+impl Val {
+    pub(crate) fn bool(b: bool) -> Self {
+        if b { TRUE } else { FALSE }
+    }
+
+    /// The integer in the number itself.
+    fn small(self) -> Option<i32> {
+        (self.0 & 1 == 1).then_some(self.0.cast_signed() >> 1)
+    }
+
+    fn item(self) -> u32 {
+        self.0 >> 1
+    }
+}
+
+#[derive(PartialEq, Eq, Debug)]
+pub(crate) enum Data {
+    Bool(bool),
+    /// An integer that takes all 32 bits.
+    Big(i32),
+    Str(Box<str>),
+    Model(Box<str>),
+    /// Sorted by [`Values::cmp`].
+    Set(Box<[Val]>),
+    Seq(Box<[Val]>),
+    /// Its domain, which isn't `1..n`, and a value for each element in order.
+    Fun(Val, Box<[Val]>),
+    Sym(Box<(Sym, OnceLock<Val>)>),
+}
+
+/// A set that isn't written out.
+#[derive(PartialEq, Eq, Clone, Debug, Hash)]
+pub(crate) enum Sym {
+    Range(i32, i32),
+    Nat,
+    Int,
+    Strings,
+    Subsets(Val),
+    /// `[S -> T]`.
+    Functions(Val, Val),
+    /// `[a : S, b : T]`: the set of the fields' names, and a set for each in order.
+    Records(Val, Box<[Val]>),
+    Product(Box<[Val]>),
+    Seqs(Val),
+    Cup(Val, Val),
+    Cap(Val, Val),
+    Minus(Val, Val),
+}
+
+/// A value to look for, before it has a number.
+enum Key<'a> {
+    Big(i32),
+    Str(&'a str),
+    Model(&'a str),
+    Set(&'a [Val]),
+    Seq(&'a [Val]),
+    Fun(Val, &'a [Val]),
+    Sym(&'a Sym),
+}
+
+impl Key<'_> {
+    fn hash(&self) -> u64 {
+        let many = |seed: u32, vals: &[Val]| hash(seed, vals.iter().map(|v| v.0));
+        let text = |seed: u32, s: &str| hash(seed, s.bytes().map(u32::from));
+        match self {
+            Key::Big(n) => hash(1, [n.cast_unsigned()]),
+            Key::Str(s) => text(2, s),
+            Key::Model(s) => text(3, s),
+            Key::Set(v) => many(4, v),
+            Key::Seq(v) => many(5, v),
+            Key::Fun(d, v) => many(d.0.rotate_left(8) ^ 0x6, v),
+            Key::Sym(s) => match s {
+                Sym::Range(a, b) => hash(7, [a.cast_unsigned(), b.cast_unsigned()]),
+                Sym::Nat => hash(8, []),
+                Sym::Int => hash(9, []),
+                Sym::Strings => hash(10, []),
+                Sym::Subsets(a) => hash(11, [a.0]),
+                Sym::Functions(a, b) => hash(12, [a.0, b.0]),
+                Sym::Records(d, v) => many(d.0.rotate_left(8) ^ 0xd, v),
+                Sym::Product(v) => many(14, v),
+                Sym::Seqs(a) => hash(15, [a.0]),
+                Sym::Cup(a, b) => hash(16, [a.0, b.0]),
+                Sym::Cap(a, b) => hash(17, [a.0, b.0]),
+                Sym::Minus(a, b) => hash(18, [a.0, b.0]),
+            },
+        }
+    }
+
+    fn is(&self, data: &Data) -> bool {
+        match (self, data) {
+            (Key::Big(a), Data::Big(b)) => a == b,
+            (Key::Str(a), Data::Str(b)) | (Key::Model(a), Data::Model(b)) => **a == **b,
+            (Key::Set(a), Data::Set(b)) | (Key::Seq(a), Data::Seq(b)) => **a == **b,
+            (Key::Fun(d, a), Data::Fun(e, b)) => d == e && **a == **b,
+            (Key::Sym(a), Data::Sym(b)) => **a == b.0,
+            _ => false,
+        }
+    }
+
+    fn data(self) -> Data {
+        match self {
+            Key::Big(n) => Data::Big(n),
+            Key::Str(s) => Data::Str(s.into()),
+            Key::Model(s) => Data::Model(s.into()),
+            Key::Set(v) => Data::Set(v.into()),
+            Key::Seq(v) => Data::Seq(v.into()),
+            Key::Fun(d, v) => Data::Fun(d, v.into()),
+            Key::Sym(s) => Data::Sym(Box::new((s.clone(), OnceLock::new()))),
+        }
+    }
+}
+
+/// The largest set that is written out: past it, a spec is asking for more than memory holds.
+const LARGEST: usize = 1 << 26;
+
+/// Every value made so far. Threads share it: a value stays where it is once it has a number.
+pub(crate) struct Values {
+    items: Items<Data>,
+    index: Index,
+    /// Tells these values from others in [`LATELY`].
+    id: u32,
+}
+
+/// How many values a thread finds without the index, a power of two.
+const NEAR: usize = 1 << 12;
+
+thread_local! {
+    /// The numbers of the values this thread made lately, by hash, each with the [`Values`] it is from:
+    /// threads that make the same few values over and over would wait for each other at the index.
+    static LATELY: [Cell<(u32, u32)>; NEAR] = const { [const { Cell::new((0, 0)) }; NEAR] };
+}
+
+impl Values {
+    pub(crate) fn new() -> Self {
+        static IDS: AtomicU32 = AtomicU32::new(1);
+        let values = Self { items: Items::new(), index: Index::new(), id: IDS.fetch_add(1, Relaxed) };
+        for data in [Data::Bool(false), Data::Bool(true), Data::Seq([].into()), Data::Set([].into())] {
+            values.items.push(data);
+        }
+        values
+    }
+
+    fn keep(&self, key: Key) -> Val {
+        let hash = key.hash();
+        LATELY.with(|lately| {
+            #[expect(clippy::cast_possible_truncation, reason = "any bits of a hash do")]
+            let near = &lately[hash as usize % NEAR];
+            let (id, n) = near.get();
+            if id == self.id && key.is(self.items.get(n)) {
+                return Val(n << 1);
+            }
+            let n = match self.index.find_or_add(hash, |n| key.is(self.items.get(n))) {
+                Ok(n) => n,
+                Err(gap) => gap.fill(self.items.push(key.data())),
+            };
+            near.set((self.id, n));
+            Val(n << 1)
+        })
+    }
+
+    /// What a value holds, unless it is a small integer.
+    pub(crate) fn data(&self, v: Val) -> Option<&Data> {
+        (v.0 & 1 == 0 && v != UNSET).then(|| self.items.get(v.item()))
+    }
+
+    // Making values.
+
+    pub(crate) fn int(&self, n: i32) -> Val {
+        if (n << 1) >> 1 == n { Val((n << 1).cast_unsigned() | 1) } else { self.keep(Key::Big(n)) }
+    }
+
+    pub(crate) fn str(&self, s: &str) -> Val {
+        self.keep(Key::Str(s))
+    }
+
+    pub(crate) fn model(&self, s: &str) -> Val {
+        self.keep(Key::Model(s))
+    }
+
+    pub(crate) fn seq(&self, vals: &[Val]) -> Val {
+        if vals.is_empty() { EMPTY_SEQ } else { self.keep(Key::Seq(vals)) }
+    }
+
+    /// The set of `vals`, which it sorts.
+    pub(crate) fn set(&self, vals: &mut Vec<Val>) -> Out<Val> {
+        self.sort(vals)?;
+        Ok(self.sorted_set(vals))
+    }
+
+    /// The set of the elements of `long`, which is sorted, and `short`, by looking for each one's place.
+    pub(crate) fn with(&self, long: &[Val], short: &[Val]) -> Out<Val> {
+        let mut all = long.to_vec();
+        for &v in short {
+            if all.contains(&v) {
+                continue;
+            }
+            let (mut low, mut high) = (0, all.len());
+            while low < high {
+                let middle = usize::midpoint(low, high);
+                if self.cmp(all[middle], v)? == Ordering::Less { low = middle + 1 } else { high = middle }
+            }
+            all.insert(low, v);
+        }
+        Ok(self.sorted_set(&all))
+    }
+
+    pub(crate) fn sorted_set(&self, vals: &[Val]) -> Val {
+        if vals.is_empty() { EMPTY_SET } else { self.keep(Key::Set(vals)) }
+    }
+
+    fn sort(&self, vals: &mut Vec<Val>) -> Out<()> {
+        if vals.iter().all(|v| v.small().is_some()) {
+            vals.sort_unstable_by_key(|v| v.0.cast_signed());
+        } else {
+            let mut wrong = None;
+            vals.sort_by(|&a, &b| {
+                self.cmp(a, b).unwrap_or_else(|e| {
+                    wrong.get_or_insert(e);
+                    Ordering::Equal
+                })
+            });
+            if let Some(e) = wrong {
+                return Err(e);
+            }
+        }
+        vals.dedup();
+        Ok(())
+    }
+
+    /// The function that takes each element of the set `dom` to the one of `vals` in its place.
+    pub(crate) fn fun(&self, dom: Val, vals: &[Val]) -> Val {
+        let from_one = match self.data(dom) {
+            Some(Data::Set(d)) => d.is_empty() || (d[0] == self.int(1) && d[d.len() - 1].small() == i32::try_from(d.len()).ok()),
+            _ => false,
+        };
+        if from_one { self.seq(vals) } else { self.keep(Key::Fun(dom, vals)) }
+    }
+
+    /// A function from its pairs, which may be in any order but hold each argument once.
+    pub(crate) fn fun_of(&self, mut pairs: Vec<(Val, Val)>) -> Out<Val> {
+        let mut dom: Vec<Val> = pairs.iter().map(|p| p.0).collect();
+        let set = self.set(&mut dom)?;
+        let place = |v: Val| dom.iter().position(|&d| d == v);
+        pairs.sort_by_key(|p| place(p.0));
+        let vals: Vec<Val> = pairs.iter().map(|p| p.1).collect();
+        Ok(self.fun(set, &vals))
+    }
+
+    pub(crate) fn sym(&self, s: &Sym) -> Val {
+        if let Sym::Range(a, b) = *s
+            && a > b
+        {
+            return EMPTY_SET;
+        }
+        self.keep(Key::Sym(s))
+    }
+
+    // Reading values.
+
+    pub(crate) fn as_int(&self, v: Val) -> Option<i32> {
+        v.small().or_else(|| if let Some(Data::Big(n)) = self.data(v) { Some(*n) } else { None })
+    }
+
+    pub(crate) fn as_str(&self, v: Val) -> Option<&str> {
+        if let Some(Data::Str(s)) = self.data(v) { Some(s) } else { None }
+    }
+
+    /// The elements of a sequence.
+    pub(crate) fn as_seq(&self, v: Val) -> Option<&[Val]> {
+        if let Some(Data::Seq(s)) = self.data(v) { Some(s) } else { None }
+    }
+
+    /// The elements of a set that is written out.
+    pub(crate) fn as_set(&self, v: Val) -> Option<&[Val]> {
+        if let Some(Data::Set(s)) = self.data(v) { Some(s) } else { None }
+    }
+
+    pub(crate) fn as_sym(&self, v: Val) -> Option<&Sym> {
+        if let Some(Data::Sym(s)) = self.data(v) { Some(&s.0) } else { None }
+    }
+
+    /// The elements of any set, writing it out if need be.
+    pub(crate) fn elems(&self, v: Val) -> Out<&[Val]> {
+        match self.as_set(self.full(v)?) {
+            Some(s) => Ok(s),
+            None => fault(format!("expected a set, found {}", self.show(v))),
+        }
+    }
+
+    /// The same value with nothing in it left to write out: a [`Sym`] becomes the set it stands for.
+    pub(crate) fn full(&self, v: Val) -> Out<Val> {
+        let Some(Data::Sym(s)) = self.data(v) else { return Ok(v) };
+        if let Some(&full) = s.1.get() {
+            return Ok(full);
+        }
+        let full = self.write_out(&s.0)?;
+        Ok(*s.1.get_or_init(|| full))
+    }
+
+    fn too_large<T>(&self, s: &Sym) -> Out<T> {
+        fault(format!("the set {} has too many elements to write out", self.show_sym(s)))
+    }
+
+    fn write_out(&self, s: &Sym) -> Out<Val> {
+        match s {
+            Sym::Range(a, b) => {
+                if i64::from(*b) - i64::from(*a) >= i64::try_from(LARGEST).unwrap_or(i64::MAX) {
+                    return self.too_large(s);
+                }
+                Ok(self.sorted_set(&(*a..=*b).map(|n| self.int(n)).collect::<Vec<_>>()))
+            }
+            Sym::Nat | Sym::Int | Sym::Strings => fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s))),
+            Sym::Seqs(of) => {
+                if self.elems(*of)?.is_empty() {
+                    return Ok(self.sorted_set(&[EMPTY_SEQ]));
+                }
+                fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s)))
+            }
+            Sym::Subsets(of) => {
+                let of = self.elems(*of)?;
+                if of.len() > 24 {
+                    return self.too_large(s);
+                }
+                let mut all = Vec::with_capacity(1 << of.len());
+                for mask in 0_u32..1 << of.len() {
+                    let some: Vec<Val> = of.iter().enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, &v)| v).collect();
+                    all.push(self.sorted_set(&some));
+                }
+                self.set(&mut all)
+            }
+            Sym::Functions(dom, to) => {
+                let (dom, to) = (self.full(*dom)?, self.elems(*to)?);
+                let n = self.elems(dom)?.len();
+                self.each_choice(s, &vec![to; n], |vals| self.fun(dom, vals))
+            }
+            Sym::Records(names, sets) => {
+                let sets: Vec<&[Val]> = sets.iter().map(|&s| self.elems(s)).collect::<Out<_>>()?;
+                self.each_choice(s, &sets, |vals| self.fun(*names, vals))
+            }
+            Sym::Product(sets) => {
+                let sets: Vec<&[Val]> = sets.iter().map(|&s| self.elems(s)).collect::<Out<_>>()?;
+                self.each_choice(s, &sets, |vals| self.seq(vals))
+            }
+            Sym::Cup(a, b) => {
+                let mut all = [self.elems(*a)?, self.elems(*b)?].concat();
+                self.set(&mut all)
+            }
+            Sym::Cap(a, b) => {
+                // The one that can be listed is, and the other is asked about each element.
+                let (list, ask) = if self.elems(*a).is_ok() { (*a, *b) } else { (*b, *a) };
+                self.pick(list, |v| self.contains(ask, v))
+            }
+            Sym::Minus(a, b) => self.pick(*a, |v| Ok(!self.contains(*b, v)?)),
+        }
+    }
+
+    /// The elements of `from` that `keep` holds of.
+    fn pick(&self, from: Val, keep: impl Fn(Val) -> Out<bool>) -> Out<Val> {
+        let mut out = Vec::new();
+        for &v in self.elems(from)? {
+            if keep(v)? {
+                out.push(v);
+            }
+        }
+        Ok(self.sorted_set(&out))
+    }
+
+    /// The set of what `make` gives for each way to take one value of each of `sets`.
+    fn each_choice(&self, s: &Sym, sets: &[&[Val]], make: impl Fn(&[Val]) -> Val) -> Out<Val> {
+        let total = sets.iter().try_fold(1_usize, |n, s| n.checked_mul(s.len()).filter(|&n| n <= LARGEST));
+        let Some(total) = total else { return self.too_large(s) };
+        let mut all = Vec::with_capacity(total);
+        let mut at = vec![0; sets.len()];
+        let mut vals: Vec<Val> = if total == 0 { Vec::new() } else { sets.iter().map(|s| s[0]).collect() };
+        for _ in 0..total {
+            all.push(make(&vals));
+            for i in (0..sets.len()).rev() {
+                at[i] += 1;
+                if at[i] < sets[i].len() {
+                    vals[i] = sets[i][at[i]];
+                    break;
+                }
+                at[i] = 0;
+                vals[i] = sets[i][0];
+            }
+        }
+        self.set(&mut all)
+    }
+
+    /// `v` with each model value replaced as `with` says.
+    pub(crate) fn renamed(&self, v: Val, with: &mut impl FnMut(Val) -> Val) -> Out<Val> {
+        let v = self.full(v)?;
+        Ok(match self.data(v) {
+            Some(Data::Model(_)) => with(v),
+            Some(Data::Seq(all)) => {
+                let all: Vec<Val> = all.iter().map(|&v| self.renamed(v, with)).collect::<Out<_>>()?;
+                self.seq(&all)
+            }
+            Some(Data::Set(all)) => {
+                let mut all: Vec<Val> = all.iter().map(|&v| self.renamed(v, with)).collect::<Out<_>>()?;
+                self.set(&mut all)?
+            }
+            Some(Data::Fun(dom, all)) => {
+                let args = self.elems(*dom)?;
+                let pairs = args.iter().zip(all).map(|(&x, &y)| Ok((self.renamed(x, with)?, self.renamed(y, with)?)));
+                self.fun_of(pairs.collect::<Out<_>>()?)?
+            }
+            _ => v,
+        })
+    }
+
+    // Comparing.
+
+    /// Which kind of value it is, for [`Values::cmp`] and its errors.
+    fn kind(&self, v: Val) -> (u8, &'static str) {
+        match self.data(v) {
+            None | Some(Data::Big(_)) => (1, "an integer"),
+            Some(Data::Bool(_)) => (2, "a boolean"),
+            Some(Data::Str(_)) => (3, "a string"),
+            Some(Data::Model(_)) => (0, "a model value"),
+            Some(Data::Set(_) | Data::Sym(_)) => (4, "a set"),
+            Some(Data::Seq(_) | Data::Fun(..)) => (5, "a function"),
+        }
+    }
+
+    /// Fails where `a` and `b` are of kinds that TLA+ doesn't say are different, as TLC does: `1` and
+    /// `"a"`. A model value differs from every other value.
+    fn comparable(&self, a: Val, b: Val) -> Out<bool> {
+        let ((ka, a_is), (kb, b_is)) = (self.kind(a), self.kind(b));
+        if ka == kb || ka == 0 || kb == 0 {
+            return Ok(ka == kb);
+        }
+        fault(format!("can't compare {a_is} with {b_is}: {} and {}", self.show(a), self.show(b)))
+    }
+
+    pub(crate) fn eq(&self, a: Val, b: Val) -> Out<bool> {
+        if a == b {
+            return Ok(true);
+        }
+        if a.0 & b.0 & 1 == 1 {
+            return Ok(false);
+        }
+        self.eq_slow(a, b)
+    }
+
+    fn eq_slow(&self, a: Val, b: Val) -> Out<bool> {
+        if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
+            return if self.comparable(a, b)? { Ok(self.full(a)? == self.full(b)?) } else { Ok(false) };
+        }
+        if !self.comparable(a, b)? {
+            return Ok(false);
+        }
+        // Different numbers, so different values; but as TLC, say so when two parts can't be compared.
+        let first_differ = |x: &[Val], y: &[Val]| match x.iter().zip(y).find(|(p, q)| p != q) {
+            Some((&p, &q)) if x.len() == y.len() => self.eq(p, q).map(drop),
+            _ => Ok(()),
+        };
+        match (self.data(a), self.data(b)) {
+            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => first_differ(x, y)?,
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => first_differ(x, y)?,
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if x.len() == y.len() => drop(self.eq(*d, *e)?),
+            // Whether the domains can be compared: that of a record can't, with a sequence's.
+            (Some(Data::Seq(x)), Some(Data::Fun(d, _))) | (Some(Data::Fun(d, _)), Some(Data::Seq(x))) if !x.is_empty() => {
+                if let Some(&first) = self.as_set(*d).and_then(<[Val]>::first) {
+                    self.eq(first, self.int(1))?;
+                }
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    /// One order over all values that are written out: model values, then integers, strings, sets by size
+    /// and then elements, and functions by size, then domain, then values. TLC orders sets so too.
+    pub(crate) fn cmp(&self, a: Val, b: Val) -> Out<Ordering> {
+        if a == b {
+            return Ok(Ordering::Equal);
+        }
+        if let (Some(x), Some(y)) = (a.small(), b.small()) {
+            return Ok(x.cmp(&y));
+        }
+        if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
+            return self.cmp(self.full(a)?, self.full(b)?);
+        }
+        if !self.comparable(a, b)? {
+            return Ok(self.kind(a).0.cmp(&self.kind(b).0));
+        }
+        let each = |x: &[Val], y: &[Val]| -> Out<Ordering> {
+            if x.len() != y.len() {
+                return Ok(x.len().cmp(&y.len()));
+            }
+            x.iter().zip(y).find(|(p, q)| p != q).map_or(Ok(Ordering::Equal), |(&p, &q)| self.cmp(p, q))
+        };
+        match (self.data(a), self.data(b)) {
+            (Some(Data::Bool(x)), Some(Data::Bool(y))) => Ok(x.cmp(y)),
+            (Some(Data::Str(x)), Some(Data::Str(y))) | (Some(Data::Model(x)), Some(Data::Model(y))) => Ok(x.cmp(y)),
+            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => each(x, y),
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) => {
+                let size = x.len().cmp(&y.len());
+                if size != Ordering::Equal {
+                    return Ok(size);
+                }
+                if d == e { each(x, y) } else { self.cmp(*d, *e) }
+            }
+            (Some(Data::Seq(x)), Some(Data::Fun(d, y))) => self.cmp_seq(x, *d, y),
+            (Some(Data::Fun(d, y)), Some(Data::Seq(x))) => Ok(self.cmp_seq(x, *d, y)?.reverse()),
+            _ => Ok(self.as_int(a).cmp(&self.as_int(b))),
+        }
+    }
+
+    /// A sequence against a function: by size, then by domain, which differ.
+    fn cmp_seq(&self, x: &[Val], dom: Val, y: &[Val]) -> Out<Ordering> {
+        let size = x.len().cmp(&y.len());
+        if size != Ordering::Equal {
+            return Ok(size);
+        }
+        let one_to_n: Vec<Val> = (1..=x.len()).map(|n| self.int(i32::try_from(n).unwrap_or(i32::MAX))).collect();
+        self.cmp(self.sorted_set(&one_to_n), dom)
+    }
+
+    /// Where `v` is in the sorted `set`.
+    pub(crate) fn find(&self, set: &[Val], v: Val) -> Option<usize> {
+        if set.len() <= 16 {
+            return set.iter().position(|&e| e == v);
+        }
+        // `a..b` is common, and says where each element is.
+        if let (Some(first), Some(last), Some(n)) = (set[0].small(), set[set.len() - 1].small(), v.small())
+            && usize::try_from(i64::from(last) - i64::from(first)) == Ok(set.len() - 1)
+        {
+            return usize::try_from(i64::from(n) - i64::from(first)).ok().filter(|&i| i < set.len());
+        }
+        set.binary_search_by(|&e| self.cmp(e, v).unwrap_or(Ordering::Less)).ok()
+    }
+
+    pub(crate) fn contains(&self, set: Val, v: Val) -> Out<bool> {
+        match self.data(set) {
+            Some(Data::Set(s)) => {
+                let v = self.full(v)?;
+                if self.find(s, v).is_some() {
+                    return Ok(true);
+                }
+                match s.first() {
+                    Some(&e) => self.eq(e, v).map(|_| false),
+                    None => Ok(false),
+                }
+            }
+            Some(Data::Sym(s)) => self.sym_contains(&s.0, v),
+            _ => fault(format!("expected a set after `\\in`, found {}", self.show(set))),
+        }
+    }
+
+    fn sym_contains(&self, s: &Sym, v: Val) -> Out<bool> {
+        let number = |what: &str| match self.as_int(v) {
+            Some(n) => Ok(Some(n)),
+            None if self.kind(v).0 == 0 => Ok(None),
+            None => fault(format!("can't tell whether {} is in {what}", self.show(v))),
+        };
+        // A function and its domain; any other value is in no set of functions.
+        let function = || match self.data(v) {
+            Some(Data::Seq(x)) => Ok(Some((None, &**x))),
+            Some(Data::Fun(d, x)) => Ok(Some((Some(*d), &**x))),
+            Some(Data::Model(_)) => Ok(None),
+            _ => fault(format!("can't tell whether {} is in {}", self.show(v), self.show_sym(s))),
+        };
+        let domain_is = |d: Option<Val>, n: usize, set: Val| -> Out<bool> {
+            Ok(match d {
+                Some(d) => d == self.full(set)?,
+                None => match self.as_sym(set) {
+                    Some(Sym::Range(1, last)) => usize::try_from(*last) == Ok(n),
+                    _ => self.domain_of(v)? == Some(self.full(set)?),
+                },
+            })
+        };
+        match s {
+            Sym::Range(a, b) => match self.as_int(v) {
+                Some(n) => Ok((*a..=*b).contains(&n)),
+                None => Ok(number(&self.show_sym(s))?.is_some()),
+            },
+            Sym::Nat => Ok(number("Nat")?.is_some_and(|n| n >= 0)),
+            Sym::Int => Ok(number("Int")?.is_some()),
+            Sym::Strings => match self.kind(v).0 {
+                3 => Ok(true),
+                0 => Ok(false),
+                _ => fault(format!("can't tell whether {} is in STRING", self.show(v))),
+            },
+            Sym::Subsets(of) => match self.kind(v).0 {
+                4 => self.subset(v, *of),
+                0 => Ok(false),
+                _ => fault(format!("can't tell whether {} is in {}", self.show(v), self.show_sym(s))),
+            },
+            Sym::Functions(dom, to) => {
+                let Some((d, x)) = function()? else { return Ok(false) };
+                Ok(domain_is(d, x.len(), *dom)? && self.all_in(x, |_| *to)?)
+            }
+            Sym::Records(names, sets) => {
+                let Some((d, x)) = function()? else { return Ok(false) };
+                Ok(d == Some(*names) && self.all_in(x, |i| sets[i])?)
+            }
+            Sym::Product(sets) => {
+                let Some((d, x)) = function()? else { return Ok(false) };
+                Ok(d.is_none() && x.len() == sets.len() && self.all_in(x, |i| sets[i])?)
+            }
+            Sym::Seqs(of) => {
+                let Some((d, x)) = function()? else { return Ok(false) };
+                Ok(d.is_none() && self.all_in(x, |_| *of)?)
+            }
+            Sym::Cup(a, b) => Ok(self.contains(*a, v)? || self.contains(*b, v)?),
+            Sym::Cap(a, b) => Ok(self.contains(*a, v)? && self.contains(*b, v)?),
+            Sym::Minus(a, b) => Ok(self.contains(*a, v)? && !self.contains(*b, v)?),
+        }
+    }
+
+    fn all_in(&self, vals: &[Val], set: impl Fn(usize) -> Val) -> Out<bool> {
+        for (i, &v) in vals.iter().enumerate() {
+            if !self.contains(set(i), v)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn subset(&self, a: Val, b: Val) -> Out<bool> {
+        if a == b || a == EMPTY_SET {
+            return Ok(true);
+        }
+        // `SUBSET S \subseteq SUBSET T`, and the like, without listing.
+        if let (Some(Sym::Subsets(x)), Some(Sym::Subsets(y))) = (self.as_sym(a), self.as_sym(b)) {
+            return self.subset(*x, *y);
+        }
+        for &v in self.elems(a)? {
+            if !self.contains(b, v)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // Functions.
+
+    /// The domain of a function, or nothing if the value isn't one.
+    pub(crate) fn domain_of(&self, f: Val) -> Out<Option<Val>> {
+        Ok(match self.data(f) {
+            Some(Data::Fun(d, _)) => Some(*d),
+            Some(Data::Seq(x)) => Some(self.full(self.sym(&Sym::Range(1, i32::try_from(x.len()).unwrap_or(i32::MAX))))?),
+            _ => None,
+        })
+    }
+
+    /// Where `x` is in `f`'s domain and its values, or nothing if it isn't there.
+    fn slot(&self, f: Val, x: Val) -> Out<(Option<usize>, &[Val])> {
+        match self.data(f) {
+            Some(Data::Seq(vals)) => {
+                let n = self.as_int(x).and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1));
+                Ok((n.filter(|&n| n < vals.len()), vals))
+            }
+            Some(Data::Fun(d, vals)) => {
+                let Some(dom) = self.as_set(*d) else { return fault("a function's domain isn't written out") };
+                Ok((self.find(dom, x), vals))
+            }
+            _ => fault(format!("{} isn't a function, so it can't be applied to {}", self.show(f), self.show(x))),
+        }
+    }
+
+    pub(crate) fn apply(&self, f: Val, x: Val) -> Out<Val> {
+        match self.slot(f, x)? {
+            (Some(i), vals) => Ok(vals[i]),
+            _ if self.as_sym(x).is_some() => self.apply(f, self.full(x)?),
+            _ => {
+                let dom = self.domain_of(f)?.map_or_else(String::new, |d| self.show(d));
+                fault(format!("{} isn't in the domain of the function applied to it, {dom}", self.show(x)))
+            }
+        }
+    }
+
+    /// `f` with `new` of its value at `x` there; `f` itself if `x` isn't in its domain, as TLC has it.
+    pub(crate) fn except(&self, f: Val, x: Val, new: impl FnOnce(Val) -> Out<Val>) -> Out<Val> {
+        let (Some(i), vals) = self.slot(f, self.full(x)?)? else { return Ok(f) };
+        let v = new(vals[i])?;
+        if v == vals[i] {
+            return Ok(f);
+        }
+        let changed = |vals: &mut [Val]| {
+            vals[i] = v;
+            match self.data(f) {
+                Some(Data::Fun(d, _)) => self.keep(Key::Fun(*d, vals)),
+                _ => self.keep(Key::Seq(vals)),
+            }
+        };
+        // Most functions of a spec are small: no allocation for those.
+        if vals.len() <= 16 {
+            let mut few = [UNSET; 16];
+            few[..vals.len()].copy_from_slice(vals);
+            return Ok(changed(&mut few[..vals.len()]));
+        }
+        Ok(changed(&mut vals.to_vec()))
+    }
+
+    // Showing.
+
+    /// The value as TLC writes it.
+    pub(crate) fn show(&self, v: Val) -> String {
+        let mut out = String::new();
+        self.write(&mut out, v);
+        out
+    }
+
+    fn write_all(&self, out: &mut String, vals: &[Val], between: &str) {
+        for (i, &v) in vals.iter().enumerate() {
+            if i > 0 {
+                out.push_str(between);
+            }
+            self.write(out, v);
+        }
+    }
+
+    fn write(&self, out: &mut String, v: Val) {
+        let Some(data) = self.data(v) else {
+            match v.small() {
+                Some(n) if v != UNSET => _ = write!(out, "{n}"),
+                _ => out.push_str("(no value)"),
+            }
+            return;
+        };
+        match data {
+            Data::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+            Data::Big(n) => _ = write!(out, "{n}"),
+            Data::Str(s) => _ = write!(out, "{s:?}"),
+            Data::Model(s) => out.push_str(s),
+            Data::Set(s) => {
+                out.push('{');
+                self.write_all(out, s, ", ");
+                out.push('}');
+            }
+            Data::Seq(s) => {
+                out.push_str("<<");
+                self.write_all(out, s, ", ");
+                out.push_str(">>");
+            }
+            Data::Fun(d, vals) => {
+                let dom = self.as_set(*d).unwrap_or(&[]);
+                let record = dom.iter().all(|&k| self.as_str(k).is_some_and(is_word));
+                out.push_str(if record { "[" } else { "(" });
+                for (i, (&k, &v)) in dom.iter().zip(vals).enumerate() {
+                    if i > 0 {
+                        out.push_str(if record { ", " } else { " @@ " });
+                    }
+                    match self.as_str(k) {
+                        Some(name) if record => out.push_str(name),
+                        _ => self.write(out, k),
+                    }
+                    out.push_str(if record { " |-> " } else { " :> " });
+                    self.write(out, v);
+                }
+                out.push_str(if record { "]" } else { ")" });
+            }
+            Data::Sym(s) => out.push_str(&self.show_sym(&s.0)),
+        }
+    }
+
+    fn show_sym(&self, s: &Sym) -> String {
+        let two = |a: &Val, op: &str, b: &Val| format!("({} {op} {})", self.show(*a), self.show(*b));
+        match s {
+            Sym::Range(a, b) => format!("{a}..{b}"),
+            Sym::Nat => "Nat".to_owned(),
+            Sym::Int => "Int".to_owned(),
+            Sym::Strings => "STRING".to_owned(),
+            Sym::Subsets(a) => format!("SUBSET {}", self.show(*a)),
+            Sym::Functions(a, b) => format!("[{} -> {}]", self.show(*a), self.show(*b)),
+            Sym::Records(d, v) => {
+                let names = self.as_set(*d).unwrap_or(&[]);
+                let fields: Vec<String> =
+                    names.iter().zip(v).map(|(&n, &s)| format!("{} : {}", self.as_str(n).unwrap_or("?"), self.show(s))).collect();
+                format!("[{}]", fields.join(", "))
+            }
+            Sym::Product(v) => format!("({})", v.iter().map(|&s| self.show(s)).collect::<Vec<_>>().join(" \\X ")),
+            Sym::Seqs(a) => format!("Seq({})", self.show(*a)),
+            Sym::Cup(a, b) => two(a, "\\cup", b),
+            Sym::Cap(a, b) => two(a, "\\cap", b),
+            Sym::Minus(a, b) => two(a, "\\", b),
+        }
+    }
+}
+
+/// Whether a record's field can be written without quotes.
+fn is_word(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
