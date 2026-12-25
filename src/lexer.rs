@@ -557,28 +557,6 @@ static CLASS: [u8; 256] = {
     class
 };
 
-/// Stands in the text for bytes that aren't UTF-8 ([`decoded`]). Unicode keeps this character out of
-/// texts, so a string that holds it is taken for one that held such bytes.
-const NOT_UTF8: char = '\u{FFFF}';
-
-const NOT_UTF8_MSG: &str = "bytes that aren't UTF-8 outside a comment: save the file as UTF-8";
-
-/// A file's text. Bytes that aren't UTF-8, such as Latin-1 in an old spec, are each run a [`NOT_UTF8`]:
-/// nothing reads a comment, so there they do no harm, and anywhere else they are an error at their place.
-/// In a string too, where SANY reads them all as one character and so takes two strings for the same.
-pub(crate) fn decoded(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| {
-        let mut text = String::with_capacity(e.as_bytes().len() + 64);
-        for chunk in e.as_bytes().utf8_chunks() {
-            text.push_str(chunk.valid());
-            if !chunk.invalid().is_empty() {
-                text.push(NOT_UTF8);
-            }
-        }
-        text
-    })
-}
-
 /// The tokens of the first module in `src`, ending with `End` (or `Eof` if it has none) and `Eof`, and
 /// the first text that is no token, if any: the tokens then stop there, with an `Eof` at its place. So
 /// the parser can say whether a syntax error comes before it.
@@ -774,9 +752,6 @@ impl Lexer<'_> {
     /// A character that isn't ASCII: white space, or no part of TLA+.
     fn wide(&mut self) -> Result<(), LexError> {
         let c = self.src[self.pos..].chars().next().unwrap_or_default();
-        if c == NOT_UTF8 {
-            return Self::bad(self.pos, NOT_UTF8_MSG);
-        }
         if !c.is_whitespace() {
             return Self::bad(self.pos, format!("unexpected character `{c}`"));
         }
@@ -838,9 +813,6 @@ impl Lexer<'_> {
         let (from, stop) = (self.pos, self.stop);
         self.plain(1);
         while let Some(&c) = self.b.get(self.pos) {
-            if c == 0xEF && self.src[self.pos..].starts_with(NOT_UTF8) {
-                return Self::bad(self.pos, NOT_UTF8_MSG);
-            }
             self.any();
             match c {
                 b'"' => {

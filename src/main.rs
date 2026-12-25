@@ -218,7 +218,7 @@ fn tell(file: &Path, table: bool) -> u8 {
 fn parse_one(file: &Path) -> (u8, String) {
     let shown = file.display();
     let src = match std::fs::read(file) {
-        Ok(bytes) => lexer::decoded(bytes),
+        Ok(s) => s,
         Err(e) => return (UNREADABLE, format!("{shown}: {e}")),
     };
     match parser::parse(&src, module_name(file).as_deref()) {
