@@ -1136,9 +1136,24 @@ mod tests {
 
         type Drawn = std::result::Result<String, DrawAbort>;
 
-        const NAMES: &[&str] = &["x", "y", "Next", "v_1", "1a", "_v", "ASSUMEx", "PROVEn"];
-        const ATOMS: &[&str] =
-            &["x", "y", "0", "12", "1.5", "\\b10", "@", "TRUE", "FALSE", "BOOLEAN", "\"a\\\"\\\\\"", "\"é\t\\n\"", "ASSUMEx", "<<>>", "{}"];
+        const NAMES: &[&str] = &["x", "y", "Next", "v_1", "1a", "_v", "ASSUME_x", "PROVE_n"];
+        const ATOMS: &[&str] = &[
+            "x",
+            "y",
+            "0",
+            "12",
+            "1.5",
+            "\\b10",
+            "@",
+            "TRUE",
+            "FALSE",
+            "BOOLEAN",
+            "\"a\\\"\\\\\"",
+            "\"é\t\\n\"",
+            "ASSUME_x",
+            "<<>>",
+            "{}",
+        ];
         const INFIX: &[&str] = &[
             "=", "/\\", "\\/", "\\land", "=>", "<=>", "~>", "#", "<", "\\in", "\\in", "\\cup", "\\", "..", "+", "-", "--", "*", "\\X",
             "\\X", "/", "^", "%", "\\cdot", "(+)", "@@", ":>", "$", "|-", "\\o",
