@@ -258,8 +258,9 @@ fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
     parser::parse(src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))
 }
 
-/// The spec in `path`, first, and every module it needs from the same folder, by name.
-pub(crate) fn load(path: &Path, name: Option<&str>) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
+/// The spec in `path`, first, and every module it needs, by name: from the same folder, or else from the first
+/// of the folders of `library` that has it.
+pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
     let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name)?, own: false }];
     let mut by_name = HashMap::new();
     by_name.insert(sources[0].tree.text(sources[0].tree.module().name).to_owned(), 0);
@@ -270,8 +271,9 @@ pub(crate) fn load(path: &Path, name: Option<&str>) -> Result<(Vec<Source>, Hash
             if by_name.contains_key(&name) {
                 continue;
             }
-            let file = path.with_file_name(format!("{name}.tla"));
-            let source = if file.exists() {
+            let file = format!("{name}.tla");
+            let mut files = std::iter::once(path.with_file_name(&file)).chain(library.iter().map(|dir| dir.join(&file)));
+            let source = if let Some(file) = files.find(|f| f.exists()) {
                 let tree = read(&file, Some(&name))?;
                 Source { path: file, tree, own: false }
             } else if let Some(text) = bundled(&name) {
