@@ -46,8 +46,14 @@ fn trace(said: &str) -> usize {
     said.lines().filter(|l| l.starts_with("State ") && !l.ends_with(": Stuttering")).count()
 }
 
+/// The states that a counterexample shows, the line that says it stays in the last one included, as TLC
+/// counts them.
+fn shown(said: &str) -> usize {
+    said.lines().filter(|l| l.starts_with("State ")).count()
+}
+
 /// Every small spec: TLC's verdict and exit code, the distinct states of a pass, and the states of a
-/// counterexample, but not of one to a temporal property, where several are as good.
+/// counterexample: to a temporal property at most TLC's, as several are as good.
 #[test]
 fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
@@ -58,6 +64,20 @@ fn small_specs_have_tlcs_answers() {
 #[test]
 fn target_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs"));
+}
+
+/// Of the loops that break a property, the one nearest the start is shown, whatever the threads did: here
+/// TLC goes up to the last, in 8 states.
+#[test]
+fn a_counterexample_takes_the_nearest_loop() {
+    for workers in ["1", "2", "8"] {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        run.arg("check").arg(checks().join("Loops.tla")).args(["--workers", workers]);
+        let out = run.output().expect("run tlala");
+        let said = text(&out);
+        assert!(said.contains("Error: Temporal property Ends is violated."), "{said}");
+        assert!(said.contains("Back to state 1.") && shown(&said) == 2, "{workers} workers: {said}");
+    }
 }
 
 /// Two invariants break in the same level, in states that different threads come to: the one that the config
@@ -99,7 +119,7 @@ fn all_have_tlcs_answers(folder: &Path) {
             "pass" => said.contains("No error has been found") && distinct(&said).as_deref() == Some(states),
             "deadlock" => said.contains("Deadlock reached") && trace(&said).to_string() == length,
             "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
-            "temporal property" => said.contains("Error: Temporal property"),
+            "temporal property" => said.contains("Error: Temporal property") && shown(&said) <= length.parse().expect("a length"),
             // TLC has other codes for an error in evaluating, and for a config that names nothing.
             "error" if exit == "10" => said.contains("Error: assumption"),
             "error" => {

@@ -134,6 +134,7 @@ Lines.theorem.cfg	151	error		0
 Lines.variable.cfg	151	error		0
 Lines.variableleft.cfg	151	error		0
 Lines.varies.cfg	151	error		0
+Loops.cfg	13	temporal property		8
 Member.both.cfg	0	pass	4	0
 Member.bothmore.cfg	12	invariant Named		3
 Member.copied.cfg	0	pass	4	0
