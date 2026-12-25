@@ -2,6 +2,7 @@
 //! are part of tlala.
 
 use crate::ast::{Expr, Tree, Unit};
+use crate::lexer::decoded;
 use crate::parser::{self, ParseError};
 use crate::program::{Arith, Lib};
 use std::collections::HashMap;
@@ -113,7 +114,7 @@ fn wanted(tree: &Tree) -> Vec<&str> {
 }
 
 fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
-    let src = std::fs::read_to_string(path).map_err(|e| LoadError::Unreadable(path.to_owned(), e))?;
+    let src = decoded(std::fs::read(path).map_err(|e| LoadError::Unreadable(path.to_owned(), e))?);
     parser::parse(&src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))
 }
 

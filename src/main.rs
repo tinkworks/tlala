@@ -217,8 +217,8 @@ fn tell(file: &Path, table: bool) -> u8 {
 /// What a file's module holds, or its first error, with the exit code.
 fn parse_one(file: &Path) -> (u8, String) {
     let shown = file.display();
-    let src = match std::fs::read_to_string(file) {
-        Ok(s) => s,
+    let src = match std::fs::read(file) {
+        Ok(bytes) => lexer::decoded(bytes),
         Err(e) => return (UNREADABLE, format!("{shown}: {e}")),
     };
     match parser::parse(&src, module_name(file).as_deref()) {

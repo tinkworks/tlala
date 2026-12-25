@@ -2959,4 +2959,178 @@ mod tests {
             }
         }
     }
+
+    /// Property tests, with a fixed seed: `PBT_SEED` and `PBT_MAX_RUNS` search further.
+    mod props {
+        use super::*;
+        use tear_pbt::prelude::*;
+        use tear_pbt::property;
+
+        const SEED: u64 = 19;
+
+        /// Every kind of token, by its text, and text that is none or starts one that doesn't end.
+        fn pieces() -> Gen<String> {
+            let symbols = crate::lexer::SYMBOLS.iter().map(|&(s, _)| s);
+            let words = "x y f r S N Init M 0 1 42 1.5 \\b101 \\hFF \"s\" \"a\\n\" \"é\" MODULE EXTENDS CONSTANT CONSTANTS VARIABLE \
+                VARIABLES ASSUME THEOREM LEMMA PROOF BY OBVIOUS OMITTED QED DEF DEFS USE HIDE HAVE TAKE WITNESS PICK SUFFICES NEW \
+                STATE PROVE RECURSIVE LOCAL INSTANCE WITH LET IN IF THEN ELSE CASE OTHER CHOOSE LAMBDA EXCEPT ENABLED UNCHANGED \
+                SUBSET UNION DOMAIN TRUE FALSE STRING BOOLEAN WF_ SF_ <1> <1>2. <*> <+> ---- ==== ]_ >>_ == \\in \\notin \\A \\E \
+                \\land \\lor \\union \\cap \\o \\X \\div \\* (* *) \" \\ \\zz é ? ; `";
+            let mut all: Vec<String> = symbols.chain(words.split_ascii_whitespace()).map(str::to_owned).collect();
+            all.extend(
+                ["\n", "\t", "\u{85}", "\n  /\\ ", "\n    \\/ ", "\n/\\ ", "\nD == ", "\n---- MODULE N ----\n", "\n====\n"]
+                    .map(str::to_owned),
+            );
+            gens::constant_from(all)
+        }
+
+        /// The place of an error is in the text, or right after a line's end.
+        fn stays_inside(src: &str) {
+            if let Err(e) = parse(src) {
+                let line = src.split('\n').nth(e.line - 1);
+                assert!(line.is_some_and(|l| (1..=l.chars().count() + 1).contains(&e.col)), "{}:{}: {}", e.line, e.col, e.msg);
+                assert_ne!(e.msg, "");
+            }
+        }
+
+        #[test]
+        fn any_bytes_are_a_module_or_an_error_inside_the_file() {
+            let near = gens::vec(gens::constant_from(b"-=()*\\/\"M \n\t\xE9".to_vec()), 0..=60);
+            property(gens::one_of(vec![gens::bytes_len(0..=200), near]), |_cx, bytes: Vec<u8>| {
+                let text = String::from_utf8_lossy(&bytes);
+                stays_inside(&text);
+                stays_inside(&format!("---- MODULE M ----\n{text}"));
+            })
+            .seed(SEED)
+            .runs(1000)
+            .failure_dir("none")
+            .check();
+        }
+
+        #[test]
+        fn any_tokens_are_a_module_or_an_error_inside_the_file() {
+            property(gens::vec(pieces(), 0..=40), |_cx, tokens: Vec<String>| {
+                stays_inside(&format!("---- MODULE M ----\nX == {}\n====\n", tokens.join(" ")));
+                stays_inside(&format!("---- MODULE M ----\n{}", tokens.concat()));
+            })
+            .seed(SEED)
+            .runs(1500)
+            .failure_dir("none")
+            .check();
+        }
+
+        /// A real spec with a part taken out, written twice or replaced by a token.
+        #[test]
+        fn a_changed_spec_is_a_module_or_an_error_inside_the_file() {
+            let specs = gens::usize_range(0..=crate::SPECS.len() - 1);
+            let change = gens::tuple((specs, gens::usize_range(0..=1_000_000), gens::usize_range(0..=80), pieces()));
+            property(change, |_cx, (spec, at, len, piece): (usize, usize, usize, String)| {
+                let chars: Vec<char> = crate::SPECS[spec].chars().collect();
+                let from = at % chars.len();
+                let to = (from + len).min(chars.len());
+                let text = |c: &[char]| c.iter().collect::<String>();
+                let (before, part, after) = (text(&chars[..from]), text(&chars[from..to]), text(&chars[to..]));
+                stays_inside(&format!("{before}{after}"));
+                stays_inside(&format!("{before}{part}{part}{after}"));
+                stays_inside(&format!("{before} {piece} {after}"));
+            })
+            .seed(SEED)
+            .runs(100)
+            .failure_dir("none")
+            .check();
+        }
+
+        /// An expression's text, of every form but instances and steps of proofs; often without the
+        /// parentheses it needs. In a form, `¤` is a part.
+        fn expression() -> Gen<String> {
+            let leaf = "x y f S 0 42 1.5 \"s\" \"a\\\\b\" TRUE @ F(x) \\b10".split(' ').map(str::to_owned).collect::<Vec<_>>();
+            let leaf = gens::constant_from(leaf);
+            (0..3).fold(leaf.clone(), |part, _| {
+                let forms = [
+                    "~ ¤",
+                    "- ¤",
+                    "[] ¤",
+                    "<> ¤",
+                    "SUBSET ¤",
+                    "UNION ¤",
+                    "DOMAIN ¤",
+                    "ENABLED ¤",
+                    "UNCHANGED ¤",
+                    "¤'",
+                    "¤^+",
+                    "¤^#",
+                    "¤[¤]",
+                    "¤[¤, ¤]",
+                    "¤.a",
+                    "F(¤, ¤)",
+                    "+(¤, ¤)",
+                    "<<¤, ¤>>",
+                    "<<>>",
+                    "{¤, ¤}",
+                    "{}",
+                    "{z \\in ¤ : ¤}",
+                    "{¤ : z \\in ¤}",
+                    "[z \\in ¤ |-> ¤]",
+                    "[¤ -> ¤]",
+                    "[a |-> ¤, b |-> ¤]",
+                    "[a : ¤]",
+                    "[¤ EXCEPT ![¤].a = ¤, !.b = ¤]",
+                    "\\A z \\in ¤ : ¤",
+                    "\\E z, w \\in ¤, <<u, v>> \\in ¤ : ¤",
+                    "\\E z : ¤",
+                    "CHOOSE z \\in ¤ : ¤",
+                    "IF ¤ THEN ¤ ELSE ¤",
+                    "CASE ¤ -> ¤ [] ¤ -> ¤ [] OTHER -> ¤",
+                    "LET D == ¤ IN ¤",
+                    "[¤]_x",
+                    "<<¤>>_(¤)",
+                    "WF_x(¤)",
+                    "SF_(¤)(¤)",
+                    "L:: ¤",
+                    "L(z):: ¤",
+                    "F(LAMBDA z : ¤)",
+                    "F(+, ¤)",
+                    "¤ \\X ¤ \\X ¤",
+                    "\n/\\ ¤\n/\\ ¤\n",
+                    "\n  \\/ ¤\n  \\/ ¤\n",
+                ];
+                let form = gens::constant_from(forms.map(str::to_owned).to_vec());
+                let ops = "=> <=> ~> /\\ \\/ = # < <= \\in \\subseteq \\cdot @@ :> \\cup \\cap \\ .. $ ## \\uplus !! | % + ++ (+) \\X - -- * & \
+                    \\o / \\div ^ ^^ |- := ::=";
+                let op = gens::constant_from(ops.split_ascii_whitespace().map(|op| format!("¤ {op} ¤")).collect::<Vec<_>>());
+                let parts = gens::vec(gens::tuple((gens::one_of(vec![leaf.clone(), part]), gens::bool())), 5..=5);
+                gens::tuple((gens::one_of(vec![form, op]), parts)).map(|(form, parts): (String, Vec<(String, bool)>)| {
+                    let mut texts = form.split('¤');
+                    let mut out = texts.next().unwrap_or_default().to_owned();
+                    for (text, (part, bare)) in texts.zip(parts) {
+                        out += &if bare { part } else { format!("({part})") };
+                        out += text;
+                    }
+                    out
+                })
+            })
+        }
+
+        /// A tree written as text is read as the same tree.
+        #[test]
+        fn an_expression_written_back_is_the_same() {
+            property(expression(), |cx, src: String| {
+                let module = |src: &str| parse(&format!("---- MODULE M ----\nX ==\n{src}\n===="));
+                stays_inside(&format!("---- MODULE M ----\nX ==\n{src}\n===="));
+                let Ok(tree) = module(&src) else {
+                    cx.collect("not read");
+                    return;
+                };
+                cx.collect(if src.len() > 20 { "read, long" } else { "read, short" });
+                let back = Text(&tree).of(first(&tree).body, VOID);
+                let again = module(&back).map(|t| sx(&t));
+                prop_assert_eq!(again, Ok(sx(&tree)), "written as {back}");
+            })
+            .cover("read, long", 30.0)
+            .seed(SEED)
+            .runs(1500)
+            .failure_dir("none")
+            .check();
+        }
+    }
 }

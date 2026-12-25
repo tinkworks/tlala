@@ -10,6 +10,7 @@
 #   compare/run.sh shortest   rerun TLC with one worker where a Rust checker's counterexample is shorter
 #   compare/run.sh cases      the small cases of compare/cases/ (one construct each)
 #   compare/run.sh small      is TLC's answer to each case in tests/checks still the recorded one?
+#   compare/run.sh parse      tlala parse on every module, into compare/results/parse.tsv
 #   compare/run.sh report     write compare/results/*.tsv from the runs, then RESULTS.md
 #
 # tlala itself is target/release/tlala, or $TLALA. Only its answers, on 8 configs at a time:
@@ -70,7 +71,7 @@ cmd=${1:-}
 shift || true
 case "$cmd" in
   setup) setup ;;
-  run | mutants | shortest | cases) python3 -I "$here/compare.py" "$cmd" "$@" ;;
+  run | mutants | shortest | cases | parse) python3 -I "$here/compare.py" "$cmd" "$@" ;;
   small) python3 -I "$here/small.py" "$work/tools/tlc-1.7.4.jar" --check ;;
   report) report ;;
   all)
@@ -81,5 +82,5 @@ case "$cmd" in
     python3 -I "$here/compare.py" cases
     report
     ;;
-  *) sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

@@ -5,6 +5,10 @@ Question (issue #14): can a Rust TLA+ checker replace TLC (Java) in every tinkwo
 **Answer: yes for 7 of the 8 repositories, with tlx 0.3.2; not yet for spectra, and not for tla-mc.**
 Details and reasons are below; the tables are in [results/RESULTS.md](results/RESULTS.md).
 
+**Since then:** the owner decided on 2026-12-24 that tlala ships a checker of its own, so "Recommendation" and "How
+tlala's plan changes" below are the state of 2026-12-20, before it existed. tlx stays here to compare with. How tlala does on the same
+configs and broken specs is in [the README](../README.md#compared-with-the-other-checkers).
+
 | | TLC 1.7.4 | tla-mc 0.4.3 | tlx 0.3.2 (`-tlc`) |
 |---|---|---|---|
 | Same verdict and exit code as TLC, of 120 configs; the same distinct states on the 57 passes, the same counterexample length on the 62 safety violations (6 of them only against one-worker TLC; the one liveness violation, `BrokerLeaseNoResumeBudget.cfg`: 14 states in TLC, 17 in tlx) | — | 116 (+1 with another exit code, 3 errors) | **120** |

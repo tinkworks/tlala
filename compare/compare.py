@@ -7,6 +7,8 @@ Standard library only. Subcommands:
   collect                 list the specs and configs found (writes nothing)
   run [filters]           check every config with every tool, into $COMPARE_DIR/baseline.jsonl
   mutants [filters]       apply compare/mutants.tsv and check each broken spec with every tool
+  parse                   run `tlala parse` ($TLALA, default target/release/tlala) on every module, into
+                          compare/results/parse.tsv; fails if a module is a syntax error to it
   report                  write compare/results/*.tsv and compare/results/RESULTS.md
 
 Filters: --repo NAME (repeatable), --cfg SUBSTRING, --tools a,b, --timeout SECONDS, --fresh.
@@ -38,7 +40,7 @@ RESULTS = HERE / "results"
 # Every tool, as a column of the table. `tlc` is the reference: TLC 1.7.4, the version the repositories pin.
 ALL_TOOLS = ["tlc", "tla-mc", "tlx", "tlx-default", "tlala", "tlc-1.8.0"]
 DEFAULT_TOOLS = ["tlc", "tla-mc", "tlx", "tlx-default", "tlala"]
-TLALA = os.environ.get("TLALA") or str(ROOT / "target" / "release" / "tlala")
+TLALA = os.path.abspath(os.environ.get("TLALA") or ROOT / "target" / "release" / "tlala")
 WORKERS = "auto"
 REPEAT_UNDER_SECONDS = 30  # a run this fast is repeated: the median of three
 
@@ -465,6 +467,36 @@ def cmd_mutants(a):
     each(a.jobs, check, chosen)
 
 
+def cmd_parse(a):
+    """`tlala parse` on every module of every repository, into results/parse.tsv: file, exit code, and what it
+    said if that isn't 0. Fails on a syntax error (1) or a file that can't be read (3): TLC reads every one of
+    these modules. Exit 4 names TLA+ that tlala doesn't read yet."""
+    if not os.access(TLALA, os.X_OK):
+        die(f"no tlala at {TLALA}: cargo build --release, or set TLALA")
+    rows, codes = [], {}
+    for repo in PROFILE:
+        if a.repo and repo not in a.repo:
+            continue
+        if not (REPOS / repo / ".git").exists():
+            die(f"{repo} is not fetched: run compare/run.sh setup")
+        for f in [f for f in git_files(repo) if f.endswith(".tla")]:
+            r = subprocess.run([TLALA, "parse", f], cwd=REPOS / repo, capture_output=True, text=True)
+            codes[r.returncode] = codes.get(r.returncode, 0) + 1
+            said = " ".join(r.stderr.split()).removeprefix(f + ":") if r.returncode else ""
+            rows.append((repo, f, str(r.returncode), said))
+    if not rows:
+        die("no module to parse")
+    if not a.repo:
+        lines = [("repo", "module", "exit", "said"), *rows]
+        (RESULTS / "parse.tsv").write_text("".join("\t".join(r) + "\n" for r in lines))
+    for r in rows:
+        if r[2] != "0":
+            print("\t".join(r))
+    print(f"{len(rows)} modules: " + ", ".join(f"{n} exit {c}" for c, n in sorted(codes.items())))
+    if set(codes) - {0, 4}:
+        sys.exit(1)
+
+
 # ---------------------------------------------------------------- the report
 
 def is_live(v):
@@ -585,7 +617,7 @@ def cmd_candidates(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["collect", "run", "mutants", "report", "candidates", "cases", "shortest"])
+    ap.add_argument("cmd", choices=["collect", "run", "mutants", "report", "candidates", "cases", "shortest", "parse"])
     ap.add_argument("--repo", action="append")
     ap.add_argument("--cfg")
     ap.add_argument("--tools", default=",".join(DEFAULT_TOOLS))
@@ -605,7 +637,8 @@ def main():
             print("skipped:", *s)
         print(len(entries), "configs,", len({(e['repo'], e['spec']) for e in entries}), "specs")
     else:
-        {"run": cmd_run, "mutants": cmd_mutants, "report": cmd_report, "candidates": cmd_candidates, "cases": cmd_cases, "shortest": cmd_shortest}[a.cmd](a)
+        {"run": cmd_run, "mutants": cmd_mutants, "report": cmd_report, "candidates": cmd_candidates, "cases": cmd_cases, "shortest": cmd_shortest,
+         "parse": cmd_parse}[a.cmd](a)
 
 
 if __name__ == "__main__":

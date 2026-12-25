@@ -146,7 +146,32 @@ It does not translate Rust into TLA+, and it is not a proof assistant: for proof
 
 ## Compared with the other checkers
 
-@@MAC@@
+On the 120 configs of the specs in eight tinkworks repositories, tlala gives TLC 1.7.4's verdict and exit code on all,
+with the same number of distinct states on the 57 that pass and the same counterexample length on the 62 safety
+violations. On 76 broken versions of the specs it gives TLC's verdict and exit code on all 76. Where a temporal property
+is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Of two invariants that
+break at the same depth, which one is named can change from run to run.
+
+| | tlala | tlx 0.3.2 (`-tlc`) |
+|---|---:|---:|
+| All 120 configs, sum | 55 s | 251 s |
+| Median config | 0.03 s | 0.09 s |
+| `ReceiptProtocol.cfg` | 1.9 s | 48 s |
+| `DeviceLock_check.cfg` | 2.1 s | 80 s |
+| `Provenance.deep.cfg` | 4.1 s | 1.5 s |
+| `WhatIfAtomicCrash2.cfg` | 8.1 s | 3.2 s |
+| `MkdirLock_round2.cfg` | 12.4 s | 2.7 s |
+| Most memory (`MkdirLock_round2.cfg`) | 4.0 GB | 1.3 GB (`WhatIfAtomicCrash2.cfg`) |
+
+tlx is faster on the largest state spaces, and takes a third of the memory or less on the `MkdirLock` ones. Measured 2026-12-24 on an Apple M3 Max (16 cores)
+that other work was running on, so small gaps mean nothing; the median of three runs, or one run where it took 30 s or more:
+
+```bash
+compare/run.sh run --tools tlala,tlx --workers 8
+compare/run.sh mutants --tools tlala
+```
+
+An earlier run has TLC and tla-mc too.
 
 [compare/](compare/README.md) runs TLC 1.7.4, tla-mc 0.4.3 and tlx 0.3.2 on the 120 configs of the
 specs in eight tinkworks repositories, and on 76 broken versions of them. tlx gave TLC's verdict and exit code on all 120 configs, the same number of distinct states on the 57 passing
