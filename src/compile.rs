@@ -208,8 +208,8 @@ struct Compiler<'t> {
     stale: HashMap<usize, HashSet<(usize, u32)>>,
     /// The definitions that the config puts in place of others, by the instance where that was found to be right.
     right: HashSet<(usize, &'t str)>,
-    /// The instances that are named by a definition of a module, by tree and number.
-    named: HashSet<(usize, u32)>,
+    /// The instances that aren't in a LET, by tree and number.
+    outside: HashSet<(usize, u32)>,
     /// Contexts with names of a `LET` or arguments in them, which can't be used from another frame.
     inner: HashSet<usize>,
     /// The context where the `ENABLED` is written that what is compiled is in.
@@ -295,7 +295,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         moved: HashMap::new(),
         stale: HashMap::new(),
         right: HashSet::new(),
-        named: HashSet::new(),
+        outside: HashSet::new(),
         inner: HashSet::new(),
         enabled: None,
         given: None,
@@ -1040,7 +1040,7 @@ impl<'t> Compiler<'t> {
                     let name = t.name(def.name);
                     let bind = if let Expr::Instance(i) = t[def.body] {
                         let scope = Scope { names: None, ctx, tree, primed: false };
-                        self.named.insert((tree, i.number().get()));
+                        self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
                     } else {
                         Bind::Def(Rc::new(Global { ctx, tree, def: *d }))
@@ -1053,6 +1053,7 @@ impl<'t> Compiler<'t> {
                     let i = &t[*instance];
                     self.at = (crate::lexer::small(tree), i.module.from);
                     let scope = Scope { names: None, ctx, tree, primed: false };
+                    self.outside.insert((tree, instance.number().get()));
                     let inner = self.instance_ctx(*instance, &scope)?;
                     self.import(ctx, (tree, module), inner, *local);
                 }
@@ -1163,7 +1164,7 @@ impl<'t> Compiler<'t> {
             moved: RefCell::default(),
         };
         let Some((tree, module)) = self.module(name, scope.tree) else { return fault(format!("no module `{name}`")) };
-        if module != self.tree(tree).main_module() && !self.named.contains(&(scope.tree, i.number().get())) {
+        if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
             return fault("an instance in a LET of a module within this one: SANY fails for that");
         }
         self.fill(ctx, tree, module, Some(&with))?;
@@ -1253,7 +1254,7 @@ impl<'t> Compiler<'t> {
         // As in TLC, `Op` as it is written, whatever the config has in place of it in the spec's module.
         let named = self.ctxs[ctx].get(name).filter(|n| n.of == Of::Defined).cloned();
         let takes = |b: &Bind<'t>| matches!(b, Bind::Def(g) if !self.tree(g.tree)[g.def].params.is_empty());
-        if named.as_ref().is_some_and(|n| n.odd && !takes(&n.own)) && !self.named.contains(&(c.scope.tree, i.number().get())) {
+        if named.as_ref().is_some_and(|n| n.odd && !takes(&n.own)) && !self.outside.contains(&(c.scope.tree, i.number().get())) {
             return fault(format!(
                 "`{name}` of an instance in a LET, where it is of a standard module or replaced by the config, can't be checked: TLC has what the module's text says"
             ));

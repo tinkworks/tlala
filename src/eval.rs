@@ -175,6 +175,14 @@ impl Worker {
         Val(FAILED + 2 * small(i))
     }
 
+    /// Empties the slot of a definition that is worked out anew, and lets go of why it failed the last time.
+    fn forget(&mut self, slot: u32) {
+        if failed(self.slot(slot)).is_some_and(|i| i + 1 == self.failed.len()) {
+            self.failed.pop();
+        }
+        self.put(slot, UNSET);
+    }
+
     /// Why what [`fail`](Self::fail) numbered so failed.
     #[cold]
     #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
@@ -403,7 +411,7 @@ impl Program {
             }
             Op::Memo(m) => return self.remembered(w, m, kids[0]),
             Op::Let(s) => {
-                w.put(s, UNSET);
+                w.forget(s);
                 return self.eval(w, kids[0]);
             }
             Op::Call(f) => return self.call(w, f, kids, false),
@@ -796,7 +804,7 @@ impl Program {
             match self.nodes[n as usize].op {
                 Op::Memo(_) => n = kids[0],
                 Op::Let(s) => {
-                    w.put(s, UNSET);
+                    w.forget(s);
                     n = kids[0];
                 }
                 Op::If => n = kids[if self.test(w, kids[0])? { 1 } else { 2 }],
@@ -1473,7 +1481,6 @@ impl Program {
             return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
         }
         let from = w.slots.len();
-        let failures = w.failed.len();
         for &a in args {
             // One that failed already is the same here.
             if let Op::Slot(s) = self.nodes[a as usize].op
@@ -1499,6 +1506,8 @@ impl Program {
             }
         }
         w.slots.resize(from + func.frame as usize, UNSET);
+        // Not before the arguments: one may be the first to read a definition of the caller, whose slot keeps why it failed.
+        let failures = w.failed.len();
         let base = std::mem::replace(&mut w.base, from);
         w.depth += 1;
         let v = self.eval(w, func.body);

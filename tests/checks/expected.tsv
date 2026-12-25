@@ -90,6 +90,11 @@ Layers.letfew.cfg	12	invariant InLetFew		4
 Layers.mixed.cfg	0	pass	6	0
 Layers.unions.cfg	12	invariant Unions		4
 Layers.unlisted.cfg	0	pass	6	0
+Lent.again.cfg	0	pass	4	0
+Lent.function.cfg	0	pass	4	0
+Lent.many.cfg	0	pass	4	0
+Lent.passed.cfg	12	invariant Passed		4
+Lent.read.cfg	0	pass	4	0
 Level.argument.cfg	0	pass	2	0
 Level.bound.cfg	12	invariant BoundFew		3
 Level.cycle.cfg	0	pass	4	0
@@ -166,6 +171,8 @@ Reach.ownscoped.cfg	12	invariant JL		2
 Reach.root.cfg	12	invariant RL		2
 Reach.rootin.cfg	12	invariant IL		2
 Reach.value.cfg	12	invariant IL		2
+Reading.cfg	0	pass	6	0
+Reading.few.cfg	12	invariant Few		2
 Reads.both.cfg	0	pass	9760	0
 Reads.cap.cfg	0	pass	9760	0
 Reads.capright.cfg	0	pass	9760	0
