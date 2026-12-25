@@ -15,6 +15,14 @@ Clock.step.cfg	13	action property NeverBack		5
 Clock.stops.cfg	11	deadlock		4
 Clock.stopsok.cfg	0	pass	4	0
 Clock.unfair.cfg	13	temporal property		5
+Copied.both.cfg	12	invariant Both		1
+Copied.bothown.cfg	0	pass	1	0
+Copied.leaf.cfg	0	pass	1	0
+Copied.leafown.cfg	0	pass	1	0
+Copied.over.cfg	0	pass	1	0
+Copied.own.cfg	0	pass	1	0
+Copied.root.cfg	0	pass	1	0
+Copied.uses.cfg	0	pass	1	0
 Deeper.cfg	12	invariant JL		2
 Deeper.plain.cfg	151	error		0
 Given.lastover.cfg	0	pass	4	0
@@ -53,6 +61,8 @@ Order.step.cfg	13	action property One		3
 Primed.deep.cfg	12	invariant Inv		2
 Primed.enabled.cfg	0	pass	4	0
 Primed.large.cfg	12	invariant Inv		2
+Primes.recursive.cfg	12	invariant Inv		4
+Primes.wrapped.cfg	12	invariant Inv		4
 Reach.helper.cfg	12	invariant IL		2
 Reach.helpervalue.cfg	12	invariant IL		2
 Reach.low.cfg	12	invariant IL		2

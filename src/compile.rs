@@ -185,6 +185,9 @@ struct Compiler<'t> {
     constants: HashMap<Key, (u32, u32)>,
     /// What the config has in place of a definition, by its tree and number.
     replaced: HashMap<(usize, u32), Bind<'t>>,
+    /// What it has in place of a name in one module, by its tree and number: a name of a definition that the
+    /// module has a copy of.
+    renamed: HashMap<(usize, u32), Vec<(&'t str, Bind<'t>)>>,
     /// Contexts with names of a `LET` or arguments in them, which can't be used from another frame.
     inner: HashSet<usize>,
     /// The context where the `ENABLED` is written that what is compiled is in.
@@ -256,6 +259,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         funcs: HashMap::new(),
         constants: HashMap::new(),
         replaced: HashMap::new(),
+        renamed: HashMap::new(),
         inner: HashSet::new(),
         enabled: None,
         leveling: false,
@@ -469,25 +473,42 @@ impl<'t> Compiler<'t> {
         Some((other, self.tree(other).main_module()))
     }
 
-    /// Where `name`, as module `module` of `tree` sees it, is defined: the tree and the definition.
-    fn defines(&self, tree: usize, module: ModuleId, name: &str, seen: &mut HashSet<(usize, u32)>) -> Option<(usize, u32)> {
+    /// Where `name`, as module `module` of `tree` sees it, is defined: the tree and the definition, and
+    /// whether the module has a copy of its own, as of an unnamed instance of a module that declares anything.
+    fn defines(&self, tree: usize, module: ModuleId, name: &str, seen: &mut HashSet<(usize, u32)>) -> Option<((usize, u32), bool)> {
         if !seen.insert((tree, module.number().get())) {
             return None;
         }
         let t = self.tree(tree);
         let m = &t[module];
         let own = m.units.iter().find_map(|u| match u {
-            Unit::Def(d) if t.name(t[*d].name) == name => Some((tree, d.number().get())),
+            Unit::Def(d) if t.name(t[*d].name) == name => Some(((tree, d.number().get()), false)),
             _ => None,
         });
+        let extended = m.extends.iter().map(|&e| (t.text(e), false));
         let instanced = m.units.iter().filter_map(|u| match u {
-            Unit::Instance { instance, .. } => Some(t.text(t[*instance].module)),
+            Unit::Instance { instance, .. } => Some((t.text(t[*instance].module), true)),
             _ => None,
         });
         own.or_else(|| {
-            let mut others = m.extends.iter().map(|&e| t.text(e)).chain(instanced).filter(|n| standard(n).is_none());
-            others.find_map(|n| self.module(n, tree).and_then(|(tree, m)| self.defines(tree, m, name, seen)))
+            let mut others = extended.chain(instanced).filter(|(n, _)| standard(n).is_none());
+            others.find_map(|(n, instanced)| {
+                let (tree, module) = self.module(n, tree)?;
+                let (def, copy) = self.defines(tree, module, name, seen)?;
+                Some((def, copy || instanced && self.declares(tree, module, &mut HashSet::new())))
+            })
         })
+    }
+
+    /// Whether the module or one it extends has a constant or a variable.
+    fn declares(&self, tree: usize, module: ModuleId, seen: &mut HashSet<(usize, u32)>) -> bool {
+        if !seen.insert((tree, module.number().get())) {
+            return false;
+        }
+        let t = self.tree(tree);
+        let m = &t[module];
+        m.units.iter().any(|u| matches!(u, Unit::Constants(_) | Unit::Variables(_)))
+            || m.extends.iter().any(|&e| self.module(t.text(e), tree).is_some_and(|(tree, m)| self.declares(tree, m, seen)))
     }
 
     /// Says what the config puts in place of each definition it names, wherever that definition is used, an
@@ -495,23 +516,39 @@ impl<'t> Compiler<'t> {
     fn replace(&mut self) -> Out<()> {
         let config = self.config;
         let root = (0, self.tree(0).main_module());
-        let mut lines: BTreeMap<(usize, u32), Vec<(&'t str, &'t Constant)>> = BTreeMap::new();
+        // The lines for a definition, and those for a module's copy of one.
+        let mut lines: BTreeMap<(usize, u32), Lines<'t>> = BTreeMap::new();
+        let mut copies: BTreeMap<(usize, u32, &'t str), (ModuleId, Lines<'t>)> = BTreeMap::new();
         for (name, c, _) in &config.constants {
             let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
             let of = module.as_ref().map_or(Some(root), |m| self.module(m, 0));
-            if let Some(def) = of.and_then(|(tree, m)| self.defines(tree, m, name, &mut HashSet::new())) {
-                lines.entry(def).or_default().push((name, c));
+            let Some((tree, m)) = of else { continue };
+            match self.defines(tree, m, name, &mut HashSet::new()) {
+                Some((def, false)) => lines.entry(def).or_default().push((name, c)),
+                Some((_, true)) => copies.entry((tree, m.number().get(), name)).or_insert((m, Vec::new())).1.push((name, c)),
+                None => {}
             }
         }
         for (def, all) in lines {
-            let bind = match all.into_iter().max_by_key(|(_, c)| precedence(c)) {
-                Some((_, Constant::Value { value, .. })) => Bind::Const(given_value(&self.p.values, value)?),
-                Some((name, Constant::Is { name: other, .. })) if other != name => Bind::Other(other),
-                _ => continue,
-            };
-            self.replaced.insert(def, bind);
+            if let Some(bind) = self.chosen(&all)? {
+                self.replaced.insert(def, bind);
+            }
+        }
+        for ((tree, module, name), (_, all)) in copies {
+            if let Some(bind) = self.chosen(&all)? {
+                self.renamed.entry((tree, module)).or_default().push((name, bind));
+            }
         }
         Ok(())
+    }
+
+    /// What the line that counts puts in place of the name, if it changes anything.
+    fn chosen(&mut self, lines: &[(&'t str, &'t Constant)]) -> Out<Option<Bind<'t>>> {
+        Ok(match lines.iter().max_by_key(|(_, c)| precedence(c)) {
+            Some((_, Constant::Value { value, .. })) => Some(Bind::Const(given_value(&self.p.values, value)?)),
+            Some((name, Constant::Is { name: other, .. })) if other != name => Some(Bind::Other(other)),
+            _ => None,
+        })
     }
 
     /// Names a constant or an operator of a standard module, or what the config has in its place.
@@ -625,6 +662,14 @@ impl<'t> Compiler<'t> {
                 _ => {}
             }
         }
+        self.replace_in(ctx, tree, module);
+        Ok(())
+    }
+
+    /// Puts what the config says of names, not definitions, in place in `ctx`, a module's.
+    fn replace_in(&mut self, ctx: usize, tree: usize, module: ModuleId) {
+        let t = self.tree(tree);
+        let own = t.text(t[module].name);
         // `Op <- [M]Other`, whatever module of `M`'s it is from.
         for (name, c, _) in &self.config.constants {
             if let Constant::Is { module: Some(m), name: other } = c
@@ -636,7 +681,9 @@ impl<'t> Compiler<'t> {
                 self.ctxs[ctx].insert(name, Bind::Other(other));
             }
         }
-        Ok(())
+        for (name, bind) in self.renamed.get(&(tree, module.number().get())).into_iter().flatten() {
+            self.ctxs[ctx].insert(name, bind.clone());
+        }
     }
 
     /// Names what an assumption or a theorem says.
@@ -1834,7 +1881,7 @@ impl<'t> Compiler<'t> {
         if inner {
             return fault(format!("the recursive `{name}` of an instance in a LET can't be checked yet"));
         }
-        if primes {
+        if primes && !self.primes_only_variables(g) {
             return fault(format!("the recursive `{name}` has primes and an argument that reads variables: that can't be checked yet"));
         }
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
@@ -1872,6 +1919,68 @@ impl<'t> Compiler<'t> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether every prime that `g` reaches is of the spec's variables, so that none can be of a parameter.
+    fn primes_only_variables(&self, g: &Global) -> bool {
+        let (mut todo, mut seen) = (vec![(g.ctx, g.tree, g.def)], HashSet::new());
+        while let Some((ctx, tree, d)) = todo.pop() {
+            if !seen.insert((ctx, tree, d.number().get())) {
+                continue;
+            }
+            let t = self.tree(tree);
+            let mut parts = vec![t[d].body];
+            while let Some(e) = parts.pop() {
+                let primed = match t[e] {
+                    Expr::Prime(a) | Expr::Prefix(Tok::Unchanged, a) => Some(a),
+                    Expr::BoxAction(_, v) | Expr::AngleAction(_, v) => Some(v),
+                    _ => None,
+                };
+                if primed.is_some_and(|a| !self.all_variables(a, ctx, tree)) {
+                    return false;
+                }
+                let name = match t[e] {
+                    Expr::Name(_) => Some(t.word(e)),
+                    Expr::Call(head, _) if matches!(t[head], Expr::Name(_)) => Some(t.word(head)),
+                    Expr::Infix(op, ..) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
+                    // What it names isn't looked into.
+                    Expr::Member(..) => return false,
+                    _ => None,
+                };
+                match name.and_then(|n| self.ctxs[ctx].get(n)) {
+                    Some(Bind::Def(g)) => todo.push((g.ctx, g.tree, g.def)),
+                    Some(Bind::Var(_) | Bind::Const(_) | Bind::Builtin(_)) | None => {}
+                    Some(_) => return false,
+                }
+                t.parts(e, &mut |p| parts.push(p));
+                if let Expr::Let(defs, _) = t[e] {
+                    parts.extend(t.let_defs(defs).map(|d| t[d].body));
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether `e` is a variable, or a tuple of them, perhaps by the name of a definition.
+    fn all_variables(&self, e: ExprId, ctx: usize, tree: usize) -> bool {
+        let t = self.tree(tree);
+        let (mut todo, mut seen) = (vec![e], HashSet::new());
+        while let Some(e) = todo.pop() {
+            match t[e] {
+                Expr::Tuple(all) => todo.extend(t.list(all)),
+                Expr::Name(_) => match self.ctxs[ctx].get(t.word(e)) {
+                    Some(Bind::Var(_)) => {}
+                    Some(Bind::Def(g)) if g.tree == tree && g.ctx == ctx && t[g.def].params.is_empty() => {
+                        if seen.insert(g.def.number().get()) {
+                            todo.push(t[g.def].body);
+                        }
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        true
     }
 
     fn builtin(&mut self, b: Builtin, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
@@ -2413,6 +2522,9 @@ impl<'t> Compiler<'t> {
 
 /// Marks a [`Recursive`] seen from outside: the rest of its number is the node with what it captures.
 const OUTSIDE: u32 = 1 << 31;
+
+/// Lines of a config's `CONSTANTS`, each with its name.
+type Lines<'t> = Vec<(&'t str, &'t Constant)>;
 
 struct Instanced<'t> {
     with: Vec<(&'t str, ExprId)>,
