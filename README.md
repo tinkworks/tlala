@@ -23,8 +23,18 @@ tlala parse tests/specs/*.tla
 
 Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, nesting too deep, or a module
 that isn't named as its `.tla` file; 2 a wrong command line; 3 a file that can't be read; 4 valid TLA+ that
-tlala doesn't read yet (`M!Op` and `<1>2!1`, `\AA`/`\EE`): the rest of the module is parsed first, and an
-error in it is exit 1.
+tlala doesn't read yet: the rest of the module is parsed first, and an error in it is exit 1. What it
+doesn't read yet, each named in its message:
+
+- `!` after a name or operator: an instance's operator `M!Op`, and a part of a definition such as
+  `F(1)!2`, `Op!:` or `@!a`;
+- a part of a proof step: `<1>2!1`;
+- temporal quantification: `\AA` and `\EE`.
+
+None of the specs in the eight repositories that [compare/](compare/README.md) fetches uses these: all 24
+`.tla` files exit 0 ([the table](compare/results/parse.tsv)). Counted 2026-12-25 on a 4-core
+Intel Xeon @ 2.30 GHz Linux VM with
+`cargo build && compare/parse.sh target/debug/tlala`.
 
 Nesting more than 4,000 levels deep is exit 1, at the token that starts the level past them. A
 module, an `ASSUME`, a proof and each expression inside another (a parenthesis' inside, an operand,

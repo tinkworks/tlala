@@ -142,3 +142,81 @@ fn parse_reads_number_forms_and_closure_postfixes() {
         assert_eq!(out.status.code(), Some(1), "{e}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+/// Commits `files` to a new repository `name` in `dir`, and returns its line of a pins file.
+#[cfg(unix)]
+fn pinned_repo(dir: &std::path::Path, name: &str, files: &[(&str, &str)]) -> String {
+    let repo = dir.join(name);
+    std::fs::create_dir_all(&repo).expect("make the repository");
+    for (file, src) in files {
+        std::fs::write(repo.join(file), src).expect("write a file");
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("git prints UTF-8").trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "specs"]);
+    format!("repo\t{name}\tfile://{}\t{}\n", repo.display(), git(&["rev-parse", "HEAD"]))
+}
+
+/// `compare/parse.sh` records every file's exit code and names what isn't read yet. It fails on a syntax
+/// error, and on a repository it can't fetch or that has no spec, where it writes no table (#18).
+#[cfg(unix)]
+#[test]
+fn compare_parse_records_each_file_and_its_exit_code() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("compare-parse");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear the test directory");
+    }
+    let ok = ("Ok.tla", "---- MODULE Ok ----\n====\n");
+    let good = pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == I!Y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
+    let bad = pinned_repo(&dir, "bad", &[("Bad.tla", "---- MODULE Bad ----\nX ==\n====\n")]);
+    let none = pinned_repo(&dir, "none", &[("README.md", "no specs\n")]);
+    let gone = format!("repo\tgone\tfile://{}\t{}\n", dir.join("gone").display(), "0".repeat(40));
+
+    // The exit code, the table if there is one, and what went to stderr.
+    let run = |pins: &str| {
+        std::fs::write(dir.join("pins.tsv"), pins).expect("write the pins");
+        let out = Command::new("bash")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/compare/parse.sh"))
+            .args([env!("CARGO_BIN_EXE_tlala"), "pins.tsv", "table.tsv"])
+            .current_dir(&dir)
+            .env("COMPARE_DIR", "work")
+            .output()
+            .expect("run compare/parse.sh");
+        let table = std::fs::read_to_string(dir.join("table.tsv")).ok();
+        if table.is_some() {
+            std::fs::remove_file(dir.join("table.tsv")).expect("remove the table");
+        }
+        (out.status.code(), table, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let read = "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:7: `!`, as in an instance's operator `M!Op`, \
+                is valid TLA+ that tlala doesn't read yet\n";
+    let (code, table, err) = run(&good);
+    assert_eq!((code, table.as_deref()), (Some(0), Some(read)), "{err}");
+
+    let (code, table, err) = run(&format!("{good}{bad}"));
+    let table = table.expect("a table with the failure in it");
+    assert_eq!(code, Some(1), "{err}");
+    assert!(table.starts_with(read) && table.contains("\nbad/Bad.tla\t1\t3:1: expected an expression"), "{table}");
+
+    for (pins, says) in [
+        (format!("{good}{none}"), "none has no .tla file"),
+        (format!("{good}{gone}"), "gone can't be fetched"),
+        ("# nothing\n".to_owned(), "names no repository"),
+    ] {
+        let (code, table, err) = run(&pins);
+        assert_eq!((code, table), (Some(1), None), "{err}");
+        assert!(err.contains(says), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
