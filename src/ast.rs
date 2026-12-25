@@ -10,9 +10,7 @@
 //! of its own, or stays in what the parser's limit on nesting bounds (#36).
 //!
 //! The tree has no node for parentheses: what they group is its shape. So text written from a tree
-//! needs them wherever a part would read differently without: around an operand by precedence, around
-//! a [`Expr::Times`] that is a set of another, first or not, and after a label under an operator
-//! (`a * L:: (b + c)`), as the parser's tests do (#48).
+//! needs them wherever a part would read differently without, which is `src/print.rs`'s work.
 
 use crate::lexer::{Span, Tok, place, small, unescaped};
 use std::borrow::Cow;
@@ -73,6 +71,7 @@ tables! {
     UpdateId Update updates "an update of an `EXCEPT`"
     InstanceId Instance instances "an `INSTANCE`"
     AssumeId AssumeProve assumes "an `ASSUME ... PROVE ...`"
+    LetPartId LetPart lets "a part of a `LET`"
     ModuleId Module modules "a module"
 }
 
@@ -106,6 +105,7 @@ pub(crate) struct Tree {
     updates: Vec<Update>,
     instances: Vec<Instance>,
     assumes: Vec<AssumeProve>,
+    lets: Vec<LetPart>,
     /// The nested modules, and last the one that holds them.
     modules: Vec<Module>,
 }
@@ -142,6 +142,7 @@ indexed! {
     UpdateId Update updates
     InstanceId Instance instances
     AssumeId AssumeProve assumes
+    LetPartId LetPart lets
     ModuleId Module modules
 }
 
@@ -161,6 +162,7 @@ impl Tree {
             updates: Vec::new(),
             instances: Vec::new(),
             assumes: Vec::new(),
+            lets: Vec::new(),
             modules: Vec::new(),
         }
     }
@@ -284,7 +286,8 @@ pub(crate) struct Module {
 pub(crate) enum Unit {
     Constants(Vec<Decl>),
     Variables(Vec<Span>),
-    Assume(ExprId),
+    /// `ASSUME e`, `ASSUMPTION` or `AXIOM`, with its name if it has one: `ASSUME Name == e`.
+    Assume(Option<Span>, ExprId),
     /// In a box, as `Use` is: they are large and rare, and every unit takes as much as the largest.
     Theorem(Box<Theorem>),
     Recursive(Vec<Decl>),
@@ -327,6 +330,8 @@ pub(crate) enum Stmt {
 /// `ASSUME a, NEW x, ... PROVE e`, with the labels written before it (`L :: ASSUME ...`).
 pub(crate) struct AssumeProve {
     pub(crate) labels: Vec<Span>,
+    /// Its two words as written: each with a `[]` before it (`[]ASSUME`, `[]PROVE`) or without.
+    pub(crate) words: (Tok, Tok),
     pub(crate) assume: Vec<Assumption>,
     pub(crate) prove: ExprId,
 }
@@ -423,6 +428,13 @@ pub(crate) struct Def {
     pub(crate) at: u32,
 }
 
+/// What a `LET` holds, in the order written.
+pub(crate) enum LetPart {
+    /// `RECURSIVE f(_), g(_)`.
+    Recursive(Vec<Decl>),
+    Def(DefId),
+}
+
 /// What a quantifier, a set or a function binds, from a set or not: names, each a [`Expr::Name`], or
 /// one tuple of names, an [`Expr::Tuple`].
 #[derive(Clone, Copy)]
@@ -501,7 +513,7 @@ pub(crate) enum Expr {
     If(List<ExprId>),
     /// Pairs of a condition and its value, and `OTHER`'s value.
     Case(List<ExprId>, Option<ExprId>),
-    Let(List<DefId>, ExprId),
+    Let(List<LetPartId>, ExprId),
     /// Its parameters, each an [`Expr::Name`], and its body.
     Lambda(List<ExprId>, ExprId),
     /// `[A]_v`.

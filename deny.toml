@@ -18,3 +18,5 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# tear (property tests, a dev-dependency only) isn't on crates.io.
+allow-git = ["https://github.com/anomalyco/tear"]

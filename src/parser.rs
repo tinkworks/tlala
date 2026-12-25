@@ -3,8 +3,8 @@
 //! a token sits at or left of its bullets' column.
 
 use crate::ast::{
-    AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, List, Module,
-    ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
+    AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, LetPart, List,
+    Module, ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
 };
 use crate::lexer::{Source, Span, Tok, Token, Tokens, place, step_is_ref, step_level};
 use std::num::NonZeroU32;
@@ -131,7 +131,7 @@ const MAX_DEPTH: usize = 4_000;
 const STACK: usize = (MAX_DEPTH * 8 + 1024) << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Assoc {
+pub(crate) enum Assoc {
     Left,
     None,
 }
@@ -144,10 +144,10 @@ enum Assoc {
 /// (9 to 9), which SANY puts at 100 to 130, and `\X`, which that table leaves out. Where they
 /// differ, tlala follows SANY: `SUBSET a + b` is a conflict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Prec {
+pub(crate) struct Prec {
     op: Tok,
-    lo: u8,
-    hi: u8,
+    pub(crate) lo: u8,
+    pub(crate) hi: u8,
     assoc: Assoc,
 }
 
@@ -169,7 +169,7 @@ const APPLY: Prec = prec(Tok::LBracket, 160, 160, Assoc::Left);
 
 /// An infix operator. `\X` is SANY's only `nfix` operator: it binds as an infix one, and a chain of
 /// it is one node.
-fn infix(tok: Tok) -> Option<Prec> {
+pub(crate) fn infix(tok: Tok) -> Option<Prec> {
     let (lo, hi, assoc) = match tok {
         Tok::Implies => (10, 10, Assoc::None),
         Tok::Iff | Tok::LeadsTo | Tok::PlusArrow => (20, 20, Assoc::None),
@@ -243,7 +243,7 @@ fn infix(tok: Tok) -> Option<Prec> {
 }
 
 /// A prefix operator applied in an expression; `-` is [`NEG`].
-fn prefix_prec(op: Tok) -> Prec {
+pub(crate) fn prefix_prec(op: Tok) -> Prec {
     match op {
         Tok::Not => prec(op, 40, 40, Assoc::Left),
         Tok::Always | Tok::Eventually | Tok::Enabled | Tok::Unchanged => prec(op, 40, 150, Assoc::None),
@@ -254,13 +254,13 @@ fn prefix_prec(op: Tok) -> Prec {
 }
 
 /// A postfix operator: `'`, `^+`, `^*`, `^#`.
-fn postfix(tok: Tok) -> bool {
+pub(crate) fn postfix(tok: Tok) -> bool {
     matches!(tok, Tok::Prime | Tok::HatPlus | Tok::HatStar | Tok::HatHash)
 }
 
 /// Every postfix operator is at 150. Function application (`f[x]`, SANY's 160) and a record's
 /// field (`r.a`, 170) bind tighter than any operator, so they always go first.
-fn postfix_prec(op: Tok) -> Prec {
+pub(crate) fn postfix_prec(op: Tok) -> Prec {
     prec(op, 150, 150, Assoc::None)
 }
 
@@ -277,7 +277,7 @@ fn symbol_prec(op: Tok) -> Prec {
 
 /// What happens when the operator `right` follows an operand of the operator `left`.
 #[derive(Debug, PartialEq, Eq)]
-enum Order {
+pub(crate) enum Order {
     /// `left` takes the operand: `a * b + c` is `(a * b) + c`.
     Left,
     /// `right` does: `a + b * c` is `a + (b * c)`.
@@ -289,7 +289,7 @@ enum Order {
 
 /// SANY's rule (`OperatorStack.reduceStack`): `left` goes first if all its range is above all of
 /// `right`'s, or both are one left-associative operator; `right` does if all its range is above.
-fn order(left: Prec, right: Prec) -> Order {
+pub(crate) fn order(left: Prec, right: Prec) -> Order {
     if left.lo > right.hi || (left.op == right.op && left.assoc == Assoc::Left) {
         Order::Left
     } else if left.hi < right.lo {
@@ -613,8 +613,8 @@ impl<'a> Parser<'a> {
             }
             Tok::Assume | Tok::Assumption | Tok::Axiom => {
                 self.toks.skip(1);
-                self.label();
-                Ok(Unit::Assume(self.expr()?))
+                let name = self.label();
+                Ok(Unit::Assume(name, self.expr()?))
             }
             Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary => {
                 self.toks.skip(1);
@@ -821,6 +821,7 @@ impl<'a> Parser<'a> {
         if !assume_kw(self.peek()) {
             return self.fail(format!("expected `ASSUME`, found {}", self.found()));
         }
+        let word = self.peek();
         self.toks.skip(1);
         let assume = self.comma_list(|p| {
             let nested = assume_kw(p.peek()) || (p.peek_at(1) == Tok::ColonColon && assume_kw(p.peek_at(2)));
@@ -842,9 +843,10 @@ impl<'a> Parser<'a> {
         if !matches!(self.peek(), Tok::Prove | Tok::BoxProve) {
             return self.fail(format!("expected `PROVE` or `,`, found {}", self.found()));
         }
+        let words = (word, self.peek());
         self.toks.skip(1);
         let prove = self.expr()?;
-        Ok(self.tree.add(AssumeProve { labels, assume, prove }))
+        Ok(self.tree.add(AssumeProve { labels, words, assume, prove }))
     }
 
     /// `NEW x`, `NEW x \in S`, `CONSTANT F(_)`, `NEW VARIABLE v`, `STATE s`, `NEW ACTION A`, `TEMPORAL T`.
@@ -1549,20 +1551,18 @@ impl<'a> Parser<'a> {
         self.toks.skip(1);
         let (mark, start) = (self.pending.len(), self.toks.count());
         while !self.is(Tok::LetIn) {
-            if self.eat(Tok::Recursive) {
-                self.comma_list(Self::decl)?;
-            } else {
-                let def = self.local_def()?;
-                self.pending.push(def.number());
-            }
+            let part =
+                if self.eat(Tok::Recursive) { LetPart::Recursive(self.comma_list(Self::decl)?) } else { LetPart::Def(self.local_def()?) };
+            let part = self.tree.add(part);
+            self.pending.push(part.number());
         }
         if self.toks.count() == start {
             return self.fail("expected a definition after `LET`, found `IN`");
         }
         self.toks.skip(1);
-        let defs = self.close(mark);
+        let parts = self.close(mark);
         let body = self.expr()?;
-        Ok(self.tree.node(at, Expr::Let(defs, body)))
+        Ok(self.tree.node(at, Expr::Let(parts, body)))
     }
 
     /// `<<a, b>>` or `<<A>>_v`.
@@ -1653,7 +1653,8 @@ impl<'a> Parser<'a> {
         let mark = self.pending.len();
         let mut other = None;
         loop {
-            if self.eat(Tok::Other) {
+            // SANY's grammar has an arm before `OTHER`.
+            if self.pending.len() > mark && self.eat(Tok::Other) {
                 self.expect(Tok::Arrow)?;
                 other = Some(self.expr()?);
                 break;
@@ -1747,6 +1748,9 @@ impl<'a> Parser<'a> {
         } else {
             self.expr()?
         };
+        if self.is(Tok::Colon) && self.bare && matches!(self.tree[first], Expr::Infix(Tok::In, ..)) {
+            return self.fail("SANY can't read `{e \\in S : x \\in T}`: add parentheses, `{(e \\in S) : x \\in T}`");
+        }
         if self.eat(Tok::Colon) {
             let bounds = self.quant_bounds()?;
             self.expect(Tok::RBrace)?;
@@ -1934,8 +1938,9 @@ mod tests {
                 Expr::BoxAction(a, v) => format!("([]_ {} {})", sx(a), sx(v)),
                 Expr::AngleAction(a, v) => format!("(<<>>_ {} {})", sx(a), sx(v)),
                 Expr::Fair(strong, v, a) => format!("({} {} {})", if strong { "SF_" } else { "WF_" }, sx(v), sx(a)),
-                Expr::Let(ds, b) => {
-                    format!("(let {} {})", t.list(ds).map(|d| sx(t[d].body)).collect::<Vec<_>>().join(" "), sx(b))
+                Expr::Let(parts, b) => {
+                    let body = |p| if let LetPart::Def(d) = t[p] { Some(sx(t[d].body)) } else { None };
+                    format!("(let {} {})", t.list(parts).filter_map(body).collect::<Vec<_>>().join(" "), sx(b))
                 }
                 Expr::Lambda(ps, b) => format!("(lambda ({}) {})", self.all(ps), sx(b)),
                 Expr::Function(bs, b) => format!("(fn {} {})", self.bounds(bs), sx(b)),
@@ -2389,8 +2394,7 @@ mod tests {
     }
 
     /// tlala makes of each expression in `sany/trees.tsv` the tree SANY makes of it, or rejects it as
-    /// SANY does; and that tree written back as TLA+, with parentheses only where [`Text`] says they
-    /// are needed, is the same tree again (#48).
+    /// SANY does; and that tree written back as TLA+ (`src/print.rs`) is the same tree again (#48).
     #[test]
     fn trees_are_sanys() {
         let module = |src: &str| parse(&format!("---- MODULE M ----\nX ==\n{src}\n===="));
@@ -2402,7 +2406,7 @@ mod tests {
                 Err(e) if e.unsupported => format!("unsupported: {}", e.msg),
                 Err(_) => "reject".to_owned(),
                 Ok(m) => {
-                    let (tree, back) = (sx(&m), Text(&m).of(first(&m).body, VOID));
+                    let (tree, back) = (sx(&m), crate::print::expr(&m, first(&m).body));
                     let again = module(&back).map(|m| sx(&m));
                     if again.as_ref() != Ok(&tree) {
                         wrong.push(format!("{src}\n  tlala {tree}\n  as text {back}\n  again {again:?}"));
@@ -2419,139 +2423,6 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), trees + rejected, wrong[..wrong.len().min(40)].join("\n"));
         assert!(trees > 100 && rejected > 100, "{trees} trees and {rejected} rejected");
-    }
-
-    /// A tree's expressions as TLA+.
-    struct Text<'a>(&'a Tree);
-
-    impl Text<'_> {
-        fn alone(&self, e: ExprId) -> String {
-            self.of(e, VOID)
-        }
-
-        /// An operand is in parentheses unless it is a name or a number.
-        fn atom(&self, e: ExprId) -> String {
-            match self.0[e] {
-                Expr::Name(_) | Expr::Num(_) | Expr::Decimal(..) | Expr::Str(_) | Expr::Bool(_) | Expr::At | Expr::Call(..) => {
-                    self.alone(e)
-                }
-                _ => format!("({})", self.alone(e)),
-            }
-        }
-
-        fn all(&self, es: List<ExprId>) -> String {
-            self.0.list(es).map(|e| self.alone(e)).collect::<Vec<_>>().join(", ")
-        }
-
-        /// `f[(x \in S)]`: SANY reads `[x \in S` as the start of a function (see `binds_next`).
-        fn atoms(&self, es: List<ExprId>) -> String {
-            self.0.list(es).map(|e| self.atom(e)).collect::<Vec<_>>().join(", ")
-        }
-
-        fn fields(&self, fs: List<ExprId>, sep: &str) -> String {
-            self.0.pairs(fs).map(|(n, e)| format!("{} {sep} {}", self.0.word(n), self.alone(e))).collect::<Vec<_>>().join(", ")
-        }
-
-        fn bound(&self, b: BoundId) -> String {
-            let Bound { vars, set } = self.0[b];
-            set.map_or(self.all(vars), |s| format!("{} \\in {}", self.all(vars), self.alone(s)))
-        }
-
-        fn bounds(&self, bs: List<BoundId>) -> String {
-            self.0.list(bs).map(|b| self.bound(b)).collect::<Vec<_>>().join(", ")
-        }
-
-        fn update(&self, u: UpdateId) -> String {
-            let step = |s| match self.0[s] {
-                Expr::Tuple(es) => format!("[{}]", self.all(es)),
-                _ => format!(".{}", self.0.word(s)),
-            };
-            let Update { path, value } = self.0[u];
-            format!("!{} = {}", self.0.list(path).map(step).collect::<String>(), self.alone(value))
-        }
-
-        /// A junction list, each item's lines right of its bullet.
-        fn items(&self, op: &str, es: List<ExprId>) -> String {
-            self.0.list(es).map(|e| format!("\n{op} ({})", self.alone(e).replace('\n', "\n   "))).collect::<Vec<_>>().concat()
-        }
-
-        /// An expression to the right of the operator `left` or on its own ([`VOID`]). A definition in a
-        /// `LET` is written `D == …`, as the tree notation leaves its name out.
-        fn of(&self, e: ExprId, left: Prec) -> String {
-            let (t, alone, atom) = (self.0, |e| self.alone(e), |e| self.atom(e));
-            // Under an operator, a label keeps its place.
-            let operand = |op, e| if matches!(t[e], Expr::Label(..)) { self.of(e, symbol_prec(op)) } else { atom(e) };
-            match t[e] {
-                Expr::Name(s) | Expr::Num(s) | Expr::Step(s) => t.text(s).to_owned(),
-                Expr::Decimal(a, b) => format!("{}.{}", alone(a), alone(b)),
-                Expr::Str(s) => format!("{:?}", t.string(s)),
-                Expr::Bool(_) | Expr::At => t.word(e).to_owned(),
-                // Spaced: `(+)` is an operator of its own, and `(*` starts a comment.
-                Expr::Op(op) => format!(" {} ", op.text()),
-                // `/\ (a, b)` would start a list.
-                Expr::Call(f, a) => {
-                    let name = match t.word(f) {
-                        "/\\" => "\\land",
-                        "\\/" => "\\lor",
-                        name => name,
-                    };
-                    format!("{name} ({})", self.all(a))
-                }
-                Expr::Apply(f, a) => format!("{}[{}]", atom(f), self.atoms(a)),
-                Expr::Field(r, f) => format!("{}.{}", atom(r), t.word(f)),
-                Expr::Prefix(op, a) => format!("{} {}", op.text(), operand(op, a)),
-                Expr::Prime(a) => format!("{}'", atom(a)),
-                Expr::Postfix(op, a) => format!("{}{}", atom(a), op.text()),
-                Expr::Infix(op, a, b) => format!("{} {} {}", atom(a), op.text(), operand(op, b)),
-                // A set that is itself a product gets its parentheses from `atom`.
-                Expr::Times(es) => t.list(es).map(atom).collect::<Vec<_>>().join(" \\X "),
-                Expr::Label(l, e) => {
-                    let (l, args) = Sx(t).label(l);
-                    let args = if args.is_empty() { String::new() } else { format!("({})", args.join(", ")) };
-                    // Under an operator, a label's expression needs its own.
-                    format!("{l}{args} :: {}", if left == VOID { alone(e) } else { format!("({})", alone(e)) })
-                }
-                Expr::Instance(_) => unreachable!("not in an expression"),
-                Expr::And(es) => self.items("/\\", es),
-                Expr::Or(es) => self.items("\\/", es),
-                Expr::Forall(bs, b) => format!("\\A {} : {}", self.bounds(bs), alone(b)),
-                Expr::Exists(bs, b) => format!("\\E {} : {}", self.bounds(bs), alone(b)),
-                Expr::Choose(b, p) => format!("CHOOSE {} : {}", self.bound(b), alone(p)),
-                Expr::If(es) => {
-                    let es: Vec<String> = t.list(es).map(alone).collect();
-                    format!("IF {} THEN {} ELSE {}", es[0], es[1], es[2])
-                }
-                Expr::Case(arms, other) => {
-                    let mut arms: Vec<String> = t.pairs(arms).map(|(c, v)| format!("{} -> {}", atom(c), atom(v))).collect();
-                    arms.extend(other.map(|o| format!("OTHER -> {}", alone(o))));
-                    format!("CASE {}", arms.join(" [] "))
-                }
-                Expr::Tuple(es) => format!("<<{}>>", self.all(es)),
-                Expr::SetEnum(es) => format!("{{{}}}", self.atoms(es)),
-                Expr::SetFilter(b, p) => format!("{{{} : {}}}", self.bound(b), alone(p)),
-                Expr::SetMap(e, bs) => format!("{{{} : {}}}", atom(e), self.bounds(bs)),
-                Expr::Except(f, us) => {
-                    format!("[{} EXCEPT {}]", atom(f), t.list(us).map(|u| self.update(u)).collect::<Vec<_>>().join(", "))
-                }
-                Expr::BoxAction(a, v) => format!("[{}]_({})", atom(a), alone(v)),
-                Expr::AngleAction(a, v) => format!("<<{}>>_({})", alone(a), alone(v)),
-                Expr::Fair(strong, v, a) => {
-                    let fair = if strong { "SF" } else { "WF" };
-                    // A `LAMBDA` can be the action only after a name's own parentheses, `WF_v(…)`.
-                    let sub = if matches!(t[v], Expr::Name(_)) { alone(v) } else { format!("({})", alone(v)) };
-                    format!("{fair}_{sub}({})", alone(a))
-                }
-                Expr::Let(ds, b) => {
-                    let defs = t.list(ds).map(|d| format!("D == {}\n", alone(t[d].body))).collect::<Vec<_>>().concat();
-                    format!("LET {defs}IN {}", alone(b))
-                }
-                Expr::Lambda(ps, b) => format!("LAMBDA {} : {}", self.all(ps), alone(b)),
-                Expr::Function(bs, b) => format!("[{} |-> {}]", self.bounds(bs), alone(b)),
-                Expr::Record(fs) => format!("[{}]", self.fields(fs, "|->")),
-                Expr::RecordSet(fs) => format!("[{}]", self.fields(fs, ":")),
-                Expr::FunctionSet(a, b) => format!("[{} -> {}]", atom(a), alone(b)),
-            }
-        }
     }
 
     /// A chain of `\X` is one node, and a product in parentheses a set of its own (#48).
@@ -2752,7 +2623,7 @@ mod tests {
             let m = module(&src);
             let defs: Vec<DefId> = match &m.module().units[0] {
                 Unit::Def(d) => match m[m[*d].body] {
-                    Expr::Let(defs, _) => m.list(defs).collect(),
+                    Expr::Let(parts, _) => m.list(parts).filter_map(|p| if let LetPart::Def(d) = m[p] { Some(d) } else { None }).collect(),
                     _ => panic!("{src}: no `LET`"),
                 },
                 _ => match &steps(theorems(&m)[0].proof.as_ref())[0].body {
@@ -2791,6 +2662,35 @@ mod tests {
         for many in [") ==\n", "] ==\n", "(\n", ") == (\n"] {
             let src = format!("---- MODULE M ----\nTHEOREM TRUE\n<1>1. TRUE\n<1> QED\n{}====", many.repeat(400_000));
             assert!(parse(&src).is_err(), "{many}");
+        }
+    }
+
+    /// What the generated modules of `src/print.rs` had, that SANY rejects and tlala read.
+    #[test]
+    fn sany_rejects_what_the_generator_found() {
+        for (src, line, col, says) in [
+            ("X == CASE OTHER -> 1", 2, 11, "expected an expression, found `OTHER`"),
+            ("X == {f[x] \\in S : x \\in T}", 2, 18, "SANY can't read"),
+            ("X == {1 \\in S : x \\in T}", 2, 15, "SANY can't read"),
+            ("INSTANCE M WITH a <- -\nUSE x", 3, 1, "expected an expression, found `USE`"),
+            ("INSTANCE M WITH a <- /\\\nHIDE x", 3, 1, "expected an expression, found `HIDE`"),
+            ("INSTANCE M WITH a <- ~\nLEMMA x", 3, 1, "expected an expression, found `LEMMA`"),
+            ("X == LET I == INSTANCE M WITH a <- - IN 1", 2, 38, "expected an expression, found `IN`"),
+            ("THEOREM x\n<1> INSTANCE M WITH a <- -\n<1>1. QED", 4, 1, "expected an expression, found the step `<1>1.`"),
+        ] {
+            let (l, c, msg, unsupported) = error(src);
+            assert_eq!((l, c, unsupported), (line, col, false), "{src}: {msg}");
+            assert!(msg.starts_with(says), "{src}: {msg}");
+        }
+        for ok in [
+            "X == {(f[x] \\in S) : x \\in T}",
+            "X == {f[x] \\in S, 1}",
+            "X == {p => 1 \\in S : x \\in T}",
+            "INSTANCE M WITH a <- +\nUSE x",
+            "INSTANCE M WITH a <- -\n----\nUSE x",
+            "INSTANCE M WITH a <- -\nTHEOREM x",
+        ] {
+            module(ok);
         }
     }
 
@@ -2955,7 +2855,7 @@ mod tests {
         ("IF c THEN 1 ELSE ", ""),
         ("CASE ", " -> 1"),
         ("CASE c -> ", ""),
-        ("CASE OTHER -> ", ""),
+        ("CASE c -> 1 [] OTHER -> ", ""),
         ("LET a == ", " IN 1"),
         ("LET a == 1 IN ", ""),
         ("WF_v(", ")"),
@@ -3085,6 +2985,73 @@ mod tests {
                 let cut: String = chars[..end].iter().collect();
                 let _ = parse(&cut);
             }
+        }
+    }
+
+    mod props {
+        use super::*;
+        use tear_pbt::prelude::*;
+
+        /// Either a module, or an error whose line and column are in the text of `src`, its end included.
+        fn answers(src: &[u8]) -> std::result::Result<Tree, ParseError> {
+            let parsed = super::super::parse(src, None);
+            if let Err(e) = &parsed {
+                let text = Source::new(src).text;
+                let line = text.split('\n').nth(e.line.wrapping_sub(1));
+                assert!(line.is_some_and(|l| (1..=l.chars().count() + 1).contains(&e.col)), "not a place in the text: {e:?}");
+            }
+            parsed
+        }
+
+        /// Any bytes, UTF-8 or not, as they are, as what follows a definition's `==`, and in a comment.
+        #[test]
+        fn any_bytes_are_a_module_or_an_error_in_them() {
+            property(gens::bytes_len(0..=64), |cx, bytes: Vec<u8>| {
+                let _ = answers(&bytes);
+                let _ = answers(&[b"---- MODULE M ----\nX == 1 \\* ", &bytes[..], b"\n===="].concat());
+                let parsed = answers(&[b"---- MODULE M ----\nX == ", &bytes[..], b"\n===="].concat());
+                cx.collect(if parsed.is_err_and(|e| e.msg.contains("isn't UTF-8")) { "not UTF-8" } else { "other" });
+            })
+            .cover("not UTF-8", 10.0)
+            .runs(1_000)
+            .seed(19)
+            .failure_dir("none")
+            .check();
+        }
+
+        /// A part of a text, by where it starts and its length, where it goes, and whether it stays there too.
+        type Edit = ((usize, usize, usize), bool);
+
+        /// A real spec with a few parts taken out, or put in elsewhere, gets further into the parser than
+        /// bytes do.
+        #[test]
+        fn a_spec_cut_and_pasted_is_a_module_or_an_error_in_it() {
+            let specs: Vec<&str> = [
+                crate::SPECS,
+                &[include_str!("../sany/corpus/proofs/ProofForms.tla"), include_str!("../sany/corpus/operators/OperatorForms.tla")],
+            ]
+            .concat();
+            let cut = || gens::tuple((gens::usize_range(0..=1 << 20), gens::usize_range(0..=40), gens::usize_range(0..=1 << 20)));
+            let edits = gens::vec(gens::tuple((cut(), gens::bool())), 1..=4);
+            property((gens::constant_from(specs), edits), |cx, (src, edits): (&str, Vec<Edit>)| {
+                let mut chars: Vec<char> = src.chars().collect();
+                for ((from, len, to), keep) in edits {
+                    let from = from % (chars.len() + 1);
+                    let part = chars[from..(from + len).min(chars.len())].to_vec();
+                    if !keep {
+                        chars.drain(from..from + part.len());
+                    }
+                    let to = to % (chars.len() + 1);
+                    chars.splice(to..to, part);
+                }
+                cx.collect(if answers(chars.into_iter().collect::<String>().as_bytes()).is_ok() { "module" } else { "error" });
+            })
+            .cover("module", 1.0)
+            .cover("error", 30.0)
+            .runs(300)
+            .seed(19)
+            .failure_dir("none")
+            .check();
         }
     }
 }
