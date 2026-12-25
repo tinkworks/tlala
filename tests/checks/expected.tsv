@@ -16,6 +16,9 @@ Clock.stops.cfg	11	deadlock		4
 Clock.stopsok.cfg	0	pass	4	0
 Clock.unfair.cfg	13	temporal property		5
 Grow.cfg	0	pass	4	0
+Implies.cfg	0	pass	2	0
+Implies.low.cfg	12	invariant Low		1
+Implies.step.cfg	0	pass	2	0
 Level.argument.cfg	0	pass	2	0
 Level.bound.cfg	12	invariant BoundFew		3
 Level.cycle.cfg	0	pass	4	0
