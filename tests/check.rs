@@ -14,11 +14,19 @@ fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
 
 /// Writes a module and its config to a folder of the test's own, and checks it.
 fn check_text(test: &str, spec: &str, config: &str) -> Output {
+    check_texts(test, spec, config, &[])
+}
+
+/// The same with more modules next to it, each with its name.
+fn check_texts(test: &str, spec: &str, config: &str, more: &[(&str, &str)]) -> Output {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-{test}"));
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
     std::fs::write(&tla, spec).expect("write the spec");
     std::fs::write(&cfg, config).expect("write the config");
+    for (name, module) in more {
+        std::fs::write(dir.join(format!("{name}.tla")), module).expect("write a module");
+    }
     let out = check(&tla, &cfg, &[]);
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
     out
@@ -304,14 +312,28 @@ fn a_recursive_operator_of_an_instance_with_a_parameter_is_refused() {
 }
 
 /// A recursive operator has its arguments' values, so one that primes a parameter is refused by name where
-/// an argument reads variables, never taken for the value in the present state. TLC reports the invariant.
+/// an argument reads variables, never taken for the value in the present state. TLC refuses these too:
+/// "Argument 1 of recursive operator R is primed".
 #[test]
 fn a_recursive_operator_that_primes_its_parameter_is_refused() {
-    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nRECURSIVE Same(_, _)\n\
-                Same(v, n) == IF n = 0 THEN v' = v ELSE Same(v, n - 1)\n\
-                Init == x = 0\nNext == x' \\in 0..3 /\\ ~Same(x, 1)\nInv == x < 3\n====\n";
-    let out = check_text("primed", spec, "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
-    let said = text(&out);
-    assert_eq!(out.status.code(), Some(5), "{said}");
-    assert!(said.contains("the recursive `Same` has primes"), "{said}");
+    let held = "---- MODULE Held ----\nEXTENDS Naturals\nSame(v) == v' = v\n====\n";
+    for (test, units, last) in [
+        ("direct", "", "v' = v"),
+        ("member", "I == INSTANCE Held\n", "I!Same(v)"),
+        ("parameter", "I(k) == INSTANCE Held\n", "I(1)!Same(v)"),
+        ("let-member", "", "LET J == INSTANCE Held IN J!Same(v)"),
+        ("let-bound", "", "LET f[i \\in 1..v'] == i IN DOMAIN f = 1..v"),
+        ("minus", "-. a == a' = a\n", "-v"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{units}RECURSIVE R(_, _)\n\
+             R(v, n) == IF n = 0 THEN {last} ELSE R(v, n - 1)\n\
+             Init == x = 0\nNext == x' \\in 0..3 /\\ ~R(x, 1)\nInv == x < 3\n====\n"
+        );
+        let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        let out = check_texts(&format!("primed-{test}"), &spec, config, &[("Held", held)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("the recursive `R` has primes"), "{test}: {said}");
+    }
 }

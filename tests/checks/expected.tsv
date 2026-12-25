@@ -103,6 +103,7 @@ Level.inside.cfg	12	invariant InsideFew		3
 Level.let.cfg	0	pass	2	0
 Level.letkept.cfg	0	pass	2	0
 Level.letrecursive.cfg	0	pass	2	0
+Level.minus.cfg	12	invariant MinusFew		3
 Level.recursive.cfg	12	invariant RecursiveFew		3
 Level.three.cfg	0	pass	4	0
 Level.threefew.cfg	12	invariant ThreeFew		3

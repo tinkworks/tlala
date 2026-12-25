@@ -747,8 +747,10 @@ impl<'t> Compiler<'t> {
                     todo.extend(t.let_defs(parts).flat_map(|d| Self::inside(t, d)));
                     continue;
                 }
-                Expr::Infix(op, ..) | Expr::Prefix(op, _) | Expr::Postfix(op, _) | Expr::Op(op) => op.text(),
-                _ => continue,
+                ref e => match symbol(e) {
+                    Some(symbol) => symbol,
+                    None => continue,
+                },
             };
             let mut bind = self.ctxs[ctx].get(name).map(|n| &n.bind);
             if let Some(Bind::Other(other)) = bind {
@@ -1338,10 +1340,6 @@ impl<'t> Compiler<'t> {
                 }
                 Expr::Name(_) | Expr::Member(..) => c.name_level(e, scope)?,
                 Expr::Call(head, _) => c.name_level(head, scope)?,
-                Expr::Infix(op, ..) | Expr::Postfix(op, _) | Expr::Op(op) => match c.find(op.text(), scope) {
-                    Some(b) => c.bind_level(&b)?,
-                    None => 0,
-                },
                 Expr::Let(defs, body) => {
                     let (mut all, mut inside) = (0, scope.clone());
                     for d in t.let_defs(defs) {
@@ -1357,7 +1355,10 @@ impl<'t> Compiler<'t> {
                     }
                     return Ok(all | c.level(body, &inside)?);
                 }
-                _ => 0,
+                ref e => match symbol(e).and_then(|op| c.find(op, scope)) {
+                    Some(b) => c.bind_level(&b)?,
+                    None => 0,
+                },
             };
             let mut all = own;
             let mut parts = Vec::new();
@@ -2410,7 +2411,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             let t = self.tree(tree);
-            let mut parts = vec![t[d].body];
+            let mut parts = Self::inside(t, d);
             while let Some(e) = parts.pop() {
                 let primed = match t[e] {
                     Expr::Prime(a) | Expr::Prefix(Tok::Unchanged, a) => Some(a),
@@ -2423,10 +2424,9 @@ impl<'t> Compiler<'t> {
                 let name = match t[e] {
                     Expr::Name(_) => Some(t.word(e)),
                     Expr::Call(head, _) if matches!(t[head], Expr::Name(_)) => Some(t.word(head)),
-                    Expr::Infix(op, ..) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
-                    // What it names isn't looked into.
-                    Expr::Member(..) => return false,
-                    _ => None,
+                    // What an instance has isn't looked into, and `parts` doesn't give what is called.
+                    Expr::Member(..) | Expr::Call(..) => return false,
+                    ref e => symbol(e),
                 };
                 match name.and_then(|n| self.ctxs[ctx].get(n)).map(|n| &n.bind) {
                     Some(Bind::Def(g)) => todo.push((g.ctx, g.tree, g.def)),
@@ -2435,7 +2435,7 @@ impl<'t> Compiler<'t> {
                 }
                 t.parts(e, &mut |p| parts.push(p));
                 if let Expr::Let(defs, _) = t[e] {
-                    parts.extend(t.let_defs(defs).map(|d| t[d].body));
+                    parts.extend(t.let_defs(defs).flat_map(|d| Self::inside(t, d)));
                 }
             }
         }
@@ -3121,6 +3121,15 @@ fn place_of(d: &Decl) -> u32 {
 
 fn params<'t>(t: &'t Tree, def: &Def) -> Vec<(&'t str, u32)> {
     def.params.iter().map(|p| (t.name(p.name), p.arity)).collect()
+}
+
+/// The name of the operator that `e` uses by its symbol: a spec may define it. The `-` of `-a` is `-.`.
+fn symbol(e: &Expr) -> Option<&'static str> {
+    match e {
+        Expr::Prefix(Tok::Minus, _) => Some(Tok::NegDot.text()),
+        Expr::Infix(op, ..) | Expr::Prefix(op, _) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
+        _ => None,
+    }
 }
 
 /// Whether `name` is anywhere in `e`.
