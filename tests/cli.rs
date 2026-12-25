@@ -264,3 +264,71 @@ fn compare_parse_records_each_file_and_its_exit_code() {
     }
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
+
+/// `scripts/sany-compare.sh` checks the cached jar's SHA-256 on every run, refuses a gap that is listed
+/// twice or without its issue, and holds a probe's `Bad` name to SANY's verdict (#40). An empty file
+/// stands for the jar and a script for `java`: this SANY accepts every file but `BadEnd.tla`.
+#[cfg(unix)]
+#[test]
+fn sany_compare_checks_the_jar_the_gaps_and_the_probes_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sany-compare");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear the test directory");
+    }
+    let write = |file: &str, text: &str| {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("make a directory");
+        std::fs::write(&file, text).expect("write a file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    };
+    write("scripts/sany-compare.sh", include_str!("../scripts/sany-compare.sh"));
+    write("scripts/precedence-cases.sh", "#!/bin/sh\n");
+    write(
+        "bin/java",
+        "#!/bin/sh\ncase \"$*\" in\n  *Tree.java) cat ;;\n  *) while read -r f; do case $f in \
+         */BadEnd.tla) printf '%s\\treject\\tno end\\n' \"$f\" ;; *) printf '%s\\taccept\\t\\n' \"$f\" ;; esac; done ;;\nesac\n",
+    );
+    write("sany/pins.tsv", &format!("jar\tjar\tfile:///none\t{EMPTY}\n"));
+    write("sany/trees.tsv", "a\ta\n");
+    write("tests/specs/Ok.tla", "---- MODULE Ok ----\n====\n");
+    write("sany/corpus/BadEnd.tla", "---- MODULE BadEnd ----\n");
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").expect("a PATH"));
+
+    // The exit code, and all the script said.
+    let run = |jar: &str, gaps: &str| {
+        write(&format!("work/cache/jar-{EMPTY}.jar"), jar);
+        write("sany/known-gaps.tsv", gaps);
+        let out = Command::new("bash")
+            .arg(dir.join("scripts/sany-compare.sh"))
+            .arg(env!("CARGO_BIN_EXE_tlala"))
+            .env("SANY_DIR", dir.join("work"))
+            .env("PATH", &path)
+            .output()
+            .expect("run scripts/sany-compare.sh");
+        (out.status.code(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+    };
+
+    let (code, said) = run("", "# none\n");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("2 agree, 0 known gaps, 0 problems"), "{said}");
+
+    let gap = "tests/specs/Ok.tla\t1\t#1\n";
+    for (jar, gaps, says) in [
+        ("changed", String::new(), "jar: SHA-256"),
+        ("", format!("{gap}{gap}"), "known-gaps.tsv:2: tests/specs/Ok.tla is on line 1 too"),
+        ("", format!("{gap}tests/specs/Ok.tla\t1\n"), "known-gaps.tsv:2: not a path, an exit code and an issue"),
+    ] {
+        let (code, said) = run(jar, &gaps);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains(says) && !said.contains("agree"), "{said}");
+    }
+
+    write("sany/corpus/BadValid.tla", "---- MODULE BadValid ----\n====\n");
+    let (code, said) = run("", "");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("misnamed probe: sany/corpus/BadValid.tla: SANY says accept"), "{said}");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}

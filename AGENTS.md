@@ -63,7 +63,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   and `sany/corpus/operators/`: proofs, and operator symbols, numbers, labels, nested modules and instances,
   that SANY accepts and mistakes it rejects, one per file; `sany/corpus/nesting/`: nesting both parse;
   `sany/corpus/encoding/`: byte order marks and bytes that aren't UTF-8;
-  `sany/corpus/precedence/`: bulleted lists. `scripts/precedence-cases.sh` adds a module per mix of
+  `sany/corpus/precedence/`: bulleted lists. A probe is named `Bad…` exactly when SANY rejects it, and the
+  script checks that. `scripts/precedence-cases.sh` adds a module per mix of
   two or three operators to the corpus. `sany/trees.tsv`: expressions with SANY's tree of each, from
   `sany/Tree.java`; a parser test holds tlala's trees to them.
 - `compare/parse.sh`: `tlala parse` on every spec of the repositories in `compare/pins.tsv`, recorded in

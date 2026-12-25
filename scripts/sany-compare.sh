@@ -12,7 +12,11 @@
 # the file's, as `tlala parse` reads only the file it is given.
 #
 # Fails when a file disagrees and isn't listed, when a listed file agrees now (delete its line), and
-# when a listed file's tlala exit code or path changed. The list can only shrink.
+# when a listed file's tlala exit code or path changed. The list can only shrink. Fails before the
+# comparison when a line of the list has no issue or repeats a file.
+#
+# Fails too when a file of sany/corpus/ is named Bad... and SANY accepts it, or isn't and SANY rejects
+# it: the name records SANY's verdict, so a probe that isn't the mistake it claims to be is noticed.
 #
 # Fails too when sany/trees.tsv, which holds tlala's trees to SANY's in `cargo t`, isn't what
 # sany/Tree.java prints.
@@ -20,7 +24,7 @@
 # Needs git, curl and java 11+. Downloads go to $SANY_DIR (default target/sany), checked against
 # sany/pins.tsv, and are reused while they match it.
 set -euo pipefail
-[[ $# -eq 1 ]] || { sed -n '2,21s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $# -eq 1 ]] || { sed -n '2,25s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 tlala=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [[ -x "$tlala" ]] || { echo "sany-compare: $1 is not an executable" >&2; exit 2; }
@@ -105,6 +109,10 @@ awk -F'\t' -v gaps="sany/known-gaps.tsv" '
   FILENAME == ARGV[2] { code[$1] = $2; tsaid[$1] = $3; next }
   {
     f = $1; seen[f] = 1; s = $2
+    if (f ~ /^sany\/corpus\// && (f ~ /\/Bad[^\/]*$/) != (s == "reject")) {
+      print "misnamed probe: " f ": SANY says " s ". A file of sany/corpus is named Bad... exactly when SANY rejects it."
+      bad++
+    }
     if (!(f in code)) { print "error: " f ": tlala gave no answer"; bad++; next }
     c = code[f]
     if (c == 0 || c == 4) t = "accept"; else if (c == 1) t = "reject"
