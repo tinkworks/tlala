@@ -6,7 +6,9 @@
 
 #![expect(clippy::many_single_char_names, reason = "short names for the sets, functions and elements of short rules")]
 
-use crate::ast::{Bound, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPartId, List, ModuleId, Name, Stmt, Theorem, Tree, Unit};
+use crate::ast::{
+    Bound, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPart, LetPartId, List, ModuleId, Name, Stmt, Theorem, Tree, Unit,
+};
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
@@ -43,6 +45,8 @@ enum Bind<'t> {
     Instance(Rc<Closure<'t>>),
     /// What a config has in place of a definition: a name of the spec's module.
     Other(&'t str),
+    /// What a `LET` defines, before that is read.
+    Unread,
 }
 
 /// A definition of a module, in the context that says what the module's names are.
@@ -55,6 +59,8 @@ struct Global {
 struct Recursive {
     func: u32,
     frame: u32,
+    /// The frame around its `LET`, which what it captures and its domain are nodes of.
+    around: u32,
     /// For a function, the node of its domain.
     domain: Option<NodeId>,
     /// Whether it is of the next state.
@@ -744,11 +750,11 @@ impl<'t> Compiler<'t> {
                     continue;
                 }
                 Expr::Let(parts, _) => {
-                    todo.extend(t.let_defs(parts).flat_map(|d| Self::inside(t, d)));
+                    todo.extend(t.let_defs(parts).flat_map(|d| t.inside(d)));
                     continue;
                 }
                 ref e => match symbol(e) {
-                    Some(symbol) => symbol,
+                    Some(op) => op,
                     None => continue,
                 },
             };
@@ -759,7 +765,7 @@ impl<'t> Compiler<'t> {
             match bind {
                 Some(Bind::Def(g)) => {
                     let t = self.tree(g.tree);
-                    for e in Self::inside(t, g.def) {
+                    for e in t.inside(g.def) {
                         self.reads(e, g.tree, g.ctx, seen, all);
                     }
                 }
@@ -769,11 +775,6 @@ impl<'t> Compiler<'t> {
                 Some(_) => _ = all.entry(name).or_insert(false),
             }
         }
-    }
-
-    /// The expressions in a definition: what it says, and what a function's is over.
-    fn inside(t: &'t Tree, d: DefId) -> Vec<ExprId> {
-        t.list(t[d].fn_bounds).filter_map(|b| t[b].set).chain([t[d].body]).collect()
     }
 
     /// Whether what an instance has for a constant or a variable is what the spec's module has.
@@ -813,7 +814,7 @@ impl<'t> Compiler<'t> {
                 }
                 let mut reads = HashMap::new();
                 let mut seen = HashSet::new();
-                for e in Self::inside(t, g.def) {
+                for e in t.inside(g.def) {
                     self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
                 }
                 let varies = reads.iter().any(|(&n, &v)| v && n != "!");
@@ -843,7 +844,7 @@ impl<'t> Compiler<'t> {
         if let Some(Bind::Def(g)) = self.ctxs[0].get(other).map(|n| &n.bind) {
             let mut reads = HashMap::new();
             let mut seen = HashSet::new();
-            for e in Self::inside(self.tree(g.tree), g.def) {
+            for e in self.tree(g.tree).inside(g.def) {
                 self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
             }
             if reads.contains_key("!") || reads.keys().any(|n| moved.contains(n)) {
@@ -1222,6 +1223,7 @@ impl<'t> Compiler<'t> {
                     "`{name}` reads a constant that this instance has something else for, and TLC gives it the value it has in the spec's module: that isn't what the spec says, so it can't be checked"
                 ))
             }
+            Some(Bind::Unread) => fault(format!("`{name}` is used in its LET before it is defined there: that can't be checked yet")),
             Some(b) => Ok(b),
             None if is_language(t[e]) => Ok(Bind::Symbol(if let Expr::Op(op) = t[e] { op } else { Tok::Bang })),
             None => fault(format!("`{name}` isn't defined{}", hint(name))),
@@ -1237,7 +1239,17 @@ impl<'t> Compiler<'t> {
         };
         let c = match self.resolve(head, scope)? {
             Bind::Instance(c) => c,
-            bind => return self.picked(&bind, &args, part, scope),
+            bind => {
+                let named = if let Expr::Member(_, name) = t[head] { t.word(name) } else { t.word(head) };
+                if let Bind::Def(g) = &bind
+                    && self.tree(g.tree).name(self.tree(g.tree)[g.def].name) != named
+                {
+                    return fault(format!(
+                        "a part of `{named}`, which the config replaces, can't be checked: TLC has that of the definition as it is written"
+                    ));
+                }
+                return self.picked(&bind, &args, part, scope);
+            }
         };
         let Body::Instance(i) = c.body else { return fault("not an instance") };
         let inside = if args.is_empty() && c.params.is_empty() {
@@ -1419,7 +1431,8 @@ impl<'t> Compiler<'t> {
     fn bind_level(&mut self, bind: &Bind<'t>) -> Out<u8> {
         Ok(match bind {
             Bind::Var(_) => LEVEL_VARS,
-            Bind::Mapped(_, _, b) => return self.bind_level(b),
+            // In an `ENABLED` it has a next value of its own, whatever it stands for.
+            Bind::Mapped(_, _, b) => LEVEL_VARS | self.bind_level(b)?,
             Bind::Lazy(_, _, c) | Bind::Op(c) => {
                 let scope = c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)));
                 let level = match c.body {
@@ -1784,6 +1797,7 @@ impl<'t> Compiler<'t> {
             Tok::Union => Op::Union,
             Tok::Domain => Op::Domain,
             Tok::Unchanged => return self.unchanged(a, scope),
+            Tok::Enabled if scope.primed => return fault("`ENABLED` in the next state, as in `(ENABLED A)'`, can't be checked yet"),
             Tok::Enabled => {
                 let before = self.enabled.replace(self.instance_of(scope.ctx));
                 let act = self.act(a, scope, false, false);
@@ -1851,6 +1865,9 @@ impl<'t> Compiler<'t> {
 
     fn symbol(&mut self, op: Tok, scope: &Scope<'t>) -> Out<Bind<'t>> {
         match self.find(op.text(), scope) {
+            Some(Bind::Unread) => {
+                fault(format!("`{}` is used in its LET before it is defined there: that can't be checked yet", op.text()))
+            }
             Some(b) => Ok(b),
             None => fault(format!("`{}` isn't defined{}", op.text(), hint(op.text()))),
         }
@@ -2007,6 +2024,7 @@ impl<'t> Compiler<'t> {
             }
             Bind::Instance(_) => return fault("an instance isn't a value: `I!Op`"),
             Bind::Other(name) => return fault(format!("`{name}`, which the config gives, isn't defined")),
+            Bind::Unread => return fault("a name is used in its LET before it is defined there: that can't be checked yet"),
         })
     }
 
@@ -2110,15 +2128,73 @@ impl<'t> Compiler<'t> {
         false
     }
 
+    /// Whether the value of `node` may depend on the next state: an argument counts where the function uses it.
+    fn reads_next(&self, node: NodeId) -> bool {
+        let (mut funcs, mut used) = (HashSet::new(), HashMap::new());
+        self.reaches(node, &mut used, |op| matches!(op, Op::Prime(_)), &mut |f| funcs.insert(f))
+    }
+
+    /// Whether `node` uses a node that is `what`; `into` says whether to look inside a function that it calls.
+    fn reaches(
+        &self,
+        node: NodeId,
+        used: &mut HashMap<(u32, u32), bool>,
+        what: impl Fn(Op) -> bool,
+        into: &mut impl FnMut(u32) -> bool,
+    ) -> bool {
+        let (mut todo, mut seen) = (vec![node], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            let op = self.p.nodes[n as usize].op;
+            if what(op) {
+                return true;
+            }
+            let (Op::Call(f) | Op::CallSelf(f)) = op else {
+                todo.extend(self.p.kids(n));
+                continue;
+            };
+            if into(f) {
+                todo.push(self.p.funcs[f as usize].body);
+            }
+            for (i, &arg) in (0..).zip(self.p.kids(n)) {
+                if self.uses(f, i, used) {
+                    todo.push(arg);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the function `f` uses its argument `i`. Until that is known, it does.
+    fn uses(&self, f: u32, i: u32, used: &mut HashMap<(u32, u32), bool>) -> bool {
+        if let Some(&known) = used.get(&(f, i)) {
+            return known;
+        }
+        used.insert((f, i), true);
+        let found = self.uses_slot(self.p.funcs[f as usize].body, i, used);
+        used.insert((f, i), found);
+        found
+    }
+
+    fn uses_slot(&self, body: NodeId, slot: u32, used: &mut HashMap<(u32, u32), bool>) -> bool {
+        self.reaches(body, used, |op| op == Op::Slot(slot), &mut |_| false)
+    }
+
     /// The scope inside a `LET`, and the slots that keep the values of its definitions. `init` is whether its
     /// body is a part of an `Init` (see [`Compiler::kept`]).
     fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
-        let mut inside = scope.clone();
+        let mut inside = self.declared(defs, scope);
         let mut lets = Vec::new();
         for d in t.let_defs(defs) {
             let def = &t[d];
             let name = t.name(def.name);
+            let after = inside.clone();
+            if !def.fn_bounds.is_empty() {
+                inside = inside.with(name, Bind::Unread);
+            }
             let body = match t[def.body] {
                 Expr::Instance(i) => Body::Instance(i),
                 _ if def.fn_bounds.is_empty() => Body::Expr(def.body),
@@ -2135,9 +2211,21 @@ impl<'t> Compiler<'t> {
                 let node = self.body(body, &inside)?;
                 self.kept(node, of, init, &mut lets)
             };
-            inside = inside.with(name, bind);
+            inside = after.with(name, bind);
         }
         Ok((inside, lets))
+    }
+
+    /// `scope` with what a `LET` declares `RECURSIVE`: until it is defined its name is of nothing else.
+    fn declared(&self, parts: List<LetPartId>, scope: &Scope<'t>) -> Scope<'t> {
+        let t = self.tree(scope.tree);
+        let mut inside = scope.clone();
+        for p in t.list(parts) {
+            if let LetPart::Recursive(all) = &t[p] {
+                inside = all.iter().fold(inside, |s, d| s.with(t.name(d.name), Bind::Unread));
+            }
+        }
+        inside
     }
 
     /// Makes a function of a `LET`'s operator or function that uses itself.
@@ -2150,9 +2238,10 @@ impl<'t> Compiler<'t> {
         let level = in_scope(level | self.bounds_level(def, scope)?, scope);
         let func = self.new_func(name, if def.fn_bounds.is_empty() { def.params.len() } else { 1 });
         let domain = if def.fn_bounds.is_empty() { None } else { Some(self.domain(def, scope)?) };
+        let around = self.frame();
         self.enter(self.p.funcs[func as usize].params, CAPTURED);
         let primed = scope.primed;
-        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), domain: None, primed, level }));
+        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), around, domain: None, primed, level }));
         // Inside, the function's domain is worked out again where it is asked for.
         let mut inside = scope.with(name, me);
         let body = if def.fn_bounds.is_empty() {
@@ -2177,7 +2266,7 @@ impl<'t> Compiler<'t> {
         f.captured = crate::lexer::small(frame.captured.len());
         // The values it captures go after its arguments.
         let captured = self.node(Op::SeqOf, &frame.captured);
-        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, domain, primed, level })))
+        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, around, domain, primed, level })))
     }
 
     fn new_func(&mut self, name: &str, params: usize) -> u32 {
@@ -2235,6 +2324,7 @@ impl<'t> Compiler<'t> {
             let slot = self.slots(1);
             let x = self.node(Op::Slot(slot), &[]);
             let call = self.recursive_call(r, vec![x])?;
+            let domain = self.reach(r.around, domain)?;
             return Ok(self.node(Op::Function(slot), &[call, domain]));
         }
         if args.len() != params as usize {
@@ -2253,7 +2343,9 @@ impl<'t> Compiler<'t> {
         }
         let captured = self.p.nodes[(r.frame & !OUTSIDE) as usize];
         let captured = self.p.kids[captured.first as usize..(captured.first + captured.len) as usize].to_vec();
-        args.extend(captured);
+        for node in captured {
+            args.push(self.reach(r.around, node)?);
+        }
         Ok(self.node(Op::Call(r.func), &args))
     }
 
@@ -2266,7 +2358,7 @@ impl<'t> Compiler<'t> {
         }
         let (call, domain) = match self.resolve(f, scope)? {
             Bind::Recursive(r) if r.primed == scope.primed && (r.domain.is_some() || self.p.funcs[r.func as usize].params == 1) => {
-                (self.recursive_call(&r, vec![x])?, r.domain)
+                (self.recursive_call(&r, vec![x])?, r.domain.map(|d| self.reach(r.around, d)).transpose()?)
             }
             Bind::Def(g) => {
                 let Some((func, domain)) = self.recursive_function(&g, scope)? else { return Ok(None) };
@@ -2286,6 +2378,9 @@ impl<'t> Compiler<'t> {
         let def = &t[g.def];
         if def.fn_bounds.is_empty() || !mentions(t, def.body, t.name(def.name)) {
             return Ok(None);
+        }
+        if self.inner.contains(&g.ctx) {
+            return fault(format!("the recursive `{}` of an instance in a LET can't be checked yet", t.name(def.name)));
         }
         let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: scope.primed };
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
@@ -2411,7 +2506,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             let t = self.tree(tree);
-            let mut parts = Self::inside(t, d);
+            let mut parts: Vec<_> = t.inside(d).collect();
             while let Some(e) = parts.pop() {
                 let primed = match t[e] {
                     Expr::Prime(a) | Expr::Prefix(Tok::Unchanged, a) => Some(a),
@@ -2424,8 +2519,8 @@ impl<'t> Compiler<'t> {
                 let name = match t[e] {
                     Expr::Name(_) => Some(t.word(e)),
                     Expr::Call(head, _) if matches!(t[head], Expr::Name(_)) => Some(t.word(head)),
-                    // What an instance has isn't looked into, and `parts` doesn't give what is called.
-                    Expr::Member(..) | Expr::Call(..) => return false,
+                    // What it names isn't looked into.
+                    Expr::Call(..) | Expr::Member(..) => return false,
                     ref e => symbol(e),
                 };
                 match name.and_then(|n| self.ctxs[ctx].get(n)).map(|n| &n.bind) {
@@ -2435,7 +2530,7 @@ impl<'t> Compiler<'t> {
                 }
                 t.parts(e, &mut |p| parts.push(p));
                 if let Expr::Let(defs, _) = t[e] {
-                    parts.extend(t.let_defs(defs).flat_map(|d| Self::inside(t, d)));
+                    parts.extend(t.let_defs(defs).flat_map(|d| t.inside(d)));
                 }
             }
         }
@@ -2506,7 +2601,7 @@ impl<'t> Compiler<'t> {
     fn called(&mut self, bind: &Bind<'t>, vals: &[NodeId], scope: &Scope<'t>) -> Out<NodeId> {
         let frame = self.frame();
         let (params, body, mut inside) = match bind {
-            Bind::Op(c) => (c.params.clone(), c.body, c.scope.clone()),
+            Bind::Op(c) => (c.params.clone(), c.body, c.scope.primed(scope.primed || c.scope.primed)),
             Bind::Def(g) => {
                 let def = &self.tree(g.tree)[g.def];
                 (
@@ -2911,6 +3006,8 @@ impl<'t> Compiler<'t> {
                     return Ok(());
                 }
                 Temporal::Always(inside) => match *inside {
+                    // To TLC a prime that isn't used makes it a temporal property still.
+                    Temporal::Holds(_, false) if c.level(e, s)? & PRIMES != 0 => Temporal::Always(inside),
                     Temporal::Holds(root, step) => {
                         let list = if step { &mut c.p.steps } else { &mut c.p.invariants };
                         list.push((name.to_owned(), root));
@@ -2935,7 +3032,9 @@ impl<'t> Compiler<'t> {
         let t = self.tree(scope.tree);
         let level = self.level(e, scope)?;
         if level & TEMPORAL == 0 {
-            return Ok(Temporal::Holds(self.root(|c| c.expr(e, scope))?, level & PRIMES != 0));
+            let root = self.root(|c| c.expr(e, scope))?;
+            // An argument that isn't used, or a definition of a LET, may have a prime and this still be about one state.
+            return Ok(Temporal::Holds(root, level & PRIMES != 0 && self.reads_next(root.id)));
         }
         let not = |f: Temporal| Temporal::Not(Box::new(f));
         let always = |f: Temporal| Temporal::Always(Box::new(f));
@@ -2966,7 +3065,7 @@ impl<'t> Compiler<'t> {
                 Temporal::Or(vec![Temporal::And(vec![c.clone(), a]), Temporal::And(vec![not(c), b])])
             }
             Expr::Let(defs, body) => {
-                let mut inside = scope.clone();
+                let mut inside = self.declared(defs, scope);
                 for d in t.let_defs(defs) {
                     let def = &t[d];
                     if !def.fn_bounds.is_empty() || matches!(t[def.body], Expr::Instance(_)) {
@@ -3136,17 +3235,18 @@ fn symbol(e: &Expr) -> Option<&'static str> {
 fn mentions(t: &Tree, e: ExprId, name: &str) -> bool {
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
-        if matches!(t[e], Expr::Name(_)) && t.word(e) == name {
+        if matches!(t[e], Expr::Name(_)) && t.word(e) == name || symbol(&t[e]) == Some(name) {
             return true;
         }
         if let Expr::Call(head, _) = t[e]
+            && matches!(t[head], Expr::Name(_))
             && t.word(head) == name
         {
             return true;
         }
         t.parts(e, &mut |p| todo.push(p));
         if let Expr::Let(defs, _) = t[e] {
-            todo.extend(t.let_defs(defs).map(|d| t[d].body));
+            todo.extend(t.let_defs(defs).flat_map(|d| t.inside(d)));
         }
     }
     false
