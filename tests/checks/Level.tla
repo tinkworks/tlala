@@ -28,6 +28,11 @@ CycleFew == a0 = a0 /\ b1 < 3
 ThreeSame == c2 = x /\ d1 = x /\ e0 = x
 ThreeFew == e0 = e0 /\ d1 = d1 /\ c2 < 3
 
+\* `-a` is a use of `-.`, which reads a variable here.
+-. a == a + x
+minus == -0
+MinusFew == minus < 3
+
 LetNext == LET g[i \in 1..x'] == i
            IN x' \in {1, 2} /\ y' = Cardinality(DOMAIN g)
 KeptNext == LET g[i \in 1..x'] == i

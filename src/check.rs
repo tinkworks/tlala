@@ -212,6 +212,14 @@ fn run(p: &Program, options: &Options) -> Report {
 
 impl Search<'_> {
     fn assumptions(&self, w: &mut Worker) -> Result<(), Stop> {
+        for &c in &self.p.constants {
+            // A set that can't be listed is a value too.
+            if let Err(e) = self.p.value(w, c)
+                && e.held.is_none()
+            {
+                return Err(Err(e));
+            }
+        }
         for (i, &a) in self.p.assumes.iter().enumerate() {
             if !self.p.holds(w, a).map_err(Err)? {
                 return Err(Ok(Wrong::Assumption(i)));

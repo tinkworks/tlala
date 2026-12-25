@@ -14,11 +14,19 @@ fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
 
 /// Writes a module and its config to a folder of the test's own, and checks it.
 fn check_text(test: &str, spec: &str, config: &str) -> Output {
+    check_texts(test, spec, config, &[])
+}
+
+/// The same with more modules next to it, each with its name.
+fn check_texts(test: &str, spec: &str, config: &str, more: &[(&str, &str)]) -> Output {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-{test}"));
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
     std::fs::write(&tla, spec).expect("write the spec");
     std::fs::write(&cfg, config).expect("write the config");
+    for (name, module) in more {
+        std::fs::write(dir.join(format!("{name}.tla")), module).expect("write a module");
+    }
     let out = check(&tla, &cfg, &[]);
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
     out
@@ -141,6 +149,9 @@ fn expressions_have_tlcs_values() {
 }
 
 const SPEC: &str = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nOK == x < 2\n====\n";
+/// Two modules with a module `Z` of their own.
+const TWINS: &str = "---- MODULE A ----\n---- MODULE Z ----\nF == 1\n====\nI == INSTANCE Z\n====\n\
+                     ---- MODULE B ----\n---- MODULE Z ----\nF == 2\n====\nI == INSTANCE Z\n====\n";
 const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
 
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
@@ -152,9 +163,17 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ("config", SPEC.to_owned(), "INIT Init\nNEXT Next\nINVARIANTE OK\n", 1, "T.cfg:3: "),
         ("module", SPEC.replace("Naturals", "Naturals, Bags2"), CONFIG, 4, "no `Bags2.tla`"),
         ("temporal", SPEC.replace("x < 2", "\\EE y : y = x"), CONFIG, 4, "T.tla:6:7: "),
+        ("twins", SPEC.replace("OK ==", &format!("{TWINS}OK ==")), CONFIG, 4, "T.tla:13:13: two modules in this file are named `Z`"),
         ("name", SPEC.to_owned(), "INIT Init\nNEXT Nxt\n", 5, "`Nxt`"),
         ("value", SPEC.replace("x < 2", "x < \"a\""), CONFIG, 5, "T.tla:6:11: expected an integer, found \"a\""),
         ("unassigned", SPEC.replace("Init == x = 0", "Init == x = x"), CONFIG, 5, "x"),
+        (
+            "nested",
+            SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
+            CONFIG,
+            5,
+            "an instance in a LET of a module within this one",
+        ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
     ] {
@@ -170,12 +189,65 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 }
 
+/// Instances and lines of a config where TLC's answer isn't what the spec says are refused by name. Of each, TLC's
+/// answer is in the comment.
+#[test]
+fn what_tlc_reads_otherwise_is_refused() {
+    let head = "EXTENDS Naturals, Shared\nVARIABLE x\nInit == x = 0\nNext == x < 4 /\\ x' = x + 1\n";
+    let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\nCONSTANT N = 1\n";
+    let shared = "CONSTANT N\nA == N\nC == A\nThree == 3\nOk == TRUE\nIsOk == Ok\n";
+    for (test, spec, other, more, said) in [
+        // Violated: `C` is what `A` is in the spec's module, 1.
+        ("shared", "I == INSTANCE Other WITH N <- 9\nInv == I!C = 9\n", "EXTENDS Shared\n", "", "`A` reads a constant"),
+        // Violated: `Mine` is of what the instance has for `N`.
+        (
+            "moved",
+            "Mine == N < 5\nI == INSTANCE Shared WITH N <- 9\nInv == I!IsOk\n",
+            "",
+            "CONSTANT Ok <- Mine\n",
+            "in an instance that has something else for what it reads",
+        ),
+        // Violated: `Nat` is what the text of Naturals.tla says, `{}`.
+        ("standard", "Inv == LET L == INSTANCE Naturals IN x \\in L!Nat\n", "", "", "of an instance in a LET"),
+        // An error: `Three` can't be worked out.
+        (
+            "let",
+            "Big == 0\nInv == LET L == INSTANCE Shared IN L!Three # 3\n",
+            "",
+            "CONSTANT Three <- [Shared]Big\n",
+            "of an instance in a LET",
+        ),
+        // An error: the `N` of one of them has no value.
+        ("twice", "INSTANCE Other\nInv == TRUE\n", "EXTENDS Shared, Again\n", "", "declare `N`"),
+    ] {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-otherwise-{test}"));
+        std::fs::create_dir_all(&dir).expect("make the test directory");
+        let again = "CONSTANT N\nD == N\n";
+        for (name, units) in [("T", format!("{head}{spec}").as_str()), ("Shared", shared), ("Other", other), ("Again", again)] {
+            let text = format!("---- MODULE {name} ----\n{units}====\n");
+            std::fs::write(dir.join(format!("{name}.tla")), text).expect("write a module");
+        }
+        std::fs::write(dir.join("T.cfg"), format!("{config}{more}")).expect("write the config");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        std::fs::remove_dir_all(&dir).expect("remove the test directory");
+        let all = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {all}");
+        assert!(all.contains(said), "{test}: {all}");
+    }
+}
+
 /// Where README.md says that tlala's answer isn't TLC's.
 #[test]
 fn what_differs_from_tlc_is_as_the_readme_says() {
     for (test, spec, config, code) in [
         ("itself", "ASSUME (Nat \\cup {1}) = (Nat \\cup {1}) /\\ [{} -> {}] = [{} -> {1}]\n", "", 0),
         ("always", "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nP == <>TRUE\n", "SPECIFICATION S\nPROPERTY P\n", 0),
+        (
+            "lambda",
+            "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nF(P(_)) == {n \\in Nat : P(n)}\nV == F(LAMBDA n : n > x)\nI == 9 \\in V\n",
+            "SPECIFICATION S\nINVARIANT I\n",
+            0,
+        ),
         ("empty", "ASSUME [[i \\in {} |-> 1] EXCEPT ![\"a\"] = 1] = <<>>\n", "", 5),
         ("record", "ASSUME [i \\in {\"a\", \"b\"} |-> 1] # <<1>>\n", "", 5),
     ] {
@@ -240,14 +312,28 @@ fn a_recursive_operator_of_an_instance_with_a_parameter_is_refused() {
 }
 
 /// A recursive operator has its arguments' values, so one that primes a parameter is refused by name where
-/// an argument reads variables, never taken for the value in the present state. TLC reports the invariant.
+/// an argument reads variables, never taken for the value in the present state. TLC refuses these too:
+/// "Argument 1 of recursive operator R is primed".
 #[test]
 fn a_recursive_operator_that_primes_its_parameter_is_refused() {
-    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nRECURSIVE Same(_, _)\n\
-                Same(v, n) == IF n = 0 THEN v' = v ELSE Same(v, n - 1)\n\
-                Init == x = 0\nNext == x' \\in 0..3 /\\ ~Same(x, 1)\nInv == x < 3\n====\n";
-    let out = check_text("primed", spec, "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
-    let said = text(&out);
-    assert_eq!(out.status.code(), Some(5), "{said}");
-    assert!(said.contains("the recursive `Same` has primes"), "{said}");
+    let held = "---- MODULE Held ----\nEXTENDS Naturals\nSame(v) == v' = v\n====\n";
+    for (test, units, last) in [
+        ("direct", "", "v' = v"),
+        ("member", "I == INSTANCE Held\n", "I!Same(v)"),
+        ("parameter", "I(k) == INSTANCE Held\n", "I(1)!Same(v)"),
+        ("let-member", "", "LET J == INSTANCE Held IN J!Same(v)"),
+        ("let-bound", "", "LET f[i \\in 1..v'] == i IN DOMAIN f = 1..v"),
+        ("minus", "-. a == a' = a\n", "-v"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{units}RECURSIVE R(_, _)\n\
+             R(v, n) == IF n = 0 THEN {last} ELSE R(v, n - 1)\n\
+             Init == x = 0\nNext == x' \\in 0..3 /\\ ~R(x, 1)\nInv == x < 3\n====\n"
+        );
+        let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        let out = check_texts(&format!("primed-{test}"), &spec, config, &[("Held", held)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("the recursive `R` has primes"), "{test}: {said}");
+    }
 }

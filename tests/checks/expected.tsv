@@ -30,6 +30,18 @@ Copied.root.cfg	0	pass	1	0
 Copied.uses.cfg	0	pass	1	0
 Deeper.cfg	12	invariant JL		2
 Deeper.plain.cfg	151	error		0
+Doubled.cfg	0	pass	3	0
+Doubled.local.cfg	0	pass	3	0
+First.cfg	12	invariant Ranged		4
+Fixed.above.cfg	0	pass	2	0
+Fixed.all.cfg	0	pass	2	0
+Fixed.definition.cfg	0	pass	2	0
+Fixed.fault.cfg	151	error		0
+Fixed.set.cfg	0	pass	2	0
+Fixed.state.cfg	151	error		0
+Fixed.step.cfg	151	error		0
+Fixed.temporal.cfg	151	error		0
+Fixed.unread.cfg	0	pass	2	0
 Given.lastover.cfg	0	pass	4	0
 Given.lastoverfew.cfg	12	invariant L		2
 Given.overvalue.cfg	0	pass	4	0
@@ -43,9 +55,49 @@ Given.unknown.cfg	0	pass	4	0
 Given.valueover.cfg	0	pass	4	0
 Grow.cfg	0	pass	4	0
 Halves.cfg	0	pass	1	0
+Hidden.constant.cfg	151	error		0
+Hidden.everywhere.cfg	12	invariant Ranged		4
+Hidden.everywheremember.cfg	0	pass	9	0
+Hidden.first.cfg	12	invariant First		4
+Hidden.firstinside.cfg	12	invariant FirstInside		4
+Hidden.hidden.cfg	151	error		0
+Hidden.inmodule.cfg	0	pass	9	0
+Hidden.let.cfg	12	invariant InLet		3
+Hidden.local.cfg	12	invariant Visible		4
+Hidden.member.cfg	12	invariant Member		5
+Hidden.membertyped.cfg	12	invariant MemberTyped		5
+Hidden.membervalue.cfg	12	invariant Member		5
+Hidden.nested.cfg	12	invariant Nested		5
+Hidden.nodefinition.cfg	151	error		0
+Hidden.nomodule.cfg	151	error		0
+Hidden.notread.cfg	151	error		0
+Hidden.replaced.cfg	12	invariant Ranged		4
+Hidden.standard.cfg	12	invariant Ranged		4
+Hidden.standardvalue.cfg	0	pass	9	0
+Hidden.typed.cfg	12	invariant Typed		5
+Hidden.typedvalue.cfg	12	invariant Typed		5
+Hidden.visiblereplaced.cfg	0	pass	9	0
 Implies.cfg	0	pass	2	0
 Implies.low.cfg	12	invariant Low		1
 Implies.step.cfg	0	pass	2	0
+Layers.argument.cfg	12	invariant Argument		4
+Layers.arguments.cfg	12	invariant Arguments		5
+Layers.bounds.cfg	75	error		0
+Layers.cfg	0	pass	6	0
+Layers.few.cfg	12	invariant CapsFew		5
+Layers.filters.cfg	0	pass	6	0
+Layers.kept.cfg	12	invariant Kept		6
+Layers.lazily.cfg	12	invariant Lazily		4
+Layers.let.cfg	0	pass	6	0
+Layers.letfew.cfg	12	invariant InLetFew		4
+Layers.mixed.cfg	0	pass	6	0
+Layers.unions.cfg	12	invariant Unions		4
+Layers.unlisted.cfg	0	pass	6	0
+Lent.again.cfg	0	pass	4	0
+Lent.function.cfg	0	pass	4	0
+Lent.many.cfg	0	pass	4	0
+Lent.passed.cfg	12	invariant Passed		4
+Lent.read.cfg	0	pass	4	0
 Level.argument.cfg	0	pass	2	0
 Level.bound.cfg	12	invariant BoundFew		3
 Level.cycle.cfg	0	pass	4	0
@@ -54,9 +106,23 @@ Level.inside.cfg	12	invariant InsideFew		3
 Level.let.cfg	0	pass	2	0
 Level.letkept.cfg	0	pass	2	0
 Level.letrecursive.cfg	0	pass	2	0
+Level.minus.cfg	12	invariant MinusFew		3
 Level.recursive.cfg	12	invariant RecursiveFew		3
 Level.three.cfg	0	pass	4	0
 Level.threefew.cfg	12	invariant ThreeFew		3
+Lines.arguments.cfg	151	error		0
+Lines.argumentsleft.cfg	151	error		0
+Lines.asked.cfg	12	invariant Small		3
+Lines.askedplain.cfg	0	pass	3	0
+Lines.chain.cfg	151	error		0
+Lines.chainmodule.cfg	151	error		0
+Lines.fine.cfg	0	pass	3	0
+Lines.itself.cfg	151	error		0
+Lines.missing.cfg	151	error		0
+Lines.theorem.cfg	151	error		0
+Lines.variable.cfg	151	error		0
+Lines.variableleft.cfg	151	error		0
+Lines.varies.cfg	151	error		0
 Member.both.cfg	0	pass	4	0
 Member.bothmore.cfg	12	invariant Named		3
 Member.copied.cfg	0	pass	4	0
@@ -109,6 +175,8 @@ Reach.ownscoped.cfg	12	invariant JL		2
 Reach.root.cfg	12	invariant RL		2
 Reach.rootin.cfg	12	invariant IL		2
 Reach.value.cfg	12	invariant IL		2
+Reading.cfg	0	pass	6	0
+Reading.few.cfg	12	invariant Few		2
 Reads.both.cfg	0	pass	9760	0
 Reads.cap.cfg	0	pass	9760	0
 Reads.capright.cfg	0	pass	9760	0
