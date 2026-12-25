@@ -34,6 +34,8 @@ const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
 /// For `check`: the spec or its config asks for something that has no value.
 const EVALUATION: u8 = 5;
+/// A wrong command line, as clap has it.
+const USAGE: u8 = 2;
 /// For `prove`: Lean isn't there or didn't do its work.
 const TOOL: u8 = 6;
 /// For `prove`: Lean takes the file, but it doesn't prove what it says.
@@ -91,12 +93,28 @@ fn main() -> ExitCode {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock)
         }
-        Cmd::Prove { files, allow_axiom } => files.iter().map(|f| prove_one(f, &allow_axiom)).max().unwrap_or(0),
+        Cmd::Prove { files, allow_axiom } => prove_all(&files, &allow_axiom),
     })
 }
 
-/// Checks one file of proofs and prints the answer; returns its exit code.
-fn prove_one(file: &Path, allowed: &[String]) -> u8 {
+/// Checks each file of proofs; the highest exit code is the answer.
+fn prove_all(files: &[PathBuf], allowed: &[String]) -> u8 {
+    if allowed.iter().any(|a| a == "sorryAx") {
+        eprintln!("`sorryAx` is what an unfinished proof rests on: it can't be allowed");
+        return USAGE;
+    }
+    let mut used = std::collections::BTreeSet::new();
+    let code = files.iter().map(|f| prove_one(f, allowed, &mut used)).max().unwrap_or(0);
+    let unused: Vec<&str> = allowed.iter().filter(|a| !used.contains(*a)).map(String::as_str).collect();
+    if code == 0 && !unused.is_empty() {
+        eprintln!("nothing rests on what --allow-axiom names: {}", unused.join(", "));
+        return USAGE;
+    }
+    code
+}
+
+/// Checks one file of proofs and prints the answer; returns its exit code, and adds the axioms it rests on to `used`.
+fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTreeSet<String>) -> u8 {
     let shown = file.display();
     match prove::prove(file, allowed) {
         Ok(p) => {
@@ -104,6 +122,7 @@ fn prove_one(file: &Path, allowed: &[String]) -> u8 {
             let axioms = if axioms.is_empty() { "no axiom".to_owned() } else { axioms.join(", ") };
             let s = if p.theorems == 1 { "" } else { "s" };
             println!("{shown}: {} theorem{s} proved, resting on {axioms}", p.theorems);
+            used.extend(p.axioms);
             0
         }
         Err(prove::Failure::Unreadable(e)) => {

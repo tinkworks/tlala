@@ -43,9 +43,10 @@ fn with_stand_ins(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
     (out.status.code(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
 }
 
-/// Compiles any file (`-o`), and says of it that it has one theorem.
+/// Says where it is installed, compiles any file (`-o`), and says of it that it has one theorem.
 const LEAN: &str = r#"case "$*" in
-  *" -o "*) : ;;
+  --print-prefix) dirname "$(dirname "$0")" ;;
+  *" -o "*) for to; do :; done; : > "$to" ;;
   *) printf 'tlala\ttheorem\tt\ntlala\trests\ttheorem\tt\tpropext\ntlala\tend\n' ;;
 esac"#;
 
@@ -54,7 +55,7 @@ fn a_proof_is_compiled_then_audited_then_checked_again() {
     let d = dir("steps");
     let log = |what: &str| format!("echo \"{what} $PWD\" >> \"{}\"", d.join("log").display());
     stand_in(&d, "lean", &format!("{}\n{LEAN}", log("lean")));
-    stand_in(&d, "leanchecker", &format!("[ \"$1\" = TlalaProof ] && [ -d \"$LEAN_PATH\" ] || exit 1\n{}", log("checker")));
+    stand_in(&d, "leanchecker", &format!("[ -f \"$LEAN_PATH/$1.olean\" ] || exit 1\n{}", log("checker")));
     write(&d, "specs/A.lean", "");
     let (code, said) = with_stand_ins(&d, &["specs/A.lean"]);
     assert_eq!((code, said.trim()), (Some(0), "specs/A.lean: 1 theorem proved, resting on propext"));
@@ -62,24 +63,29 @@ fn a_proof_is_compiled_then_audited_then_checked_again() {
     let at = d.join("specs").canonicalize().expect("the directory");
     let at = at.display();
     let steps = std::fs::read_to_string(d.join("log")).expect("read the log");
-    assert_eq!(steps, format!("lean {at}\nlean {at}\nchecker {at}\n"));
+    assert_eq!(steps, format!("lean {at}\nlean {at}\nlean {at}\nchecker {at}\n"));
 }
 
 #[test]
 fn a_file_of_a_lake_project_goes_through_lake() {
     let d = dir("lake");
-    stand_in(&d, "lake", r#"case "$1" in lean) [ -f lakefile.toml ] ;; env) shift; exec "$@" ;; *) exit 9 ;; esac"#);
+    stand_in(&d, "lake", r#"case "$1" in lean) [ -f lakefile.toml ] ;; env) echo LEAN_PATH=/of/lake ;; *) exit 9 ;; esac"#);
     stand_in(&d, "lean", LEAN);
-    stand_in(&d, "leanchecker", "exit 0");
+    // What was just compiled is found before anything of the project.
+    stand_in(&d, "leanchecker", "case \"$LEAN_PATH\" in *tlala-prove-*:/of/lake) ;; *) exit 1 ;; esac");
     write(&d, "p/lakefile.toml", "name = \"p\"\n");
     write(&d, "p/Deep/A.lean", "");
     let (code, said) = with_stand_ins(&d, &["p/Deep/A.lean"]);
     assert_eq!(code, Some(0), "{said}");
     // Without lake, Lean alone isn't tried: it wouldn't find what the file imports.
+    stand_in(&d, "lake", "echo no such project; exit 1");
+    let (code, said) = with_stand_ins(&d, &["p/Deep/A.lean"]);
+    assert_eq!(code, Some(6), "{said}");
+    assert!(said.contains("Lake can't read the project:\nno such project"), "{said}");
     std::fs::remove_file(d.join("bin/lake")).expect("remove lake");
     let (code, said) = with_stand_ins(&d, &["p/Deep/A.lean"]);
     assert_eq!(code, Some(6), "{said}");
-    assert!(said.contains("`lake` isn't on the PATH"), "{said}");
+    assert!(said.contains("has no `lake`"), "{said}");
 }
 
 #[test]
@@ -91,41 +97,73 @@ fn what_stops_a_proof_has_its_own_exit_code() {
     assert!(said.contains("install Lean"), "{said}");
 
     stand_in(&d, "lean", LEAN);
+    let (code, said) = with_stand_ins(&d, &["A.lean"]);
+    assert_eq!(code, Some(6), "{said}");
+    assert!(said.contains("has no `leanchecker`"), "{said}");
     stand_in(&d, "leanchecker", "echo no; exit 1");
     let (code, said) = with_stand_ins(&d, &["A.lean"]);
     assert_eq!(code, Some(14), "{said}");
     assert!(said.contains("leanchecker doesn't accept it"), "{said}");
     assert_eq!(with_stand_ins(&d, &["None.lean"]).0, Some(3));
+    assert_eq!(with_stand_ins(&d, &["bin"]).0, Some(3));
+    // The highest code is the answer.
+    assert_eq!(with_stand_ins(&d, &["A.lean", "None.lean"]).0, Some(14));
+
+    stand_in(&d, "leanchecker", "exit 0");
+    for axiom in ["mine", "sorryAx"] {
+        let (code, said) = with_stand_ins(&d, &["A.lean", "--allow-axiom", axiom]);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains(axiom), "{said}");
+    }
+    assert_eq!(with_stand_ins(&d, &["A.lean", "--allow-axiom", "propext"]).0, Some(0));
 
     // An audit that says nothing is no answer.
-    stand_in(&d, "lean", "exit 0");
+    let prefix = r#"[ "$1" != --print-prefix ] || { dirname "$(dirname "$0")"; exit 0; }"#;
+    stand_in(&d, "lean", "echo no such version >&2; exit 1");
+    let (code, said) = with_stand_ins(&d, &["A.lean"]);
+    assert_eq!(code, Some(6), "{said}");
+    assert!(said.contains("no such version") && said.contains("doesn't run"), "{said}");
+    stand_in(&d, "lean", prefix);
     assert_eq!(with_stand_ins(&d, &["A.lean"]).0, Some(6));
-    stand_in(&d, "lean", "echo wrong; exit 1");
+    stand_in(&d, "lean", &format!("{prefix}\necho wrong; exit 1"));
     let (code, said) = with_stand_ins(&d, &["A.lean"]);
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("Lean finds an error:\nwrong"), "{said}");
 }
 
+/// Puts in a theorem that Lean's kernel doesn't see.
+const HACK: &str = "import Lean\nopen Lean Elab Command\nset_option debug.skipKernelTC true in\nrun_cmd liftCoreM do\n  addDecl <| \
+                    .thmDecl { name := `fake, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro }\n";
+
 /// Files, the exit code of each, and what is said of it.
 const REAL: &[(&str, &str, i32, &str)] = &[
     ("Good.lean", "theorem good (a b : Nat) : a + b = b + a := Nat.add_comm a b\n", 0, "1 theorem proved, resting on no axiom"),
     ("Sorry.lean", "set_option warn.sorry false\ntheorem bad : 1 = 2 := sorry\n", 14, "`bad` rests on `sorry`"),
-    ("Example.lean", "theorem ok : 1 = 1 := rfl\nexample : 1 = 2 := sorry\n", 14, "an `example` in it is unfinished"),
+    ("Example.lean", "theorem ok : 1 = 1 := rfl\nexample : 1 = 2 := sorry\n", 14, "line 2: an `example` has no name"),
     ("Axiom.lean", "axiom cheat : 1 = 3\ntheorem worse : 1 = 3 := cheat\n", 14, "`worse` rests on the axiom `cheat`"),
+    ("Tab.lean", "axiom «che\tat» : 1 = 3\ntheorem worse : 1 = 3 := «che\tat»\n", 14, "`worse` rests on the axiom `«che\\tat»`"),
+    ("Exit.lean", "theorem ok : 1 = 1 := rfl\n#exit\ntheorem bad : 1 = 2 := rfl\n", 14, "line 2: Lean reads nothing after `#exit`"),
+    // Its notations and names are no part of the audit.
+    (
+        "Names.lean",
+        "notation \"n\" => 5\nnotation \"env\" => 6\ndef Std.HashMap := 1\ndef Lean.Json := 1\ntheorem ok : n = 5 := rfl\n",
+        0,
+        "1 theorem proved",
+    ),
     ("Error.lean", "theorem no : 1 = 2 := rfl\n", 1, "Lean finds an error"),
     ("Empty.lean", "def f := 1\n", 14, "it has no theorem"),
     // Lean has a theorem for `ok`, which only says what every `S` was made with.
     ("Field.lean", "structure S where\n  n : Nat\n  ok : n ≠ 0\n", 14, "it has no theorem"),
-    (
-        "Kernel.lean",
-        "import Lean\nopen Lean Elab Command\nset_option debug.skipKernelTC true in\nrun_cmd liftCoreM do\n  addDecl <| \
-         .thmDecl { name := `fake, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro }\n\
-         theorem uses : False := fake\n",
-        14,
-        "leanchecker doesn't accept it",
-    ),
+    ("Kernel.lean", HACK, 14, "leanchecker doesn't accept it"),
     // What the project's other file leaves unfinished counts only where it is used.
     ("p/Use.lean", "import Dep\ntheorem use : 1 = 2 := dep\n", 14, "`use` rests on `sorry`"),
+    // A module of the project has the name that this file once had while it was checked.
+    ("p/TlalaProof.lean", "theorem good : 1 = 1 := rfl\n", 0, "1 theorem proved"),
+    ("p/ImportsIt.lean", "import TlalaProof\ntheorem ok : 1 = 1 := good\n", 0, "1 theorem proved"),
+    ("p/Other.lean", "axiom cheat : False\ntheorem bad : 1 = 2 := cheat.elim\n", 14, "`bad` rests on the axiom `cheat`"),
+    ("p/TlalaProof.lean", "axiom cheat : False\ntheorem bad : 1 = 2 := cheat.elim\n", 14, "`bad` rests on the axiom `cheat`"),
+    // What it imports was put in without the kernel seeing it.
+    ("p/UsesHack.lean", "import Hack\ntheorem bad : 1 = 2 := fake.elim\n", 14, "leanchecker doesn't accept it"),
     ("p/Fine.lean", "import Dep\ntheorem ok : 1 = 1 := fine\n", 0, "1 theorem proved"),
 ];
 
@@ -133,7 +171,9 @@ const REAL: &[(&str, &str, i32, &str)] = &[
 #[ignore = "needs Lean 4"]
 fn lean_itself_accepts_and_refuses_what_it_should() {
     let d = dir("real");
-    write(&d, "p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Dep\"\n");
+    let lib = |name: &str| format!("[[lean_lib]]\nname = \"{name}\"\n");
+    write(&d, "p/lakefile.toml", &format!("name = \"p\"\n{}{}{}", lib("Dep"), lib("Hack"), lib("TlalaProof")));
+    write(&d, "p/Hack.lean", HACK);
     write(&d, "p/Dep.lean", "theorem dep : 1 = 2 := sorry\ntheorem fine : 1 = 1 := rfl\n");
     let path = std::env::var("PATH").expect("a PATH");
     for &(file, text, code, says) in REAL {

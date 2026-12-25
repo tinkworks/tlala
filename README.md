@@ -84,8 +84,9 @@ tlala prove docs/verification/Provenance.lean
 tlala prove proofs/Main.lean --allow-axiom Mine.assumed    # an axiom you mean to assume
 ```
 
-It runs the Lean 4 that is installed, at the version the project's `lean-toolchain` names: no JVM here either. In a Lake
-project it has Lake build what the file imports first. With Mathlib, run `lake exe cache get` before, or Lake builds that too.
+It runs Lean 4 at the version the project's `lean-toolchain` names: no JVM here either. If that version isn't installed, elan
+gets it. In a Lake project it has Lake build what the file imports first, which writes to `.lake/`. With Mathlib, run
+`lake exe cache get` before, or Lake builds that too.
 
 Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tlala prove` exits 0 only if
 
@@ -93,16 +94,22 @@ Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tl
 - nothing in the file rests on `sorry`, not through what it imports either;
 - nothing rests on an axiom but `propext`, `Classical.choice`, `Quot.sound` and those you allow. `native_decide` adds
   an axiom, so it is refused;
-- `leanchecker`, which comes with Lean, accepts the compiled file: Lean's kernel, once more, without the tactics;
-- there is a theorem in it.
+- `leanchecker`, which comes with Lean, accepts the compiled file and those of the project that it imports: Lean's kernel,
+  once more, without the tactics. The packages Lake got, in `.lake/packages`, aren't checked again;
+- there is a theorem in it, and nothing that Lean leaves out of the compiled file: an `example`, which has no name to ask
+  what it rests on, or anything after `#exit`. An `example` that another file's macro writes isn't seen, but its `sorry` is,
+  unless Lean is told not to warn of it.
 
 | Exit code | |
 |---|---|
 | 0 | every proof holds |
 | 1 | Lean finds an error |
+| 2 | a wrong command line, or an `--allow-axiom` that no proof rests on |
 | 3 | a file that can't be read |
 | 6 | Lean isn't installed, or didn't do what it was asked |
 | 14 | Lean takes the file, but one of the points above fails: each is named |
+
+With several files it is the highest of theirs. Tested with Lean 4.36.0, 4.37.0 and 4.37.1.
 
 It doesn't say whether a theorem means what you think it does, and a file of proofs can run code while Lean reads it, as a
 build script can: check only files you trust.
