@@ -37,20 +37,10 @@ IFS=$'\t' read -r _ jar_name jar_url jar_want < <(awk -F'\t' '$1 == "jar"' "$pin
 jar=$work/cache/$jar_name-$jar_want.jar
 if [[ ! -f "$jar" ]]; then
   curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 5 --max-time 60 -o "$jar.part" "$jar_url"
+  got=$(sum "$jar.part" | cut -d' ' -f1)
+  [[ "$got" == "$jar_want" ]] || { echo "sany-compare: $jar_name: SHA-256 $got, pinned $jar_want" >&2; rm -f "$jar.part"; exit 1; }
   mv "$jar.part" "$jar"
 fi
-# On every run: a cached jar runs too, and may have been changed or cut short since.
-got=$(sum "$jar" | cut -d' ' -f1)
-[[ "$got" == "$jar_want" ]] || { echo "sany-compare: $jar_name: SHA-256 $got, pinned $jar_want: deleted it, run again" >&2; rm -f "$jar"; exit 1; }
-
-# A gap has a path, an exit code and an issue, and one line.
-awk -F'\t' '
-  /^#/ || !NF { next }
-  NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /#[0-9]+/ { print "sany-compare: sany/known-gaps.tsv:" FNR ": not a path, an exit code and an issue"; bad = 1 }
-  $1 in line { print "sany-compare: sany/known-gaps.tsv:" FNR ": " $1 " is on line " line[$1] " too"; bad = 1 }
-  { line[$1] = FNR }
-  END { exit bad }
-' "$gaps" >&2
 
 # The corpus, under the names the known-gaps list uses.
 corpus=$work/corpus

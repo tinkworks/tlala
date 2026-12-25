@@ -10,7 +10,6 @@
 #   compare/run.sh shortest   rerun TLC with one worker where a Rust checker's counterexample is shorter
 #   compare/run.sh cases      the small cases of compare/cases/ (one construct each)
 #   compare/run.sh small      is TLC's answer to each case in tests/checks still the recorded one?
-#   compare/run.sh parse      tlala parse on every module, into compare/results/parse.tsv
 #   compare/run.sh report     write compare/results/*.tsv from the runs, then RESULTS.md
 #
 # tlala itself is target/release/tlala, or $TLALA. Only its answers, on 8 configs at a time:
