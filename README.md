@@ -94,25 +94,36 @@ Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tl
 - nothing in the file rests on `sorry`, not through what it imports either;
 - nothing rests on an axiom but `propext`, `Classical.choice`, `Quot.sound` and those you allow. `native_decide` adds
   an axiom, so it is refused;
-- `leanchecker`, which comes with Lean, accepts the compiled file and those of the project that it imports: Lean's kernel,
-  once more, without the tactics. The packages Lake got, in `.lake/packages`, aren't checked again;
+- `leanchecker`, which comes with Lean, accepts the compiled file and the modules of the project that it imports, itself or
+  through others: Lean's kernel, once more, without the tactics;
 - there is a theorem in it, and nothing that Lean leaves out of the compiled file: an `example`, which has no name to ask
-  what it rests on, or anything after `#exit`. An `example` that another file's macro writes isn't seen, but its `sorry` is,
-  unless Lean is told not to warn of it.
+  what it rests on, or anything after `#exit`. Lean itself says where it comes to one, so one that a macro writes counts,
+  and the word in a string or a comment doesn't.
 
 | Exit code | |
 |---|---|
 | 0 | every proof holds |
 | 1 | Lean finds an error |
-| 2 | a wrong command line, or an `--allow-axiom` that no proof rests on |
+| 2 | a wrong command line, a file whose name doesn't end in `.lean`, or an `--allow-axiom` that no proof rests on |
 | 3 | a file that can't be read |
 | 6 | Lean isn't installed, or didn't do what it was asked |
 | 14 | Lean takes the file, but one of the points above fails: each is named |
 
 With several files it is the highest of theirs. Tested with Lean 4.36.0, 4.37.0 and 4.37.1.
 
-It doesn't say whether a theorem means what you think it does, and a file of proofs can run code while Lean reads it, as a
-build script can: check only files you trust.
+A run costs what Lean takes to read the file once, a few short starts of Lean, and `leanchecker` on the file and on every
+module of the project that it imports, however little it uses of them: that part grows with those modules, and nothing of it is
+kept for the next run. What the file doesn't import isn't looked at.
+
+What it doesn't check:
+
+- whether a theorem means what you think it does;
+- the proofs of packages that Lake got with git, by `lake-manifest.json`: their axioms and `sorry`s count, but `leanchecker`
+  doesn't go over them again. A package at a path of its own (`path = "../dep"`) is checked as the project's is;
+- a file that sets out to deceive. A file of proofs can run code while Lean reads it, as a build script can: check only files
+  you trust. One can also define commands of its own that prove something and keep nothing of it, or that take the place of
+  Lean's own `example`;
+- options in a lakefile's `moreLeanArgs`: as in your editor, only `leanOptions` count.
 
 ## Parse
 

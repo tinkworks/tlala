@@ -125,6 +125,10 @@ fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTree
             used.extend(p.axioms);
             0
         }
+        Err(prove::Failure::NotLean) => {
+            eprintln!("{shown}: not a Lean file: its name doesn't end in `.lean`");
+            USAGE
+        }
         Err(prove::Failure::Unreadable(e)) => {
             eprintln!("{shown}: {e}");
             UNREADABLE
