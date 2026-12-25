@@ -40,7 +40,7 @@ TLC has other codes (75, 151, 255) where tlala has 1 to 5. What tlala refuses, b
 variables. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 206 expressions, 55 of them errors, 62 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 206 expressions, 55 of them errors, 64 small
 configs in `tests/checks`, and the target specs in `tests/specs`. `compare/small.py` writes them. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
 

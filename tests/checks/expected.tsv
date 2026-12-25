@@ -37,6 +37,8 @@ Order.both.cfg	12	invariant Early		4
 Order.branches.cfg	12	invariant Below		4
 Order.fault.cfg	12	invariant Early		4
 Order.step.cfg	13	action property One		3
+Pending.cfg	0	pass	2	0
+Pending.off.cfg	12	invariant Off		2
 Recursion.cfg	0	pass	40	0
 Recursion.deadlock.cfg	11	deadlock		1
 Recursion.first.cfg	12	invariant NotTen		1

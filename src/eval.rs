@@ -506,6 +506,8 @@ impl Program {
                 let next = std::mem::replace(&mut w.next, vec![UNSET; if self.mapped > 0 { VARS } else { self.vars.len() }]);
                 let named = w.named;
                 let noted = std::mem::replace(&mut w.notes.next, false);
+                // What the step around it has changed so far is no change to the next values in here.
+                let changes = std::mem::take(&mut w.notes.changes);
                 let mut any = false;
                 let done = self.act::<false>(w, a, None, &mut |_| {
                     any = true;
@@ -514,6 +516,7 @@ impl Program {
                 w.next = next;
                 w.named = named;
                 w.notes.next = noted;
+                w.notes.changes = changes;
                 done?;
                 Val::bool(any)
             }
