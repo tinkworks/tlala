@@ -18,5 +18,8 @@ Same == LET kinds == BagOfAll(Kind, net) IN CopiesIn("k", kinds) = CopiesIn("a",
 Few == CopiesIn("b", net) < 2
 \* `Sum` is Bags' own, and not to be had here.
 Sum == Half = {} <=> net = EmptyBag
+\* For the config, which changes nothing inside of Bags with them.
+Small == 0..1
+Seven(m, b) == 7
 NotABag == net = EmptyBag \/ BagCardinality([m \in DOMAIN net |-> 0]) >= 0
 ====

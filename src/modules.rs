@@ -15,7 +15,7 @@ pub(crate) struct Source {
     pub(crate) path: PathBuf,
     pub(crate) tree: Tree,
     /// Whether it is one of tlala's own ([`bundled`]), and not a file.
-    own: bool,
+    pub(crate) own: bool,
 }
 
 pub(crate) enum LoadError {

@@ -250,6 +250,9 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ),
         ("empty", "ASSUME [[i \\in {} |-> 1] EXCEPT ![\"a\"] = 1] = <<>>\n", "", 5),
         ("record", "ASSUME [i \\in {\"a\", \"b\"} |-> 1] # <<1>>\n", "", 5),
+        ("is-a-bag", "INSTANCE Bags\nASSUME ~IsABag(3)\n", "", 5),
+        ("bag-union", "INSTANCE Bags\nASSUME BagUnion({3}) = 3\n", "", 5),
+        ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
         let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
         assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
