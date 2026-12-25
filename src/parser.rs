@@ -6,7 +6,7 @@ use crate::ast::{
     AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, LetPart, List,
     Module, ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
 };
-use crate::lexer::{Span, Tok, Token, lex, place, step_is_ref, step_level};
+use crate::lexer::{Source, Span, Tok, Token, lex, place, step_is_ref, step_level};
 use std::num::NonZeroU32;
 use std::sync::{OnceLock, mpsc};
 
@@ -30,7 +30,7 @@ struct Fail {
 /// In a box, so that what every step of the parser returns fits in two registers.
 type Result<T> = std::result::Result<T, Box<Fail>>;
 
-/// Parses the first module in `src`; a file's must be named `file`, its name without `.tla`.
+/// Parses the first module in `src`, a file's bytes; it must be named `file`, its name without `.tla`.
 ///
 /// The whole module is read before the answer: a syntax error anywhere in it comes before a wrong name,
 /// as in SANY, and both before TLA+ that tlala doesn't read yet (#35).
@@ -38,7 +38,7 @@ type Result<T> = std::result::Result<T, Box<Fail>>;
 /// It runs on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
 /// whatever the caller's stack is. One thread serves every parse: a new thread for each made a
 /// parse of a target spec take twice as long (#36).
-pub(crate) fn parse(src: &str, file: Option<&str>) -> std::result::Result<Tree, ParseError> {
+pub(crate) fn parse(src: &[u8], file: Option<&str>) -> std::result::Result<Tree, ParseError> {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
         let (jobs, todo) = mpsc::channel::<Job>();
@@ -54,7 +54,7 @@ pub(crate) fn parse(src: &str, file: Option<&str>) -> std::result::Result<Tree, 
         jobs
     });
     let (answer, answered) = mpsc::channel();
-    jobs.send((src.to_owned(), file.map(str::to_owned), answer)).expect("the parser's thread runs as long as the program");
+    jobs.send((Source::new(src), file.map(str::to_owned), answer)).expect("the parser's thread runs as long as the program");
     match answered.recv().expect("the parser's thread answers every parse") {
         Ok(parsed) => parsed,
         Err(panic) => std::panic::resume_unwind(panic),
@@ -62,21 +62,22 @@ pub(crate) fn parse(src: &str, file: Option<&str>) -> std::result::Result<Tree, 
 }
 
 /// A text to parse, the name its file gives it, and where its module, its error or the parser's panic goes.
-type Job = (String, Option<String>, mpsc::Sender<std::thread::Result<std::result::Result<Tree, ParseError>>>);
+type Job = (Source, Option<String>, mpsc::Sender<std::thread::Result<std::result::Result<Tree, ParseError>>>);
 
-fn parse_here(src: String, file: Option<&str>) -> std::result::Result<Tree, ParseError> {
+fn parse_here(src: Source, file: Option<&str>) -> std::result::Result<Tree, ParseError> {
     match parse_text(&src, file) {
-        Ok(tree) => Ok(tree.with_text(src)),
+        Ok(tree) => Ok(tree.with_text(src.text)),
         Err(e) => {
-            let (line, col) = place(&src, e.at);
+            let (line, col) = place(&src.text, e.at);
             Err(ParseError { line, col, msg: e.msg, unsupported: e.unsupported })
         }
     }
 }
 
-/// The tree of `src`, but for its text.
-fn parse_text(src: &str, file: Option<&str>) -> Result<Tree> {
-    let (toks, bad) = lex(src);
+/// The tree of `source`, but for its text.
+fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
+    let (toks, bad) = lex(source);
+    let src = source.text.as_str();
     let mut p = Parser {
         src,
         pos: 0,
@@ -1802,7 +1803,7 @@ mod tests {
     use crate::ast::Def;
 
     fn parse(src: &str) -> std::result::Result<Tree, ParseError> {
-        super::parse(src, None)
+        super::parse(src.as_bytes(), None)
     }
 
     /// A tree's expressions as s-expressions.
@@ -2050,7 +2051,7 @@ mod tests {
 
     /// The token the lexer makes of an operator's name.
     fn token(name: &str) -> Tok {
-        let (toks, _) = lex(&format!("---- MODULE M ----\n{name}\n===="));
+        let (toks, _) = lex(&Source::new(format!("---- MODULE M ----\n{name}\n====").as_bytes()));
         assert_eq!(toks.len(), 6, "{name} is one token: {toks:?}");
         toks[3].tok
     }
@@ -2237,7 +2238,9 @@ mod tests {
     #[test]
     fn a_module_is_named_as_its_file() {
         let says = |src: &str, file: &str| {
-            super::parse(src, Some(file)).map(|m| m.text(m.module().name).to_owned()).map_err(|e| (e.line, e.col, e.unsupported, e.msg))
+            super::parse(src.as_bytes(), Some(file))
+                .map(|m| m.text(m.module().name).to_owned())
+                .map_err(|e| (e.line, e.col, e.unsupported, e.msg))
         };
         let src = "text\n---- MODULE Foo ----\n---- MODULE Inner ----\n====\n====\n---- MODULE Bar ----\n====";
         assert_eq!(says(src, "Foo"), Ok("Foo".to_owned()));

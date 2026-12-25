@@ -1023,7 +1023,7 @@ mod tests {
     fn differs(tree: &Tree) -> Option<String> {
         let text = module(tree);
         let want = Shape(tree).module(tree.module());
-        let got = match parse(&text, None) {
+        let got = match parse(text.as_bytes(), None) {
             Ok(again) => Shape(&again).module(again.module()),
             Err(e) => format!("{e:?}"),
         };
@@ -1033,7 +1033,7 @@ mod tests {
 
     #[track_caller]
     fn round_trips(src: &str) -> String {
-        let tree = parse(src, None).unwrap_or_else(|e| panic!("{src}\n{e:?}"));
+        let tree = parse(src.as_bytes(), None).unwrap_or_else(|e| panic!("{src}\n{e:?}"));
         if let Some(why) = differs(&tree) {
             panic!("{src}\n{why}");
         }
@@ -1122,7 +1122,7 @@ mod tests {
             nested("/\\ ", "", 3_000),
             nested("<<", ">>", 3_000),
         ] {
-            let module_of = |src: &str| parse(&format!("---- MODULE M ----\nX == {src}\n===="), None).unwrap();
+            let module_of = |src: &str| parse(format!("---- MODULE M ----\nX == {src}\n====").as_bytes(), None).unwrap();
             let text = expr(&module_of(&src), module_of(&src).defs().next().unwrap().body);
             assert!(text == src, "{}…", &src[..20]);
         }
@@ -1510,7 +1510,7 @@ mod tests {
         fn a_printed_module_parses_back_to_the_same_tree() {
             let modules = Gen::from_fn(|src| Draw { src, in_proof: false }.module(3));
             let round_trips = property(modules, |cx, src: String| {
-                let Ok(tree) = parse(&src, None) else {
+                let Ok(tree) = parse(src.as_bytes(), None) else {
                     cx.collect("refused");
                     return;
                 };
@@ -1523,7 +1523,7 @@ mod tests {
                     panic!("{why}");
                 }
                 let text = module(&tree);
-                prop_assert_eq!(parse(&text, None).map(|again| module(&again)), Ok(text));
+                prop_assert_eq!(parse(text.as_bytes(), None).map(|again| module(&again)), Ok(text));
             })
             .cover("read", 60.0);
             // At least once each.

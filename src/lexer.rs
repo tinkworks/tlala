@@ -557,13 +557,38 @@ static CLASS: [u8; 256] = {
     class
 };
 
-/// The tokens of the first module in `src`, ending with `End` (or `Eof` if it has none) and `Eof`, and
+/// A file's text: its bytes as UTF-8, without a byte order mark at the start.
+pub(crate) struct Source {
+    /// Each run of bytes that isn't UTF-8 is one U+FFFD here, so a column counts it as one character.
+    pub(crate) text: String,
+    /// Where those U+FFFD are, in order, and the first byte each stands for. The text can hold others,
+    /// written as such.
+    not_utf8: Vec<(u32, u8)>,
+}
+
+impl Source {
+    pub(crate) fn new(bytes: &[u8]) -> Self {
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let mut src = Self { text: String::with_capacity(bytes.len()), not_utf8: Vec::new() };
+        for chunk in bytes.utf8_chunks() {
+            src.text.push_str(chunk.valid());
+            if let Some(&byte) = chunk.invalid().first() {
+                src.not_utf8.push((small(src.text.len()), byte));
+                src.text.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+        src
+    }
+}
+
+/// The tokens of the first module in `source`, ending with `End` (or `Eof` if it has none) and `Eof`, and
 /// the first text that is no token, if any: the tokens then stop there, with an `Eof` at its place. So
 /// the parser can say whether a syntax error comes before it.
-pub(crate) fn lex(src: &str) -> (Vec<Token>, Option<LexError>) {
+pub(crate) fn lex(source: &Source) -> (Vec<Token>, Option<LexError>) {
+    let src = source.text.as_str();
     // Room for the tokens of most specs, without taking much for a long text that has few.
     let room = (src.len() / 4 + 8).min(1 << 20);
-    let mut lx = Lexer { src, b: src.as_bytes(), pos: 0, stop: 1, out: Vec::with_capacity(room) };
+    let mut lx = Lexer { src, b: src.as_bytes(), not_utf8: &source.not_utf8, pos: 0, stop: 1, out: Vec::with_capacity(room) };
     let bad = if src.len() > MAX_TEXT {
         Some(LexError { at: 0, msg: "a text of more than 1 GiB is too long".into() })
     } else if lx.skip_to_module() {
@@ -579,6 +604,8 @@ pub(crate) fn lex(src: &str) -> (Vec<Token>, Option<LexError>) {
 struct Lexer<'a> {
     src: &'a str,
     b: &'a [u8],
+    /// See [`Source`].
+    not_utf8: &'a [(u32, u8)],
     pos: usize,
     stop: u32,
     out: Vec<Token>,
@@ -654,6 +681,15 @@ impl Lexer<'_> {
 
     fn bad<T>(at: usize, msg: impl Into<String>) -> Result<T, LexError> {
         Err(LexError { at: small(at), msg: msg.into() })
+    }
+
+    /// An error if what is here wasn't UTF-8 in the file. Comments, and the text around the module, may
+    /// hold such bytes, as in SANY. A string may not, though SANY takes one: what it holds there depends on
+    /// Java's default encoding, and two strings that differ can become the same one.
+    fn utf8(&self) -> Result<(), LexError> {
+        let Ok(i) = self.not_utf8.binary_search_by_key(&small(self.pos), |&(at, _)| at) else { return Ok(()) };
+        let byte = self.not_utf8[i].1;
+        Self::bad(self.pos, format!("byte 0x{byte:02X} isn't UTF-8, which only a comment may hold: save the file as UTF-8"))
     }
 
     fn run(&mut self) -> Result<(), LexError> {
@@ -751,6 +787,7 @@ impl Lexer<'_> {
 
     /// A character that isn't ASCII: white space, or no part of TLA+.
     fn wide(&mut self) -> Result<(), LexError> {
+        self.utf8()?;
         let c = self.src[self.pos..].chars().next().unwrap_or_default();
         if !c.is_whitespace() {
             return Self::bad(self.pos, format!("unexpected character `{c}`"));
@@ -813,6 +850,9 @@ impl Lexer<'_> {
         let (from, stop) = (self.pos, self.stop);
         self.plain(1);
         while let Some(&c) = self.b.get(self.pos) {
+            if c >= 0x80 {
+                self.utf8()?;
+            }
             self.any();
             match c {
                 b'"' => {
@@ -874,7 +914,7 @@ mod tests {
 
     /// The tokens, or the text that is none.
     fn lex(src: &str) -> Result<Vec<Token>, LexError> {
-        let (toks, bad) = super::lex(src);
+        let (toks, bad) = super::lex(&Source::new(src.as_bytes()));
         bad.map_or(Ok(toks), Err)
     }
 
@@ -1022,13 +1062,12 @@ mod tests {
     fn a_module_starts_at_the_first_dashes_and_module() {
         for (src, line, col, name) in [
             ("text ---- MODULE M ----\n====", 1, 6, "M"),
-            ("\u{feff}---- MODULE M ----\n====", 1, 2, "M"),
             ("a ---- b -----MODULE M ----\n====", 1, 10, "M"),
             ("(* ---- MODULE Fake *)\n---- MODULE M ----\n====", 1, 4, "Fake"),
             ("---- MODULES are\n---- MODULE M ----\n====", 1, 1, "S"),
             ("----\tMODULE N\n--- MODULE N\n----\nMODULE N\n  ---- MODULE M ----\n====", 5, 3, "M"),
         ] {
-            let (t, _) = super::lex(src);
+            let (t, _) = super::lex(&Source::new(src.as_bytes()));
             assert_eq!((t[0].tok, place(src, t[0].at())), (Tok::Begin, (line, col)), "{src}");
             assert_eq!(shown(src, &t[1..2]), format!("id:{name}"), "{src}");
         }
@@ -1044,7 +1083,7 @@ mod tests {
     #[test]
     fn tokens_stop_at_bad_text() {
         let src = "---- MODULE M ----\nx == 1 (* open\n====\n";
-        let (t, bad) = super::lex(src);
+        let (t, bad) = super::lex(&Source::new(src.as_bytes()));
         assert_eq!(shown(src, &t), "BEGIN id:M ---- id:x == num:1 EOF");
         assert_eq!(t.last().map(|t| place(src, t.at())), Some((2, 8)));
         assert_eq!(bad.map(|e| place(src, e.at)), Some((2, 8)));
@@ -1057,6 +1096,46 @@ mod tests {
         let t = lex(src).unwrap();
         let at: Vec<(usize, u32)> = t[3..7].iter().map(|t| (place(src, t.at()).1, t.stop)).collect();
         assert_eq!(at, [(2, 9), (4, 17), (9, 9), (14, 25)]);
+    }
+
+    /// A byte order mark is no part of the text, and only there (#34).
+    #[test]
+    fn a_leading_bom_is_skipped() {
+        let of = |bytes: &[u8]| Source::new(bytes).text;
+        assert_eq!(of(b"\xEF\xBB\xBF---- MODULE"), "---- MODULE");
+        assert_eq!(of(b"\xEF\xBB\xBF\xEF\xBB\xBFa"), "\u{FEFF}a");
+        assert_eq!(of(b"a\xEF\xBB\xBF"), "a\u{FEFF}");
+        assert_eq!(of(b""), "");
+        // It takes no column: the module after it is at the first.
+        let src = Source::new(b"\xEF\xBB\xBF---- MODULE M ----\n====");
+        let (toks, bad) = super::lex(&src);
+        assert_eq!((toks[0].tok, place(&src.text, toks[0].at()), bad), (Tok::Begin, (1, 1), None));
+    }
+
+    /// Bytes that aren't UTF-8 are one character to a column, and an error only outside comments (#34).
+    #[test]
+    fn bytes_that_are_not_utf8_are_an_error_outside_comments() {
+        let lexed = |body: &[u8]| {
+            let src = Source::new(&[b"\xE9 ---- MODULE M ----\n", body, b"\n====\n\xE9"].concat());
+            let (toks, bad) = super::lex(&src);
+            bad.map_or(Ok(toks), |e| Err((place(&src.text, e.at), e.msg)))
+        };
+        let toks = lexed(b"(* \xE9(*\xFF*)\xC3 *) x == \\* \xE9").unwrap();
+        assert_eq!((toks[3].tok, toks[3].stop), (Tok::Ident, 15));
+        for (body, col, byte) in [
+            (&b"abc\xE9 == 1"[..], 4, "0xE9"),
+            (b"x == \xA0 1", 6, "0xA0"),
+            (b"(* \xE9 *) x == \"abc\xE9\"", 18, "0xE9"),
+            // A U+FFFD written as such is a character like any other in a string.
+            (b"x == \"\xEF\xBF\xBD\xE9\"", 8, "0xE9"),
+            // The start of a character that is cut short is one run.
+            (b"x == \"\xE2\x82\"", 7, "0xE2"),
+        ] {
+            let (at, msg) = lexed(body).unwrap_err();
+            assert_eq!(at, (2, col), "{msg}");
+            assert!(msg.starts_with(&format!("byte {byte} isn't UTF-8")), "{msg}");
+        }
+        assert!(lexed(b"x == \"\xEF\xBF\xBD\"").is_ok());
     }
 
     #[test]
@@ -1095,7 +1174,9 @@ mod tests {
         #[test]
         fn any_text_is_tokens_in_order() {
             property(garbage(), |cx, src: String| {
-                let (toks, bad) = lex(&src);
+                let source = Source::new(src.as_bytes());
+                let src = source.text.as_str();
+                let (toks, bad) = lex(&source);
                 let mut from = 0;
                 for t in &toks {
                     prop_assert!(from <= t.at() && t.at() <= t.span.from && t.span.from <= t.span.to, "{t:?}");
@@ -1107,7 +1188,7 @@ mod tests {
                 prop_assert_eq!(end.tok, Tok::Eof);
                 if let Some(e) = &bad {
                     prop_assert_eq!(e.at, end.at());
-                    let (line, col) = place(&src, e.at);
+                    let (line, col) = place(src, e.at);
                     prop_assert!(src.split('\n').nth(line - 1).is_some_and(|l| col <= l.chars().count() + 1), "{line}:{col}");
                 }
                 cx.collect(if bad.is_some() { "bad text" } else { "tokens" });

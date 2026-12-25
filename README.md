@@ -22,7 +22,8 @@ tlala parse tests/specs/*.tla
 ```
 
 Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, nesting too deep, or a module
-that isn't named as its `.tla` file; 2 a wrong command line; 3 a file that can't be read; 4 valid TLA+ that
+that isn't named as its `.tla` file, or a byte that isn't UTF-8 outside a comment; 2 a wrong command
+line; 3 a file that can't be read; 4 valid TLA+ that
 tlala doesn't read yet: the rest of the module is parsed first, and an error in it is exit 1. What it
 doesn't read yet, each named in its message:
 
@@ -30,6 +31,12 @@ doesn't read yet, each named in its message:
   `F(1)!2`, `Op!:` or `@!a`;
 - a part of a proof step: `<1>2!1`;
 - temporal quantification: `\AA` and `\EE`.
+
+A byte order mark at the start of a file is skipped. Bytes that aren't UTF-8, such as Latin-1 in an old
+spec, are read in comments and in the text around the module, each as one column; anywhere else the
+first is exit 1 at its line and column. SANY rejects them there too, but for one place: it takes them in
+a string. tlala doesn't, because what the string then holds depends on Java's default encoding, and in
+UTF-8 two different strings can become the same one.
 
 None of the specs in the eight repositories that [compare/](compare/README.md) fetches uses these: all 24
 `.tla` files exit 0 ([the table](compare/results/parse.tsv)). Counted 2026-12-25 on a 4-core
@@ -63,20 +70,21 @@ release builds, the median of 15 runs of each in turn:
 
 `scripts/sany-compare.sh` runs `tlala parse` and SANY 1.7.4's parser (`sany/Parse.java`, one JVM for
 all files: the parser, and SANY's rule that a module is named as its file, as tlala reads only the file it
-is given) on 11,695 files: `tests/specs`,
+is given) on 11,700 files: `tests/specs`,
 `sany/corpus` (reseetz's `docs/verification/JobLease.tla` at `7546efa`, which differs from mek's;
 in `sany/corpus/proofs` 45 proof probes: two that SANY accepts and 43 mistakes it rejects, such as
 a step numbered at the wrong level or a `QED` step missing; in `sany/corpus/operators` 61 probes of
 operator symbols, numbers, labels, `!`, `LAMBDA`, module headers and names, nested modules and instances: six that
 SANY accepts and 55 mistakes it rejects, such as a label before a definition or `LOCAL LOCAL`; in `sany/corpus/nesting` 300 nested
 parentheses, which both parse; in `sany/corpus/precedence` two files of bulleted lists that both parse, a
-conflict inside one bullet and a bracket left of its bullet), the 11,149 modules `scripts/precedence-cases.sh` writes (every pair
+conflict inside one bullet and a bracket left of its bullet; in `sany/corpus/encoding` a byte order mark and
+Latin-1 comments, which both read, and three files that both reject for such a character outside a comment), the 11,149 modules `scripts/precedence-cases.sh` writes (every pair
 of infix operators, each prefix operator before and after each infix one, each postfix operator
 after each infix and prefix one, each prefix operator before each, each synonym after its twin,
 and every triple of a dozen operators from across the table: SANY rejects 3,420 of them) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
 against the SHA-256 in `sany/pins.tsv`, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
-All 11,695 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
+All 11,700 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
 empty. CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now:
 delete its line, so the list only shrinks. A tlala built from `8e03b66`, before #30, disagreed on
 2,044 of the generated modules, each one SANY rejects (same machine and day as below, the script
