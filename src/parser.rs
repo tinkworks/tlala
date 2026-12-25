@@ -6,7 +6,7 @@ use crate::ast::{
     AssumeId, AssumeProve, Assumption, Bound, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, Instance, InstanceId, LetPart, List,
     Module, ModuleId, Name, NewDecl, Proof, Step, StepBody, Stmt, Theorem, Tree, Unit, Update, UpdateId, Use,
 };
-use crate::lexer::{BACKSLASH, Source, Span, Tok, Token, Tokens, place, step_is_ref, step_level};
+use crate::lexer::{Source, Span, Tok, Token, Tokens, place, step_is_ref, step_level};
 use std::num::NonZeroU32;
 use std::sync::{OnceLock, mpsc};
 
@@ -95,7 +95,7 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
     };
     let mut parsed = p.module();
     if let Err(e) = &mut parsed {
-        unknown_operator(src, e);
+        unknown_operator(source, e);
     }
     // The tokens stop at text that is no token, so a syntax error is before it or there. A module that
     // parsed is read to its end.
@@ -120,19 +120,31 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
     }
 }
 
-/// Adds to `e` what the lexer made of `\mod`, if that is the last thing before it but for a name on the same
-/// line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50).
+/// Adds to `e` what the lexer made of `\mod`, if that is what was read last before it but for a name on the
+/// same line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50).
 #[cold]
-fn unknown_operator(src: &str, e: &mut Fail) {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let at = e.at as usize;
-    let Some(from) = src[..at].rfind('\\').map(|i| i + 1) else { return };
-    let name = &src[from..][..src[from..].find(|c| !word(c)).unwrap_or(src.len() - from)];
-    let known = !name.starts_with(|c: char| c.is_ascii_alphabetic()) || BACKSLASH.iter().any(|(w, _)| name.starts_with(w));
-    let between = src.get(from + name.len()..at).unwrap_or("").trim_end();
-    if !known && between.trim_start_matches(' ').chars().all(word) {
-        e.msg = format!("{} (there is no operator `\\{name}`: it is read as `\\ {name}`)", e.msg);
+fn unknown_operator(source: &Source, e: &mut Fail) {
+    let src = source.text.as_str();
+    let mut toks = Tokens::new(source);
+    // The token at `e` and the three before it, the last first.
+    let mut last = [*toks.get(0); 4];
+    while last[0].at() < e.at && last[0].tok != Tok::Eof {
+        toks.skip(1);
+        last = [*toks.get(0), last[0], last[1], last[2]];
     }
+    let [here, one, two, three] = last;
+    let glued = |slash: Token, name: Token| slash.tok == Tok::Setminus && name.tok == Tok::Ident && slash.span.to == name.span.from;
+    let name = if glued(one, here) {
+        here
+    } else if glued(two, one) {
+        one
+    } else if glued(three, two) && one.tok == Tok::Ident && !src[two.span.to as usize..one.span.from as usize].contains('\n') {
+        two
+    } else {
+        return;
+    };
+    let name = name.span.of(src);
+    e.msg = format!("{} (there is no operator `\\{name}`: it is read as `\\ {name}`)", e.msg);
 }
 
 /// How deep the parser goes: modules, `ASSUME`s, proofs and expressions, each a level, and in an
@@ -1720,6 +1732,12 @@ impl<'a> Parser<'a> {
     /// A field's name as a node of its own: a name, `@` or a reserved word, as in SANY (#50).
     fn field(&mut self) -> Result<ExprId> {
         let (at, span) = (self.at(), self.raw().span);
+        if self.peek().names_theorem() {
+            return self.fail(format!(
+                "a field can't be named `{0}`: SANY takes the next definition's `==` for the name of a `{0}`",
+                span.of(self.src)
+            ));
+        }
         // SANY's lexer finds `SUBSET y ==` in `x == r.SUBSET` and then `y == 1`.
         if !self.peek().names_field() || (operator(self.peek()) && self.at_defbreak()) {
             return self.fail(format!("expected a field's name, found {}", self.found()));
@@ -1845,7 +1863,7 @@ impl<'a> Parser<'a> {
         let (first, sep) = (self.peek(), self.peek_at(1));
         // As in SANY, any reserved word can name the first field of a record, but not a later one.
         let name = first == Tok::Ident || first == Tok::At || name_kw(first);
-        if (name && sep == Tok::Colon) || (first.names_field() && sep == Tok::MapsTo) {
+        if (name && sep == Tok::Colon) || ((first.names_field() || first.names_theorem()) && sep == Tok::MapsTo) {
             let fields = self.fields(sep)?;
             self.expect(Tok::RBracket)?;
             return Ok(self.tree.node(at, if sep == Tok::Colon { Expr::RecordSet(fields) } else { Expr::Record(fields) }));
@@ -2388,10 +2406,29 @@ mod tests {
             let msg = error(src).2;
             assert!(msg.ends_with(hint) != src.contains('\n'), "{src}: {msg}");
         }
-        for src in ["x == a \\ mod b", "x == a \\in b c", "x == a \\inS c", "x == a \\"] {
+        for src in
+            ["x == a \\ mod b", "x == a \\in b c", "x == a \\inS c", "x == a \\", "x == 1 + \\* see \\foo\n )", "x == 1 + (* \\foo *) )"]
+        {
             assert!(!error(src).2.contains("no operator"), "{src}: {}", error(src).2);
         }
         assert_eq!(body("S \\T"), "(\\ S T)");
+    }
+
+    /// SANY takes `r.THEOREM` only where no definition comes after it; tlala never does (#50).
+    #[test]
+    fn a_field_is_not_named_theorem() {
+        for word in ["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY", "ASSUMPTION", "AXIOM"] {
+            for (src, col) in
+                [(format!("x == r.{word}"), 8), (format!("x == [{word} |-> 1]"), 7), (format!("x == [r EXCEPT !.{word} = 1]"), 18)]
+            {
+                for after in ["", "\ny == 1", "\nVARIABLE v\ny == 1"] {
+                    let (l, c, msg, _) = error(&format!("{src}{after}"));
+                    assert_eq!((l, c), (2, col), "{src}: {msg}");
+                    assert!(msg.contains(&format!("can't be named `{word}`")), "{src}: {msg}");
+                }
+            }
+        }
+        module("x == r.ASSUME\ny == 1");
     }
 
     /// Words that SANY's parser takes for bound names and all of SANY rejects, and `<<a, b>> \in S` alone in

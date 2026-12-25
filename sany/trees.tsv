@@ -915,3 +915,15 @@ f[a][<<1>> \in S]	reject
 {(a) \in b : c \in d}	reject
 {((a) \in b) : c \in d}	(map (\in a b) (c \in d))
 {a.b \in S : c \in S}	reject
+# After a field named as what can have a name, SANY takes the next definition's `==` for that name.
+a.THEOREM¶Y == 1	reject
+a.LEMMA¶Y == 1	reject
+a.PROPOSITION¶Y == 1	reject
+a.COROLLARY¶Y == 1	reject
+a.ASSUMPTION¶Y == 1	reject
+a.AXIOM¶VARIABLE v¶Y == 1	reject
+[THEOREM |-> 1]¶Y == 1	reject
+[a EXCEPT !.AXIOM = 1]¶Y == 1	reject
+LET q == a.THEOREM r == 1 IN r	reject
+a.ASSUME¶Y == 1	(. a ASSUME)
+(a.SUBSET)¶Y == 1	(. a SUBSET)

@@ -248,12 +248,19 @@ keywords {
 }
 
 impl Tok {
-    /// Whether SANY takes it for a field's name, after `.` or before `|->`: a name, `@`, or any reserved
-    /// word, `_`, `WF_` and `[]ASSUME` among them.
+    /// Whether it can be a field's name, after `.` or before `|->`: a name, `@`, or a reserved word, `_`, `WF_`
+    /// and `[]ASSUME` among them, as in SANY; but not one of [`Tok::names_theorem`].
     pub(crate) const fn names_field(self) -> bool {
         // The reserved words are the last of the tokens.
         matches!(self, Tok::Ident | Tok::At | Tok::Underscore | Tok::WeakFair | Tok::StrongFair | Tok::BoxAssume | Tok::BoxProve)
-            || self as u8 >= Tok::Action as u8
+            || (self as u8 >= Tok::Action as u8 && !self.names_theorem())
+    }
+
+    /// A word whose statement can have a name, `THEOREM T == …`. SANY's lexer looks for that `==` after a field
+    /// `r.THEOREM` too, and takes the next definition's for it: `x == r.THEOREM` and then `y == 1` is an error
+    /// to SANY, though `x == r.THEOREM` alone isn't. To tlala such a field always is.
+    pub(crate) const fn names_theorem(self) -> bool {
+        matches!(self, Tok::Theorem | Tok::Lemma | Tok::Proposition | Tok::Corollary | Tok::Assumption | Tok::Axiom)
     }
 
     /// The token in an error message.
