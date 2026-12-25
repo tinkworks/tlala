@@ -1,0 +1,3 @@
+---- MODULE BadHexDigit ----
+X == \hFG
+====
