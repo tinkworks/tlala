@@ -77,7 +77,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 287 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 290 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 540 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
@@ -268,9 +268,10 @@ It does not translate Rust into TLA+, and it is not a proof assistant: for proof
 On the 120 configs of the specs in eight tinkworks repositories, tlala gives TLC 1.7.4's verdict and exit code on all,
 with the same number of distinct states on the 57 that pass and the same counterexample length on the 62 safety
 violations. On 76 broken versions of the specs it gives TLC's verdict and exit code on all 76. Where a temporal property
-is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Of two invariants
-or action properties that break at the same depth, which one is named can change from run to run; of two that break in one
-step, it is the invariant, as in TLC.
+is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Where several
+things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
+order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
+first, which may be another (`compare/same-depth.tsv`).
 
 | | tlala | tlx 0.3.2 (`-tlc`) |
 |---|---:|---:|

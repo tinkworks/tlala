@@ -46,8 +46,14 @@ fn trace(said: &str) -> usize {
     said.lines().filter(|l| l.starts_with("State ") && !l.ends_with(": Stuttering")).count()
 }
 
+/// The states that a counterexample shows, the line that says it stays in the last one included, as TLC
+/// counts them.
+fn shown(said: &str) -> usize {
+    said.lines().filter(|l| l.starts_with("State ")).count()
+}
+
 /// Every small spec: TLC's verdict and exit code, the distinct states of a pass, and the states of a
-/// counterexample, but not of one to a temporal property, where several are as good.
+/// counterexample: to a temporal property at most TLC's, as several are as good.
 #[test]
 fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
@@ -58,6 +64,95 @@ fn small_specs_have_tlcs_answers() {
 #[test]
 fn target_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs"));
+}
+
+/// Of the loops that break a property, the one nearest the start is shown, whatever the threads did: here
+/// TLC goes up to the last, in 8 states.
+#[test]
+fn a_counterexample_takes_the_nearest_loop() {
+    for workers in ["1", "2", "8"] {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        run.arg("check").arg(checks().join("Loops.tla")).args(["--workers", workers]);
+        let out = run.output().expect("run tlala");
+        let said = text(&out);
+        assert!(said.contains("Error: Temporal property Ends is violated."), "{said}");
+        assert!(said.contains("Back to state 1.") && shown(&said) == 2, "{workers} workers: {said}");
+    }
+}
+
+/// Two invariants break in the same level, in states that different threads come to: the one that the config
+/// lists first is named, and the counts are the same, whatever the threads did. TLC with one worker names
+/// the one it comes to first, `Early`, and with several either.
+#[test]
+fn what_is_wrong_is_named_the_same_by_any_threads() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+        Next == \\/ x = 0 /\\ x' \\in 1..600 /\\ y' = 0\n        \\/ x > 0 /\\ y = 0 /\\ y' = 1 /\\ x' = x\n\
+        Late == ~(y = 1 /\\ x = 600)\nEarly == ~(y = 1 /\\ x = 1)\n====\n";
+    let config = "INIT Init\nNEXT Next\nINVARIANTS Late Early\nCHECK_DEADLOCK FALSE\n";
+    let said = same_by_any_threads("named", spec, config);
+    assert!(said.contains("Error: Invariant Late is violated."), "{said}");
+}
+
+/// Of the errors in one level, the one where no step could be made is reported, as it is a state sooner, and of
+/// others the first in the spec: here states 1 and 600 can't be worked out, by different threads.
+#[test]
+fn an_error_is_the_same_by_any_threads() {
+    let spec = |step: &str, bad: &str| {
+        format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+             Next == \\/ x = 0 /\\ x' \\in 1..600 /\\ y' = 0\n        \\/ x > 0 /\\ y = 0 /\\ y' = ({step}) /\\ x' = x\n\
+             Bad == y = 1 => {bad}\nSpec == Init /\\ [][Next]_<<x, y>>\nEnds == []<>Bad\n====\n"
+        )
+    };
+    let two = "CASE x = 600 -> x < \"late\" [] x = 1 -> x < \"early\" [] OTHER -> TRUE";
+    let config = "INIT Init\nNEXT Next\nINVARIANT Bad\nCHECK_DEADLOCK FALSE\n";
+    let said = same_by_any_threads("error-step", &spec("IF x = 600 THEN x + \"step\" ELSE 1", "x # 1 \\/ x < \"early\""), config);
+    assert!(said.contains("\"step\"") && trace(&said) == 2, "{said}");
+    let said = same_by_any_threads("error-invariant", &spec("1", two), config);
+    assert!(said.contains("\"late\"") && trace(&said) == 3, "{said}");
+    let config = "SPECIFICATION Spec\nPROPERTY Ends\nCHECK_DEADLOCK FALSE\n";
+    let said = same_by_any_threads("error-temporal", &spec("1", two), config);
+    assert!(said.contains("\"late\""), "{said}");
+}
+
+/// Two loops as near as each other, of 2 and of 3 states, that different threads come to first: the same one is
+/// shown. Half of the 600 states before them step to one first, and half to the other; one thread alone comes to
+/// the loop of 3 first, which isn't the one that is first by its values.
+#[test]
+fn of_equally_near_loops_the_same_is_shown_by_any_threads() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nFirst == (x - 1) \\div 64 % 2 = 1\n\
+        Next == \\/ x = 0 /\\ x' \\in 1..600\n        \\/ x \\in 1..600 /\\ First /\\ x' = 1000\n\
+        \u{20}       \\/ x \\in 1..600 /\\ x' = 2000\n        \\/ x \\in 1..600 /\\ ~First /\\ x' = 1000\n\
+        \u{20}       \\/ x = 1000 /\\ x' = 1001\n        \\/ x = 1001 /\\ x' = 1000\n\
+        \u{20}       \\/ x \\in {2000, 2001} /\\ x' = x + 1\n        \\/ x = 2002 /\\ x' = 2000\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\nEnds == <>(x = 5000)\n====\n";
+    let said = same_by_any_threads("loops", spec, "SPECIFICATION Spec\nPROPERTY Ends\n");
+    assert!(said.contains("Error: Temporal property Ends is violated.") && shown(&said) == 4, "{said}");
+    assert!(said.contains("Back to state 3."), "{said}");
+}
+
+/// What `tlala check` says of a spec, which must be the same but for the time it took and the states on the way,
+/// of which several are as good: what is wrong, the counts, and the states that are shown.
+fn same_by_any_threads(test: &str, spec: &str, config: &str) -> String {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    std::fs::write(&tla, spec).expect("write the spec");
+    std::fs::write(&cfg, config).expect("write the config");
+    let mut all: Vec<(String, Vec<String>)> = Vec::new();
+    for workers in ["1", "2", "8", "8", "8", "8"] {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        let out = run.arg("check").arg(&tla).args(["--workers", workers]).output().expect("run tlala");
+        let said = text(&out);
+        let mut what: Vec<String> = said.lines().filter(|l| l.starts_with("Error")).map(str::to_owned).collect();
+        what.extend(said.lines().find_map(|l| Some(l.split_once(" distinct states found")?.0.to_owned())));
+        what.push(shown(&said).to_string());
+        assert!(what.len() == 3, "{workers} workers: {said}");
+        all.push((said, what));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(all.iter().all(|a| a.1 == all[0].1), "{all:?}");
+    all.swap_remove(0).0
 }
 
 fn all_have_tlcs_answers(folder: &Path) {
@@ -74,7 +169,7 @@ fn all_have_tlcs_answers(folder: &Path) {
             "pass" => said.contains("No error has been found") && distinct(&said).as_deref() == Some(states),
             "deadlock" => said.contains("Deadlock reached") && trace(&said).to_string() == length,
             "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
-            "temporal property" => said.contains("Error: Temporal property"),
+            "temporal property" => said.contains("Error: Temporal property") && shown(&said) <= length.parse().expect("a length"),
             // TLC has other codes for an error in evaluating, and for a config that names nothing.
             "error" if exit == "10" => said.contains("Error: assumption"),
             "error" => {

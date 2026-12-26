@@ -134,6 +134,7 @@ Lines.theorem.cfg	151	error		0
 Lines.variable.cfg	151	error		0
 Lines.variableleft.cfg	151	error		0
 Lines.varies.cfg	151	error		0
+Loops.cfg	13	temporal property		8
 Member.both.cfg	0	pass	4	0
 Member.bothmore.cfg	12	invariant Named		3
 Member.copied.cfg	0	pass	4	0
@@ -173,8 +174,10 @@ Never.odd.cfg	151	error		0
 Never.property.cfg	151	error		0
 Never.spec.cfg	151	error		0
 Never.unreached.cfg	151	error		0
+Order.actionconstraint.cfg	75	error		0
 Order.both.cfg	12	invariant Early		4
 Order.branches.cfg	12	invariant Below		4
+Order.constraint.cfg	75	error		0
 Order.fault.cfg	12	invariant Early		4
 Order.step.cfg	13	action property One		3
 Parts.domain.cfg	12	invariant Domain		4

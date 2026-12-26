@@ -810,7 +810,8 @@ impl Memory {
     }
 
     /// Adds the places and values of [`Memory::way`] from `from` on to the tree at `root`; whether they fit
-    /// there.
+    /// there. They always should: what is read next follows from what was read before. If not, nothing is
+    /// kept, so the answer is still right, but it is worked out each time.
     fn learn(&mut self, from: usize, root: u32, leaf: (u32, u32)) -> bool {
         let mut node = root;
         for i in from..self.way.len() {
@@ -818,11 +819,15 @@ impl Memory {
             match self.twigs[node as usize] {
                 Twig::Bud => self.twigs[node as usize] = Twig::Read(spot),
                 Twig::Read(s) if s == spot => {}
-                _ => return false,
+                _ => {
+                    debug_assert!(false, "after the same values, another place is read");
+                    return false;
+                }
             }
             node = self.child(node, v);
         }
         if self.twigs[node as usize] != Twig::Bud {
+            debug_assert!(false, "after the same values, fewer places are read, or what is known was not found");
             return false;
         }
         self.twigs[node as usize] = Twig::Leaf(leaf.0, leaf.1);

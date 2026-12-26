@@ -30,6 +30,11 @@ impl Fault {
     pub(crate) fn new(msg: impl Into<String>) -> Box<Self> {
         Box::new(Self { msg: msg.into(), at: None, held: None, fresh: true })
     }
+
+    /// Of several faults the least is reported, by where it is and what it says: threads come to them in any order.
+    pub(crate) fn rank(&self) -> (Option<(u32, u32)>, &str) {
+        (self.at, &self.msg)
+    }
 }
 
 pub(crate) type Out<T> = Result<T, Box<Fault>>;
