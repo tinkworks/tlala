@@ -214,6 +214,20 @@ Reads.minus.cfg	0	pass	9760	0
 Reads.minusright.cfg	0	pass	9760	0
 Reads.natural.cfg	0	pass	9760	0
 Reads.union.cfg	0	pass	9760	0
+Recursing.below.cfg	13	temporal property		7
+Recursing.can.cfg	0	pass	5	0
+Recursing.canfour.cfg	12	invariant CanFour		4
+Recursing.live.cfg	0	pass	5	0
+Recursing.nested.cfg	0	pass	5	0
+Recursing.nestedfew.cfg	12	invariant NestedFew		3
+Recursing.primed.cfg	0	pass	5	0
+Recursing.primedfew.cfg	13	action property PrimedFew		4
+Recursing.stays.cfg	13	temporal property		5
+Recursing.sums.cfg	12	invariant Sums		1
+Recursing.sumsorfirst.cfg	0	pass	5	0
+Recursing.unfair.cfg	13	temporal property		4
+Recursing.within.cfg	0	pass	5	0
+Recursing.withinfew.cfg	12	invariant WithinFew		4
 Recursion.cfg	0	pass	40	0
 Recursion.deadlock.cfg	11	deadlock		1
 Recursion.first.cfg	12	invariant NotTen		1
@@ -233,6 +247,7 @@ Rounds.bound.cfg	12	invariant BoundAll		3
 Rounds.inside.cfg	0	pass	4	0
 Rounds.insidefew.cfg	12	invariant CountedFewAll		3
 Rounds.let.cfg	0	pass	4	0
+Rounds.own.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
 Seen.cfg	0	pass	1	0

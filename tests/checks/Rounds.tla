@@ -26,7 +26,6 @@ Counted == count[Sum(2) + 1] = 4 - x
 CountedAll == Counted
 CountedFew == count[Sum(2) + 1] > 1
 CountedFewAll == CountedFew
-\* tlala refuses this one: tests/check.rs holds it to that.
 Own == I(9)!UnderDown
 OwnAll == Own
 ====
