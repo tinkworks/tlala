@@ -30,7 +30,7 @@ missed by chance.
 | Exit code | |
 |---|---|
 | 0 | no error |
-| 1 | a syntax error in the spec or the config, or a name that is used twice |
+| 1 | a syntax error in the spec or the config, a name that is used twice or isn't known, a wrong number of arguments, or a level error (`x''`, `[](x' = 0)`) |
 | 2 | a wrong command line |
 | 3 | a file that can't be read |
 | 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), a module it doesn't have, or two modules with one name in a file |
@@ -69,13 +69,20 @@ Refused by name, as TLC's answer there isn't what the spec says:
 Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, and lines `[M]` and `[N]` about
 one definition that both modules have.
 
-**Not found yet:** SANY refuses a spec for a level error, as `[](x' = 0)` or an `Init` with a prime in it. tlala doesn't look for
-those: it takes such a spec, or fails only when it comes to that part.
+Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
+
+**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; in a part that a spec takes with
+`Op!1` or a label, whether there is one, and its level; a label outside a definition, given twice, with other parameters than the names bound around it, or
+in an `EXCEPT`; two instances that give one name with different numbers of arguments; and modules that extend each other in a circle.
+
+A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
 `cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 266 small
-configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them.
+configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 540 for one that isn't known, a number of
+arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
-makes each one they disagree about as small as it can. For all of tinkworks'
+makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
+check, with random modules and with real specs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
 
 ## Prove

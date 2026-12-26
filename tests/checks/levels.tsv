@@ -1,0 +1,543 @@
+# Units (` ;; ` between lines), and whether TLC takes them or refuses them for a name that isn't known, a wrong
+# number of arguments, or a level. Before them are `CONSTANT C, K(_)` and `VARIABLE x, y`, and after them an Init
+# and a Next.
+ASSUME A == TRUE ;; ASSUME A == TRUE	ok
+ASSUME A == TRUE ;; THEOREM A == TRUE	ok
+THEOREM A == TRUE ;; ASSUME A == FALSE	ok
+THEOREM A == TRUE ;; A == 1	refused
+A == 1 ;; THEOREM A == TRUE	refused
+D == [a |-> 1, a |-> 2]	refused
+D == [a : {1}, a : {2}]	refused
+D == [a : {1}, b : {2}, a : {3}]	refused
+D == [[a |-> 1] EXCEPT !.a = 1, !.a = 2]	ok
+x' == 1	refused
+D' == 1	refused
+a' == 1	refused
+[]a == 1	refused
+<>a == 1	refused
+ENABLED a == 1	refused
+a = b == 1	refused
+a \in b == 1	refused
+a \X b == 1	refused
+~a == 1	refused
+a /\ b == 1	refused
+a ~> b == 1	refused
+a -+-> b == 1	refused
+a \cdot b == 1	refused
+a \cup b == 1	refused
+a \union b == 1	refused
+SUBSET a == 1	refused
+UNION a == 1	refused
+DOMAIN a == 1	refused
+UNCHANGED a == 1	refused
+-. a == 1	refused
+a - b == 1	refused
+a # b == 1	refused
+a /= b == 1	refused
+a <= b == 1	refused
+a \leq b == 1	refused
+a =< b == 1	refused
+a \notin b == 1	refused
+a \ b == 1	refused
+a \subseteq b == 1	refused
+a => b == 1	refused
+a <=> b == 1	refused
+a ^+ == 1	ok
+a ^* == 1	ok
+a ^# == 1	ok
+D == x^+	refused
+D == x!1	refused
+D == C!1	refused
+D == Init!1 ;; E == 1	refused
+E == x = 1 /\ y = 1 ;; D == E!1	ok
+E == x = 1 /\ y = 1 ;; D == E!foo	refused
+E == l:: x ;; D == E!l	ok
+E == l:: x ;; D == E!m	refused
+E(a) == a = 1 ;; D == E(1)!1	ok
+D == \A a \in {1} : a!1	refused
+RECURSIVE f(_) ;; D == LET f(a) == 1 IN f(1) ;; f(a) == a	refused
+RECURSIVE f(_) ;; D == LET g(a) == f(a) IN g(1) ;; f(a) == a	ok
+RECURSIVE f(_) ;; D == LET RECURSIVE g(_) IN g(1) ;; f(a) == a	refused
+D == LET RECURSIVE g(_) h == 1 IN g(1)	refused
+RECURSIVE f(_) ;; f(a, b) == a	refused
+RECURSIVE f(_) ;; f == 1	refused
+RECURSIVE f(_) ;; f[a \in {1}] == 1	refused
+RECURSIVE f ;; f[a \in {1}] == f[1]	ok
+RECURSIVE f(_) ;; RECURSIVE f(_) ;; f(a) == a	refused
+RECURSIVE f(_)	refused
+RECURSIVE f(_) ;; f(a) == f(a, 1)	refused
+RECURSIVE f(_) ;; f(a) == f	refused
+RECURSIVE f(_) ;; D == f(1)' ;; f(a) == x	ok
+RECURSIVE f(_) ;; D == f(1)' ;; f(a) == x'	refused
+RECURSIVE f(_) ;; f(a) == []f(a)	ok
+RECURSIVE f(_) ;; f(a) == a'	refused
+f[a \in {1}] == f[a]'	ok
+f[a \in {1}] == f'	ok
+f[a \in {1}, b \in f] == 1	refused
+f[a \in {1}, b \in {a}] == 1	refused
+f[a \in {1}] == f(a)	refused
+D == \A a \in {1}, b \in {a} : TRUE	refused
+D == {a : a \in a}	refused
+D == {<<a, b>> : a \in {1}, b \in {a}}	refused
+D == \A <<a, b>> \in {<<1, 2>>} : a = b	ok
+D == CHOOSE <<a, b>> \in {<<1, 2>>} : a = b	ok
+D == [<<a, b>> \in {<<1, 2>>} |-> a]	ok
+D(a, a) == 1	refused
+D(x) == 1	refused
+D(q) == \A q \in {1} : TRUE	refused
+D == \A x \in {1} : TRUE	refused
+D == \A Len \in {1} : TRUE	refused
+D == LET x == 1 IN x	refused
+D == LET Len == 1 IN Len	refused
+D == LET a == 1 a == 2 IN a	refused
+D == LET a == b b == 1 IN a	refused
+D == K(LAMBDA a : a)	refused
+D == SelectSeq(<<1>>, LAMBDA a : a')	ok
+D == SelectSeq(<<x>>, LAMBDA a : a')	ok
+D == SelectSeq(<<1>>, K)	ok
+D == SelectSeq(<<1>>, C)	refused
+D == SelectSeq(<<1>>, x)	refused
+D == SelectSeq(<<1>>, Len)	ok
+D == SelectSeq(<<1>>, +)	refused
+D == SelectSeq(<<1>>, ~)	ok
+D == SelectSeq(<<1>>, SUBSET)	ok
+D == SelectSeq(<<1>>, ENABLED)	ok
+D == SelectSeq(<<1>>, -.)	ok
+D == SelectSeq(<<1>>, 1)	refused
+D == SelectSeq(<<1>>, LAMBDA a, b : a)	refused
+D == SelectSeq(<<1>>, K(1))	refused
+D == SortSeq(<<1>>, <)	ok
+D == SortSeq(<<1>>, =)	ok
+D == SortSeq(<<1>>, \in)	ok
+D == SortSeq(<<1>>, \cdot)	ok
+D == SortSeq(<<1>>, ~>)	refused
+D == SortSeq(<<1>>, /\)	ok
+D == Len(Len)	refused
+D == K	refused
+D == Len	refused
+D == K(1, 2)	refused
+D == C(1)	refused
+D == x(1)	refused
+D == Len(<<1>>, 2)	refused
+D == +(1, 2)	ok
+D == +(1)	refused
+D == \cup({1}, {2})	ok
+D == ~(TRUE)	ok
+D == -.(1)	ok
+D == -1	ok
+D == 1 - 2	ok
+D == 1 / 2	refused
+D == a	refused
+D == a.b	refused
+D == x.b	ok
+D == x.x'	ok
+D == "a".b	ok
+D == [x EXCEPT ![a] = 1]	refused
+D == [x EXCEPT !.a = @ + 1]	ok
+D == @	refused
+D == [x EXCEPT ![@] = 1]	refused
+D == [x EXCEPT !.a = [y EXCEPT !.b = @]]	ok
+D == [x EXCEPT !.a = @, !.b = @']	ok
+D == [x' EXCEPT !.a = @, !.b = @']	refused
+D == [x' EXCEPT !.a = @']	refused
+D == [x EXCEPT !.a = y', !.b = @']	refused
+D == [C EXCEPT !.a = 1, !.b = @']	ok
+D == [][x' = 1]_x	ok
+D == [][x' = 1]_(x')	refused
+D == [][x]_y	ok
+D == [](x' = 1)	refused
+D == [](LET a == x' IN a)	ok
+D == [](l:: x' = 1)	ok
+D == [](IF TRUE THEN x' ELSE 1)	refused
+D == []([x']_y /\ TRUE)	refused
+D == [][x']_y /\ TRUE	ok
+D == <><<x'>>_y	ok
+D == <>[x']_y	refused
+D == [](<<x'>>_y)	refused
+D == ENABLED []x	refused
+D == UNCHANGED <<x, y>>	ok
+D == x''	refused
+D == (x + y')'	refused
+D == C'	ok
+D == 1'	ok
+D == WF_x(x')	ok
+D == WF_x([]x)	refused
+D == WF_(x')(x)	refused
+D == SF_<<x, y>>(Next)	refused
+D == \A a \in {1} : WF_x(x' = a)	ok
+D == \A a \in x' : WF_x(x' = a)	refused
+D == \A a \in x' : []x	refused
+D == \E a \in x' : x'	ok
+D == x' /\ []x	refused
+D == x' \/ []x	refused
+D == x' => []x	refused
+D == x' <=> []x	refused
+D == []x => x'	refused
+D == /\ x' ;;      /\ []x	refused
+D == \/ x' ;;      \/ []x	refused
+D == x' ~> x	refused
+D == x ~> y	ok
+D == []x ~> <>y	ok
+D == ([]x) = 1	refused
+D == {[]x}	refused
+D == <<[]x>>	refused
+D == [a |-> []x]	ok
+D == [a \in {1} |-> []x]	ok
+D == [a \in {[]x} |-> 1]	refused
+D == [a : []x]	refused
+D == IF []x THEN []x ELSE <>x	ok
+D == IF x' THEN []x ELSE <>x	ok
+D == CASE []x -> 1 [] OTHER -> <>x	ok
+D == CHOOSE a \in {1} : []x	refused
+D == CHOOSE a : x' = a	ok
+D == {a \in {1} : []x}	refused
+D == {a \in {1} : x'}	ok
+D == {[]a : a \in {1}}	refused
+D == x[[]x]	refused
+D == x[x']	ok
+D == ([]x)[1]	refused
+D == ([]x).a	refused
+D == ~[]x	ok
+D == ~x'	ok
+D == Len([]x)	refused
+D == Len(x')	ok
+D == Len(x')'	refused
+D == Assert([]x, 1)	refused
+D == Assert(x', 1)	ok
+D == PrintT([]x)	ok
+D == Print(1, []x)	ok
+D == Print([]x, 1)	ok
+D == TLCSet(1, []x)	ok
+D == TLCGet([]x)	ok
+D == Print(1, x)'	ok
+D == PrintT(x)'	ok
+D == PrintT(x')'	ok
+D == (x * y')'	ok
+D == (x' * y')'	ok
+D == (x + y)'	ok
+D == K(x)	ok
+D == K(x')	ok
+D == K(x)'	ok
+D == K([]x)	ok
+D == Any	ok
+D == x \in Any	ok
+D == Permutations({C})	ok
+D == 1 :> 2 @@ 3 :> 4	ok
+D == 1 :> []x	ok
+D == RandomElement(x')	ok
+D == JavaTime'	ok
+D == BOOLEAN'	ok
+D == STRING \cup {1}	ok
+D == Nat'	ok
+D == Int \ Nat	ok
+D == Seq(Nat)	ok
+ASSUME x = 1	refused
+ASSUME C = 1	ok
+ASSUME K(C) = 1	ok
+ASSUME C'	refused
+ASSUME []C	refused
+ASSUME ENABLED C	refused
+ASSUME \A a \in {1} : a = C	ok
+ASSUME Foo	refused
+ASSUME PrintT(x)	ok
+ASSUME A == C = 1 ;; D == A	ok
+ASSUME A == C = 1 ;; D == A(1)	refused
+THEOREM []x	ok
+THEOREM T1 == []x ;; D == T1	ok
+THEOREM T1 == x' ;; D == T1'	refused
+THEOREM ASSUME NEW a PROVE a = 1	ok
+THEOREM ASSUME NEW a \in Foo PROVE a = 1	refused
+THEOREM ASSUME NEW a \in {1}, a = 1 PROVE a = 1 ;; D == a	refused
+THEOREM ASSUME NEW CONSTANT a(_) PROVE a(1)	ok
+THEOREM ASSUME NEW STATE a PROVE a'	ok
+THEOREM ASSUME NEW ACTION a PROVE a'	refused
+THEOREM ASSUME NEW VARIABLE a PROVE a'	ok
+THEOREM ASSUME NEW TEMPORAL a PROVE []a	ok
+THEOREM ASSUME NEW TEMPORAL a PROVE a'	refused
+THEOREM ASSUME x', []x PROVE x	ok
+THEOREM ASSUME ASSUME NEW a PROVE a PROVE a	refused
+THEOREM ASSUME NEW x PROVE x	refused
+THEOREM ASSUME NEW a, NEW a PROVE a	ok
+THEOREM ASSUME x PROVE Foo	refused
+E(a) == a' ;; D == E(x)	ok
+E(a) == a' ;; D == E(x')	refused
+E(a) == a' ;; D == E(E(x))	refused
+E(a) == []a ;; D == E(x')	ok
+E(a) == []a ;; D == E([]x)	ok
+E(a) == [][a]_x ;; D == E(x')	ok
+E(a) == [][a]_x ;; D == E([]x)	refused
+E(a) == [][x']_a ;; D == E(x')	refused
+E(a, b) == a' = b ;; D == E(x, y')	ok
+E(a, b) == a' = b ;; D == E(x', y)	refused
+E(a, b) == a' = b ;; D(c) == E(1, c) ;; G == D(x')'	refused
+E(a(_)) == a(x') ;; D == E(LAMBDA z : z')	refused
+E(a(_)) == a(x) ;; D == E(LAMBDA z : z')	ok
+E(a(_), b) == a(b) ;; D == E(LAMBDA z : z', x')	refused
+E(a(_), b) == a(b) ;; D == E(LAMBDA z : z', x)	ok
+E(a(_), b) == a(b) ;; D == E(LAMBDA z : z', x)'	refused
+E(a(_), b) == a(b) ;; D(c(_)) == E(c, x') ;; G == D(LAMBDA z : z')	refused
+E(a(_), b) == a(b) ;; D(c(_), d) == E(c, d) ;; G == D(LAMBDA z : z', x')	refused
+E(a(_, _)) == a(x, x') ;; D == E(LAMBDA z, w : z')	ok
+E(a(_, _)) == a(x, x') ;; D == E(LAMBDA z, w : w')	refused
+E(a(_)) == a(1) ;; D == E(E)	refused
+E(a) == a(1)	refused
+E(a(_)) == a	refused
+E(a(_)) == a(1, 2)	refused
+E(a(_)) == a(a)	refused
+E(a(_)) == LET b(c) == a(c) IN b(x') ;; D == E(LAMBDA z : z')	ok
+D == LET b(c) == c' IN b(x')	refused
+D == LET b(c) == c' IN b(x)	ok
+D(c) == LET b == c' IN b ;; G == D(x')	refused
+D(c) == LET b == c' IN 1 ;; G == D(x')	refused
+D == LET b == x'' IN 1	refused
+a ++ b == a' ;; D == x ++ y	ok
+a ++ b == a' ;; D == x' ++ y	refused
+a ++ b == a' ;; D == ++(x, y')	ok
+a ++ b == a' ;; D == SortSeq(<<1>>, ++)	ok
+D == x ++ y	refused
+D == x \oplus y	refused
+D == x (+) y	refused
+D == x | y	refused
+D == x..y	ok
+D == x...y	refused
+I == INSTANCE Naturals ;; D == I!Nat	ok
+I == INSTANCE Naturals ;; D == I!Int	refused
+I == INSTANCE Naturals ;; D == I!+(1, 2)	ok
+I == INSTANCE Naturals ;; D == I	refused
+I == INSTANCE Naturals ;; D == I(1)	refused
+I(a) == INSTANCE Naturals ;; D == I(1)!Nat	ok
+I(a) == INSTANCE Naturals ;; D == I!Nat	refused
+I(a) == INSTANCE Naturals ;; D == I!Nat(1)	refused
+I == INSTANCE Naturals WITH q <- 1	refused
+INSTANCE Naturals	ok
+INSTANCE Bags	ok
+LOCAL INSTANCE Naturals	ok
+LOCAL D == Foo	refused
+D == Foo!Bar	refused
+D == [x EXCEPT !.a = [y EXCEPT ![@] = 1]]	ok
+D == [x EXCEPT ![1] = [y EXCEPT ![@'] = 1]]	ok
+D == [x' EXCEPT ![1] = [y EXCEPT ![@'] = 1]]	refused
+D == [x EXCEPT !.a = [y EXCEPT !.b = @']]	ok
+D == [x EXCEPT !.a.b[1, 2].c = 3]	ok
+D == [x EXCEPT !.a[Foo].c = 3]	refused
+D == [x EXCEPT !.a[y'].c = 3]	ok
+D == {[x EXCEPT !.a = b] : b \in {@}}	refused
+D == [x EXCEPT !.a = {b \in @ : b = @}]	ok
+D == [x EXCEPT !.a = LET q == @ IN q']	ok
+D == [x EXCEPT !.a = LET q == @' IN q']	refused
+D == LET RECURSIVE g(_) g(a, b) == 1 IN 1	refused
+D == LET RECURSIVE g(_) g(a) == LET g(b) == 1 IN 1 IN 1	refused
+D == LET RECURSIVE g(_) g(a) == LET h(b) == g(b) IN h(a) IN g(1)	ok
+D == LET RECURSIVE g(_) g(a) == g(a)' IN g(1)	refused
+D == LET RECURSIVE g(_) g(a) == a IN g(x)'	ok
+D == LET RECURSIVE g g[a \in {1}] == g[a] IN g	ok
+RECURSIVE f(_) ;; D(f) == 1 ;; f(a) == a	refused
+RECURSIVE f(_) ;; D == \A f \in {1} : TRUE ;; f(a) == a	refused
+RECURSIVE f(_) ;; CONSTANT f	refused
+RECURSIVE f(_) ;; VARIABLE f	refused
+RECURSIVE f(_, _), g ;; g == f(1, 2) ;; f(a, b) == g	ok
+RECURSIVE f(_) ;; LOCAL f(a) == a	ok
+RECURSIVE f(_) ;; f(a(_)) == 1	refused
+RECURSIVE f(_) ;; ASSUME f(1) ;; f(a) == a	refused
+RECURSIVE f(_) ;; ASSUME f(1) ;; f(a) == x	refused
+RECURSIVE f(_) ;; THEOREM f(1) ;; f(a) == x	refused
+RECURSIVE f(_) ;; f(a) == x ;; ASSUME f(1)	refused
+RECURSIVE f(_) ;; I == INSTANCE Naturals ;; f(a) == I!Nat	ok
+D == LET a == 1 IN LET a == 2 IN a	refused
+D == LET a == LET b == 1 IN b b == 2 IN a	ok
+E == LET b == 1 IN b ;; D == E!b	refused
+E == LET b == 1 IN b ;; D == E!c	refused
+E == LET b(c) == 1 IN b(1) ;; D == E!b(1)	refused
+E == \A a \in {1} : l(a):: a ;; D == E!l(1)	ok
+E == \A a \in {1} : l(a):: a ;; D == E!m(1)	refused
+E == \A a \in {1} : a = 1 ;; D == E!(1)	ok
+E == \A a \in {1} : a = 1 ;; D == E!(1)!1	ok
+E == <<1, 2>> ;; D == E!<<	ok
+E(a) == a ;; D == E(1)!:	ok
+E == l:: (m:: x) ;; D == E!l!m	ok
+E == l:: (m:: x) ;; D == E!m	refused
+E == IF TRUE THEN l:: 1 ELSE m:: 2 ;; D == E!m	ok
+E == x ;; F1 == E ;; D == F1!l	refused
+THEOREM TT == l:: x ;; D == TT!l	ok
+THEOREM TT == l:: x ;; D == TT!m	refused
+THEOREM TT == x /\ y ;; D == TT!1	ok
+ASSUME AA == C ;; D == AA!m	refused
+D == [a |-> 1].a	ok
+D == [C |-> x, x |-> C].x	ok
+D == [a |-> 1, b |-> [a |-> 1]]	ok
+THEOREM ASSUME NEW a, NEW b PROVE a = b	ok
+THEOREM ASSUME NEW a PROVE \A a \in {1} : a	refused
+THEOREM ASSUME NEW Len PROVE Len	refused
+THEOREM ASSUME NEW a PROVE LET a == 1 IN a	refused
+THEOREM ASSUME NEW VARIABLE a, NEW VARIABLE a PROVE a	ok
+THEOREM ASSUME NEW VARIABLE x PROVE x	refused
+THEOREM ASSUME NEW C PROVE C	refused
+THEOREM ASSUME ASSUME NEW a PROVE a, a PROVE a	refused
+THEOREM ASSUME ASSUME NEW a PROVE a, NEW a PROVE a	ok
+THEOREM ASSUME NEW a, ASSUME NEW a PROVE a PROVE a	ok
+THEOREM TT == ASSUME NEW a PROVE a ;; a == 1	ok
+THEOREM ASSUME NEW a \in x' PROVE a	ok
+THEOREM ASSUME NEW a \in []x PROVE a	refused
+THEOREM ASSUME NEW ACTION a(_) PROVE a(x')	ok
+THEOREM ASSUME NEW ACTION a(_) PROVE a(x)'	refused
+THEOREM ASSUME x'' PROVE x	refused
+THEOREM x'' = 1	refused
+D == Len!Bar	refused
+D == Len(1)!Bar	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!A	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!A'	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!B'	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!Z	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!c	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!v	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!J!NN	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!J!NN'	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!J	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!TT	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!AA	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!G(x')	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!G(x)	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!H	refused
+I == INSTANCE LevelsState WITH c <- x, k <- K, v <- x	refused
+I == INSTANCE LevelsState WITH c <- x', k <- K, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x'	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- 1	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- LAMBDA z : z', v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- LAMBDA z : x, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- LAMBDA z : ENABLED z, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- Len, v <- x	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- ~, v <- x	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- C, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- +, v <- x	refused
+I == INSTANCE LevelsState WITH c <- K, k <- K, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K	refused
+I == INSTANCE LevelsState WITH c <- 1, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, c <- 2, k <- K, v <- x	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x, w <- 1	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x, B <- 1	refused
+I(a) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- a ;; D == I(x)!A	ok
+I(a) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- a ;; D == I(x')!A	refused
+I(a) == INSTANCE LevelsState WITH c <- a, k <- K, v <- x ;; D == I(x)!B	ok
+I(a) == INSTANCE LevelsState WITH c <- a, k <- K, v <- x ;; D == I(1)!G(x)	ok
+I(a(_)) == INSTANCE LevelsState WITH c <- 1, k <- a, v <- x ;; D == I(K)!B	ok
+I(a(_)) == INSTANCE LevelsState WITH c <- 1, k <- a, v <- x ;; D == I(LAMBDA z : z')!B	ok
+I(a(_)) == INSTANCE LevelsState WITH c <- 1, k <- a, v <- x ;; D == I(LAMBDA z : z')!Q	ok
+I(a) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- a ;; D(b) == I(b)!A ;; E == D(x')	refused
+c == 1 ;; k(a) == a ;; v == x ;; INSTANCE LevelsState ;; D == A	ok
+c == 1 ;; k(a) == a ;; v == x ;; INSTANCE LevelsState ;; D == J!NN	ok
+c == 1 ;; k(a) == a ;; v == x ;; LOCAL INSTANCE LevelsState ;; D == B'	ok
+c == 1 ;; k(a) == a ;; v == x' ;; INSTANCE LevelsState	refused
+D(c, k(_), v) == 1 ;; INSTANCE LevelsState	refused
+D == LET J == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x IN J!B	ok
+D == LET J == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x IN J!C	refused
+D(p) == LET J == INSTANCE LevelsState WITH c <- 1, k <- K, v <- p IN J!B ;; E == D(x')	refused
+A == 1 ;; c == 1 ;; k(a) == a ;; v == x ;; INSTANCE LevelsState	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; I == 1	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; J == INSTANCE LevelsState WITH c <- 2, k <- K, v <- I!B ;; D == J!B'	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; J == INSTANCE LevelsState WITH c <- 2, k <- K, v <- I!A	refused
+D == I!B ;; I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!A	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!A'	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!B'	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!Z	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!c	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!v	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!J!NN	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!J!NN'	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!J	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!TT	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!AA	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!G(x')	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!G(x)	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I!H	refused
+I == INSTANCE LevelsConstant WITH c <- x, k <- K	ok
+I == INSTANCE LevelsConstant WITH c <- x', k <- K	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- LAMBDA z : z'	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- LAMBDA z : x	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- LAMBDA z : ENABLED z	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- Len	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- ~	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- C	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- +	refused
+I == INSTANCE LevelsConstant WITH c <- K, k <- K	refused
+I == INSTANCE LevelsConstant WITH c <- 1	refused
+I == INSTANCE LevelsConstant WITH c <- 1, c <- 2, k <- K	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K, w <- 1	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K, B <- 1	refused
+I(a) == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I(x)!A	refused
+I(a) == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D == I(x')!A	refused
+I(a) == INSTANCE LevelsConstant WITH c <- a, k <- K ;; D == I(x)!B	ok
+I(a) == INSTANCE LevelsConstant WITH c <- a, k <- K ;; D == I(1)!G(x)	refused
+I(a(_)) == INSTANCE LevelsConstant WITH c <- 1, k <- a ;; D == I(K)!B	ok
+I(a(_)) == INSTANCE LevelsConstant WITH c <- 1, k <- a ;; D == I(LAMBDA z : z')!B	ok
+I(a(_)) == INSTANCE LevelsConstant WITH c <- 1, k <- a ;; D == I(LAMBDA z : z')!Q	refused
+I(a) == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; D(b) == I(b)!A ;; E == D(x')	refused
+c == 1 ;; k(a) == a ;; v == x ;; INSTANCE LevelsConstant ;; D == A	refused
+c == 1 ;; k(a) == a ;; v == x ;; INSTANCE LevelsConstant ;; D == J!NN	refused
+c == 1 ;; k(a) == a ;; v == x ;; LOCAL INSTANCE LevelsConstant ;; D == B'	ok
+c == 1 ;; k(a) == a ;; v == x' ;; INSTANCE LevelsConstant	ok
+D(c, k(_), v) == 1 ;; INSTANCE LevelsConstant	refused
+D == LET J == INSTANCE LevelsConstant WITH c <- 1, k <- K IN J!B	ok
+D == LET J == INSTANCE LevelsConstant WITH c <- 1, k <- K IN J!C	refused
+D(p) == LET J == INSTANCE LevelsConstant WITH c <- 1, k <- K IN J!B ;; E == D(x')	ok
+A == 1 ;; c == 1 ;; k(a) == a ;; v == x ;; INSTANCE LevelsConstant	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; I == 1	refused
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; J == INSTANCE LevelsConstant WITH c <- 2, k <- K ;; D == J!B'	ok
+I == INSTANCE LevelsConstant WITH c <- 1, k <- K ;; J == INSTANCE LevelsConstant WITH c <- 2, k <- K	ok
+D == I!B ;; I == INSTANCE LevelsConstant WITH c <- 1, k <- K	refused
+D == LET RECURSIVE g(_) g(a) == IF a = 0 THEN x' = 0 ELSE x' = a \/ g(a - 1) r == <<y>> IN g(2) /\ UNCHANGED r	ok
+D == LET h == x RECURSIVE g(_) g(a) == x' = a \/ g(a) IN g(2) /\ h' = 1	ok
+D == LET RECURSIVE g(_) h == x g(a) == x' = a \/ g(a) IN g(2) /\ h' = 1	refused
+D == LET RECURSIVE g(_) g(a) == x' = a \/ g(a) RECURSIVE h(_) h(a) == IF a = 0 THEN x ELSE h(a) IN h(1)' = 1	ok
+D == LET RECURSIVE g(_), h(_) g(a) == x' = a \/ g(a) h(a) == IF a = 0 THEN x ELSE h(a) IN h(1)' = 1	refused
+RECURSIVE F(_) ;; F(p) == LET z == LET h == x IN h' IN z \/ F(p)	ok
+RECURSIVE F(_) ;; F(p) == LET z == x IN z' = 1 \/ F(p)	refused
+RECURSIVE F(_), G(_) ;; F(p) == LET a == x b == a' IN b \/ G(p) ;; G(p) == F(p)	ok
+F(z) == LET RECURSIVE g(_) g(a) == LET c == C k(q) == q M == INSTANCE LevelsConstant IN M!H(z) IN g(1) ;; D == F(x)	ok
+RECURSIVE _\oplus_ ;; a \oplus b == IF a = 0 THEN b ELSE (a - 1) \oplus b ;; RECURSIVE _^+ ;; a^+ == IF a = 0 THEN 0 ELSE (a - 1)^+ ;; D == 1^+ \oplus 2	ok
+RECURSIVE _\oplus_ ;; a \oplus b == x' = a \/ (a \oplus b) ;; RECURSIVE _\ominus_ ;; D == (1 \ominus 2)' ;; a \ominus b == a	ok
+I(q) == INSTANCE LevelsConstant WITH c <- q, k <- LAMBDA z : z ;; F(G(_)) == G(3) ;; D == F(I!B)	ok
+I(q) == INSTANCE LevelsConstant WITH c <- q, k <- K ;; D == SelectSeq(<<1>>, I!B)	ok
+I(q) == INSTANCE LevelsConstant WITH c <- q, k <- K ;; D == SelectSeq(<<1>>, I!H)	refused
+I(q) == INSTANCE LevelsConstant WITH c <- q, k <- K ;; D == SelectSeq(<<1>>, I(1)!H)	refused
+I(q) == INSTANCE LevelsConstant WITH c <- q, k <- K ;; D == I!B	refused
+I(q) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- q ;; F(G(_)) == G(x) ;; D == F(I!A)	ok
+I(q) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- q ;; F(G(_)) == G(x') ;; D == F(I!A)	refused
+I(q) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- q ;; F(G(_)) == G(x) ;; D == F(I!J!NN)	ok
+CONSTANT c, k ;; M == INSTANCE LevelsConstant ;; D == M!B	ok
+c == 1 ;; k(a, b) == a ;; M == INSTANCE LevelsConstant ;; D == M!B	ok
+c(a) == 1 ;; k(a) == a ;; M == INSTANCE LevelsConstant ;; D == M!B	refused
+c == INSTANCE Naturals ;; k(a) == a ;; M == INSTANCE LevelsConstant	refused
+F(c, k) == LET M == INSTANCE LevelsConstant IN M!B	ok
+f[a \in {1}] == a ;; D == f[1, 2]	refused
+f[a, b \in {1}] == a ;; D == f[1, 2] /\ f[<<1, 2>>]	ok
+f[<<a, b>> \in {<<1, 2>>}, c \in {1}] == a ;; D == f[1, 2]	ok
+f[<<a, b>> \in {<<1, 2>>}] == f[a, b]	ok
+D == \A a \in {x'} : [](a = 1)	refused
+Any == 1	refused
+CONSTANT B1, B1(_)	refused
+CONSTANT B1(_) ;; CONSTANT B1(_)	ok
+RECURSIVE I ;; I == INSTANCE Naturals	refused
+c(a) == a ;; M == INSTANCE LevelsConstant WITH c <- 1, k <- K	refused
+F(c(_)) == LET M == INSTANCE LevelsConstant WITH c <- 1, k <- K IN M!B	ok
+k == 1 ;; c == x' ;; M == INSTANCE LevelsConstant WITH c <- 1, k <- K	ok
+k(a, b) == x ;; M == INSTANCE LevelsState WITH c <- 1, v <- x	refused
+k(a, b) == a' ;; M == INSTANCE LevelsConstant WITH c <- 1	refused
+RECURSIVE F(_) ;; F(p) == x = p /\ SelectSeq(<<1>>, LAMBDA a : LET M(q) == INSTANCE LevelsState WITH v <- x, c <- 1, k <- F IN TRUE) = <<>>	ok
+F(G(_), z) == z ;; op(p) == F(LAMBDA l : ENABLED (p = 1), 1) ;; M == INSTANCE LevelsState WITH v <- x, c <- 1, k <- op	ok
+F(G(_), z) == G(z) ;; op(p) == F(LAMBDA l : ENABLED (p = 1), 1) ;; M == INSTANCE LevelsState WITH v <- x, c <- 1, k <- op	refused
+RECURSIVE R(_) ;; A == R(1) ;; VARIABLE w ;; R(p) == p	refused
+RECURSIVE R(_) ;; A == R(1) ;; CONSTANT D ;; R(p) == p	refused
+RECURSIVE R(_) ;; ASSUME TRUE ;; R(p) == p	refused
+RECURSIVE R(_) ;; THEOREM TRUE ;; R(p) == p	refused
+RECURSIVE R(_) ;; INSTANCE LevelsBelow WITH n <- x ;; R(p) == p	ok
+RECURSIVE R(_) ;; R(p) == p ;; VARIABLE w	ok
+LOCAL INSTANCE Bags ;; P == SetToBag(x)' ;; Sum == 1	ok
+LOCAL INSTANCE Bags ;; P == SetToBag(x')'	refused
+LOCAL INSTANCE Bags ;; P == BagIn(x, []TRUE)	refused
+LOCAL INSTANCE Bags ;; P == CopiesIn(x)	refused
+LOCAL INSTANCE Bags ;; P == (x (+) x')'	refused
+LOCAL INSTANCE Bags ;; P == BagOfAll(LAMBDA z : x', x)'	refused
+B == INSTANCE Bags ;; P == B!BagOfAll(K, x)'	ok
+B == INSTANCE Bags ;; P == B!Sum(1)	refused
