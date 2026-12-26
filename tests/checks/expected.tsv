@@ -274,6 +274,9 @@ Start.lettwice.cfg	0	pass	2	0
 Start.recursive.cfg	0	pass	2	0
 Start.second.cfg	12	invariant AfterTwo		1
 Stepped.cfg	12	invariant Inv		2
+Still.moves.cfg	0	pass	2	0
+Still.part.cfg	75	error		0
+Still.stay.cfg	75	error		0
 Stuck.alone.cfg	75	error		0
 Stuck.cfg	151	error		0
 Stuck.fair.cfg	151	error		0

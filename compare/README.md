@@ -146,7 +146,8 @@ its rules, not accidents:
   properties as the config lists them, an error in evaluating: one where no
   step could be made, then the first in the spec's text. A state whose constraint can't be evaluated is
   that error and nothing else, as in TLC, which asks the constraints first. So it says the same on every run with
-  any number of workers, and the counts of states are the same too. On 3 of the 76 broken specs that
+  any number of workers, and the counts of states are the same too, unless a `VIEW` leaves out what
+  the invariants or `Next` read. On 3 of the 76 broken specs that
   is another invariant than the one in TLC's record, with a counterexample of the same length; they
   are listed in [same-depth.tsv](same-depth.tsv), and `compare.py report` fails if tlala names any
   other. The report says "another invariant at the same depth" for these, for any tool.
