@@ -12,7 +12,7 @@ use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
 use crate::recall::Memory;
 use crate::states::{Path, States};
-use crate::value::{Out, fault};
+use crate::value::{Fault, Out, Val, fault};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -287,16 +287,27 @@ type Goal<S> = Box<dyn Fn(&S, &Step) -> bool>;
 struct Told {
     rows: Rows,
     parts: Vec<(u32, Vec<u32>, Vec<u32>)>,
+    /// The least of what couldn't be worked out.
+    fault: Option<Box<Fault>>,
 }
 
-/// Asks every literal of every step.
+impl Told {
+    fn failed(&mut self, fault: Box<Fault>) {
+        if self.fault.as_ref().is_none_or(|known| fault.rank() < known.rank()) {
+            self.fault = Some(fault);
+        }
+    }
+}
+
+/// Asks every literal of every step. After one that fails the others are asked too: the fault that is reported
+/// is then the same however the threads took turns.
 fn ask(p: &Program, states: &States, graph: &Graph, literals: &[(Root, bool)], workers: &mut [Worker]) -> Out<Said> {
     let words = literals.len().div_ceil(64).max(1);
     let taken = AtomicU32::new(0);
-    let all: Mutex<Vec<Out<Told>>> = Mutex::new(Vec::new());
+    let all: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     let (of_state, of_step) = (|i: usize| !literals[i].1, |i: usize| literals[i].1);
     let any_step = literals.iter().any(|l| l.1);
-    let some = |w: &mut Worker, memory: &mut Memory, told: &mut Told, from: u32| -> Out<()> {
+    let some = |w: &mut Worker, memory: &mut Memory, told: &mut Told, from: u32| {
         let (mut state, mut path, mut next, mut other) = (Vec::new(), Path::default(), Vec::new(), Path::default());
         let (mut steps, mut stays) = (Vec::new(), Vec::new());
         let (mut row, mut step) = (vec![0; words], vec![0; words]);
@@ -311,7 +322,9 @@ fn ask(p: &Program, states: &States, graph: &Graph, literals: &[(Root, bool)], w
             w.state.clone_from(&state);
             w.next.clone_from(&state);
             row.fill(0);
-            memory.ask(p, w, &of_state, 0, &mut row)?;
+            if let Err(e) = memory.ask(p, w, &of_state, 0, &mut row) {
+                told.failed(e);
+            }
             let to = &graph.to[graph.at[n as usize]..graph.at[n as usize + 1]];
             for (i, &to) in to.iter().chain([&n]).enumerate() {
                 step.copy_from_slice(&row);
@@ -320,30 +333,27 @@ fn ask(p: &Program, states: &States, graph: &Graph, literals: &[(Root, bool)], w
                     w.state.clone_from(&state);
                     w.next.clone_from(&next);
                     let changed = state.iter().zip(&next).enumerate().filter(|(_, (a, b))| a != b).fold(0, |all, (v, _)| all | 1 << v);
-                    memory.ask(p, w, &of_step, changed, &mut step)?;
+                    if let Err(e) = memory.ask(p, w, &of_step, changed, &mut step) {
+                        told.failed(e);
+                    }
                 }
                 if i < graph.at[n as usize + 1] - graph.at[n as usize] { &mut steps } else { &mut stays }.push(told.rows.number(&step));
             }
         }
         told.parts.push((from, steps, stays));
-        Ok(())
     };
     let work = |w: &mut Worker| {
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
         memory.set_literals(p, literals);
         let mut told = Told::default();
-        let mut done = Ok(());
-        while done.is_ok() {
+        loop {
             let from = taken.fetch_add(BATCH, Ordering::Relaxed);
             if from >= states.len() {
                 break;
             }
-            done = some(w, &mut memory, &mut told, from);
+            some(w, &mut memory, &mut told, from);
         }
-        if done.is_err() {
-            taken.store(states.len(), Ordering::Relaxed);
-        }
-        all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(done.map(|()| told));
+        all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(told);
     };
     std::thread::scope(|s| {
         for w in workers.iter_mut() {
@@ -352,7 +362,10 @@ fn ask(p: &Program, states: &States, graph: &Graph, literals: &[(Root, bool)], w
             }
         }
     });
-    let all = all.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).into_iter().collect::<Out<Vec<_>>>()?;
+    let mut all = all.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(fault) = all.iter_mut().filter_map(|told| told.fault.take()).min_by(|a, b| a.rank().cmp(&b.rank())) {
+        return Err(fault);
+    }
     let mut said = Said { rows: Rows::default(), steps: Vec::with_capacity(graph.to.len()), stays: Vec::new() };
     let mut parts = Vec::new();
     for told in all {
@@ -384,6 +397,8 @@ struct Step {
 }
 
 struct Search<'a> {
+    p: &'a Program,
+    states: &'a States,
     graph: &'a Graph,
     said: &'a Said,
     f: &'a Formulas,
@@ -401,6 +416,11 @@ struct Search<'a> {
     places: Vec<(u32, u32)>,
     /// The number of a place, by set and state.
     numbers: Vec<Vec<u32>>,
+    /// Whether the steps from a place are taken in the order of what their states say. The numbers of the
+    /// states, which are quicker, depend on which thread came first, so a counterexample is looked for so.
+    in_order: bool,
+    /// Values as they are written, for that order.
+    written: HashMap<Val, Rc<str>>,
 }
 
 const NONE: u32 = u32::MAX;
@@ -503,14 +523,26 @@ impl Search<'_> {
         Ok(done)
     }
 
+    /// A state's values as they are written: an order of all states that has nothing to do with their numbers.
+    fn written(&mut self, state: u32) -> Vec<Rc<str>> {
+        let vals = &self.p.values;
+        self.states.state(state).into_iter().map(|v| self.written.entry(v).or_insert_with(|| vals.show(v).into()).clone()).collect()
+    }
+
     /// Every step from a place, but for those of which a formula in `never` holds.
     fn steps(&mut self, place: u32, never: &[u32], out: &mut Vec<Step>) -> Out<()> {
         let (state, set) = self.places[place as usize];
         out.clear();
         let from = self.graph.at[state as usize];
         let to = self.graph.at[state as usize + 1];
+        let mut order: Vec<usize> = Vec::new();
+        if self.in_order && to - from > 1 {
+            order.extend(from..to);
+            order.sort_by_cached_key(|&at| self.written(self.graph.to[at]));
+        }
         let mut stays = false;
-        for at in from..=to {
+        for i in from..=to {
+            let at = order.get(i - from).copied().unwrap_or(i);
             let (next, said) = if at == to { (state, self.said.stays[state as usize]) } else { (self.graph.to[at], self.said.steps[at]) };
             // A step of `Next` that stays says the same as the one that is always there.
             if next == state && std::mem::replace(&mut stays, true) {
@@ -605,8 +637,8 @@ impl Search<'_> {
         Ok(false)
     }
 
-    /// The places of a loop in `part` that satisfies all that is wanted, and what its steps must not be.
-    fn fair(&mut self, part: &[u32], never: &[u32]) -> Out<Option<(Vec<u32>, Vec<u32>)>> {
+    /// Every loop in `part` that satisfies all that is wanted: its places, and what its steps must not be.
+    fn fair(&mut self, part: &[u32], never: &[u32]) -> Out<Vec<Loop>> {
         // A place on its own, as most are, needs no table.
         let mut inside: HashMap<u32, u32> = HashMap::new();
         if part.len() > 1 {
@@ -635,21 +667,21 @@ impl Search<'_> {
             }
         }
         if !any || put_off != 0 || again.contains(&false) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         // Without the steps that must not be repeated, the part may fall apart: look in each piece.
         let mut without = never.to_vec();
         without.extend(unless.iter().zip(&wanted.unless).filter(|(seen, _)| seen.0 && !seen.1).map(|(_, w)| w.0));
         if without.len() == never.len() {
-            return Ok(Some((part.to_vec(), without)));
+            return Ok(vec![(part.to_vec(), without)]);
         }
         if part.len() == 1 {
             inside.insert(part[0], 0);
         }
-        let mut found = None;
+        let mut found = Vec::new();
         self.parts(part, &without, Some(&inside), &mut |s, piece| {
-            found = s.fair(piece, &without)?;
-            Ok(found.is_some())
+            found.extend(s.fair(piece, &without)?);
+            Ok(false)
         })?;
         Ok(found)
     }
@@ -706,7 +738,8 @@ impl Search<'_> {
         Ok(None)
     }
 
-    /// Of some loops, each with what its steps must not be, the one that is the fewest steps from `roots`.
+    /// Of some loops, each with what its steps must not be, the one that is the fewest steps from `roots`:
+    /// of several, the first in the order of the steps.
     fn nearest(&mut self, roots: &[u32], mut loops: Vec<Loop>) -> Out<Option<Loop>> {
         if loops.len() < 2 {
             return Ok(loops.pop());
@@ -842,6 +875,8 @@ pub(crate) fn check(p: &Program, states: &States, initial: u32, found: &[Steps],
         (0..small(f.all.len())).map(|n| said.rows.all.iter().map(|row| f.plain(n) && f.holds(n, row)).collect()).collect();
     for (name, wanted) in each {
         let mut s = Search {
+            p,
+            states,
             graph: &graph,
             said: &said,
             f: &f,
@@ -853,6 +888,8 @@ pub(crate) fn check(p: &Program, states: &States, initial: u32, found: &[Steps],
             holds: holds.clone(),
             places: Vec::new(),
             numbers: Vec::new(),
+            in_order: false,
+            written: HashMap::new(),
         };
         let set = s.set(wanted.along.clone());
         let roots: Vec<u32> = (0..initial).map(|n| s.place(n, set)).collect();
@@ -862,6 +899,7 @@ pub(crate) fn check(p: &Program, states: &States, initial: u32, found: &[Steps],
             found.extend(s.fair(part, &[])?);
             Ok(false)
         })?;
+        s.in_order = true;
         if let Some((part, never)) = s.nearest(&roots, found)? {
             let (states, lasso) = s.behavior(&roots, &part, &never)?;
             return Ok(Some((name.clone(), states, lasso)));

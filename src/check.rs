@@ -97,6 +97,8 @@ struct Step {
     /// The variables it changes.
     changed: u128,
     in_model: bool,
+    /// Something is wrong with it, which is noted: its state isn't looked at.
+    wrong: bool,
     view: Option<Val>,
     /// Which of the batch's values are its state's, or [`NONE`].
     vals: u32,
@@ -128,7 +130,14 @@ impl Batch {
         self.keys.push(next.key);
         let from = small(self.rows.len());
         self.rows.extend_from_slice(next.rows);
-        self.steps.push(Step { changed: next.changed, in_model: true, view: None, vals, rows: (from, small(self.rows.len())) });
+        self.steps.push(Step {
+            changed: next.changed,
+            in_model: true,
+            wrong: false,
+            view: None,
+            vals,
+            rows: (from, small(self.rows.len())),
+        });
     }
 }
 
@@ -248,7 +257,8 @@ impl Search<'_> {
     /// Notes why the check stops after this level, unless what another thread found goes before it.
     fn stopped(&self, wrong: Stop, from: u32, next: Option<Vec<Val>>) {
         let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if found.as_ref().is_none_or(|known| self.sooner(&wrong) < self.sooner(&known.wrong)) {
+        let sooner = |known: &Found| self.sooner(&wrong, next.is_some()) < self.sooner(&known.wrong, known.next.is_some());
+        if found.as_ref().is_none_or(sooner) {
             *found = Some(Found { wrong, from, next });
         }
         self.stop.store(true, Ordering::Relaxed);
@@ -256,18 +266,23 @@ impl Search<'_> {
 
     /// Of all that is wrong in one level, the least of these is reported: a deadlock, which is a state
     /// sooner than the others, then the invariants and the properties of steps in the config's order,
-    /// then what couldn't be worked out. Which thread found what first says nothing.
-    fn sooner(&self, wrong: &Stop) -> (u8, usize) {
+    /// then what couldn't be worked out: first where no step could be made, which is a state sooner, then by
+    /// [`Fault::rank`]. Which thread found what first says nothing.
+    fn sooner<'w>(&self, wrong: &'w Stop, next: bool) -> (u8, usize, Option<(u32, u32)>, &'w str) {
         let place = |all: &[Named], name: &str| all.iter().position(|n| n.0 == name).unwrap_or(usize::MAX);
-        match wrong {
+        let (kind, place) = match wrong {
             Ok(Wrong::Assumption(i)) => (0, *i),
             Ok(Wrong::First(name)) => (1, place(&self.p.first, name)),
             Ok(Wrong::Deadlock) => (2, 0),
             Ok(Wrong::Invariant(name)) => (3, place(&self.p.invariants, name)),
             Ok(Wrong::Step(name)) => (4, place(&self.p.steps, name)),
             Ok(Wrong::Temporal(_)) => (5, 0),
-            Err(_) => (6, 0),
-        }
+            Err(fault) => {
+                let (at, msg) = fault.rank();
+                return (6, usize::from(next), at, msg);
+            }
+        };
+        (kind, place, None, "")
     }
 
     /// The first of `all` that doesn't hold in the worker's state.
@@ -482,8 +497,9 @@ impl Search<'_> {
                 Ok(Some(wrong)) => Ok(wrong),
                 Err(e) => Err(e),
             };
-            // The step leads nowhere. The others are still looked at, for what is to be reported.
-            step.in_model = false;
+            // The step leads nowhere, and as in TLC the invariants aren't asked of a state whose constraint
+            // fails. The other steps are still looked at, for what is to be reported.
+            (step.in_model, step.wrong) = (false, true);
             self.stopped(why, n, Some(next.to_vec()));
         }
         Ok(())
@@ -548,7 +564,7 @@ impl Search<'_> {
                     known += 1;
                     (NONE, true)
                 };
-                if new && step.changed & matters != 0 {
+                if new && !step.wrong && step.changed & matters != 0 {
                     batch.new.push((small(i), at));
                 }
             }
