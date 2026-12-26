@@ -205,6 +205,8 @@ struct Compiler<'t> {
     parts: HashMap<usize, usize>,
     /// The spec's module and those that it extends, by tree and number.
     root: HashSet<(usize, u32)>,
+    /// The contexts of tlala's own modules ([`Source::own`]).
+    ours: HashSet<usize>,
     /// The files whose module an `INSTANCE` names.
     instanced: HashSet<usize>,
     /// [`Instanced::moved`] of an instance and those around it, by its context.
@@ -297,6 +299,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         rewritten: HashMap::new(),
         parts: HashMap::new(),
         root: HashSet::new(),
+        ours: HashSet::new(),
         instanced: HashSet::new(),
         moved: HashMap::new(),
         stale: HashMap::new(),
@@ -758,7 +761,7 @@ impl<'t> Compiler<'t> {
                     None => continue,
                 },
             };
-            let mut bind = self.ctxs[ctx].get(name).map(|n| &n.bind);
+            let mut bind = self.within(ctx, name);
             if let Some(Bind::Other(other)) = bind {
                 bind = self.ctxs[0].get(other).map(|n| &n.bind);
             }
@@ -880,7 +883,11 @@ impl<'t> Compiler<'t> {
             let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
             let Some((id, says)) = self.lines_of(module.as_deref(), name) else { continue };
             // TLC puts its own code for a standard module over such a value.
-            if matches!((c, module, says), (Constant::Value { .. }, Some(_), Which::Standard(_))) {
+            let ours = match says {
+                Which::Standard(_) => true,
+                Which::Def(tree, _) | Which::Copy(tree, ..) => self.sources[tree].own,
+            };
+            if ours && matches!((c, module), (Constant::Value { .. }, Some(_))) {
                 continue;
             }
             let of = (if module.is_none() { id } else { says }, module.is_none());
@@ -977,6 +984,7 @@ impl<'t> Compiler<'t> {
     fn fill(&mut self, ctx: usize, tree: usize, module: ModuleId, with: Option<&Instanced<'t>>) -> Out<()> {
         let t = self.tree(tree);
         let m = &t[module];
+        self.ours.extend(self.sources[tree].own.then_some(ctx));
         // A nested module sees what is around it.
         if module != t.main_module() {
             let outer = match with {
@@ -1196,7 +1204,13 @@ impl<'t> Compiler<'t> {
             }
             local = l.next.as_ref();
         }
-        self.standing(&self.ctxs[scope.ctx].get(name)?.bind)
+        self.standing(self.within(scope.ctx, name)?)
+    }
+
+    /// What `name` is to the text of the module with this context. TLC has code of its own for its standard modules,
+    /// so what the config has in place of a name changes nothing inside one of tlala's.
+    fn within(&self, ctx: usize, name: &str) -> Option<&Bind<'t>> {
+        self.ctxs[ctx].get(name).map(|n| if self.ours.contains(&ctx) { &n.own } else { &n.bind })
     }
 
     /// What `bind` is, where it may be the name of another in the spec's module, or nothing where that isn't one.
@@ -1213,7 +1227,7 @@ impl<'t> Compiler<'t> {
         }
         let name = t.word(e);
         if self.moved.contains_key(&self.instance_of(scope.ctx))
-            && let Some(bind) = self.ctxs[scope.ctx].get(name).map(|n| n.bind.clone())
+            && let Some(bind) = self.within(scope.ctx, name).cloned()
         {
             self.stands_here(&bind, scope.ctx)?;
         }
@@ -2523,7 +2537,7 @@ impl<'t> Compiler<'t> {
                     Expr::Call(..) | Expr::Member(..) => return false,
                     ref e => symbol(e),
                 };
-                match name.and_then(|n| self.ctxs[ctx].get(n)).map(|n| &n.bind) {
+                match name.and_then(|n| self.within(ctx, n)) {
                     Some(Bind::Def(g)) => todo.push((g.ctx, g.tree, g.def)),
                     Some(Bind::Var(_) | Bind::Const(_) | Bind::Builtin(_)) | None => {}
                     Some(_) => return false,
@@ -2544,7 +2558,7 @@ impl<'t> Compiler<'t> {
         while let Some(e) = todo.pop() {
             match t[e] {
                 Expr::Tuple(all) => todo.extend(t.list(all)),
-                Expr::Name(_) => match self.ctxs[ctx].get(t.word(e)).map(|n| &n.bind) {
+                Expr::Name(_) => match self.within(ctx, t.word(e)) {
                     Some(Bind::Var(_)) => {}
                     Some(Bind::Def(g)) if g.tree == tree && g.ctx == ctx && t[g.def].params.is_empty() => {
                         if seen.insert(g.def.number().get()) {
