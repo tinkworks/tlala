@@ -313,11 +313,12 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
         if let (Op::Forall(each), &[test, of]) = (p.nodes[n as usize].op, p.kids(n))
             && p.nodes[of as usize].op == Op::Slot(slot)
         {
+            let all = p.kids(set)[0];
             let mut of = needs[test as usize].clone();
-            if of.impure || of.slots.contains(&slot) {
+            // `S` is worked out for the bound too: a random one would be another set there.
+            if of.impure || needs[all as usize].impure || of.slots.contains(&slot) {
                 break;
             }
-            let all = p.kids(set)[0];
             of.without(each, 1);
             of.cost = of.cost.saturating_mul(TURNS);
             of.add(&needs[all as usize]);

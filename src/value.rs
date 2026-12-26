@@ -846,6 +846,19 @@ impl Values {
         }
     }
 
+    /// Fails if [`Values::contains`] may fail when it looks for `v` in a set that has `e` in it, but not `v`.
+    pub(crate) fn lookable(&self, e: Val, v: Val) -> Out<()> {
+        let v = self.full(v)?;
+        if e == v || self.kind(v).0 == 0 || self.kind(e).0 == 0 {
+            return Ok(());
+        }
+        self.eq(e, v)?;
+        if self.kind(v).0 >= 4 {
+            self.cmp(v, e)?;
+        }
+        Ok(())
+    }
+
     fn sym_contains(&self, s: &Sym, v: Val) -> Out<bool> {
         let number = |what: &str| match self.as_int(v) {
             Some(n) => Ok(Some(n)),

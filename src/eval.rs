@@ -1428,6 +1428,8 @@ impl Program {
                 free = kept;
             } else {
                 for &v in vals.elems(bound)? {
+                    // `v` is looked for in each subset, so it may be compared with each element that isn't it.
+                    vals.elems(of)?.iter().try_for_each(|&e| vals.lookable(e, v))?;
                     if !vals.contains(of, v)? {
                         return Ok(None);
                     }

@@ -30,5 +30,7 @@ Unasked == sent = {} => ~\E s \in SUBSET sent : {1} \subseteq s /\ s \subseteq C
 \* The first subset is in any set, and the next one can't be compared with what is in this one.
 Found == \E s \in SUBSET sent : s \subseteq {1} /\ s = {}
 Wrong == ~\E s \in SUBSET sent : s \subseteq {1} /\ s # {}
+\* The record is in the set, but looking for it in `{<<1, 2>>}` fails.
+Unlike == \A s \in SUBSET {[a |-> 1], <<1, 2>>} : {[a |-> 1 + 0 * Cardinality(sent)]} \subseteq s => TRUE
 Never == ~\E s \in SUBSET sent : got \subseteq s /\ s \subseteq got /\ Cardinality(s) = 3
 =============================================================================

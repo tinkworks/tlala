@@ -20,6 +20,7 @@ Bag.none.cfg	255	error		2
 Bounded.cfg	0	pass	656	0
 Bounded.fails.cfg	75	error		2
 Bounded.never.cfg	12	invariant Never		5
+Bounded.unlike.cfg	75	error		0
 Bounded.wrong.cfg	75	error		2
 Caught.cfg	0	pass	5	0
 Chosen.cfg	0	pass	20	0
