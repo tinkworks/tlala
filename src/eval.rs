@@ -890,7 +890,7 @@ impl Program {
         }
         w.notes.on = noted;
         w.notes.work += 1;
-        w.notes.reads.clear();
+        w.notes.forget_reads();
         w.notes.changes.clear();
     }
 
