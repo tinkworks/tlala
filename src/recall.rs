@@ -27,7 +27,7 @@ pub(crate) const CHANGED: Val = Val(u32::MAX - 7);
 pub(crate) const ABSENT: Val = Val(u32::MAX - 9);
 
 /// Which part of a variable's value is asked for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Part {
     Whole,
     /// `f[x]`
@@ -43,7 +43,7 @@ pub(crate) enum Part {
 }
 
 /// A part of a variable, or of its next value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Place {
     pub(crate) var: u32,
     pub(crate) next: bool,
@@ -78,16 +78,32 @@ pub(crate) struct Notes {
     pub(crate) next: bool,
     /// The number of the piece that is worked out.
     pub(crate) work: u64,
-    pub(crate) reads: Vec<(Place, Val)>,
+    /// The places that were read, each once: what is remembered is found again by them, in this order.
+    reads: Vec<(Place, Val)>,
+    /// The same places, once there are more than are quick to look through.
+    places: HashSet<Place>,
     pub(crate) changes: Vec<Change>,
 }
 
 impl Notes {
     pub(crate) fn read(&mut self, var: u32, next: bool, part: Part, v: Val) {
         let place = Place { var, next, part };
-        if self.reads.len() > 64 || !self.reads.iter().any(|r| r.0 == place) {
+        let new = if self.reads.len() < 64 {
+            !self.reads.iter().any(|r| r.0 == place)
+        } else {
+            if self.places.is_empty() {
+                self.places.extend(self.reads.iter().map(|r| r.0));
+            }
+            self.places.insert(place)
+        };
+        if new {
             self.reads.push((place, v));
         }
+    }
+
+    pub(crate) fn forget_reads(&mut self) {
+        self.reads.clear();
+        self.places.clear();
     }
 }
 
@@ -1733,6 +1749,23 @@ mod tests {
         Limits { live: 1 << 2, piece: 1 << 3, most: 1 << 10, made: 2, rest: 1 << 3 },
         Limits { live: 1, piece: 1, most: 1 << 6, made: 1, rest: 1 },
     ];
+
+    /// A piece is found again by what it read, so it may not matter how often it read it.
+    #[test]
+    fn each_place_is_noted_once() {
+        let mut notes = Notes::default();
+        for _ in 0..3 {
+            for var in 0..100 {
+                notes.read(var, false, Part::Whole, TRUE);
+                notes.read(var, true, Part::Len, FALSE);
+            }
+            let places: Vec<_> = notes.reads.iter().map(|r| (r.0.var, r.0.next)).collect();
+            assert_eq!(places, (0..100).flat_map(|var| [(var, false), (var, true)]).collect::<Vec<_>>());
+        }
+        notes.forget_reads();
+        notes.read(7, false, Part::Whole, TRUE);
+        assert_eq!(notes.reads.len(), 1);
+    }
 
     #[test]
     fn remembering_finds_the_steps_that_evaluating_does() {
