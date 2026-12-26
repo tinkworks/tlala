@@ -500,6 +500,28 @@ fn what_would_be_read_wrong_is_refused() {
             "",
             "the recursive `R` gives itself another operator for `T`",
         ),
+        (
+            "RECURSIVE F(_, _)\nF(a, n) == IF n = 0 THEN a = (x + 1)' ELSE F(a, n - 1)\nP == [][F(x, 2)]_x\nInv == TRUE",
+            "PROPERTY P\n",
+            "the recursive `F` has primes and an argument that reads variables",
+        ),
+        (
+            "RECURSIVE R(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\nS(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\n\
+             Inv == R(LAMBDA a : a, 2) = x",
+            "CONSTANT R <- S\n",
+            "`S` takes an operator, and what it uses uses it",
+        ),
+        (
+            "RECURSIVE R(_, _), S(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\n\
+             S(T(_), n) == IF n = 0 THEN T(x) ELSE IF n = 1 THEN S(T, n - 1) ELSE R(T, n - 1)\nInv == R(LAMBDA a : a, 2) = x",
+            "CONSTANT R <- S\n",
+            "the recursive `S` takes an operator, and others that it uses use it",
+        ),
+        (
+            "RECURSIVE R(_, _)\nUse == R(1, 2)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\nInv == Use = x",
+            "",
+            "a value stands for an operator here",
+        ),
         ("E == ENABLED (x = 0)\nP == [][E']_x\nInv == TRUE", "PROPERTY P\n", "`ENABLED` in the next state"),
         ("Op == x = 0 /\\ TRUE\nOther == TRUE /\\ TRUE\nInv == Op!1", "CONSTANT Op <- Other\n", "a part of `Op`, which the config"),
     ] {
@@ -577,4 +599,21 @@ fn modules_are_found_in_a_library() {
     assert_eq!(both.0, Some(0), "{}", both.1);
     assert!(one.0 == Some(4) && one.1.contains("no `Deep.tla` beside it or in a `--library`"), "{}", one.1);
     assert!(none.0 == Some(3) && none.1.contains("three: `--library` takes a folder"), "{}", none.1);
+}
+
+/// TLC's answer depends there on which of the states with one view it found first, or is wrong.
+#[test]
+fn a_view_that_hides_what_a_property_reads_is_refused() {
+    for (next, property, says) in [
+        ("x' = 1 - x", "[]<>(x = 1)", "makes one state of two that"),
+        ("x' \\in 0..2", "[]<><<x' = 1>>_x", "makes one step of two that"),
+        ("x' = 1 - x", "[]<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
+    ] {
+        let spec =
+            format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == {next}\nV == 0\nP == {property}\n====\n");
+        let out = check_text("view", &spec, "INIT Init\nNEXT Next\nVIEW V\nPROPERTY P\n");
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{property}: {said}");
+        assert!(said.contains(says), "{property}: {said}");
+    }
 }

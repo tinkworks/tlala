@@ -11,6 +11,7 @@ use crate::lexer::small;
 use crate::program::VARS;
 use crate::table::{Index, Rows, hash};
 use crate::value::Val;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
@@ -414,6 +415,12 @@ impl States {
             }
             at = (at + 1) & (keys.all.len() - 1);
         }
+    }
+
+    /// The numbers of the states by their views, if the spec has one.
+    pub(crate) fn by_view(&self) -> Option<HashMap<Val, u32>> {
+        let views = self.views.as_ref()?;
+        Some((0..self.len()).map(|n| (Val(views.get(n)[0]), n)).collect())
     }
 
     /// Puts the state `n` in `vals`, and its rows in `path`.

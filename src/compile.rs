@@ -462,8 +462,8 @@ impl<'t> Compiler<'t> {
         }
         self.p.view = one(self, &config.view)?;
         self.p.alias = one(self, &config.alias)?;
-        if self.p.view.is_some() && !(self.p.symmetry.is_empty() && self.p.temporal.is_empty()) {
-            return fault("a `VIEW` with a `SYMMETRY` or a temporal property can't be checked yet");
+        if self.p.view.is_some() && !self.p.symmetry.is_empty() {
+            return fault("a `VIEW` with a `SYMMETRY` can't be checked yet");
         }
         if let Some((name, line)) = &config.postcondition {
             return fault(format!("the config's line {line} has the `POSTCONDITION` `{name}`: that can't be checked yet"));
