@@ -79,6 +79,10 @@ Hidden.standardvalue.cfg	0	pass	9	0
 Hidden.typed.cfg	12	invariant Typed		5
 Hidden.typedvalue.cfg	12	invariant Typed		5
 Hidden.visiblereplaced.cfg	0	pass	9	0
+Hollow.low.cfg	0	pass	2	0
+Hollow.part.cfg	255	error		0
+Hollow.state.cfg	75	error		0
+Hollow.step.cfg	255	error		0
 Implies.cfg	0	pass	2	0
 Implies.low.cfg	12	invariant Low		1
 Implies.step.cfg	0	pass	2	0

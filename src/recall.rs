@@ -566,6 +566,13 @@ impl Memory {
                 m.split_test(p, w, root.id, &mut Vec::new(), &mut tests);
             }
             let of_step = i == Kind::Step as usize || i == Kind::ActionConstraint as usize;
+            // `v \subseteq S` by element never works out `S` for an empty `v`. That `S` is no error is known only of
+            // what is asked in the initial states, which conditions of steps are not.
+            for (_, what) in tests.iter_mut().filter(|_| of_step) {
+                if let What::Member(n, ..) = *what {
+                    *what = What::Test(n);
+                }
+            }
             let mut pieces: Vec<Piece> = tests.into_iter().map(|(slots, what)| m.piece(p, slots, what)).collect();
             for t in pieces.iter_mut().filter(|t| of_step || t.unsteady) {
                 t.when = match t.what {
