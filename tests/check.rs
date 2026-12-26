@@ -124,6 +124,33 @@ fn names_are_refused_where_tlc_refuses_them() {
     assert!(seen.iter().all(|&n| n > 25), "{seen:?}");
 }
 
+/// So is a name that isn't known, a wrong number of arguments, and an expression whose level doesn't fit.
+#[test]
+fn levels_are_refused_where_tlc_refuses_them() {
+    let table = std::fs::read_to_string(checks().join("levels.tsv")).expect("read the modules");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-levels");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    for module in ["LevelsBelow.tla", "LevelsConstant.tla", "LevelsState.tla"] {
+        std::fs::copy(checks().join(module), dir.join(module)).expect("copy a module");
+    }
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    let mut seen = [0, 0];
+    for line in table.lines().filter(|l| !l.starts_with("# ")) {
+        let (units, answer) = line.split_once('\t').unwrap_or_else(|| panic!("{line}"));
+        let units = units.replace(" ;; ", "\n");
+        let spec = format!("{HEAD}CONSTANT C, K(_)\nVARIABLE x, y\n{units}\nInit == x = 0 /\\ y = 0\nNext == UNCHANGED <<x, y>>\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        // The config leaves `C` without a value, so one that is taken isn't checked further.
+        let refused = answer == "refused";
+        assert_eq!(out.status.code() == Some(1), refused, "{line}: {}", text(&out));
+        assert!(out.status.code().is_some_and(|c| c < 6), "{line}: {}", text(&out));
+        seen[usize::from(refused)] += 1;
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// Each expression has TLC's value, and is an error where it is one in TLC.
@@ -343,8 +370,8 @@ fn a_recursive_operator_that_primes_its_parameter_is_refused() {
         let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
         let out = check_texts(&format!("primed-{test}"), &spec, config, &[("Held", held)]);
         let said = text(&out);
-        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
-        assert!(said.contains("the recursive `R` has primes"), "{test}: {said}");
+        assert_eq!(out.status.code(), Some(1), "{test}: {said}");
+        assert!(said.contains("argument 1 of the recursive `R` is primed"), "{test}: {said}");
     }
 }
 
@@ -380,6 +407,38 @@ fn what_would_be_read_wrong_is_refused() {
         let said = text(&out);
         assert_eq!(out.status.code(), Some(5), "{defs}: {said}");
         assert!(said.contains(says), "{defs}: {said}");
+    }
+}
+
+/// tlala knows the modules for proofs only by name, so it can't say that one of them doesn't have a name: not in an
+/// instance with a name of its own either, nor in one of a module that has it from there. `compare/small.py` can't
+/// record these, as TLC doesn't come with those modules.
+#[test]
+fn names_of_a_module_for_proofs_are_taken() {
+    let more = [
+        ("Uses", "---- MODULE Uses ----\nEXTENDS NaturalsInduction\nCONSTANT N\nA == N\n====\n"),
+        ("Holds", "---- MODULE Holds ----\nW == INSTANCE WellFoundedInduction\nA == 1\n====\n"),
+        ("Plain", "---- MODULE Plain ----\nA == 1\n====\n"),
+    ];
+    for (units, refused) in [
+        ("W == INSTANCE WellFoundedInduction\nD(R, S) == W!IsWellFoundedOn(R, S)", None),
+        ("W == INSTANCE TLAPS\nD == W!SMT", None),
+        ("F == INSTANCE FiniteSetTheorems\nD == F!Any(LAMBDA a : a, 1)", None),
+        ("S == INSTANCE SequenceTheorems\nD == LET T == INSTANCE SequenceTheorems IN T!Any(S!Other)", None),
+        ("I(N) == INSTANCE Uses\nD == I(1)!NatInductiveDefHypothesis(1, 2, 3)", None),
+        ("H == INSTANCE Holds\nD(R, S) == H!W!IsWellFoundedOn(R, S)", None),
+        // What is known of them is still looked at.
+        ("I(N) == INSTANCE Uses\nD == I(1, 2)!Any", Some("`I` takes one argument")),
+        ("I(N) == INSTANCE Uses\nD == I(1)!A(2)", Some("`I!A` takes one argument")),
+        ("H == INSTANCE Holds\nD == H!Any", Some("the module of `H` has no `Any`")),
+        ("W == INSTANCE WellFoundedInduction\nP == INSTANCE Plain\nD == P!Any", Some("the module of `P` has no `Any`")),
+        ("W == INSTANCE WellFoundedInduction\nD == IsWellFoundedOn(1, 2)", Some("`IsWellFoundedOn` isn't defined")),
+    ] {
+        let spec = SPEC.replace("OK ==", &format!("{units}\nOK =="));
+        let out = check_texts("proofs", &spec, CONFIG, &more);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(i32::from(refused.is_some())), "{units}: {said}");
+        assert!(said.contains(refused.unwrap_or("2 distinct states found")), "{units}: {said}");
     }
 }
 

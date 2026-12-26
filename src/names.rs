@@ -1,19 +1,28 @@
 //! Whether each name means one thing: SANY's rule that nothing is given a name that is already in use where it
 //! stands. Two definitions of one name are an error, not a choice between them.
 
-use crate::ast::{BoundId, Def, DefId, Expr, ExprId, Id, InstanceId, LetPart, List, ModuleId, Name, Stmt, Tree, Unit};
+use crate::ast::{
+    AssumeId, Assumption, BoundId, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPart, List, ModuleId, Name, Stmt, Tree, Unit,
+};
+use crate::lexer::Tok;
 use crate::modules::{Source, standard};
 use std::collections::{HashMap, HashSet};
 
 /// What a name stands for, as far as it matters to a second one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Constant,
+    /// With how many arguments it takes.
+    Constant(u32),
     Variable,
-    Theorem,
-    /// Declared `RECURSIVE`, and not defined yet.
-    Recursive,
-    /// A definition, a parameter, what a quantifier binds, or a name from a module that is instantiated.
+    /// What an `ASSUME NEW` declares, here or in one that is in it.
+    New,
+    /// The name of an assumption or a theorem.
+    Fact,
+    /// Declared `RECURSIVE` with this many arguments, and not defined yet.
+    Recursive(u32),
+    /// Defined with this many, where a `RECURSIVE` declaration of it would be.
+    Def(u32),
+    /// A parameter, what a quantifier binds, a name from a module that is instantiated, or a definition elsewhere.
     Other,
 }
 
@@ -37,8 +46,33 @@ enum Do<'t> {
 }
 
 /// Operators that are part of the language, which no module can define.
-const LANGUAGE: &[&str] =
-    &["=", "/=", "\\in", "\\notin", "\\cup", "\\cap", "\\subseteq", "\\", "=>", "<=>", "/\\", "\\/", "~", "~>", "-+>"];
+const LANGUAGE: &[Tok] = &[
+    Tok::Always,
+    Tok::And,
+    Tok::Cap,
+    Tok::Cdot,
+    Tok::Cup,
+    Tok::Domain,
+    Tok::Enabled,
+    Tok::Eq,
+    Tok::Eventually,
+    Tok::Iff,
+    Tok::Implies,
+    Tok::In,
+    Tok::LeadsTo,
+    Tok::Ne,
+    Tok::Not,
+    Tok::NotIn,
+    Tok::Or,
+    Tok::PlusArrow,
+    Tok::Prime,
+    Tok::Setminus,
+    Tok::Subset,
+    Tok::SubsetEq,
+    Tok::Times,
+    Tok::Unchanged,
+    Tok::Union,
+];
 
 /// Checks the names of every module.
 pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), Wrong> {
@@ -63,34 +97,41 @@ impl<'t> Checker<'t> {
         for &e in &m.extends {
             w.import(self.names_of(t.text(e), source));
         }
-        let mut recursive = Vec::new();
+        let mut recursive: Vec<&Decl> = Vec::new();
         for unit in &m.units {
+            // Only definitions and instances go between a `RECURSIVE` and what it declares.
+            if !matches!(unit, Unit::Recursive(_) | Unit::Def(_) | Unit::Instance { .. }) {
+                recursive.iter().try_for_each(|d| w.defined(t.name(d.name), place(d.name, 0)))?;
+            }
             match unit {
-                Unit::Constants(all) => all.iter().try_for_each(|d| w.name(t.name(d.name), place(d.name, 0), Kind::Constant))?,
+                Unit::Constants(all) => all.iter().try_for_each(|d| w.name(t.name(d.name), place(d.name, 0), Kind::Constant(d.arity)))?,
                 Unit::Variables(all) => all.iter().try_for_each(|&v| w.name(t.text(v), v.from, Kind::Variable))?,
                 Unit::Recursive(all) => {
                     for d in all {
-                        w.name(t.name(d.name), place(d.name, 0), Kind::Recursive)?;
+                        w.name(t.name(d.name), place(d.name, 0), Kind::Recursive(d.arity))?;
                         recursive.push(d);
                     }
                 }
                 Unit::Assume(name, e) => {
                     w.run(vec![Do::Look(*e)])?;
                     if let Some(n) = name {
-                        w.name(t.text(*n), n.from, Kind::Other)?;
+                        w.name(t.text(*n), n.from, Kind::Fact)?;
                     }
                 }
                 Unit::Theorem(theorem) => {
-                    if let Stmt::Expr(e) = theorem.stmt {
-                        w.run(vec![Do::Look(e)])?;
+                    let mut steps = Vec::new();
+                    match theorem.stmt {
+                        Stmt::Expr(e) => steps.push(Do::Look(e)),
+                        Stmt::AssumeProve(a) => w.assume(a, &mut steps),
                     }
+                    w.run(steps)?;
                     if let Some(n) = theorem.name {
-                        w.name(t.text(n), n.from, Kind::Theorem)?;
+                        w.name(t.text(n), n.from, Kind::Fact)?;
                     }
                 }
                 Unit::Def(d) => {
                     let mut steps = Vec::new();
-                    w.def(*d, &mut steps)?;
+                    w.def(*d, true, &mut steps)?;
                     w.run(steps)?;
                 }
                 Unit::Instance { instance, .. } => {
@@ -98,7 +139,7 @@ impl<'t> Checker<'t> {
                     w.with(*instance, &mut steps);
                     w.run(steps)?;
                     let mut names = self.names_of(t.text(t[*instance].module), source);
-                    names.retain(|n| !matches!(n.1, Kind::Constant | Kind::Variable));
+                    names.retain(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable));
                     w.import(names);
                 }
                 Unit::Module(inner) => self.module(source, *inner, &w.names)?,
@@ -111,7 +152,9 @@ impl<'t> Checker<'t> {
     /// The names that the module `name` has for one in `source` that extends it.
     fn names_of(&mut self, name: &str, source: usize) -> Vec<(&'t str, Kind)> {
         if let Some(lists) = standard(name) {
-            return lists.iter().copied().flatten().map(|&(n, _)| (n, Kind::Other)).collect();
+            // tlala has no `Any`, which is for proofs.
+            let any = (name == "TLC").then_some("Any");
+            return lists.iter().copied().flatten().map(|&(n, _)| n).chain(any).map(|n| (n, Kind::Other)).collect();
         }
         let sources: &'t [Source] = self.sources;
         let own = &sources[source].tree;
@@ -132,14 +175,14 @@ impl<'t> Checker<'t> {
         }
         for unit in &t[module].units {
             match unit {
-                Unit::Constants(decls) => all.extend(decls.iter().map(|d| (t.name(d.name), Kind::Constant))),
+                Unit::Constants(decls) => all.extend(decls.iter().map(|d| (t.name(d.name), Kind::Constant(d.arity)))),
                 Unit::Variables(names) => all.extend(names.iter().map(|&v| (t.text(v), Kind::Variable))),
-                Unit::Assume(Some(n), _) => all.push((t.text(*n), Kind::Other)),
-                Unit::Theorem(theorem) => all.extend(theorem.name.map(|n| (t.text(n), Kind::Theorem))),
+                Unit::Assume(Some(n), _) => all.push((t.text(*n), Kind::Fact)),
+                Unit::Theorem(theorem) => all.extend(theorem.name.map(|n| (t.text(n), Kind::Fact))),
                 Unit::Def(d) if !t[*d].local => all.push((t.name(t[*d].name), Kind::Other)),
                 Unit::Instance { local: false, instance } => {
                     let names = self.names_of(t.text(t[*instance].module), source);
-                    all.extend(names.into_iter().filter(|n| !matches!(n.1, Kind::Constant | Kind::Variable)));
+                    all.extend(names.into_iter().filter(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable)));
                 }
                 _ => {}
             }
@@ -170,21 +213,25 @@ impl<'t> Walk<'t> {
     }
 
     fn name(&mut self, name: &'t str, at: u32, kind: Kind) -> Result<(), Wrong> {
-        if LANGUAGE.contains(&name) {
+        if LANGUAGE.iter().any(|op| op.text() == name) {
             return Err(self.wrong(at, format!("`{name}` is part of TLA+ and can't be given another meaning")));
         }
         match self.names.insert(name, kind) {
             None => Ok(()),
-            Some(Kind::Recursive) if kind == Kind::Other => Ok(()),
+            Some(Kind::Recursive(n)) if kind == Kind::Def(n) => Ok(()),
+            Some(Kind::Recursive(n)) => {
+                let what = if let Kind::Def(_) = kind { "with another number of arguments" } else { "and is something else here" };
+                Err(self.wrong(at, format!("`{name}` is declared RECURSIVE with {n} arguments, {what}")))
+            }
             // Said twice, these are still one.
-            Some(old) if old == kind && matches!(kind, Kind::Constant | Kind::Variable | Kind::Theorem) => Ok(()),
+            Some(old) if old == kind && matches!(kind, Kind::Constant(_) | Kind::Variable | Kind::New | Kind::Fact) => Ok(()),
             Some(_) => Err(self.wrong(at, format!("`{name}` is already defined or declared"))),
         }
     }
 
     fn defined(&self, name: &str, at: u32) -> Result<(), Wrong> {
-        if self.names.get(name) == Some(&Kind::Recursive) {
-            return Err(self.wrong(at, format!("`{name}` is declared RECURSIVE and not defined")));
+        if let Some(Kind::Recursive(_)) = self.names.get(name) {
+            return Err(self.wrong(at, format!("`{name}` is declared RECURSIVE and not defined before this")));
         }
         Ok(())
     }
@@ -223,14 +270,16 @@ impl<'t> Walk<'t> {
                         LetPart::Recursive(all) => {
                             for d in all {
                                 let (name, at) = (t.name(d.name), place(d.name, t.at(e)));
-                                steps.push(Do::Name(name, at, Kind::Recursive));
+                                steps.push(Do::Name(name, at, Kind::Recursive(d.arity)));
                                 recursive.push(Do::Defined(name, at));
                                 names.push(name);
                             }
                         }
                         LetPart::Def(d) => {
-                            self.def(*d, steps)?;
-                            names.push(t.name(t[*d].name));
+                            let name = t.name(t[*d].name);
+                            // One of a `LET` around this can't be defined here.
+                            self.def(*d, names.contains(&name), steps)?;
+                            names.push(name);
                         }
                     }
                 }
@@ -258,8 +307,29 @@ impl<'t> Walk<'t> {
         within(&names, body, steps);
     }
 
-    /// What a definition says, and then its name: from there on it is in use.
-    fn def(&self, d: DefId, steps: &mut Vec<Do<'t>>) -> Result<(), Wrong> {
+    /// `ASSUME ... PROVE ...`, with the names that it declares in use.
+    fn assume(&self, a: AssumeId, steps: &mut Vec<Do<'t>>) {
+        let t = self.t;
+        let mut names = Vec::new();
+        for part in &t[a].assume {
+            match part {
+                Assumption::Expr(e) => steps.push(Do::Look(*e)),
+                Assumption::Nested(inner) => self.assume(*inner, steps),
+                Assumption::New(new) => {
+                    steps.extend(new.set.map(Do::Look));
+                    let name = t.name(new.decl.name);
+                    steps.push(Do::Name(name, place(new.decl.name, 0), Kind::New));
+                    names.push(name);
+                }
+            }
+        }
+        steps.push(Do::Look(t[a].prove));
+        steps.extend(names.into_iter().map(Do::Drop));
+    }
+
+    /// What a definition says, and then its name: from there on it is in use. `here` is whether a `RECURSIVE`
+    /// declaration of it would be for this one.
+    fn def(&self, d: DefId, here: bool, steps: &mut Vec<Do<'t>>) -> Result<(), Wrong> {
         let t = self.t;
         let def: &'t Def = &t[d];
         let name = t.name(def.name);
@@ -270,7 +340,10 @@ impl<'t> Walk<'t> {
             return Err(self.wrong(at, format!("`{name}` is what is being defined here")));
         }
         self.bound(t.list(bounds), params, def.body, steps);
-        steps.push(Do::Name(name, place(def.name, def.at), Kind::Other));
+        // A `RECURSIVE` one takes no operators.
+        let arity = if def.params.iter().any(|p| p.arity > 0) { u32::MAX } else { crate::lexer::small(def.params.len()) };
+        let kind = if here && !matches!(t[def.body], Expr::Instance(_)) { Kind::Def(arity) } else { Kind::Other };
+        steps.push(Do::Name(name, place(def.name, def.at), kind));
         Ok(())
     }
 }

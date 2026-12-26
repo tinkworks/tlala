@@ -41,6 +41,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `src/modules/`: the standard modules that are written in TLA+; `standard_names` has their names in TLC's order.
 - `src/names.rs`: refuses a name that is already in use where it is defined, declared or bound, as SANY does. Only for
   `check`: `parse` reads the same files as SANY's parser alone.
+- `src/levels.rs`: refuses a name that isn't known where it is used, a wrong number of arguments, and a level that doesn't
+  fit, by SANY's own rules, in definitions that nothing uses too. A change there needs `compare/random_levels.py`, both ways, with
+  new seeds: a spec that TLC takes must never be refused, but for what README names.
 - `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,
   operators written out where they are used, and each action is split from what it tests.
   `src/inputs.rs` finds what each part reads, so that `src/eval.rs` works a part out once for the same inputs.
@@ -54,7 +57,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   initial state.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
-  difference gets a line in `tests/checks/values.tsv` or `names.tsv`, or a config there.
+  difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.

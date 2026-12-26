@@ -7,6 +7,7 @@ mod compile;
 mod config;
 mod eval;
 mod inputs;
+mod levels;
 mod lexer;
 mod live;
 mod modules;
@@ -196,11 +197,14 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
             return UNSUPPORTED;
         }
     };
-    if let Err(w) = names::check(&sources, &by_name) {
+    let misnamed = |w: &names::Wrong| {
         let s = &sources[w.source];
         let (line, col) = s.tree.place(w.at);
         eprintln!("{}:{line}:{col}: {}", s.path.display(), w.msg);
-        return SYNTAX;
+        SYNTAX
+    };
+    if let Err(w) = names::check(&sources, &by_name) {
+        return misnamed(&w);
     }
     let show = |e: &value::Fault| match e.at {
         Some((tree, at)) => {
@@ -212,7 +216,7 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     };
     // Compiling goes as deep as the spec nests.
     let program = std::thread::scope(|s| {
-        let run = || compile::compile(&sources, &by_name, &config);
+        let run = || levels::check(&sources, &by_name).map(|()| compile::compile(&sources, &by_name, &config));
         match std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).map(std::thread::ScopedJoinHandle::join) {
             Ok(Ok(p)) => p,
             Ok(Err(panic)) => std::panic::resume_unwind(panic),
@@ -220,8 +224,9 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
         }
     });
     let p = match program {
-        Ok(p) => p,
-        Err(e) => {
+        Err(w) => return misnamed(&w),
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
             eprintln!("{}", show(&e));
             return EVALUATION;
         }
