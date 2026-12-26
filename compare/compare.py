@@ -487,9 +487,25 @@ def same(ref, r, short=None, rc=True):
     return not rc or ref["rc"] == r["rc"]
 
 
+def other_invariant(ref, r, short=None):
+    """Whether r names another invariant than ref, with a counterexample of the same length and the same exit
+    code: two invariants fail in the same level of the search, and both answers are right."""
+    want = short["trace"] if short else ref["trace"]
+    return (ref["verdict"] != r["verdict"] and ref["verdict"].startswith("invariant ")
+            and r["verdict"].startswith("invariant ") and r["trace"] in (want, ref["trace"]) and ref["rc"] == r["rc"])
+
+
+def same_depth():
+    """compare/same-depth.tsv: for each broken spec there, the invariant TLC names and the one tlala does."""
+    rows = [l.split("\t") for l in (HERE / "same-depth.tsv").read_text().splitlines() if l and not l.startswith("#")]
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
 def why(ref, r, short=None):
     bits = []
     want = short["trace"] if short else ref["trace"]
+    if other_invariant(ref, r, short):
+        return f"another invariant at the same depth: {r['verdict'][len('invariant '):]}"
     if ref["verdict"] != r["verdict"]:
         bits.append(f"verdict {r['verdict']}")
     elif ref["verdict"] == "pass" and ref.get("distinct") != r.get("distinct"):
@@ -539,6 +555,15 @@ def cmd_report(a):
         rows.append("\t".join(map(str, [r["id"], r["repo"], r["kind"], r["tool"], r["verdict"], r.get("distinct", ""),
                                         r["trace"], r["rc"], f"{r['wall']:.1f}", ok])))
     (RESULTS / "mutants.tsv").write_text("\n".join(rows) + "\n")
+    # tlala names the same invariant on every run: any other than the one written down is a change to look at.
+    names = same_depth()
+    for r in mut.values():
+        ref = mut.get(f"tlc|{r['id']}")
+        if r["tool"] != "tlala" or not ref or not other_invariant(ref, r, mut.get(f"tlc-w1|{r['id']}")):
+            continue
+        if names.get(r["id"], ("", ""))[1] != r["verdict"][len("invariant "):]:
+            die(f"{r['id']}: tlala names `{r['verdict']}`, TLC `{ref['verdict']}`, and compare/same-depth.tsv says "
+                f"{names.get(r['id'], 'nothing')}")
     print(f"wrote {RESULTS}/baseline.tsv and mutants.tsv; the tables in RESULTS.md come from "
           f"compare/tables.py (run it next)")
 

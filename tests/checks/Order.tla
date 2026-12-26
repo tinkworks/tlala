@@ -12,4 +12,7 @@ Branches == \/ x < 3 /\ x' = x + 1
             \/ x = 2 /\ x' = 7
 Jump == [][x' # 7]_x
 Below == x # 3
+\* A constraint that can't be worked out where `Early` breaks: TLC asks it first.
+Can == x < 3 \/ x \in {"a"}
+May == x' < 3 \/ x' \in {"a"}
 ====

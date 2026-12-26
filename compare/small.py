@@ -46,7 +46,8 @@ def tlc(jar, spec, cfg, cwd):
     with tempfile.TemporaryDirectory() as meta:
         # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
         cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}", "-cp", jar]
-        cmd += ["tlc2.TLC", "-workers", "1"]
+        # TLC picks a hash at random for each run, and with it the loop it shows for a temporal property.
+        cmd += ["tlc2.TLC", "-workers", "1", "-fp", "0"]
         r = subprocess.run(cmd + ["-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
     return r.stdout + r.stderr, r.returncode
 
