@@ -217,7 +217,8 @@ fn run(p: &Program, options: &Options) -> Report {
             let mut states: Vec<Vec<Val>> = numbers.into_iter().map(|n| s.states.state(n)).collect();
             states.extend(found.next.filter(|s| !s.contains(&UNSET)));
             let states = s.real(&mut workers[0], states);
-            report.trace = s.explain(&mut workers[0], &states);
+            let depths: Vec<u32> = (1..=small(states.len())).collect();
+            report.trace = s.explain(&mut workers[0], &states, &depths);
         }
         match found.wrong {
             Ok(wrong) => report.wrong = Some(wrong),
@@ -226,13 +227,17 @@ fn run(p: &Program, options: &Options) -> Report {
     } else if let Some(steps) = s.steps.take() {
         let steps = steps.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
         let merged = std::mem::take(s.merged.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for w in &mut workers {
+            w.level = None;
+        }
         match live::check(p, &s.states, (initial, merged), &steps, &mut workers) {
             Ok(None) => {}
             Ok(Some((name, states, lasso))) => {
                 report.wrong = Some(Wrong::Temporal(name));
                 report.lasso = Some(lasso);
+                let depths: Vec<u32> = states.iter().map(|&n| small(s.states.trace(n).len())).collect();
                 let states: Vec<Vec<Val>> = states.into_iter().map(|n| s.states.state(n)).collect();
-                report.trace = s.explain(&mut workers[0], &states);
+                report.trace = s.explain(&mut workers[0], &states, &depths);
             }
             Err(fault) => report.fault = Some(fault),
         }
@@ -380,13 +385,16 @@ impl Search<'_> {
             let count: u32 = lists.iter().flatten().map(|r| r.1 - r.0).sum();
             let work: Vec<Work> = lists.iter_mut().map(|l| (std::mem::take(l), AtomicUsize::new(0))).collect();
             let made: Vec<Mutex<Vec<(u32, u32)>>> = workers.iter().map(|_| Mutex::default()).collect();
-            if count < ALONE || workers.len() == 1 {
-                self.level(&mut workers[0], 0, &work, &made);
+            // Of the states with one view the first is kept, and its steps are gone on from: the one that TLC with one worker
+            // comes to first, not the one that a thread is quick with. They differ if the view hides what matters.
+            if count < ALONE || workers.len() == 1 || self.p.view.is_some() {
+                self.level(&mut workers[0], depth, 0, &work, &made);
             } else {
                 std::thread::scope(|s| {
                     for (me, w) in workers.iter_mut().enumerate() {
                         let (work, made) = (&work, &made);
-                        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || self.level(w, me, work, made));
+                        let thread =
+                            std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || self.level(w, depth, me, work, made));
                         if let Err(e) = thread {
                             panic!("start a thread to check on: {e}");
                         }
@@ -401,7 +409,8 @@ impl Search<'_> {
     }
 
     /// Takes states of a level until none is left.
-    fn level(&self, w: &mut Worker, me: usize, work: &[Work], made: &[Mutex<Vec<(u32, u32)>>]) {
+    fn level(&self, w: &mut Worker, depth: u32, me: usize, work: &[Work], made: &[Mutex<Vec<(u32, u32)>>]) {
+        w.level = Some(depth);
         let mut state = Vec::new();
         let mut path = Path::default();
         let mut generated = 0;
@@ -467,7 +476,8 @@ impl Search<'_> {
             batch.add(w, &self.states, next, matters);
             Ok(())
         };
-        if memory.steps(p, w, &mut here, &mut found).is_err() {
+        // With a view the order counts, as in `levels`: what is remembered comes in another.
+        if p.view.is_some() || memory.steps(p, w, &mut here, &mut found).is_err() {
             // The usual way says what is wrong, if it is wrong there too.
             batch.vals.truncate(first_val);
             batch.steps.truncate(first);
@@ -574,7 +584,8 @@ impl Search<'_> {
                     known += 1;
                     (NONE, true)
                 };
-                if new && !step.wrong && step.changed & matters != 0 {
+                // What reads more than variables, as the level, can fail after a step that changes none.
+                if new && !step.wrong && (step.changed & matters != 0 || matters == u128::MAX) {
                     batch.new.push((small(i), at));
                 }
             }
@@ -628,7 +639,8 @@ impl Search<'_> {
     fn real(&self, w: &mut Worker, states: Vec<Vec<Val>>) -> Vec<Vec<Val>> {
         let Some(next) = self.next.filter(|_| !self.p.symmetry.is_empty()) else { return states };
         let mut out: Vec<Vec<Val>> = Vec::new();
-        for state in states {
+        for (depth, state) in states.into_iter().enumerate() {
+            w.level = Some(small(depth));
             let mut real = state.clone();
             if let (Some(before), Ok(least)) = (out.last(), self.p.stands_for(w, &state)) {
                 w.state.clone_from(before);
@@ -649,14 +661,19 @@ impl Search<'_> {
     }
 
     /// The states of a behavior as they are shown, each with the action that led to it.
-    fn explain(&self, w: &mut Worker, states: &[Vec<Val>]) -> Vec<(String, Shown)> {
+    /// `depths` says how deep each is, counted from 1.
+    fn explain(&self, w: &mut Worker, states: &[Vec<Val>], depths: &[u32]) -> Vec<(String, Shown)> {
         let mut out = Vec::new();
         for (i, state) in states.iter().enumerate() {
             let action = match (i.checked_sub(1), self.next) {
-                (Some(before), Some(next)) => self.action(w, next, states[before].clone(), state),
+                (Some(before), Some(next)) => {
+                    w.level = Some(depths[before]);
+                    self.action(w, next, states[before].clone(), state)
+                }
                 _ => "Initial predicate".to_owned(),
             };
             let next = states.get(i + 1).unwrap_or(state);
+            w.level = Some(small(i) + 1);
             out.push((action, self.shown(w, state, next)));
         }
         out

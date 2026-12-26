@@ -40,6 +40,16 @@ Copied.root.cfg	0	pass	1	0
 Copied.uses.cfg	0	pass	1	0
 Deeper.cfg	12	invariant JL		2
 Deeper.plain.cfg	151	error		0
+Depth.action.cfg	0	pass	14	0
+Depth.constraint.cfg	0	pass	14	0
+Depth.deadlock.cfg	11	deadlock		4
+Depth.deep.cfg	12	invariant Deep		4
+Depth.ends.cfg	0	pass	14	0
+Depth.far.cfg	0	pass	10	0
+Depth.few.cfg	12	invariant Few		4
+Depth.fewer.cfg	12	invariant Few		4
+Depth.more.cfg	0	pass	14	0
+Depth.near.cfg	0	pass	3	0
 Doubled.cfg	0	pass	3	0
 Doubled.local.cfg	0	pass	3	0
 First.cfg	12	invariant Ranged		4
@@ -101,6 +111,8 @@ Hollow.low.cfg	0	pass	2	0
 Hollow.part.cfg	255	error		0
 Hollow.state.cfg	75	error		0
 Hollow.step.cfg	255	error		0
+Idle.constraint.cfg	12	invariant Low		5
+Idle.once.cfg	12	invariant Once		2
 Implies.cfg	0	pass	2	0
 Implies.low.cfg	12	invariant Low		1
 Implies.step.cfg	0	pass	2	0
@@ -274,6 +286,9 @@ Rounds.own.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
 Seen.cfg	0	pass	1	0
+SeenFirst.cfg	12	invariant NotTwo		3
+SeenFirst.fixed.cfg	151	error		0
+SeenFirst.sizes.cfg	0	pass	32	0
 Settled.before.cfg	255	error		1
 Settled.cfg	0	pass	2	0
 Settled.partly.cfg	255	error		1

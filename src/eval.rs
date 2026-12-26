@@ -94,6 +94,9 @@ pub(crate) struct Worker {
     random: u64,
     /// Whether `Print` and `PrintT` write nothing: what is worked out again has said it before.
     pub(crate) quiet: bool,
+    /// What `TLCGet("level")` is: how deep the state is that a step is from, and 0 before the first step. None where
+    /// that isn't one number, as in a temporal property.
+    pub(crate) level: Option<u32>,
     /// Values with their model values renamed, by the way to rename them.
     renamed: Vec<(u32, Val, Val)>,
     /// What is noted for [`Memory`] while something is worked out.
@@ -153,6 +156,7 @@ impl Worker {
             registers: Vec::new(),
             random: 0x9E37_79B9_7F4A_7C15,
             quiet: false,
+            level: Some(0),
             renamed: Vec::new(),
             notes: Notes::default(),
             memory: None,
@@ -1679,6 +1683,14 @@ impl Program {
             Lib::TlcEval => vals.full(a)?,
             Lib::TlcGet => {
                 if let Some(name) = vals.as_str(a) {
+                    if name == "level" {
+                        let Some(level) = w.level else {
+                            return fault(
+                                "`TLCGet(\"level\")` in a temporal property or the fairness, or with one and a `VIEW`, can't be checked",
+                            );
+                        };
+                        return Ok(vals.int(i32::try_from(level).unwrap_or(i32::MAX)));
+                    }
                     return fault(format!("TLCGet(\"{name}\") can't be checked yet"));
                 }
                 match w.registers.iter().find(|r| r.0 == a) {
