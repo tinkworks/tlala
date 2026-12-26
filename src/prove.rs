@@ -90,6 +90,11 @@ run_cmd do
         say ["rests", kind, shown, toString a]
   let core := (← IO.FS.realPath (← getLibDir (← findSysroot))).components
   let (oleans, irs) := (["olean", "olean.server", "olean.private"], ["ir.sig", "ir"])
+  -- Every file imports `Init` but one that starts with `prelude`.
+  let bare (m : Name) : IO Unit := do
+    let some i := env.getModuleIdx? m | return
+    unless env.header.moduleData[i]!.imports.any (·.module == `Init) do say ["bare", if m == `MODULE then "" else toString m]
+  bare `MODULE
   for m in env.header.moduleNames do
     if m == `MODULE then continue
     let within := (modToFilePath "." m "olean").toString
@@ -98,6 +103,7 @@ run_cmd do
     let rootOf (at_ : System.FilePath) := (m.components.foldl (fun p _ => p.parent.getD p) at_).toString
     match arts.find? m with
     | some files =>
+      bare m
       let of (i : Nat) := (files.toArrays[i]?.getD #[]).toList
       let parts := oleans.zip (of 0) ++ irs.zip (of 1)
       -- Whether the search path leads to the same files, and to no other part.
@@ -116,6 +122,7 @@ run_cmd do
     | none =>
       let at_ ← findOLean m
       if (← IO.FS.realPath at_).components.take core.length == core then continue
+      bare m
       let mut parts := []
       for part in oleans ++ irs do
         let file := at_.withExtension part
@@ -296,6 +303,12 @@ fn judge(said: &str, allowed: &[String], why: &mut Vec<String>) -> Result<Audit,
                     root: (!root.is_empty()).then(|| root.into()),
                     parts: parts.as_chunks().0.iter().map(|[part, at]| ((*part).to_owned(), PathBuf::from(at))).collect(),
                 });
+            }
+            ["tlala", "bare", module] => {
+                let it = if module.is_empty() { "it".to_owned() } else { format!("`{module}`") };
+                why.push(format!(
+                    "{it} starts with `prelude` and doesn't import `Init`: what a proof takes for granted, as `Nat` and `propext`, may be something else there"
+                ));
             }
             ["tlala", "package", at] => packages.push(at.into()),
             ["tlala", "end"] => whole = true,
@@ -657,6 +670,14 @@ mod tests {
         let said = "tlala\ttheorem\ta\ntlala\trests\ttheorem\ta\tpropext\ntlala\trests\ttheorem\ta\tmine\ntlala\tend\n";
         assert_eq!(why(said, &["mine"]), (1, vec![]));
         assert_eq!(why(said, &[]), (1, vec!["`a` rests on the axiom `mine`".to_owned()]));
+    }
+
+    #[test]
+    fn a_module_without_leans_own_basics_is_refused_whatever_is_allowed() {
+        let said = "tlala\ttheorem\ta\ntlala\trests\ttheorem\ta\tpropext\ntlala\tbare\tDep\ntlala\tend\n";
+        let (theorems, why) = why(said, &["propext"]);
+        assert_eq!((theorems, why.len()), (1, 1));
+        assert!(why[0].starts_with("`Dep` starts with `prelude`"), "{why:?}");
     }
 
     #[test]

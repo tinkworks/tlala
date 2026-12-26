@@ -434,3 +434,39 @@ fn names_of_a_module_for_proofs_are_taken() {
         assert!(said.contains(refused.unwrap_or("2 distinct states found")), "{units}: {said}");
     }
 }
+
+/// `--library`: a module beside the spec comes first, then the first folder that has it.
+#[test]
+fn modules_are_found_in_a_library() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-library");
+    for (file, text) in [
+        (
+            "spec/T.tla",
+            "---- MODULE T ----\nEXTENDS Near, Far, Deep\nVARIABLE x\nInit == x = <<near, far, deep>>\nNext == x' = x\nIs == x = <<1, 2, 3>>\n====\n",
+        ),
+        ("spec/T.cfg", "INIT Init\nNEXT Next\nINVARIANT Is\n"),
+        ("spec/Near.tla", "---- MODULE Near ----\nnear == 1\n====\n"),
+        ("one/Near.tla", "---- MODULE Near ----\nnear == 9\n====\n"),
+        ("one/Far.tla", "---- MODULE Far ----\nEXTENDS Deep\nfar == 2\n====\n"),
+        ("two/Far.tla", "---- MODULE Far ----\nfar == 9\n====\n"),
+        ("two/Deep.tla", "---- MODULE Deep ----\ndeep == 3\n====\n"),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("make the test directory");
+        std::fs::write(path, text).expect("write a module");
+    }
+    let run = |folders: &[&str]| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        run.arg("check").arg(dir.join("spec/T.tla"));
+        for f in folders {
+            run.arg("--library").arg(dir.join(f));
+        }
+        let out = run.output().expect("run tlala");
+        (out.status.code(), text(&out))
+    };
+    let (both, one, none) = (run(&["one", "two"]), run(&["one"]), run(&["one", "three"]));
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert_eq!(both.0, Some(0), "{}", both.1);
+    assert!(one.0 == Some(4) && one.1.contains("no `Deep.tla` beside it or in a `--library`"), "{}", one.1);
+    assert!(none.0 == Some(3) && none.1.contains("three: `--library` takes a folder"), "{}", none.1);
+}
