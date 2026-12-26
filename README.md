@@ -21,7 +21,7 @@ deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties
 properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
 but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
-Integers, Sequences, FiniteSets, Bags and TLC (TLAPS and its theorems count as empty); any other must be
+Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too.
 
@@ -58,6 +58,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
 - `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
+- `RandomSubset(k, S)` of a large set of subsets or tuples (`SUBSET (1..100)`, `(1..10000) \X (1..10000)`) has a value, where
+  TLC says that `S` has too many elements. Neither takes a few elements of a large union, intersection or difference without listing it.
 - An error in a part that can't change the answer isn't looked for, where TLC stops: in `Next`, in the guards before a `\E`
   over a constant set that is empty, as in `Head(<<>>) = 1 /\ \E i \in {} : A`, and in the `A` of `[][A]_v` on a step that leaves `v` as it is. A `Next` with no action
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
@@ -83,7 +85,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 373 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 377 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 561 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

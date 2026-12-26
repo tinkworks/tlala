@@ -102,7 +102,8 @@ impl Finder<'_> {
                 let func = &self.p.funcs[f as usize];
                 all.add(&Needs { slots: (func.params..func.params + func.captured).collect(), cost: WORTH, ..Needs::default() });
             }
-            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::JavaTime) | Op::Fail(_) => {
+            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::RandomPick | Lib::JavaTime)
+            | Op::Fail(_) => {
                 all.impure = true;
             }
             Op::Subsets | Op::Functions | Op::Records(_) | Op::Product | Op::Union | Op::Range => all.cost = all.cost.saturating_add(8),

@@ -1711,9 +1711,12 @@ impl Program {
                 if all.is_empty() {
                     return fault("RandomElement of an empty set");
                 }
-                w.random = crate::table::hash(1, [small((w.random >> 32) as usize), small((w.random & 0xFFFF_FFFF) as usize)]);
-                all[usize::try_from(w.random >> 1).unwrap_or(0) % all.len()]
+                all[crate::value::draw(&mut w.random, all.len())]
             }
+            Lib::RandomPick => match vals.as_int(a).and_then(|k| usize::try_from(k).ok()) {
+                Some(k) => vals.some_of(k, b, &mut w.random)?,
+                None => return fault(format!("{} isn't a number of elements", vals.show(a))),
+            },
             Lib::JavaTime => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 vals.int(i32::try_from(now & 0x7FFF_FFFF).unwrap_or(0))

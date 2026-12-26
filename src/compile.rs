@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
-use crate::modules::{Builtin, Source, standard};
+use crate::modules::{Builtin, Source, in_code, standard};
 use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, StepFunc, Temporal, VARS};
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
@@ -1118,7 +1118,7 @@ impl<'t> Compiler<'t> {
                         self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
                     } else {
-                        Bind::Def(Rc::new(Global { ctx, tree, def: *d }))
+                        in_code(&self.sources[tree], name).map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
                     };
                     let of = if def.local { Of::Local } else { Of::Defined };
                     let named = self.define(Which::Def(tree, d.number().get()), bind, of);
@@ -2821,7 +2821,7 @@ impl<'t> Compiler<'t> {
             Builtin::Nat | Builtin::Int | Builtin::Lib(Lib::JavaTime) => 0,
             Builtin::Neg | Builtin::Seqs => 1,
             Builtin::Lib(l) => match l {
-                Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet => 2,
+                Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet | Lib::RandomPick => 2,
                 Lib::SubSeq => 3,
                 _ => 1,
             },

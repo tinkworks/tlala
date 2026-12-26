@@ -10,6 +10,7 @@
 use crate::table::{Index, Items, hash};
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -165,6 +166,14 @@ impl Key<'_> {
             Key::Sym(s) => Data::Sym(Box::new((s.clone(), OnceLock::new()))),
         }
     }
+}
+
+/// A number below `n`, which isn't 0, and the next state of `random`.
+pub(crate) fn draw(random: &mut u64, n: usize) -> usize {
+    #[expect(clippy::cast_possible_truncation, reason = "the two halves of the number")]
+    let halves = [(*random >> 32) as u32, *random as u32];
+    *random = hash(1, halves);
+    usize::try_from(*random >> 1).unwrap_or(0) % n
 }
 
 /// The largest set that is written out: past it, a spec is asking for more than memory holds.
@@ -518,6 +527,89 @@ impl Values {
             }
         }
         self.set(&mut all)
+    }
+
+    // Choosing at random.
+
+    /// `k` elements of `set`, or all if it has fewer. A large set of functions, records, tuples, subsets or numbers isn't
+    /// listed for a few of its elements: only those are made.
+    pub(crate) fn some_of(&self, k: usize, set: Val, random: &mut u64) -> Out<Val> {
+        let size = self.size(set)?;
+        if u64::try_from(k).is_ok_and(|k| k >= size) {
+            return self.full(set);
+        }
+        let built =
+            matches!(self.as_sym(set), Some(Sym::Range(..) | Sym::Subsets(_) | Sym::Functions(..) | Sym::Records(..) | Sym::Product(_)));
+        // Where at least half of the elements are left at the end, one that is new is found in two tries on average.
+        if built && k <= LARGEST && u64::try_from(k).is_ok_and(|k| k <= size / 2) {
+            let mut seen = HashSet::with_capacity(k);
+            let mut some = Vec::with_capacity(k);
+            while some.len() < k {
+                let v = self.any_of(set, random)?;
+                if seen.insert(v) {
+                    some.push(v);
+                }
+            }
+            return self.set(&mut some);
+        }
+        let mut all = self.elems(set)?.to_vec();
+        let k = k.min(all.len());
+        for i in 0..k {
+            let other = i + draw(random, all.len() - i);
+            all.swap(i, other);
+        }
+        all.truncate(k);
+        self.set(&mut all)
+    }
+
+    /// How many elements a finite set has, or `u64::MAX` if that is more. Only the parts it is made of are listed, and
+    /// all of it if it isn't one that [`Values::any_of`] makes an element of.
+    fn size(&self, set: Val) -> Out<u64> {
+        let all = |sets: &[Val]| -> Out<u64> {
+            let mut n = 1_u64;
+            for &s in sets {
+                n = n.saturating_mul(self.size(s)?);
+                // Then those after it don't matter, as where it is listed.
+                if n == 0 {
+                    break;
+                }
+            }
+            Ok(n)
+        };
+        let listed = |s: Val| -> Out<u32> { Ok(u32::try_from(self.elems(s)?.len()).unwrap_or(u32::MAX)) };
+        Ok(match self.as_sym(set) {
+            Some(Sym::Range(a, b)) => u64::try_from(i64::from(*b) - i64::from(*a) + 1).unwrap_or(0),
+            Some(Sym::Subsets(of)) => 2_u64.saturating_pow(listed(*of)?),
+            Some(Sym::Functions(dom, to)) => self.size(*to)?.saturating_pow(listed(*dom)?),
+            Some(Sym::Records(_, sets) | Sym::Product(sets)) => all(sets)?,
+            _ => u64::from(listed(set)?),
+        })
+    }
+
+    /// An element of `set`, which has one, each as likely as any other.
+    fn any_of(&self, set: Val, random: &mut u64) -> Out<Val> {
+        let mut each = |sets: &[Val]| sets.iter().map(|&s| self.any_of(s, random)).collect::<Out<Vec<Val>>>();
+        Ok(match self.as_sym(set) {
+            Some(&Sym::Range(a, b)) => {
+                let n = usize::try_from(i64::from(b) - i64::from(a) + 1).unwrap_or(1);
+                let v = i64::from(a) + i64::try_from(draw(random, n)).unwrap_or(0);
+                self.int(i32::try_from(v).unwrap_or(b))
+            }
+            Some(Sym::Subsets(of)) => {
+                let some: Vec<Val> = self.elems(*of)?.iter().copied().filter(|_| draw(random, 2) == 1).collect();
+                self.sorted_set(&some)
+            }
+            Some(Sym::Functions(dom, to)) => {
+                let dom = self.full(*dom)?;
+                self.fun(dom, &each(&vec![*to; self.elems(dom)?.len()])?)
+            }
+            Some(Sym::Records(names, sets)) => self.fun(*names, &each(sets)?),
+            Some(Sym::Product(sets)) => self.seq(&each(sets)?),
+            _ => {
+                let all = self.elems(set)?;
+                all[draw(random, all.len())]
+            }
+        })
     }
 
     /// `v` with each model value replaced as `with` says.
@@ -1033,4 +1125,59 @@ impl Values {
 /// Whether a record's field can be written without quotes.
 fn is_word(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind of set has as many elements as when it is listed, and any of them may be chosen, listed or not.
+    #[test]
+    fn any_element_may_be_chosen() {
+        let vals = Values::new();
+        let range = |a, b| vals.sym(&Sym::Range(a, b));
+        let names = vals.sorted_set(&[vals.str("a"), vals.str("b")]);
+        let (two, three) = (range(1, 2), range(-1, 1));
+        let sets = [
+            range(-3, 8),
+            vals.sym(&Sym::Subsets(range(1, 4))),
+            vals.sym(&Sym::Functions(three, three)),
+            vals.sym(&Sym::Functions(two, vals.sym(&Sym::Subsets(two)))),
+            vals.sym(&Sym::Records(names, [two, three].into())),
+            vals.sym(&Sym::Product([three, two, two].into())),
+            vals.sym(&Sym::Functions(EMPTY_SET, three)),
+            vals.sym(&Sym::Functions(three, EMPTY_SET)),
+            vals.sym(&Sym::Minus(range(1, 9), two)),
+            vals.sorted_set(&[vals.int(3), vals.int(5), vals.int(7)]),
+        ];
+        let mut random = 1;
+        for set in sets {
+            let all = vals.elems(set).expect("a set that can be listed").to_vec();
+            assert_eq!(vals.size(set).expect("its size"), all.len() as u64, "{}", vals.show(set));
+            for k in 0..=all.len() + 1 {
+                let mut seen = HashSet::new();
+                for _ in 0..if k == 0 { 1 } else { 400 } {
+                    let some = vals.some_of(k, set, &mut random).expect("some of it");
+                    let some = vals.elems(some).expect("a set");
+                    assert_eq!(some.len(), k.min(all.len()), "{k} of {}", vals.show(set));
+                    assert!(some.is_sorted_by(|&a, &b| vals.cmp(a, b).expect("an order").is_lt()));
+                    seen.extend(some.iter().copied());
+                }
+                assert!(k == 0 || seen == all.iter().copied().collect(), "{k} of {}", vals.show(set));
+            }
+        }
+    }
+
+    /// A set with more elements than a number holds is large, and none of it is listed.
+    #[test]
+    fn a_few_of_a_huge_set_are_made_alone() {
+        let vals = Values::new();
+        let hundred = vals.sym(&Sym::Range(1, 100));
+        let huge = vals.sym(&Sym::Functions(hundred, vals.sym(&Sym::Subsets(hundred))));
+        assert_eq!(vals.size(huge).expect("its size"), u64::MAX);
+        let some = vals.some_of(5, huge, &mut 1).expect("some of it");
+        assert_eq!(vals.elems(some).expect("a set").len(), 5);
+        assert!(vals.subset(some, huge).expect("whether they are in it"));
+        assert!(vals.elems(huge).is_err());
+    }
 }

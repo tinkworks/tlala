@@ -99,8 +99,14 @@ pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, 
 fn bundled(name: &str) -> Option<&'static str> {
     match name {
         "Bags" => Some(include_str!("modules/Bags.tla")),
+        "Randomization" => Some(include_str!("modules/Randomization.tla")),
         _ => None,
     }
+}
+
+/// The code that tlala has for a definition in one of its own modules, whose text says only what it means.
+pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
+    (source.own && name == "RandomPick").then_some(Builtin::Lib(Lib::RandomPick))
 }
 
 /// The names in the standard modules, in the order they are in TLC's: it meets these too.
@@ -120,6 +126,10 @@ fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
              BagUnion SubBag RemoveFromDom x y Combine BagSet i Biggest Range r s RSB BB BagOfAll F \
              BagCardinality CopiesIn",
             &["TLC", "Naturals"],
+        ),
+        "Randomization" => (
+            "Randomization Naturals FiniteSets RandomSubset k S T Cardinality RandomSetOfSubsets n TestRandomSetOfSubsets i 1 5",
+            &["Naturals", "FiniteSets"],
         ),
         _ => ("", &[]),
     }

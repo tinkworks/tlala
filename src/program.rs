@@ -64,6 +64,8 @@ pub(crate) enum Lib {
     TlcGet,
     TlcSet,
     RandomElement,
+    /// `RandomPick(k, S)` of tlala's Randomization.
+    RandomPick,
     JavaTime,
 }
 
