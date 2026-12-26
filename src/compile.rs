@@ -3220,10 +3220,10 @@ impl<'t> Compiler<'t> {
     fn split_property(&mut self, name: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
         self.conjuncts(e, scope, &mut |c, e, s| {
             c.holds_or_varies(&format!("a part of the property `{name}`"), e, s)?;
-            // To TLC a LET, or a prime that isn't used, makes it a temporal property whatever is in it.
+            // To TLC a LET, or a prime that isn't used, makes a `[]` a temporal property whatever is in it.
             let in_let = matches!(c.tree(s.tree)[e], Expr::Let(..));
             let of = match c.temporal(e, s)? {
-                Temporal::Holds(root, false) if !in_let => {
+                Temporal::Holds(root, false) => {
                     c.p.first.push((name.to_owned(), root));
                     return Ok(());
                 }

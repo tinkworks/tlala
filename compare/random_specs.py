@@ -736,7 +736,7 @@ def answer(text, code):
     """The verdict; the states where all were looked at; and what is violated with how many states lead there."""
     verdict = VERDICTS.get(code, f"exit {code}")
     if re.search(r"Property .* is violated by the initial state", text):
-        return ("property at once",)
+        return "property at once", code
     # TLC ends as if all were well when a property can't be evaluated.
     if verdict == "fine" and re.search(r"^Error: ", text, re.M):
         return ("error",)

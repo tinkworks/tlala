@@ -169,6 +169,7 @@ fn all_have_tlcs_answers(folder: &Path) {
             "pass" => said.contains("No error has been found") && distinct(&said).as_deref() == Some(states),
             "deadlock" => said.contains("Deadlock reached") && trace(&said).to_string() == length,
             "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
+            "property at once" => said.contains("is violated by the initial state") && trace(&said).to_string() == length,
             "temporal property" => said.contains("Error: Temporal property") && shown(&said) <= length.parse().expect("a length"),
             // TLC has other codes for an error in evaluating, and for a config that names nothing.
             "error" if exit == "10" => said.contains("Error: assumption"),

@@ -105,6 +105,8 @@ def answer(jar, cfg):
     if r["verdict"].startswith("error"):
         # TLC names an action property of an instance by its place in the text.
         r["verdict"] = "action property" if "Error: Action property " in text else "error"
+    if re.search(r"Property .* is violated by the initial state", text):
+        r["verdict"] = "property at once"
     # TLC doesn't number a state that is initial.
     if "is violated by the initial state" in text:
         r["trace"] = 1
