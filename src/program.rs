@@ -180,6 +180,9 @@ pub(crate) enum Act {
     Forall(u32, Vec<NodeId>, ActId),
     Let(u32, ActId),
     Guard(NodeId),
+    /// The same part as a condition and as an action: the condition if each variable has its value already, as in TLC,
+    /// where the spec doesn't say whether it has.
+    Late(NodeId, ActId),
     /// `x' = e`: gives the variable the value, or compares if it has one.
     Set(u32, NodeId),
     /// `x' \in S`.
@@ -188,6 +191,18 @@ pub(crate) enum Act {
     Same(u32),
     /// A named part of `Next`, for the steps of a counterexample; its arguments with their names.
     Named(String, Vec<(String, NodeId)>, ActId),
+    /// The body of an operator that uses itself, in a frame of its own: which of [`Program::step_funcs`], and its
+    /// arguments. `true` in that body itself: what it captured is passed on.
+    Call(u32, Vec<NodeId>, bool),
+}
+
+/// An operator that uses itself and is a step, or a state of an `Init`.
+pub(crate) struct StepFunc {
+    pub(crate) name: String,
+    pub(crate) params: u32,
+    pub(crate) captured: u32,
+    pub(crate) frame: u32,
+    pub(crate) body: ActId,
 }
 
 /// An expression or an action to evaluate, and how many slots its frame has.
@@ -222,6 +237,7 @@ pub(crate) struct Program {
     pub(crate) places: Vec<(u32, u32)>,
     pub(crate) kids: Vec<NodeId>,
     pub(crate) funcs: Vec<Func>,
+    pub(crate) step_funcs: Vec<StepFunc>,
     pub(crate) acts: Vec<Act>,
     pub(crate) memos: Vec<Vec<Input>>,
     pub(crate) once: Vec<OnceLock<Val>>,

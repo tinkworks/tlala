@@ -1526,12 +1526,27 @@ impl<'p> Reach<'p> {
             // The arguments' values of a named one are only for a counterexample.
             Act::Let(_, a) | Act::Named(_, _, a) => self.act(*a),
             Act::Guard(n) => self.node(*n),
+            Act::Late(n, a) => {
+                self.node(*n);
+                self.act(*a);
+            }
             Act::Set(v, n) | Act::In(v, n) => {
                 self.vars |= self.set & self.bit(*v);
                 self.set |= self.bit(*v);
                 self.node(*n);
             }
             Act::Same(v) => self.same |= 1 << v,
+            // It may be done more than once, with other arguments: what it reads isn't noted.
+            Act::Call(f, args, _) => {
+                (self.twice, self.unsteady) = (true, true);
+                for &n in args {
+                    self.node(n);
+                }
+                let body = self.p.step_funcs[*f as usize].body;
+                if !self.acts.contains(&body) {
+                    self.act(body);
+                }
+            }
         }
     }
 }

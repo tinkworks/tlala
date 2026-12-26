@@ -59,6 +59,7 @@ struct Finder<'p> {
     p: &'p Program,
     nodes: Vec<Option<Needs>>,
     funcs: Vec<Needs>,
+    steps: Vec<Needs>,
 }
 
 impl Finder<'_> {
@@ -151,11 +152,25 @@ impl Finder<'_> {
                 all.without(*slot, 1);
             }
             Act::Guard(n) | Act::Set(_, n) | Act::In(_, n) => all = self.node(*n),
+            Act::Late(n, a) => {
+                all = self.act(*a);
+                all.add(&self.node(*n));
+            }
             Act::Same(v) => all.vars |= 1 << v,
             Act::Named(_, args, a) => {
                 all = self.act(*a);
                 for (_, n) in args {
                     all.add(&self.node(*n));
+                }
+            }
+            Act::Call(f, args, own) => {
+                all = self.steps[*f as usize].clone();
+                for &n in args {
+                    all.add(&self.node(n));
+                }
+                if *own {
+                    let func = &self.p.step_funcs[*f as usize];
+                    all.add(&Needs { slots: (func.params..func.params + func.captured).collect(), ..Needs::default() });
                 }
             }
         }
@@ -170,8 +185,9 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     }
     // What a function needs may be what it needs itself: go round until nothing is new.
     let mut funcs = vec![Needs::default(); p.funcs.len()];
+    let mut steps = vec![Needs::default(); p.step_funcs.len()];
     let needs = loop {
-        let mut f = Finder { p, nodes: vec![None; p.nodes.len()], funcs: funcs.clone() };
+        let mut f = Finder { p, nodes: vec![None; p.nodes.len()], funcs: funcs.clone(), steps: steps.clone() };
         let found: Vec<Needs> = (0..p.funcs.len())
             .map(|i| {
                 let mut n = f.node(p.funcs[i].body);
@@ -179,14 +195,21 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
                 n
             })
             .collect();
+        let found_steps: Vec<Needs> = (0..p.step_funcs.len())
+            .map(|i| {
+                let mut n = f.act(p.step_funcs[i].body);
+                n.slots.clear();
+                n
+            })
+            .collect();
         let same = |a: &Needs, b: &Needs| a.vars == b.vars && a.primes == b.primes && a.impure == b.impure;
-        if found.iter().zip(&funcs).all(|(a, b)| same(a, b)) {
+        if found.iter().zip(&funcs).chain(found_steps.iter().zip(&steps)).all(|(a, b)| same(a, b)) {
             for n in 0..p.nodes.len() {
                 f.node(small(n));
             }
             break f.nodes;
         }
-        funcs = found;
+        (funcs, steps) = (found, found_steps);
     };
     let needs: Vec<Needs> = needs.into_iter().map(Option::unwrap_or_default).collect();
     let mut w = Wrapper { needs, done: HashMap::new() };
@@ -207,10 +230,11 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     let mut acts = std::mem::take(&mut p.acts);
     for a in &mut acts {
         match a {
-            Act::If(n, ..) | Act::Guard(n) | Act::Set(_, n) | Act::In(_, n) => *n = w.wrap(p, *n),
+            Act::If(n, ..) | Act::Guard(n) | Act::Late(n, _) | Act::Set(_, n) | Act::In(_, n) => *n = w.wrap(p, *n),
             Act::Case(arms, _) => arms.iter_mut().for_each(|(n, _)| *n = w.wrap(p, *n)),
             Act::Exists(_, sets, _) | Act::Forall(_, sets, _) => sets.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::Named(_, args, _) => args.iter_mut().for_each(|(_, n)| *n = w.wrap(p, *n)),
+            Act::Call(_, args, _) => args.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Same(_) => {}
         }
     }

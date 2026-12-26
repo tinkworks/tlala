@@ -641,3 +641,42 @@ fn what_next_prints_is_printed_once_with_a_view() {
     };
     assert_eq!(count("SPECIFICATION F\nVIEW V\nPROPERTY P\n"), count("SPECIFICATION F\nPROPERTY P\n"));
 }
+
+#[test]
+fn a_step_that_uses_itself_in_a_way_that_is_not_checked_is_refused() {
+    for (defs, config, says) in [
+        ("RECURSIVE R(_, _)\nR(A, n) == IF n = 0 THEN A ELSE R(A, n - 1)\nNext == R(x' = 1 - x, 1)", "", "`x'` has no value yet"),
+        // Each of its steps is found on the way: with a walk back through all the calls this would take minutes.
+        ("RECURSIVE R(_)\nR(n) == x' = 0 \\/ R(n + 1)\nNext == R(1)", "", "`R` calls itself more than 60000 times deep"),
+        (
+            "RECURSIVE R(_, _)\nTo(k) == x' = k % 2\nR(T(_), n) == IF n = 0 THEN T(0) ELSE T(n) \\/ R(LAMBDA a : T(a + 1), n - 1)\nNext == R(To, 2)",
+            "",
+            "the recursive `R` gives itself another operator for `T`",
+        ),
+        (
+            "RECURSIVE R(_, _)\nTo(k) == x' = k % 2\nR(T(_), n) == IF n = 0 THEN T(0) ELSE R(T, n - 1)\n\
+             S(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1)\nNext == R(To, 2)",
+            "CONSTANT R <- S\n",
+            "the recursive `S` takes an operator: it can't be checked as a step or an initial state yet",
+        ),
+        (
+            "Next == LET RECURSIVE A(_), B(_)\n A(n) == IF n = 0 THEN x' = 0 ELSE B(n - 1)\n \
+             B(n) == IF n = 0 THEN x' = 1 ELSE A(n - 1)\n IN A(1)",
+            "",
+            "`B` is used in its LET before",
+        ),
+        (
+            "Next == LET RECURSIVE A(_)\n A(n) == LET RECURSIVE B(_)\n B(m) == IF m = 0 THEN A(n - 1) ELSE B(m - 1)\n \
+             IN IF n = 0 THEN x' = 1 - x ELSE B(1)\n IN A(1)",
+            "",
+            "a recursive definition is used inside another one in its LET",
+        ),
+        ("RECURSIVE R(_)\nR(n) == IF n = 0 THEN x' = 0 ELSE R(n + 1)\nNext == R(1)", "", "`R` calls itself more than 60000 times deep"),
+    ] {
+        let spec = format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{defs}\nInit == x = 0\n====\n");
+        let out = check_text("step", &spec, &format!("INIT Init\nNEXT Next\n{config}"));
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{defs}: {said}");
+        assert!(said.contains(says), "{defs}: {said}");
+    }
+}
