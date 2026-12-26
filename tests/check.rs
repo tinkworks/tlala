@@ -604,16 +604,40 @@ fn modules_are_found_in_a_library() {
 /// TLC's answer depends there on which of the states with one view it found first, or is wrong.
 #[test]
 fn a_view_that_hides_what_a_property_reads_is_refused() {
-    for (next, property, says) in [
-        ("x' = 1 - x", "[]<>(x = 1)", "makes one state of two that"),
-        ("x' \\in 0..2", "[]<><<x' = 1>>_x", "makes one step of two that"),
-        ("x' = 1 - x", "[]<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
+    for (init, next, property, says) in [
+        ("x = 0", "x' = 1 - x", "[]<>(x = 1)", "makes one state of two that"),
+        // No step leads to the initial state that isn't kept.
+        ("x \\in {0, 1}", "x' = x", "<>(x = 0)", "makes one state of two that"),
+        ("x = 1 \\/ x = 0", "x' = x", "<>(x = 0)", "makes one state of two that"),
+        ("x = 0", "x' \\in 0..2", "[]<><<x' = 1>>_x", "makes one step of two that"),
+        ("x = 0", "x' = 1 - x", "[]<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
     ] {
         let spec =
-            format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == {next}\nV == 0\nP == {property}\n====\n");
+            format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == {init}\nNext == {next}\nV == 0\nP == {property}\n====\n");
         let out = check_text("view", &spec, "INIT Init\nNEXT Next\nVIEW V\nPROPERTY P\n");
         let said = text(&out);
-        assert_eq!(out.status.code(), Some(5), "{property}: {said}");
-        assert!(said.contains(says), "{property}: {said}");
+        assert_eq!(out.status.code(), Some(5), "{init}, {property}: {said}");
+        assert!(said.contains(says), "{init}, {property}: {said}");
     }
+}
+
+/// Two initial states with one view are fine where nothing that is checked tells them apart.
+#[test]
+fn a_view_may_make_one_of_initial_states_that_say_the_same() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y \\in 0..2\nNext == x' = 1 - x /\\ y' = y\nV == x\nP == <>(x = 0)\n====\n";
+    let out = check_text("view-initial", spec, "INIT Init\nNEXT Next\nVIEW V\nPROPERTY P\n");
+    let said = text(&out);
+    assert_eq!((out.status.code(), distinct(&said).as_deref()), (Some(0), Some("2")), "{said}");
+}
+
+/// The steps are worked out again for a temporal property with a `VIEW`.
+#[test]
+fn what_next_prints_is_printed_once_with_a_view() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == PrintT(<<\"from\", x>>) /\\ x' = 1 - x\nV == x\nP == []<>(x = 0) \\/ <>[](x = 0)\nF == Init /\\ [][Next]_x /\\ WF_x(Next)\n====\n";
+    let count = |config: &str| {
+        let said = text(&check_text("view-prints", spec, config));
+        assert!(said.contains("No error has been found"), "{said}");
+        said.matches("\"from\"").count()
+    };
+    assert_eq!(count("SPECIFICATION F\nVIEW V\nPROPERTY P\n"), count("SPECIFICATION F\nPROPERTY P\n"));
 }

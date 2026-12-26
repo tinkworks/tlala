@@ -92,6 +92,8 @@ pub(crate) struct Worker {
     /// The values of `TLCSet`.
     pub(crate) registers: Vec<(Val, Val)>,
     random: u64,
+    /// Whether `Print` and `PrintT` write nothing: what is worked out again has said it before.
+    pub(crate) quiet: bool,
     /// Values with their model values renamed, by the way to rename them.
     renamed: Vec<(u32, Val, Val)>,
     /// What is noted for [`Memory`] while something is worked out.
@@ -148,6 +150,7 @@ impl Worker {
             named: ActId::MAX,
             registers: Vec::new(),
             random: 0x9E37_79B9_7F4A_7C15,
+            quiet: false,
             renamed: Vec::new(),
             notes: Notes::default(),
             memory: None,
@@ -1635,11 +1638,15 @@ impl Program {
             Lib::IsFiniteSet => Val::bool(vals.is_finite(a)?),
             Lib::ToString => vals.str(&vals.show(a)),
             Lib::Print => {
-                println!("{}  {}", vals.show(a), vals.show(b));
+                if !w.quiet {
+                    println!("{}  {}", vals.show(a), vals.show(b));
+                }
                 b
             }
             Lib::PrintT => {
-                println!("{}", vals.show(a));
+                if !w.quiet {
+                    println!("{}", vals.show(a));
+                }
                 TRUE
             }
             Lib::Assert => TRUE,
