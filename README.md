@@ -4,7 +4,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
 **Status: it parses and checks.** `tlala check <spec.tla>` checks a spec as its TLC config says.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
-`file:line:col: message`. Trace validation, below, isn't built.
+`file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
+Trace validation, below, isn't built.
 
 ## Check
 
@@ -19,8 +20,8 @@ deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties
 properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
 but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
-Integers, Sequences, FiniteSets and TLC (TLAPS and its theorems count as empty); any other must be
-beside the spec, `Bags`, `Reals` and those of CommunityModules too.
+Integers, Sequences, FiniteSets, Bags and TLC (TLAPS and its theorems count as empty); any other must be
+beside the spec, `Reals` and those of CommunityModules too.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.
@@ -51,6 +52,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   `<<>>`. TLC leaves an empty function that isn't written as a sequence as it is.
 - A function is a record if its arguments are strings, however it is written, so comparing `[i \in {"a"} |-> 1]` with a
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
+- `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
+  `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
 
 Refused by name, as TLC's answer there isn't what the spec says:
 
@@ -68,11 +71,64 @@ one definition that both modules have.
 **Not found yet:** SANY refuses a spec for a level error, as `[](x' = 0)` or an `Init` with a prime in it. tlala doesn't look for
 those: it takes such a spec, or fails only when it comes to that part.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 271 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 280 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+## Prove
+
+```bash
+tlala prove docs/verification/Provenance.lean
+tlala prove proofs/Main.lean --allow-axiom Mine.assumed    # an axiom you mean to assume
+```
+
+It runs Lean 4 at the version the project's `lean-toolchain` names: no JVM here either. If that version isn't installed, elan
+gets it. In a Lake project it has Lake build what the file imports first, which writes to `.lake/`. With Mathlib, run
+`lake exe cache get` before, or Lake builds that too.
+
+Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tlala prove` exits 0 only if
+
+- Lean finds no error;
+- nothing in the file rests on `sorry`, not through what it imports either;
+- nothing rests on an axiom but `propext`, `Classical.choice`, `Quot.sound` and those you allow. `native_decide` adds
+  an axiom, so it is refused;
+- `leanchecker`, which comes with Lean, accepts the compiled file and the modules of the project that it imports, itself or
+  through others: Lean's kernel, once more, without the tactics;
+- there is a theorem in it, and nothing that Lean leaves out of the compiled file: an `example`, which has no name to ask
+  what it rests on, or anything after `#exit`. Lean itself says where it comes to one, so one that a macro writes counts,
+  and the word in a string or a comment doesn't;
+- no file of these starts with `prelude` and leaves out Lean's `Init`: it could have a `propext` or a `Nat` of its own.
+
+| Exit code | |
+|---|---|
+| 0 | every proof holds |
+| 1 | Lean finds an error |
+| 2 | a wrong command line, a file whose name doesn't end in `.lean`, or an `--allow-axiom` that no proof rests on |
+| 3 | a file that can't be read |
+| 6 | Lean isn't installed, or didn't do what it was asked |
+| 14 | Lean takes the file, but one of the points above fails: each is named |
+
+With several files it is the highest of theirs. Tested with Lean 4.36.0, 4.37.0 and 4.37.1.
+
+A run costs what Lean takes to read the file once, a few short starts of Lean, and `leanchecker` on the file and on every
+module of the project that it imports, however little it uses of them: that part grows with those modules, and nothing of it is
+kept for the next run. What the file doesn't import isn't looked at.
+
+What it doesn't check:
+
+- whether a theorem means what you think it does;
+- the proofs of packages that Lake got with git, by `lake-manifest.json`: their axioms and `sorry`s count, but `leanchecker`
+  doesn't go over them again, and the answer says how many modules that are. A package at a path of its own
+  (`path = "../dep"`) is checked as the project's is;
+- a file that sets out to deceive. A file of proofs can run code while Lean reads it, as a build script can: check only files
+  you trust. One can also define commands of its own that prove something and keep nothing of it, or that take the place of
+  Lean's own `example`.
+
+In a Lake project, Lean reads the file with the options that Lake gives your editor for it: `leanOptions` and also
+`moreServerOptions`, but not `moreLeanArgs`. So with `warningAsError` in `moreServerOptions`, a warning is an error here (exit
+code 1) though it isn't for `lake build`.
 
 ## Parse
 
@@ -197,7 +253,7 @@ which is one more JVM run.
   on the code by Lean, on which version of the code.
 
 It does not translate Rust into TLA+, and it is not a proof assistant: for proofs about Rust code,
-[Aeneas](https://github.com/AeneasVerif/aeneas) and Lean do that, and tlala records them.
+[Aeneas](https://github.com/AeneasVerif/aeneas) translates it and Lean proves, and `tlala prove` runs Lean.
 
 ## Compared with the other checkers
 

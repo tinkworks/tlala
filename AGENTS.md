@@ -34,7 +34,11 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   each other by number, with no pointers and no copied text: read an item with `tree[id]`. Nothing walks
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
+- `src/prove.rs`: `tlala prove`. Runs Lean with a program that also notes each `example` it comes to (`COMPILE`), then asks it
+  what each theorem rests on (`AUDIT`). CI has no Lean: `tests/prove.rs` uses
+  stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.
 - `src/config.rs`, `src/modules.rs`: a TLC config, and a spec with the modules it extends.
+  `src/modules/`: the standard modules that are written in TLA+; `standard_names` has their names in TLC's order.
 - `src/names.rs`: refuses a name that is already in use where it is defined, declared or bound, as SANY does. Only for
   `check`: `parse` reads the same files as SANY's parser alone.
 - `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,

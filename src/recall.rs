@@ -1442,6 +1442,12 @@ impl<'p> Reach<'p> {
         }
     }
 
+    /// The variable `v` in a set of them. What an `ENABLED` gives a variable of an instance has a number too,
+    /// but isn't in a state.
+    fn bit(&self, v: u32) -> u128 {
+        if (v as usize) < self.p.vars.len() { 1 << v } else { 0 }
+    }
+
     fn node(&mut self, n: NodeId) {
         if !self.nodes.insert(n) {
             return;
@@ -1449,7 +1455,7 @@ impl<'p> Reach<'p> {
         match self.p.nodes[n as usize].op {
             Op::Var(v) => self.vars |= 1 << v,
             // What is read of a next value inside an action may be the variable's own.
-            Op::Prime(v) => (self.nexts, self.vars) = (self.nexts | 1 << v, self.vars | 1 << v),
+            Op::Prime(v) => (self.nexts, self.vars) = (self.nexts | self.bit(v), self.vars | self.bit(v)),
             Op::Call(f) | Op::CallSelf(f) => {
                 if self.funcs.insert(f) {
                     self.node(self.p.funcs[f as usize].body);
@@ -1496,8 +1502,8 @@ impl<'p> Reach<'p> {
             Act::Let(_, a) | Act::Named(_, _, a) => self.act(*a),
             Act::Guard(n) => self.node(*n),
             Act::Set(v, n) | Act::In(v, n) => {
-                self.vars |= self.set & 1 << v;
-                self.set |= 1 << v;
+                self.vars |= self.set & self.bit(*v);
+                self.set |= self.bit(*v);
                 self.node(*n);
             }
             Act::Same(v) => self.same |= 1 << v,

@@ -1,5 +1,5 @@
 //! The modules of a spec: the files it extends and instantiates, and the standard modules, whose operators
-//! are part of tlala.
+//! are part of tlala, or written in TLA+ (`src/modules/`).
 
 use crate::ast::Tree;
 use crate::config::{Config, Constant, Given};
@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
     pub(crate) tree: Tree,
+    /// Whether it is one of tlala's own ([`bundled`]), and not a file.
+    pub(crate) own: bool,
 }
 
 pub(crate) enum LoadError {
@@ -93,6 +95,14 @@ pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, 
     })
 }
 
+/// The text of a standard module that is written in TLA+. A file of that name beside the spec comes first.
+fn bundled(name: &str) -> Option<&'static str> {
+    match name {
+        "Bags" => Some(include_str!("modules/Bags.tla")),
+        _ => None,
+    }
+}
+
 /// The names in the standard modules, in the order they are in TLC's: it meets these too.
 fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
     match name {
@@ -104,6 +114,12 @@ fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
             "TLC Naturals Sequences FiniteSets Print out val PrintT Assert v JavaTime n Nat TLCGet i TLCSet d e x f g \
              Permutations S w SortSeq s Op Perm p 1 Len j RandomElement Any ToString a b STRING TLCEval",
             &["Naturals", "Sequences", "FiniteSets"],
+        ),
+        "Bags" => (
+            "Bags TLC Naturals IsABag B n Nat 0 BagToSet SetToBag S e 1 BagIn EmptyBag B1 B2 d Sum f DSum elt \
+             BagUnion SubBag RemoveFromDom x y Combine BagSet i Biggest Range r s RSB BB BagOfAll F \
+             BagCardinality CopiesIn",
+            &["TLC", "Naturals"],
         ),
         _ => ("", &[]),
     }
@@ -158,7 +174,11 @@ pub(crate) fn values(sources: &[Source], by_name: &HashMap<String, usize>, confi
     let mut uses: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut at = 0;
     while at < read.len() {
-        let more: Vec<&str> = if let Some(&i) = by_name.get(read[at]) {
+        let file = by_name.get(read[at]).copied();
+        if let Some(i) = file.filter(|&i| sources[i].own) {
+            uses.insert(i, Vec::new());
+        }
+        let more: Vec<&str> = if let Some(i) = file.filter(|&i| !sources[i].own) {
             let tree = &sources[i].tree;
             let source = lexer::Source::new(tree.source().as_bytes());
             for t in tokens(&source) {
@@ -250,7 +270,7 @@ fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
 
 /// The spec in `path`, first, and every module it needs from the same folder, by name.
 pub(crate) fn load(path: &Path, name: Option<&str>) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
-    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name)? }];
+    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name)?, own: false }];
     let mut by_name = HashMap::new();
     by_name.insert(sources[0].tree.text(sources[0].tree.module().name).to_owned(), 0);
     let mut at = 0;
@@ -261,12 +281,18 @@ pub(crate) fn load(path: &Path, name: Option<&str>) -> Result<(Vec<Source>, Hash
                 continue;
             }
             let file = path.with_file_name(format!("{name}.tla"));
-            if !file.exists() {
+            let source = if file.exists() {
+                let tree = read(&file, Some(&name))?;
+                Source { path: file, tree, own: false }
+            } else if let Some(text) = bundled(&name) {
+                let path = PathBuf::from(format!("tlala's {name}.tla"));
+                let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
+                Source { path, tree, own: true }
+            } else {
                 return Err(LoadError::Missing(name, sources[at].path.clone()));
-            }
-            let tree = read(&file, Some(&name))?;
+            };
             by_name.insert(name, sources.len());
-            sources.push(Source { path: file, tree });
+            sources.push(source);
         }
         at += 1;
     }
