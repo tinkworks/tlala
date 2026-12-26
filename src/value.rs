@@ -656,6 +656,20 @@ impl Values {
     }
 
     fn eq_slow(&self, a: Val, b: Val) -> Out<bool> {
+        // Different numbers, so different values; but as TLC, say so when two parts can't be compared.
+        let first_differ = |x: &[Val], y: &[Val]| match x.iter().zip(y).find(|(p, q)| p != q) {
+            Some((&p, &q)) if x.len() == y.len() => self.eq(p, q).map(drop),
+            _ => Ok(()),
+        };
+        // Most often both are of one kind, which can always be compared.
+        match (self.data(a), self.data(b)) {
+            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => {
+                return first_differ(x, y).map(|()| false);
+            }
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => return first_differ(x, y).map(|()| false),
+            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => return Ok(false),
+            _ => {}
+        }
         if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
             return Ok(self.comparable(a, b)? && self.same_set(a, b)?);
         }
@@ -663,14 +677,7 @@ impl Values {
             return Ok(false);
         }
         self.record_with(a, b)?;
-        // Different numbers, so different values; but as TLC, say so when two parts can't be compared.
-        let first_differ = |x: &[Val], y: &[Val]| match x.iter().zip(y).find(|(p, q)| p != q) {
-            Some((&p, &q)) if x.len() == y.len() => self.eq(p, q).map(drop),
-            _ => Ok(()),
-        };
         match (self.data(a), self.data(b)) {
-            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => first_differ(x, y)?,
-            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => first_differ(x, y)?,
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if x.len() == y.len() => drop(self.eq(*d, *e)?),
             (Some(Data::Seq(x)), Some(Data::Fun(d, y))) | (Some(Data::Fun(d, y)), Some(Data::Seq(x))) if x.len() == y.len() => {
                 self.sequence_with(*d)?;
@@ -728,6 +735,20 @@ impl Values {
         if let (Some(x), Some(y)) = (a.small(), b.small()) {
             return Ok(x.cmp(&y));
         }
+        let each = |x: &[Val], y: &[Val]| -> Out<Ordering> {
+            if x.len() != y.len() {
+                return Ok(x.len().cmp(&y.len()));
+            }
+            x.iter().zip(y).find(|(p, q)| p != q).map_or(Ok(Ordering::Equal), |(&p, &q)| self.cmp(p, q))
+        };
+        // Most often both are of one kind, which can always be compared.
+        match (self.data(a), self.data(b)) {
+            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => return each(x, y),
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => return each(x, y),
+            // By which was made first, as TLC orders them by where it first meets them (`modules::values`).
+            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => return Ok(a.0.cmp(&b.0)),
+            _ => {}
+        }
         if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
             return self.cmp(self.full(a)?, self.full(b)?);
         }
@@ -735,23 +756,14 @@ impl Values {
             return Ok(self.kind(a).0.cmp(&self.kind(b).0));
         }
         self.record_with(a, b)?;
-        let each = |x: &[Val], y: &[Val]| -> Out<Ordering> {
-            if x.len() != y.len() {
-                return Ok(x.len().cmp(&y.len()));
-            }
-            x.iter().zip(y).find(|(p, q)| p != q).map_or(Ok(Ordering::Equal), |(&p, &q)| self.cmp(p, q))
-        };
         match (self.data(a), self.data(b)) {
             (Some(Data::Bool(x)), Some(Data::Bool(y))) => Ok(x.cmp(y)),
-            // By which was made first, as TLC orders them by where it first meets them (`modules::values`).
-            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => Ok(a.0.cmp(&b.0)),
-            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => each(x, y),
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) => {
                 let size = x.len().cmp(&y.len());
                 if size != Ordering::Equal {
                     return Ok(size);
                 }
-                if d == e { each(x, y) } else { self.cmp(*d, *e) }
+                self.cmp(*d, *e)
             }
             (Some(Data::Seq(x)), Some(Data::Fun(d, y))) => self.cmp_seq(x, *d, y),
             (Some(Data::Fun(d, y)), Some(Data::Seq(x))) => Ok(self.cmp_seq(x, *d, y)?.reverse()),
