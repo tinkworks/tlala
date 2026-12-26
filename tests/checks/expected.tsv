@@ -145,6 +145,10 @@ Member.value.cfg	12	invariant Plain		3
 Member.within.cfg	0	pass	4	0
 Member.wrapped.cfg	12	invariant Few		4
 Met.cfg	0	pass	1	0
+Moved.can.cfg	0	pass	10	0
+Moved.few.cfg	12	invariant Few		4
+Moved.only.cfg	0	pass	2	0
+Moved.step.cfg	13	action property Step		5
 Names.cfg	0	pass	702	0
 Names.few.cfg	12	invariant Few		6
 Names.fewsymmetry.cfg	12	invariant Few		6
