@@ -55,8 +55,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
 - `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
-- An error in a part that can't change the answer isn't looked for, where TLC stops: before a `\E` over a constant set that is
-  empty, as in `Head(<<>>) = 1 /\ \E i \in {} : A`, and in the `A` of `[][A]_v` on a step that leaves `v` as it is. A `Next` with no action
+- An error in a part that can't change the answer isn't looked for, where TLC stops: in `Next`, in the guards before a `\E`
+  over a constant set that is empty, as in `Head(<<>>) = 1 /\ \E i \in {} : A`, and in the `A` of `[][A]_v` on a step that leaves `v` as it is. A `Next` with no action
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
 
 Refused by name, as TLC's answer there isn't what the spec says:
