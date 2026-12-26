@@ -18,6 +18,7 @@ Bag.few.cfg	12	invariant Few		3
 Bag.nat.cfg	0	pass	80	0
 Bag.none.cfg	255	error		2
 Bounded.cfg	0	pass	656	0
+Bounded.fails.cfg	75	error		2
 Bounded.never.cfg	12	invariant Never		5
 Bounded.wrong.cfg	75	error		2
 Caught.cfg	0	pass	5	0

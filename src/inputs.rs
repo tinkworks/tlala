@@ -250,7 +250,8 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     Ok(())
 }
 
-/// Puts an [`Op::Between`] around each `SUBSET S` of a loop whose body begins with `x \subseteq T` or `T \subseteq x`.
+/// Puts an [`Op::Between`] around each `SUBSET S` of a loop whose body begins with `x \subseteq T`, `T \subseteq x` or
+/// `\A y \in x : P`, which is `x \subseteq {y \in S : P}`.
 fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
@@ -309,6 +310,21 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
     }
     let (mut above, mut below) = (Vec::new(), Vec::new());
     for &n in parts {
+        if let (Op::Forall(each), &[test, of]) = (p.nodes[n as usize].op, p.kids(n))
+            && p.nodes[of as usize].op == Op::Slot(slot)
+        {
+            let mut of = needs[test as usize].clone();
+            if of.impure || of.slots.contains(&slot) {
+                break;
+            }
+            let all = p.kids(set)[0];
+            of.without(each, 1);
+            of.cost = of.cost.saturating_mul(TURNS);
+            of.add(&needs[all as usize]);
+            needs.push(of);
+            above.push(add(p, Op::Filter(each), &[test, all], n));
+            continue;
+        }
         if p.nodes[n as usize].op != Op::SubsetEq {
             break;
         }
@@ -330,10 +346,15 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
         return None;
     }
     needs.push(all);
-    p.nodes.push(Node { op: Op::Between(small(above.len())), first: small(p.kids.len()), len: small(kids.len()) });
+    Some(add(p, Op::Between(small(above.len())), &kids, set))
+}
+
+/// A new node, which is where `at` is in the spec.
+fn add(p: &mut Program, op: Op, kids: &[NodeId], at: NodeId) -> NodeId {
+    p.nodes.push(Node { op, first: small(p.kids.len()), len: small(kids.len()) });
     p.kids.extend(kids);
-    p.places.push(p.places[set as usize]);
-    Some(small(p.nodes.len() - 1))
+    p.places.push(p.places[at as usize]);
+    small(p.nodes.len() - 1)
 }
 
 struct Wrapper {

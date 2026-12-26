@@ -18,6 +18,11 @@ Same == /\ \A s \in SUBSET sent : s \subseteq got => got \cup s = got
         /\ (\E s \in SUBSET sent : got \subseteq s /\ Cardinality(s) = 4) <=> (\E s \in SUBSET sent : Cardinality(s) = 4 /\ got \subseteq s)
         /\ (CHOOSE s \in SUBSET sent : got \subseteq s) = (CHOOSE s \in SUBSET sent : TRUE /\ got \subseteq s)
         /\ (CHOOSE s \in SUBSET sent : got \subseteq s) = got
+\* What each element is bounds a subset too.
+Each == /\ \A s \in SUBSET sent : (\A m \in s : m[1] < 3) /\ got \subseteq s => \A m \in got : m[1] < 3
+        /\ (CHOOSE s \in SUBSET sent : (\A m \in s : m \in got) /\ (\A m \in got : m \in s)) = got
+\* TLC asks this of `<<1, "a">>`, and it fails.
+Fails == sent = {} \/ \E s \in SUBSET sent : (\A m \in s : m[1] = "a") /\ s # {}
 \* Nothing is between these, so what comes after isn't asked.
 None == ~\E s \in SUBSET sent : {<<4, "a">>} \subseteq s /\ s = 5
 \* A bound that TLC never asks for, as `got` isn't in the first subset, and the only one.
