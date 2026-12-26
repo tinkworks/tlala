@@ -98,7 +98,8 @@ Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tl
   through others: Lean's kernel, once more, without the tactics;
 - there is a theorem in it, and nothing that Lean leaves out of the compiled file: an `example`, which has no name to ask
   what it rests on, or anything after `#exit`. Lean itself says where it comes to one, so one that a macro writes counts,
-  and the word in a string or a comment doesn't.
+  and the word in a string or a comment doesn't;
+- no file of these starts with `prelude` and leaves out Lean's `Init`: it could have a `propext` or a `Nat` of its own.
 
 | Exit code | |
 |---|---|
