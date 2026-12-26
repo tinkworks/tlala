@@ -32,7 +32,7 @@ missed by chance.
 | 1 | a syntax error in the spec or the config, or a name that is used twice |
 | 2 | a wrong command line |
 | 3 | a file that can't be read |
-| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), or a module it doesn't have |
+| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), a module it doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
 
@@ -55,10 +55,23 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
 
+Refused by name, as TLC's answer there isn't what the spec says:
+
+- `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
+  the value it has in the spec. Only using such a `C` is refused.
+- A definition that the config puts in place of another, used in an instance that has something else for what it reads.
+- `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
+  what the module's text says.
+- A constant or variable that two extended modules both declare: only one of them has a value in TLC.
+- `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
+
+Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, and lines `[M]` and `[N]` about
+one definition that both modules have.
+
 **Not found yet:** SANY refuses a spec for a level error, as `[](x' = 0)` or an `Init` with a prime in it. tlala doesn't look for
 those: it takes such a spec, or fails only when it comes to that part.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 182 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 262 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. For all of tinkworks'

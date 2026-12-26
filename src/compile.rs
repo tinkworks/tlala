@@ -6,14 +6,17 @@
 
 #![expect(clippy::many_single_char_names, reason = "short names for the sets, functions and elements of short rules")]
 
-use crate::ast::{Bound, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPartId, List, ModuleId, Name, Stmt, Theorem, Tree, Unit};
+use crate::ast::{
+    Bound, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPart, LetPartId, List, ModuleId, Name, Stmt, Theorem, Tree, Unit,
+};
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
 use crate::modules::{Builtin, Source, standard};
 use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, Temporal, VARS};
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -42,6 +45,8 @@ enum Bind<'t> {
     Instance(Rc<Closure<'t>>),
     /// What a config has in place of a definition: a name of the spec's module.
     Other(&'t str),
+    /// What a `LET` defines, before that is read.
+    Unread,
 }
 
 /// A definition of a module, in the context that says what the module's names are.
@@ -54,6 +59,8 @@ struct Global {
 struct Recursive {
     func: u32,
     frame: u32,
+    /// The frame around its `LET`, which what it captures and its domain are nodes of.
+    around: u32,
     /// For a function, the node of its domain.
     domain: Option<NodeId>,
     /// Whether it is of the next state.
@@ -175,7 +182,7 @@ struct Compiler<'t> {
     by_name: &'t HashMap<String, usize>,
     config: &'t Config,
     p: Program,
-    ctxs: Vec<HashMap<&'t str, Bind<'t>>>,
+    ctxs: Vec<HashMap<&'t str, Entry<'t>>>,
     /// Contexts made already: a module's own, and an instance's.
     modules: HashMap<(usize, u32), usize>,
     instances: HashMap<(usize, usize, u32), usize>,
@@ -185,16 +192,32 @@ struct Compiler<'t> {
     funcs: HashMap<(Key, bool, Option<usize>), u32>,
     /// The constant definitions: each is worked out once.
     constants: HashMap<Key, (u32, u32)>,
-    /// What the config has in place of a definition, by its tree and number.
-    replaced: HashMap<(usize, u32), Bind<'t>>,
-    /// What a line that names a module (`Op <- [M]Other`) has in place of it.
-    scoped: HashMap<(usize, u32), Bind<'t>>,
-    /// What `I!Op` is where the config replaces `Op`, by the context of `I` and the name: as in TLC, `Op` as
-    /// it is written, or what a line that names a module says.
-    members: HashMap<(usize, &'t str), Bind<'t>>,
-    /// What it has in place of a name in one module, by its tree and number: a name of a definition that the
-    /// module has a copy of.
-    renamed: HashMap<(usize, u32), Vec<(&'t str, Bind<'t>)>>,
+    /// The context of each standard module.
+    standard: HashMap<&'t str, usize>,
+    /// The definitions that each module sees, by its tree and number.
+    known: HashMap<(usize, u32), Rc<HashMap<&'t str, Known<'t>>>>,
+    /// What the config has in place of a definition: a line that names no module.
+    replaced: HashMap<Which<'t>, Bind<'t>>,
+    /// What it has in place of what a definition says, in each copy of it too: a line that names a module,
+    /// `Op <- [M]Other`.
+    rewritten: HashMap<Which<'t>, Bind<'t>>,
+    /// Of the context of a module that an instanced one extends, that of the instance.
+    parts: HashMap<usize, usize>,
+    /// The spec's module and those that it extends, by tree and number.
+    root: HashSet<(usize, u32)>,
+    /// The contexts of tlala's own modules ([`Source::own`]).
+    ours: HashSet<usize>,
+    /// The files whose module an `INSTANCE` names.
+    instanced: HashSet<usize>,
+    /// [`Instanced::moved`] of an instance and those around it, by its context.
+    moved: HashMap<usize, HashSet<&'t str>>,
+    /// The definitions, by tree and number, that TLC gives the value they have in the spec's module where another
+    /// definition of the instance with this context names them.
+    stale: HashMap<usize, HashSet<(usize, u32)>>,
+    /// The definitions that the config puts in place of others, by the instance where that was found to be right.
+    right: HashSet<(usize, &'t str)>,
+    /// The instances that aren't in a LET, by tree and number.
+    outside: HashSet<(usize, u32)>,
     /// Contexts with names of a `LET` or arguments in them, which can't be used from another frame.
     inner: HashSet<usize>,
     /// The context where the `ENABLED` is written that what is compiled is in.
@@ -214,6 +237,8 @@ struct Compiler<'t> {
     at: (u32, u32),
     depth: usize,
     assumes: Vec<(ExprId, usize, usize)>,
+    /// The constants that the config puts another name in place of, and the modules they are in.
+    put_in: Vec<(&'t str, usize, usize)>,
 }
 
 /// The level of what is in `scope`: where that is primed, a variable is its next value.
@@ -242,6 +267,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         mapped: 0,
         unused: Vec::new(),
         no_behavior: false,
+        constants: Vec::new(),
         assumes: Vec::new(),
         init: none,
         next: None,
@@ -267,10 +293,18 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         level_instances: HashMap::new(),
         funcs: HashMap::new(),
         constants: HashMap::new(),
+        standard: HashMap::new(),
+        known: HashMap::new(),
         replaced: HashMap::new(),
-        scoped: HashMap::new(),
-        members: HashMap::new(),
-        renamed: HashMap::new(),
+        rewritten: HashMap::new(),
+        parts: HashMap::new(),
+        root: HashSet::new(),
+        ours: HashSet::new(),
+        instanced: HashSet::new(),
+        moved: HashMap::new(),
+        stale: HashMap::new(),
+        right: HashSet::new(),
+        outside: HashSet::new(),
         inner: HashSet::new(),
         enabled: None,
         given: None,
@@ -284,6 +318,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         at: (0, 0),
         depth: 0,
         assumes: Vec::new(),
+        put_in: Vec::new(),
     };
     c.all().map_err(|mut e| {
         e.at.get_or_insert(c.at);
@@ -301,19 +336,18 @@ impl<'t> Compiler<'t> {
     fn all(&mut self) -> Out<()> {
         let config = self.config;
         let main = self.tree(0);
+        self.extended(0, main.main_module());
+        for tree in 0..self.sources.len() {
+            let t = self.tree(tree);
+            let all: Vec<_> = t.instances().iter().filter_map(|i| self.module(t.text(i.module), tree)).collect();
+            self.instanced.extend(all.into_iter().map(|m| m.0));
+        }
         self.replace()?;
         let root = self.module_ctx(0, main.main_module())?;
-        for (name, c, line) in &config.constants {
-            if let Constant::Is { module: None, .. } = c
-                && !self.ctxs[root].contains_key(name.as_str())
-            {
-                return fault(format!("the config's line {line} replaces `{name}`, which the spec's module doesn't have"));
-            }
-            if !self.ctxs.iter().any(|c| c.contains_key(name.as_str())) {
-                self.p.unused.push((name.clone(), *line));
-            }
-        }
+        self.lines_count(root)?;
+        self.lines_hold(root)?;
         let scope = Scope { names: None, ctx: root, tree: 0, primed: false };
+        self.constants_first()?;
         for (e, ctx, tree) in std::mem::take(&mut self.assumes) {
             let scope = Scope { names: None, ctx, tree, primed: false };
             let root = self.root(|c| c.expr(e, &scope))?;
@@ -469,7 +503,17 @@ impl<'t> Compiler<'t> {
 
     /// The body of a definition without parameters that the config names, and where it is.
     fn asked(&mut self, name: &'t str, line: usize, scope: &Scope<'t>) -> Out<(ExprId, Scope<'t>)> {
-        match self.find(name, scope) {
+        // As in TLC, a line that names a module says nothing of what the config asks for.
+        let own = |name: &str| self.ctxs[scope.ctx].get(name).map(|n| (&n.own, n.bind.clone()));
+        let bind = match own(name) {
+            Some((_, Bind::Other(other))) if self.config.constants.iter().any(|(n, c, _)| n == name && precedence(c) == (true, true)) => {
+                own(other).map(|o| o.0.clone())
+            }
+            Some((own, Bind::Other(_))) => Some(own.clone()),
+            Some((_, bind)) => Some(bind),
+            None => None,
+        };
+        match bind {
             Some(Bind::Def(g)) => {
                 let def = &self.tree(g.tree)[g.def];
                 if def.params.is_empty() && def.fn_bounds.is_empty() {
@@ -514,31 +558,61 @@ impl<'t> Compiler<'t> {
         Some((other, self.tree(other).main_module()))
     }
 
-    /// Where `name`, as module `module` of `tree` sees it, is defined: the tree and the definition, and
-    /// whether the module has a copy of its own, as of an unnamed instance of a module that declares anything.
-    fn defines(&self, tree: usize, module: ModuleId, name: &str, seen: &mut HashSet<(usize, u32)>) -> Option<((usize, u32), bool)> {
-        if !seen.insert((tree, module.number().get())) {
-            return None;
+    /// The definitions that module `module` of `tree` sees, and which of them are the same, as SANY has it: a
+    /// module extended or instanced twice has them once, and where two have one name, the first is it.
+    fn known(&mut self, tree: usize, module: ModuleId) -> Rc<HashMap<&'t str, Known<'t>>> {
+        let at = (tree, module.number().get());
+        if let Some(known) = self.known.get(&at) {
+            return known.clone();
         }
+        // For a module that uses itself, which is refused elsewhere.
+        self.known.insert(at, Rc::default());
         let t = self.tree(tree);
         let m = &t[module];
-        let own = m.units.iter().find_map(|u| match u {
-            Unit::Def(d) if t.name(t[*d].name) == name => Some(((tree, d.number().get()), false)),
-            _ => None,
-        });
-        let extended = m.extends.iter().map(|&e| (t.text(e), false));
-        let instanced = m.units.iter().filter_map(|u| match u {
-            Unit::Instance { instance, .. } => Some((t.text(t[*instance].module), true)),
-            _ => None,
-        });
-        own.or_else(|| {
-            let mut others = extended.chain(instanced).filter(|(n, _)| standard(n).is_none());
-            others.find_map(|(n, instanced)| {
-                let (tree, module) = self.module(n, tree)?;
-                let (def, copy) = self.defines(tree, module, name, seen)?;
-                Some((def, copy || instanced && self.declares(tree, module, &mut HashSet::new())))
-            })
-        })
+        let free = !self.declares(tree, module, &mut HashSet::new());
+        let mut all: HashMap<&'t str, Known<'t>> = HashMap::new();
+        for &extended in &m.extends {
+            for (&name, k) in self.known_in(t.text(extended), tree).0.iter().filter(|(_, k)| !k.local) {
+                all.entry(name).or_insert_with(|| k.clone());
+            }
+        }
+        for unit in &m.units {
+            match unit {
+                Unit::Def(d) if !matches!(t[t[*d].body], Expr::Instance(_)) => {
+                    let id = Which::Def(tree, d.number().get());
+                    all.entry(t.name(t[*d].name)).or_insert_with(|| Known { id, says: vec![id], local: t[*d].local, free });
+                }
+                Unit::Instance { instance, local } => {
+                    let (of, of_free) = self.known_in(t.text(t[*instance].module), tree);
+                    for (&name, k) in of.iter().filter(|(_, k)| !k.local) {
+                        let id = Which::Copy(at.0, at.1, name);
+                        all.entry(name).or_insert_with(|| match (of_free || k.free, *local) {
+                            (true, false) => k.clone(),
+                            (true, true) => Known { id, local: true, ..k.clone() },
+                            // With what the instance says of the constants and variables around it.
+                            (false, local) => Known { id, says: std::iter::once(id).chain(k.says.iter().copied()).collect(), local, free },
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let all = Rc::new(all);
+        self.known.insert(at, all.clone());
+        all
+    }
+
+    /// [`Compiler::known`] of the module `name`, as `tree` sees it, and whether it has no constant or variable.
+    fn known_in(&mut self, name: &str, tree: usize) -> (Rc<HashMap<&'t str, Known<'t>>>, bool) {
+        if let Some(lists) = standard(name) {
+            let all = lists.iter().copied().flatten().map(|&(op, _)| {
+                let id = Which::Standard(op);
+                (op, Known { id, says: vec![id], local: false, free: true })
+            });
+            return (Rc::new(all.collect()), true);
+        }
+        let Some((tree, module)) = self.module(name, tree) else { return (Rc::default(), true) };
+        (self.known(tree, module), !self.declares(tree, module, &mut HashSet::new()))
     }
 
     /// Whether the module or one it extends has a constant or a variable.
@@ -552,36 +626,289 @@ impl<'t> Compiler<'t> {
             || m.extends.iter().any(|&e| self.module(t.text(e), tree).is_some_and(|(tree, m)| self.declares(tree, m, seen)))
     }
 
-    /// Says what the config puts in place of each definition it names, wherever that definition is used, an
-    /// instanced module too.
-    fn replace(&mut self) -> Out<()> {
-        let config = self.config;
-        let root = (0, self.tree(0).main_module());
-        // The lines for a definition, and those for a module's copy of one.
-        let mut lines: BTreeMap<(usize, u32), Lines<'t>> = BTreeMap::new();
-        let mut copies: BTreeMap<(usize, u32, &'t str), (ModuleId, Lines<'t>)> = BTreeMap::new();
-        for (name, c, _) in &config.constants {
+    /// What the config has in place of the constants, which TLC works out before the first state.
+    fn constants_first(&mut self) -> Out<()> {
+        for (name, ctx, tree) in std::mem::take(&mut self.put_in) {
+            let scope = Scope { names: None, ctx, tree, primed: false };
+            let Some(bind) = self.find(name, &scope) else {
+                return fault(format!("the config has something in place of the constant `{name}` that the spec doesn't define"));
+            };
+            let root = self.root(|c| c.used(&bind, &[], &scope))?;
+            self.p.constants.push(root);
+        }
+        Ok(())
+    }
+
+    /// Fails where a line of the config replaces what isn't there.
+    fn lines_count(&mut self, root: usize) -> Out<()> {
+        for (name, c, line) in &self.config.constants {
             let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
-            let of = module.as_ref().map_or(Some(root), |m| self.module(m, 0));
-            let Some((tree, m)) = of else { continue };
-            match self.defines(tree, m, name, &mut HashSet::new()) {
-                Some((def, false)) => lines.entry(def).or_default().push((name, c)),
-                Some((_, true)) => copies.entry((tree, m.number().get(), name)).or_insert((m, Vec::new())).1.push((name, c)),
-                None => {}
+            let known = match module {
+                None => {
+                    self.ctxs[root].get(name.as_str()).is_some_and(|n| n.of == Of::Declared && !matches!(n.bind, Bind::Var(_)))
+                        || self.lines_of(None, name).is_some()
+                }
+                Some(m) => self.lines_of(Some(m), name).is_some(),
+            };
+            match (c, module) {
+                _ if known => {}
+                (Constant::Is { .. }, None) => {
+                    return fault(format!("the config's line {line} replaces `{name}`, which the spec's module doesn't have"));
+                }
+                (Constant::Is { .. }, Some(m)) => {
+                    return fault(format!("the config's line {line} replaces `{name}` of the module `{m}`, which the spec doesn't have"));
+                }
+                _ => self.p.unused.push((name.clone(), *line)),
             }
         }
-        for (def, all) in lines {
-            if let Some(bind) = self.chosen(&all)? {
-                self.replaced.insert(def, bind);
+        Ok(())
+    }
+
+    /// Fails where a line `A <- B` of the config is one that TLC refuses, whether or not `A` is used.
+    fn lines_hold(&mut self, root: usize) -> Out<()> {
+        let config = self.config;
+        let is = |of: Option<&str>, name: &str| {
+            let same =
+                |(n, c, _): &&(String, Constant, usize)| n == name && matches!(c, Constant::Is { module, .. } if module.as_deref() == of);
+            config.constants.iter().any(|l| same(&l))
+        };
+        for (name, c, line) in &config.constants {
+            let Constant::Is { module, name: other } = c else { continue };
+            let module = module.as_deref();
+            let wrong = |why: &str| fault(format!("the config's line {line} has `{other}` in place of `{name}`, {why}"));
+            if is(module, other) || is(None, other) {
+                return wrong(&format!("and another line has something in place of `{other}`"));
             }
-            let scoped: Lines<'t> = all.into_iter().filter(|(_, c)| !precedence(c).0).collect();
-            if let Some(bind) = self.chosen(&scoped)? {
-                self.scoped.insert(def, bind);
+            if self.lines_of(None, other).is_some_and(|(_, says)| self.rewritten.contains_key(&says)) {
+                return wrong(&format!("and another line has something in place of what `{other}` says: that can't be checked yet"));
+            }
+            let Some(by) = self.ctxs[root].get(other.as_str()).filter(|n| n.of != Of::Around).cloned() else {
+                return wrong("and the spec's module has nothing of that name");
+            };
+            let takes = match &by.bind {
+                Bind::Def(g) => Some(self.tree(g.tree)[g.def].params.len()),
+                Bind::Const(_) | Bind::Builtin(_) => None,
+                _ if by.of == Of::Declared && !matches!(by.bind, Bind::Var(_)) => None,
+                Bind::Other(_) => None,
+                _ => return wrong("which isn't a definition"),
+            };
+            let of = self.lines_of(module, name).map(|(_, says)| says);
+            let declared = self.ctxs[root].get(name.as_str()).filter(|n| n.of == Of::Declared && module.is_none()).and_then(|n| n.site);
+            let wants = match (declared, of) {
+                (Some(site), _) => self.declared_at(site).map(|d| d.arity as usize),
+                (None, Some(Which::Def(tree, n))) => self.def_by(tree, n).map(|d| d.params.len()),
+                (None, Some(Which::Standard("Nat" | "Int" | "Real" | "Infinity" | "STRING" | "BOOLEAN" | "Any"))) => Some(0),
+                _ => None,
+            };
+            if let (Some(takes), Some(wants)) = (takes, wants)
+                && takes != wants
+            {
+                return wrong("which takes another number of arguments");
             }
         }
-        for ((tree, module, name), (_, all)) in copies {
+        Ok(())
+    }
+
+    fn declared_at(&self, (tree, at): (usize, u32)) -> Option<&'t Decl> {
+        let units = self.tree(tree).modules().iter().flat_map(|m| &m.units);
+        let mut all = units.filter_map(|u| if let Unit::Constants(all) = u { Some(all) } else { None }).flatten();
+        all.find(|d| place_of(d) == at)
+    }
+
+    fn def_by(&self, tree: usize, number: u32) -> Option<&'t Def> {
+        let t = self.tree(tree);
+        let mut units = t.modules().iter().flat_map(|m| &m.units);
+        units.find_map(|u| if let Unit::Def(d) = u { (d.number().get() == number).then(|| &t[*d]) } else { None })
+    }
+
+    /// Notes the module and those it extends in [`Compiler::root`].
+    fn extended(&mut self, tree: usize, module: ModuleId) {
+        if self.root.insert((tree, module.number().get())) {
+            let t = self.tree(tree);
+            let all: Vec<_> = t[module].extends.iter().filter_map(|&e| self.module(t.text(e), tree)).collect();
+            for (tree, m) in all {
+                self.extended(tree, m);
+            }
+        }
+    }
+
+    /// The constants and variables that `e` may read, by name, and whether each is a variable; `!` for what isn't
+    /// followed, a part of an instance.
+    fn reads(&self, e: ExprId, tree: usize, ctx: usize, seen: &mut HashSet<(usize, usize, u32)>, all: &mut HashMap<&'t str, bool>) {
+        let t = self.tree(tree);
+        let mut todo = vec![e];
+        while let Some(e) = todo.pop() {
+            if !seen.insert((ctx, tree, e.number().get())) {
+                continue;
+            }
+            t.parts(e, &mut |p| todo.push(p));
+            let name = match t[e] {
+                Expr::Name(_) => t.word(e),
+                Expr::Call(head, _) => {
+                    todo.push(head);
+                    continue;
+                }
+                Expr::Member(..) | Expr::Instance(_) => {
+                    all.insert("!", true);
+                    continue;
+                }
+                Expr::Let(parts, _) => {
+                    todo.extend(t.let_defs(parts).flat_map(|d| t.inside(d)));
+                    continue;
+                }
+                ref e => match symbol(e) {
+                    Some(op) => op,
+                    None => continue,
+                },
+            };
+            let mut bind = self.within(ctx, name);
+            if let Some(Bind::Other(other)) = bind {
+                bind = self.ctxs[0].get(other).map(|n| &n.bind);
+            }
+            match bind {
+                Some(Bind::Def(g)) => {
+                    let t = self.tree(g.tree);
+                    for e in t.inside(g.def) {
+                        self.reads(e, g.tree, g.ctx, seen, all);
+                    }
+                }
+                Some(Bind::Var(_) | Bind::Mapped(..)) => _ = all.insert(name, true),
+                Some(Bind::Instance(_) | Bind::Other(_)) => _ = all.insert("!", true),
+                None | Some(Bind::Builtin(_)) => {}
+                Some(_) => _ = all.entry(name).or_insert(false),
+            }
+        }
+    }
+
+    /// Whether what an instance has for a constant or a variable is what the spec's module has.
+    fn is_same(&self, name: &str, bind: &Bind<'t>) -> bool {
+        let Some(root) = self.ctxs[0].get(name).and_then(|n| self.standing(&n.bind)) else { return false };
+        match (bind, &root) {
+            (Bind::Const(a), Bind::Const(b)) => a == b,
+            (Bind::Var(a), Bind::Var(b)) => a == b,
+            (Bind::Builtin(a), Bind::Builtin(b)) => a == b,
+            (Bind::Def(a), Bind::Def(b)) => (a.ctx, a.tree, a.def) == (b.ctx, b.tree, b.def),
+            _ => false,
+        }
+    }
+
+    /// Notes that the instance has something else in place of a constant or a variable of the spec's module.
+    fn moves(&self, w: &Instanced<'t>, at: (usize, ModuleId), name: &'t str, bind: &Bind<'t>) {
+        if self.root.contains(&(at.0, at.1.number().get())) && !self.is_same(name, bind) {
+            w.moved.borrow_mut().insert(name);
+        }
+    }
+
+    /// Finds where TLC doesn't put what an instance says in place of the spec's constants: it works out a definition
+    /// of a module that the spec extends once, with the spec's own.
+    fn note_moved(&mut self, ctx: usize, w: &Instanced<'t>) {
+        let mut moved = w.moved.take();
+        if !moved.is_empty() {
+            let ctxs: Vec<usize> = w.made.borrow().values().copied().chain([ctx]).collect();
+            let mut stale = HashSet::new();
+            for named in ctxs.iter().flat_map(|&c| self.ctxs[c].values()) {
+                let Bind::Def(g) = &named.own else { continue };
+                let t = self.tree(g.tree);
+                if !t[g.def].params.is_empty()
+                    || self.instanced.contains(&g.tree)
+                    || !self.root.contains(&(g.tree, t.main_module().number().get()))
+                {
+                    continue;
+                }
+                let mut reads = HashMap::new();
+                let mut seen = HashSet::new();
+                for e in t.inside(g.def) {
+                    self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+                }
+                let varies = reads.iter().any(|(&n, &v)| v && n != "!");
+                if !varies && (reads.contains_key("!") || reads.keys().any(|n| moved.contains(n))) {
+                    stale.insert((g.tree, g.def.number().get()));
+                }
+            }
+            self.stale.insert(ctx, stale);
+        }
+        if let Some(around) = self.moved.get(&self.instance_of(w.scope.ctx)) {
+            moved.extend(around);
+        }
+        if !moved.is_empty() {
+            self.moved.insert(ctx, moved);
+        }
+    }
+
+    /// Fails for a name of a definition that the config puts in place of another, used in an instance that has
+    /// something else for what it reads: TLC reads that then, and not the spec's own.
+    fn stands_here(&mut self, bind: &Bind<'t>, ctx: usize) -> Out<()> {
+        let Bind::Other(other) = *bind else { return Ok(()) };
+        let at = self.instance_of(ctx);
+        let Some(moved) = self.moved.get(&at) else { return Ok(()) };
+        if self.right.contains(&(at, other)) {
+            return Ok(());
+        }
+        if let Some(Bind::Def(g)) = self.ctxs[0].get(other).map(|n| &n.bind) {
+            let mut reads = HashMap::new();
+            let mut seen = HashSet::new();
+            for e in self.tree(g.tree).inside(g.def) {
+                self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+            }
+            if reads.contains_key("!") || reads.keys().any(|n| moved.contains(n)) {
+                return fault(format!(
+                    "`{other}`, which the config has in place of a definition, is used in an instance that has something else for what it reads: that can't be checked yet"
+                ));
+            }
+        }
+        self.right.insert((at, other));
+        Ok(())
+    }
+
+    /// The definition that a line of the config for `name` is about, and what it says: of the spec's module, or of
+    /// `module`.
+    fn lines_of(&mut self, module: Option<&str>, name: &str) -> Option<(Which<'t>, Which<'t>)> {
+        let known = match module {
+            None => self.known(0, self.tree(0).main_module()),
+            Some(m) if standard(m).is_some() && !crate::modules::uses(self.sources, m) => return None,
+            // One that is nested is no module to a config.
+            Some(m) if self.module(m, 0).is_some_and(|(tree, m)| m != self.tree(tree).main_module()) => return None,
+            Some(m) => self.known_in(m, 0).0,
+        };
+        known.get(name).map(|k| (k.id, k.says[0]))
+    }
+
+    /// Finds what the config puts in place of each definition it names. As in TLC, a line that names no module is
+    /// about the definition that the spec's module sees, wherever that is used; one that does is about what the
+    /// definition says, in each copy of it too.
+    fn replace(&mut self) -> Out<()> {
+        // In the config's order, for the same answer on each run.
+        let mut lines: Vec<((Which<'t>, bool), Lines<'t>)> = Vec::new();
+        for (name, c, _) in &self.config.constants {
+            let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
+            let Some((id, says)) = self.lines_of(module.as_deref(), name) else { continue };
+            // TLC puts its own code for a standard module over such a value.
+            let ours = match says {
+                Which::Standard(_) => true,
+                Which::Def(tree, _) | Which::Copy(tree, ..) => self.sources[tree].own,
+            };
+            if ours && matches!((c, module), (Constant::Value { .. }, Some(_))) {
+                continue;
+            }
+            let of = (if module.is_none() { id } else { says }, module.is_none());
+            match lines.iter_mut().find(|l| l.0 == of) {
+                Some(l) => l.1.push((name, c)),
+                None => lines.push((of, vec![(name, c)])),
+            }
+        }
+        for ((id, whole), all) in lines {
+            let module = |c: &'t Constant| {
+                let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
+                module.as_deref()
+            };
+            if !whole && all.iter().any(|(_, c)| module(c) != module(all[0].1)) {
+                return fault(format!(
+                    "the config has lines for `{}` of two modules, and it is one definition: that can't be checked yet",
+                    all[0].0
+                ));
+            }
             if let Some(bind) = self.chosen(&all)? {
-                self.renamed.entry((tree, module)).or_default().push((name, bind));
+                if whole { &mut self.replaced } else { &mut self.rewritten }.insert(id, bind);
             }
         }
         Ok(())
@@ -596,18 +923,60 @@ impl<'t> Compiler<'t> {
         })
     }
 
-    /// Names a constant or an operator of a standard module, or what the config has in its place.
-    fn give(&mut self, ctx: usize, name: &'t str, bind: Bind<'t>, module: &str) -> Out<()> {
-        let of_module =
-            |c: &Constant| !matches!(c, Constant::Is { module: Some(m), .. } | Constant::Value { module: Some(m), .. } if m != module);
-        let given = self.config.constants.iter().filter(|(n, c, _)| n == name && of_module(c)).max_by_key(|(_, c, _)| precedence(c));
-        let bind = match given {
-            Some((_, Constant::Value { value, .. }, _)) => Bind::Const(given_value(&self.p.values, value)?),
-            Some((_, Constant::Is { name: other, .. }, _)) if other != name => Bind::Other(other),
-            _ => bind,
-        };
-        self.ctxs[ctx].insert(name, bind);
-        Ok(())
+    /// What the config gives the constant `name`: a line that names a module says nothing of one, as in TLC.
+    fn given_constant(&mut self, name: &'t str) -> Out<Bind<'t>> {
+        let lines = self.config.constants.iter().filter(|(n, c, _)| n == name && precedence(c).0);
+        let lines: Lines<'t> = lines.map(|(n, c, _)| (n.as_str(), c)).collect();
+        match self.chosen(&lines)? {
+            Some(bind) => Ok(bind),
+            None => fault(format!("the config gives the constant `{name}` no value")),
+        }
+    }
+
+    /// Names something in `ctx`, unless it has the name: the first counts. What is around a nested module is not in it.
+    fn put(&mut self, ctx: usize, name: &'t str, entry: Entry<'t>) {
+        let has = &mut self.ctxs[ctx];
+        if has.get(name).is_none_or(|n| n.of == Of::Around) {
+            has.insert(name, entry);
+        }
+    }
+
+    /// The definition `id`, which stands for `bind` where the config says nothing of it.
+    fn define(&self, id: Which<'t>, bind: Bind<'t>, of: Of) -> Entry<'t> {
+        let rewritten = self.rewritten.get(&id).cloned();
+        let odd = rewritten.is_some() || matches!(id, Which::Standard(_));
+        let plain = rewritten.unwrap_or_else(|| bind.clone());
+        Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None }
+    }
+
+    /// Gives `ctx`, of the module, the names that an unnamed instance in it has.
+    fn import(&mut self, ctx: usize, (tree, module): (usize, ModuleId), from: usize, local: bool) {
+        let known = self.known(tree, module);
+        let of = if local { Of::Local } else { Of::Defined };
+        let all: Vec<_> = self.ctxs[from].iter().filter(|(_, n)| n.of == Of::Defined).map(|(&n, b)| (n, b.clone())).collect();
+        for (name, named) in all {
+            let named = match known.get(name).map(|k| k.id) {
+                Some(id @ Which::Copy(..)) => {
+                    let copy = self.define(id, named.plain, of);
+                    Entry { own: named.own, odd: copy.odd || named.odd, ..copy }
+                }
+                _ => Entry { of, ..named },
+            };
+            self.put(ctx, name, named);
+        }
+    }
+
+    /// The context of a standard module.
+    fn standard_ctx(&mut self, name: &'t str) -> Option<usize> {
+        let lists = standard(name)?;
+        if let Some(&ctx) = self.standard.get(name) {
+            return Some(ctx);
+        }
+        let all = lists.iter().copied().flatten();
+        let all = all.map(|&(op, b)| (op, self.define(Which::Standard(op), Bind::Builtin(b), Of::Defined))).collect();
+        self.ctxs.push(all);
+        self.standard.insert(name, self.ctxs.len() - 1);
+        Some(self.ctxs.len() - 1)
     }
 
     /// Names everything that the module defines, declares and extends. In an instance, what it declares is
@@ -615,11 +984,14 @@ impl<'t> Compiler<'t> {
     fn fill(&mut self, ctx: usize, tree: usize, module: ModuleId, with: Option<&Instanced<'t>>) -> Out<()> {
         let t = self.tree(tree);
         let m = &t[module];
-        let own = t.text(m.name);
+        self.ours.extend(self.sources[tree].own.then_some(ctx));
         // A nested module sees what is around it.
-        if with.is_none() && module != t.main_module() {
-            let outer = self.module_ctx(tree, t.main_module())?;
-            let around: Vec<_> = self.ctxs[outer].iter().map(|(&n, b)| (n, b.clone())).collect();
+        if module != t.main_module() {
+            let outer = match with {
+                Some(w) if w.scope.tree == tree => w.scope.ctx,
+                _ => self.module_ctx(tree, t.main_module())?,
+            };
+            let around: Vec<_> = self.ctxs[outer].iter().map(|(&n, b)| (n, Entry { of: Of::Around, ..b.clone() })).collect();
             self.ctxs[ctx].extend(around);
         }
         for &extended in &m.extends {
@@ -632,15 +1004,17 @@ impl<'t> Compiler<'t> {
                     for d in decls {
                         let name = t.name(d.name);
                         self.at = (crate::lexer::small(tree), place_of(d));
-                        if let Some(w) = with {
+                        let bind = if let Some(w) = with {
                             let bind = self.instanced(w, name)?;
-                            self.ctxs[ctx].insert(name, bind);
-                            continue;
+                            self.moves(w, (tree, module), name, &bind);
+                            bind
+                        } else {
+                            self.given_constant(name)?
+                        };
+                        if with.is_none() && d.arity == 0 && matches!(bind, Bind::Other(_)) {
+                            self.put_in.push((name, ctx, tree));
                         }
-                        self.give(ctx, name, Bind::Symbol(Tok::Bang), own)?;
-                        if let Some(Bind::Symbol(Tok::Bang)) = self.ctxs[ctx].get(name) {
-                            return fault(format!("the config gives the constant `{name}` no value"));
-                        }
+                        self.put(ctx, name, Entry::declared(bind, tree, place_of(d)));
                     }
                 }
                 Unit::Variables(names) => {
@@ -649,25 +1023,27 @@ impl<'t> Compiler<'t> {
                         self.at = (crate::lexer::small(tree), v.from);
                         let bind = if let Some(w) = with {
                             let bind = self.instanced(w, name)?;
+                            self.moves(w, (tree, module), name, &bind);
                             // Two that stand for one variable still have a next value each.
-                            let taken = |v| self.ctxs[ctx].iter().any(|(&n, b)| n != name && matches!(b, Bind::Var(u) if *u == v));
+                            let taken = |v| w.taken.borrow().iter().any(|&(n, u)| n != name && u == v);
                             if let Bind::Var(v) = bind
                                 && !taken(v)
                             {
+                                w.taken.borrow_mut().push((name, v));
                                 bind
                             } else {
                                 self.p.mapped += 1;
                                 let next = crate::lexer::small(VARS) - self.p.mapped.min(crate::lexer::small(VARS));
-                                Bind::Mapped(next, ctx, Rc::new(bind))
+                                Bind::Mapped(next, self.instance_of(ctx), Rc::new(bind))
                             }
-                        } else if let Some(Bind::Var(v)) = self.ctxs[ctx].get(name) {
+                        } else if self.ctxs[ctx].get(name).is_some_and(|n| matches!(n.bind, Bind::Var(_))) {
                             // Declared twice, here or in a module this one extends, it is still one.
-                            Bind::Var(*v)
+                            continue;
                         } else {
                             self.p.vars.push(name.to_owned());
                             Bind::Var(crate::lexer::small(self.p.vars.len() - 1))
                         };
-                        self.ctxs[ctx].insert(name, bind);
+                        self.put(ctx, name, Entry::declared(bind, tree, v.from));
                     }
                 }
                 Unit::Def(d) => {
@@ -675,25 +1051,22 @@ impl<'t> Compiler<'t> {
                     let name = t.name(def.name);
                     let bind = if let Expr::Instance(i) = t[def.body] {
                         let scope = Scope { names: None, ctx, tree, primed: false };
+                        self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
                     } else {
                         Bind::Def(Rc::new(Global { ctx, tree, def: *d }))
                     };
-                    let bind = self.in_place(ctx, name, (tree, d.number().get()), bind);
-                    self.ctxs[ctx].insert(name, bind);
+                    let of = if def.local { Of::Local } else { Of::Defined };
+                    let named = self.define(Which::Def(tree, d.number().get()), bind, of);
+                    self.put(ctx, name, named);
                 }
-                Unit::Instance { instance, .. } => {
+                Unit::Instance { instance, local } => {
                     let i = &t[*instance];
-                    let name = t.text(i.module);
                     self.at = (crate::lexer::small(tree), i.module.from);
-                    if standard(name).is_some() {
-                        self.extend(ctx, tree, name, with)?;
-                        continue;
-                    }
                     let scope = Scope { names: None, ctx, tree, primed: false };
+                    self.outside.insert((tree, instance.number().get()));
                     let inner = self.instance_ctx(*instance, &scope)?;
-                    self.copies(name, tree, inner, ctx);
-                    self.export(inner, ctx);
+                    self.import(ctx, (tree, module), inner, *local);
                 }
                 Unit::Assume(name, e) => {
                     if with.is_none() {
@@ -711,75 +1084,58 @@ impl<'t> Compiler<'t> {
                 _ => {}
             }
         }
-        self.replace_in(ctx, tree, module);
         Ok(())
-    }
-
-    /// Puts what the config says of names, not definitions, in place in `ctx`, a module's.
-    fn replace_in(&mut self, ctx: usize, tree: usize, module: ModuleId) {
-        let t = self.tree(tree);
-        let own = t.text(t[module].name);
-        // `Op <- [M]Other`, whatever module of `M`'s it is from.
-        for (name, c, _) in &self.config.constants {
-            if let Constant::Is { module: Some(m), name: other } = c
-                && m == own
-                && self.ctxs[ctx].contains_key(name.as_str())
-                // A definition's is in `replaced`, where what the config says of it is weighed together.
-                && self.defines(tree, module, name, &mut HashSet::new()).is_none()
-            {
-                self.ctxs[ctx].insert(name, Bind::Other(other));
-            }
-        }
-        for (name, bind) in self.renamed.get(&(tree, module.number().get())).into_iter().flatten() {
-            self.ctxs[ctx].insert(name, bind.clone());
-        }
     }
 
     /// Names what an assumption or a theorem says.
     fn fact(&mut self, ctx: usize, tree: usize, name: &'t str, e: ExprId) {
         let scope = Scope { names: None, ctx, tree, primed: false };
-        self.ctxs[ctx].insert(name, Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope })));
+        let bind = Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope }));
+        self.put(ctx, name, Entry::new(bind, Of::Defined));
     }
 
-    /// What the config has in place of the definition `at`, or `bind`; and notes what `I!Op` is where they differ.
-    fn in_place(&mut self, ctx: usize, name: &'t str, at: (usize, u32), bind: Bind<'t>) -> Bind<'t> {
-        let Some(replaced) = self.replaced.get(&at) else { return bind };
-        self.members.insert((ctx, name), self.scoped.get(&at).cloned().unwrap_or(bind));
-        replaced.clone()
-    }
-
-    /// Where an instance of the module `name` has its own copy of the definitions, its names are what `I!Op` is.
-    fn copies(&mut self, name: &str, tree: usize, inner: usize, ctx: usize) {
-        if self.module(name, tree).is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new())) {
-            let own: Vec<_> = self.members.iter().filter(|((c, _), _)| *c == inner).map(|(&(_, n), b)| (n, b.clone())).collect();
-            for (name, bind) in own {
-                self.ctxs[ctx].entry(name).or_insert(bind);
+    /// Gives `ctx` the names of a module that its own extends. In an instance that module has a context of its own too,
+    /// one however often it is extended.
+    fn extend(&mut self, ctx: usize, tree: usize, name: &'t str, with: Option<&Instanced<'t>>) -> Out<()> {
+        let from = if let Some(from) = self.standard_ctx(name) {
+            from
+        } else {
+            let Some((other, module)) = self.module(name, tree) else { return fault(format!("no module `{name}`")) };
+            if let Some(w) = with { self.part_ctx(ctx, other, module, w)? } else { self.module_ctx(other, module)? }
+        };
+        let all = self.ctxs[from].iter().filter(|(_, n)| matches!(n.of, Of::Defined | Of::Declared));
+        let all: Vec<_> = all.map(|(&n, b)| (n, b.clone())).collect();
+        for (name, named) in all {
+            let twice = |n: &Entry<'t>| n.of == Of::Declared && named.of == Of::Declared && n.site != named.site;
+            if self.ctxs[ctx].get(name).is_some_and(twice) {
+                return fault(format!(
+                    "two of the modules that this one extends declare `{name}`: to TLC they are two, and only one of them has a value"
+                ));
             }
+            self.put(ctx, name, named);
         }
-    }
-
-    /// Gives `to` the names that `from` has.
-    fn export(&mut self, from: usize, to: usize) {
-        let names: Vec<_> = self.ctxs[from].iter().map(|(&n, b)| (n, b.clone())).collect();
-        for (name, bind) in names {
-            self.ctxs[to].entry(name).or_insert(bind);
-        }
-    }
-
-    fn extend(&mut self, ctx: usize, tree: usize, name: &str, with: Option<&Instanced<'t>>) -> Out<()> {
-        if let Some(lists) = standard(name) {
-            for &(op, builtin) in lists.iter().copied().flatten() {
-                self.give(ctx, op, Bind::Builtin(builtin), name)?;
-            }
-            return Ok(());
-        }
-        let Some((other, module)) = self.module(name, tree) else { return fault(format!("no module `{name}`")) };
-        if with.is_some() {
-            return self.fill(ctx, other, module, with);
-        }
-        let from = self.module_ctx(other, module)?;
-        self.export(from, ctx);
         Ok(())
+    }
+
+    fn part_ctx(&mut self, of: usize, tree: usize, module: ModuleId, with: &Instanced<'t>) -> Out<usize> {
+        let at = (tree, module.number().get());
+        if let Some(&ctx) = with.made.borrow().get(&at) {
+            return Ok(ctx);
+        }
+        let ctx = self.ctxs.len();
+        self.ctxs.push(HashMap::new());
+        with.made.borrow_mut().insert(at, ctx);
+        self.parts.insert(ctx, self.instance_of(of));
+        if self.inner.contains(&of) {
+            self.inner.insert(ctx);
+        }
+        self.fill(ctx, tree, module, Some(with))?;
+        Ok(ctx)
+    }
+
+    /// The context of the instance that `ctx` is a part of, or `ctx`.
+    fn instance_of(&self, ctx: usize) -> usize {
+        self.parts.get(&ctx).copied().unwrap_or(ctx)
     }
 
     /// The context of `INSTANCE M WITH ...` where `scope` is.
@@ -797,6 +1153,9 @@ impl<'t> Compiler<'t> {
         let t = self.tree(scope.tree);
         let instance = &t[i];
         let name = t.text(instance.module);
+        if let Some(ctx) = self.standard_ctx(name) {
+            return Ok(ctx);
+        }
         let ctx = self.ctxs.len();
         self.ctxs.push(HashMap::new());
         if scope.names.is_none() {
@@ -808,13 +1167,19 @@ impl<'t> Compiler<'t> {
         if scope.names.is_some() || self.inner.contains(&scope.ctx) {
             self.inner.insert(ctx);
         }
-        let with = Instanced { with: instance.with.iter().map(|&(n, e)| (t.name(n), e)).collect(), scope: scope.clone() };
-        if standard(name).is_some() {
-            self.extend(ctx, scope.tree, name, None)?;
-            return Ok(ctx);
-        }
+        let with = Instanced {
+            with: instance.with.iter().map(|&(n, e)| (t.name(n), e)).collect(),
+            scope: scope.clone(),
+            made: RefCell::default(),
+            taken: RefCell::default(),
+            moved: RefCell::default(),
+        };
         let Some((tree, module)) = self.module(name, scope.tree) else { return fault(format!("no module `{name}`")) };
+        if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
+            return fault("an instance in a LET of a module within this one: SANY fails for that");
+        }
         self.fill(ctx, tree, module, Some(&with))?;
+        self.note_moved(ctx, &with);
         Ok(ctx)
     }
 
@@ -839,13 +1204,19 @@ impl<'t> Compiler<'t> {
             }
             local = l.next.as_ref();
         }
-        match self.ctxs[scope.ctx].get(name)? {
-            Bind::Other(other) => match self.ctxs[0].get(other)? {
-                Bind::Other(_) => None,
-                b => Some(b.clone()),
-            },
-            b => Some(b.clone()),
-        }
+        self.standing(self.within(scope.ctx, name)?)
+    }
+
+    /// What `name` is to the text of the module with this context. TLC has code of its own for its standard modules,
+    /// so what the config has in place of a name changes nothing inside one of tlala's.
+    fn within(&self, ctx: usize, name: &str) -> Option<&Bind<'t>> {
+        self.ctxs[ctx].get(name).map(|n| if self.ours.contains(&ctx) { &n.own } else { &n.bind })
+    }
+
+    /// What `bind` is, where it may be the name of another in the spec's module, or nothing where that isn't one.
+    fn standing(&self, bind: &Bind<'t>) -> Option<Bind<'t>> {
+        let Bind::Other(other) = bind else { return Some(bind.clone()) };
+        self.ctxs[0].get(other).map(|n| &n.bind).filter(|b| !matches!(b, Bind::Other(_))).cloned()
     }
 
     /// What a name, an operator's symbol or `I!Op` stands for.
@@ -855,7 +1226,18 @@ impl<'t> Compiler<'t> {
             return self.member(head, part, scope);
         }
         let name = t.word(e);
+        if self.moved.contains_key(&self.instance_of(scope.ctx))
+            && let Some(bind) = self.within(scope.ctx, name).cloned()
+        {
+            self.stands_here(&bind, scope.ctx)?;
+        }
         match self.find(name, scope) {
+            Some(Bind::Def(g)) if self.stale.get(&self.instance_of(g.ctx)).is_some_and(|s| s.contains(&(g.tree, g.def.number().get()))) => {
+                fault(format!(
+                    "`{name}` reads a constant that this instance has something else for, and TLC gives it the value it has in the spec's module: that isn't what the spec says, so it can't be checked"
+                ))
+            }
+            Some(Bind::Unread) => fault(format!("`{name}` is used in its LET before it is defined there: that can't be checked yet")),
             Some(b) => Ok(b),
             None if is_language(t[e]) => Ok(Bind::Symbol(if let Expr::Op(op) = t[e] { op } else { Tok::Bang })),
             None => fault(format!("`{name}` isn't defined{}", hint(name))),
@@ -871,7 +1253,17 @@ impl<'t> Compiler<'t> {
         };
         let c = match self.resolve(head, scope)? {
             Bind::Instance(c) => c,
-            bind => return self.picked(&bind, &args, part, scope),
+            bind => {
+                let named = if let Expr::Member(_, name) = t[head] { t.word(name) } else { t.word(head) };
+                if let Bind::Def(g) = &bind
+                    && self.tree(g.tree).name(self.tree(g.tree)[g.def].name) != named
+                {
+                    return fault(format!(
+                        "a part of `{named}`, which the config replaces, can't be checked: TLC has that of the definition as it is written"
+                    ));
+                }
+                return self.picked(&bind, &args, part, scope);
+            }
         };
         let Body::Instance(i) = c.body else { return fault("not an instance") };
         let inside = if args.is_empty() && c.params.is_empty() {
@@ -887,12 +1279,23 @@ impl<'t> Compiler<'t> {
         };
         let ctx = self.instance_ctx(i, &inside)?;
         let name = t.word(part);
-        match self.members.get(&(ctx, name)).or_else(|| self.ctxs[ctx].get(name)) {
-            Some(&Bind::Other(other)) => match self.ctxs[0].get(other) {
-                Some(b) if !matches!(b, Bind::Other(_)) => Ok(b.clone()),
-                _ => fault(format!("`{other}`, which the config gives, isn't defined")),
+        // As in TLC, `Op` as it is written, whatever the config has in place of it in the spec's module.
+        let named = self.ctxs[ctx].get(name).filter(|n| n.of == Of::Defined).cloned();
+        let takes = |b: &Bind<'t>| matches!(b, Bind::Def(g) if !self.tree(g.tree)[g.def].params.is_empty());
+        if named.as_ref().is_some_and(|n| n.odd && !takes(&n.own)) && !self.outside.contains(&(c.scope.tree, i.number().get())) {
+            return fault(format!(
+                "`{name}` of an instance in a LET, where it is of a standard module or replaced by the config, can't be checked: TLC has what the module's text says"
+            ));
+        }
+        let plain = named.map(|n| n.plain);
+        if let Some(b) = &plain {
+            self.stands_here(b, ctx)?;
+        }
+        match &plain {
+            Some(b) => match (self.standing(b), b) {
+                (None, Bind::Other(other)) => fault(format!("`{other}`, which the config gives, isn't defined")),
+                (bind, _) => Ok(bind.unwrap_or_else(|| b.clone())),
             },
-            Some(b) => Ok(b.clone()),
             None => fault(format!("the module of `{}` has no `{name}`", t.word(head))),
         }
     }
@@ -963,10 +1366,6 @@ impl<'t> Compiler<'t> {
                 }
                 Expr::Name(_) | Expr::Member(..) => c.name_level(e, scope)?,
                 Expr::Call(head, _) => c.name_level(head, scope)?,
-                Expr::Infix(op, ..) | Expr::Postfix(op, _) | Expr::Op(op) => match c.find(op.text(), scope) {
-                    Some(b) => c.bind_level(&b)?,
-                    None => 0,
-                },
                 Expr::Let(defs, body) => {
                     let (mut all, mut inside) = (0, scope.clone());
                     for d in t.let_defs(defs) {
@@ -982,7 +1381,10 @@ impl<'t> Compiler<'t> {
                     }
                     return Ok(all | c.level(body, &inside)?);
                 }
-                _ => 0,
+                ref e => match symbol(e).and_then(|op| c.find(op, scope)) {
+                    Some(b) => c.bind_level(&b)?,
+                    None => 0,
+                },
             };
             let mut all = own;
             let mut parts = Vec::new();
@@ -1043,7 +1445,8 @@ impl<'t> Compiler<'t> {
     fn bind_level(&mut self, bind: &Bind<'t>) -> Out<u8> {
         Ok(match bind {
             Bind::Var(_) => LEVEL_VARS,
-            Bind::Mapped(_, _, b) => return self.bind_level(b),
+            // In an `ENABLED` it has a next value of its own, whatever it stands for.
+            Bind::Mapped(_, _, b) => LEVEL_VARS | self.bind_level(b)?,
             Bind::Lazy(_, _, c) | Bind::Op(c) => {
                 let scope = c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)));
                 let level = match c.body {
@@ -1408,8 +1811,9 @@ impl<'t> Compiler<'t> {
             Tok::Union => Op::Union,
             Tok::Domain => Op::Domain,
             Tok::Unchanged => return self.unchanged(a, scope),
+            Tok::Enabled if scope.primed => return fault("`ENABLED` in the next state, as in `(ENABLED A)'`, can't be checked yet"),
             Tok::Enabled => {
-                let before = self.enabled.replace(scope.ctx);
+                let before = self.enabled.replace(self.instance_of(scope.ctx));
                 let act = self.act(a, scope, false, false);
                 self.enabled = before;
                 return Ok(self.node(Op::Enabled(act?), &[]));
@@ -1475,6 +1879,9 @@ impl<'t> Compiler<'t> {
 
     fn symbol(&mut self, op: Tok, scope: &Scope<'t>) -> Out<Bind<'t>> {
         match self.find(op.text(), scope) {
+            Some(Bind::Unread) => {
+                fault(format!("`{}` is used in its LET before it is defined there: that can't be checked yet", op.text()))
+            }
             Some(b) => Ok(b),
             None => fault(format!("`{}` isn't defined{}", op.text(), hint(op.text()))),
         }
@@ -1631,6 +2038,7 @@ impl<'t> Compiler<'t> {
             }
             Bind::Instance(_) => return fault("an instance isn't a value: `I!Op`"),
             Bind::Other(name) => return fault(format!("`{name}`, which the config gives, isn't defined")),
+            Bind::Unread => return fault("a name is used in its LET before it is defined there: that can't be checked yet"),
         })
     }
 
@@ -1734,15 +2142,73 @@ impl<'t> Compiler<'t> {
         false
     }
 
+    /// Whether the value of `node` may depend on the next state: an argument counts where the function uses it.
+    fn reads_next(&self, node: NodeId) -> bool {
+        let (mut funcs, mut used) = (HashSet::new(), HashMap::new());
+        self.reaches(node, &mut used, |op| matches!(op, Op::Prime(_)), &mut |f| funcs.insert(f))
+    }
+
+    /// Whether `node` uses a node that is `what`; `into` says whether to look inside a function that it calls.
+    fn reaches(
+        &self,
+        node: NodeId,
+        used: &mut HashMap<(u32, u32), bool>,
+        what: impl Fn(Op) -> bool,
+        into: &mut impl FnMut(u32) -> bool,
+    ) -> bool {
+        let (mut todo, mut seen) = (vec![node], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            let op = self.p.nodes[n as usize].op;
+            if what(op) {
+                return true;
+            }
+            let (Op::Call(f) | Op::CallSelf(f)) = op else {
+                todo.extend(self.p.kids(n));
+                continue;
+            };
+            if into(f) {
+                todo.push(self.p.funcs[f as usize].body);
+            }
+            for (i, &arg) in (0..).zip(self.p.kids(n)) {
+                if self.uses(f, i, used) {
+                    todo.push(arg);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the function `f` uses its argument `i`. Until that is known, it does.
+    fn uses(&self, f: u32, i: u32, used: &mut HashMap<(u32, u32), bool>) -> bool {
+        if let Some(&known) = used.get(&(f, i)) {
+            return known;
+        }
+        used.insert((f, i), true);
+        let found = self.uses_slot(self.p.funcs[f as usize].body, i, used);
+        used.insert((f, i), found);
+        found
+    }
+
+    fn uses_slot(&self, body: NodeId, slot: u32, used: &mut HashMap<(u32, u32), bool>) -> bool {
+        self.reaches(body, used, |op| op == Op::Slot(slot), &mut |_| false)
+    }
+
     /// The scope inside a `LET`, and the slots that keep the values of its definitions. `init` is whether its
     /// body is a part of an `Init` (see [`Compiler::kept`]).
     fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
-        let mut inside = scope.clone();
+        let mut inside = self.declared(defs, scope);
         let mut lets = Vec::new();
         for d in t.let_defs(defs) {
             let def = &t[d];
             let name = t.name(def.name);
+            let after = inside.clone();
+            if !def.fn_bounds.is_empty() {
+                inside = inside.with(name, Bind::Unread);
+            }
             let body = match t[def.body] {
                 Expr::Instance(i) => Body::Instance(i),
                 _ if def.fn_bounds.is_empty() => Body::Expr(def.body),
@@ -1759,9 +2225,21 @@ impl<'t> Compiler<'t> {
                 let node = self.body(body, &inside)?;
                 self.kept(node, of, init, &mut lets)
             };
-            inside = inside.with(name, bind);
+            inside = after.with(name, bind);
         }
         Ok((inside, lets))
+    }
+
+    /// `scope` with what a `LET` declares `RECURSIVE`: until it is defined its name is of nothing else.
+    fn declared(&self, parts: List<LetPartId>, scope: &Scope<'t>) -> Scope<'t> {
+        let t = self.tree(scope.tree);
+        let mut inside = scope.clone();
+        for p in t.list(parts) {
+            if let LetPart::Recursive(all) = &t[p] {
+                inside = all.iter().fold(inside, |s, d| s.with(t.name(d.name), Bind::Unread));
+            }
+        }
+        inside
     }
 
     /// Makes a function of a `LET`'s operator or function that uses itself.
@@ -1774,9 +2252,10 @@ impl<'t> Compiler<'t> {
         let level = in_scope(level | self.bounds_level(def, scope)?, scope);
         let func = self.new_func(name, if def.fn_bounds.is_empty() { def.params.len() } else { 1 });
         let domain = if def.fn_bounds.is_empty() { None } else { Some(self.domain(def, scope)?) };
+        let around = self.frame();
         self.enter(self.p.funcs[func as usize].params, CAPTURED);
         let primed = scope.primed;
-        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), domain: None, primed, level }));
+        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), around, domain: None, primed, level }));
         // Inside, the function's domain is worked out again where it is asked for.
         let mut inside = scope.with(name, me);
         let body = if def.fn_bounds.is_empty() {
@@ -1801,7 +2280,7 @@ impl<'t> Compiler<'t> {
         f.captured = crate::lexer::small(frame.captured.len());
         // The values it captures go after its arguments.
         let captured = self.node(Op::SeqOf, &frame.captured);
-        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, domain, primed, level })))
+        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, around, domain, primed, level })))
     }
 
     fn new_func(&mut self, name: &str, params: usize) -> u32 {
@@ -1859,6 +2338,7 @@ impl<'t> Compiler<'t> {
             let slot = self.slots(1);
             let x = self.node(Op::Slot(slot), &[]);
             let call = self.recursive_call(r, vec![x])?;
+            let domain = self.reach(r.around, domain)?;
             return Ok(self.node(Op::Function(slot), &[call, domain]));
         }
         if args.len() != params as usize {
@@ -1877,7 +2357,9 @@ impl<'t> Compiler<'t> {
         }
         let captured = self.p.nodes[(r.frame & !OUTSIDE) as usize];
         let captured = self.p.kids[captured.first as usize..(captured.first + captured.len) as usize].to_vec();
-        args.extend(captured);
+        for node in captured {
+            args.push(self.reach(r.around, node)?);
+        }
         Ok(self.node(Op::Call(r.func), &args))
     }
 
@@ -1890,7 +2372,7 @@ impl<'t> Compiler<'t> {
         }
         let (call, domain) = match self.resolve(f, scope)? {
             Bind::Recursive(r) if r.primed == scope.primed && (r.domain.is_some() || self.p.funcs[r.func as usize].params == 1) => {
-                (self.recursive_call(&r, vec![x])?, r.domain)
+                (self.recursive_call(&r, vec![x])?, r.domain.map(|d| self.reach(r.around, d)).transpose()?)
             }
             Bind::Def(g) => {
                 let Some((func, domain)) = self.recursive_function(&g, scope)? else { return Ok(None) };
@@ -1910,6 +2392,9 @@ impl<'t> Compiler<'t> {
         let def = &t[g.def];
         if def.fn_bounds.is_empty() || !mentions(t, def.body, t.name(def.name)) {
             return Ok(None);
+        }
+        if self.inner.contains(&g.ctx) {
+            return fault(format!("the recursive `{}` of an instance in a LET can't be checked yet", t.name(def.name)));
         }
         let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: scope.primed };
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
@@ -2035,7 +2520,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             let t = self.tree(tree);
-            let mut parts = vec![t[d].body];
+            let mut parts: Vec<_> = t.inside(d).collect();
             while let Some(e) = parts.pop() {
                 let primed = match t[e] {
                     Expr::Prime(a) | Expr::Prefix(Tok::Unchanged, a) => Some(a),
@@ -2048,19 +2533,18 @@ impl<'t> Compiler<'t> {
                 let name = match t[e] {
                     Expr::Name(_) => Some(t.word(e)),
                     Expr::Call(head, _) if matches!(t[head], Expr::Name(_)) => Some(t.word(head)),
-                    Expr::Infix(op, ..) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
                     // What it names isn't looked into.
-                    Expr::Member(..) => return false,
-                    _ => None,
+                    Expr::Call(..) | Expr::Member(..) => return false,
+                    ref e => symbol(e),
                 };
-                match name.and_then(|n| self.ctxs[ctx].get(n)) {
+                match name.and_then(|n| self.within(ctx, n)) {
                     Some(Bind::Def(g)) => todo.push((g.ctx, g.tree, g.def)),
                     Some(Bind::Var(_) | Bind::Const(_) | Bind::Builtin(_)) | None => {}
                     Some(_) => return false,
                 }
                 t.parts(e, &mut |p| parts.push(p));
                 if let Expr::Let(defs, _) = t[e] {
-                    parts.extend(t.let_defs(defs).map(|d| t[d].body));
+                    parts.extend(t.let_defs(defs).flat_map(|d| t.inside(d)));
                 }
             }
         }
@@ -2074,7 +2558,7 @@ impl<'t> Compiler<'t> {
         while let Some(e) = todo.pop() {
             match t[e] {
                 Expr::Tuple(all) => todo.extend(t.list(all)),
-                Expr::Name(_) => match self.ctxs[ctx].get(t.word(e)) {
+                Expr::Name(_) => match self.within(ctx, t.word(e)) {
                     Some(Bind::Var(_)) => {}
                     Some(Bind::Def(g)) if g.tree == tree && g.ctx == ctx && t[g.def].params.is_empty() => {
                         if seen.insert(g.def.number().get()) {
@@ -2131,7 +2615,7 @@ impl<'t> Compiler<'t> {
     fn called(&mut self, bind: &Bind<'t>, vals: &[NodeId], scope: &Scope<'t>) -> Out<NodeId> {
         let frame = self.frame();
         let (params, body, mut inside) = match bind {
-            Bind::Op(c) => (c.params.clone(), c.body, c.scope.clone()),
+            Bind::Op(c) => (c.params.clone(), c.body, c.scope.primed(scope.primed || c.scope.primed)),
             Bind::Def(g) => {
                 let def = &self.tree(g.tree)[g.def];
                 (
@@ -2536,6 +3020,8 @@ impl<'t> Compiler<'t> {
                     return Ok(());
                 }
                 Temporal::Always(inside) => match *inside {
+                    // To TLC a prime that isn't used makes it a temporal property still.
+                    Temporal::Holds(_, false) if c.level(e, s)? & PRIMES != 0 => Temporal::Always(inside),
                     Temporal::Holds(root, step) => {
                         let list = if step { &mut c.p.steps } else { &mut c.p.invariants };
                         list.push((name.to_owned(), root));
@@ -2560,7 +3046,9 @@ impl<'t> Compiler<'t> {
         let t = self.tree(scope.tree);
         let level = self.level(e, scope)?;
         if level & TEMPORAL == 0 {
-            return Ok(Temporal::Holds(self.root(|c| c.expr(e, scope))?, level & PRIMES != 0));
+            let root = self.root(|c| c.expr(e, scope))?;
+            // An argument that isn't used, or a definition of a LET, may have a prime and this still be about one state.
+            return Ok(Temporal::Holds(root, level & PRIMES != 0 && self.reads_next(root.id)));
         }
         let not = |f: Temporal| Temporal::Not(Box::new(f));
         let always = |f: Temporal| Temporal::Always(Box::new(f));
@@ -2591,7 +3079,7 @@ impl<'t> Compiler<'t> {
                 Temporal::Or(vec![Temporal::And(vec![c.clone(), a]), Temporal::And(vec![not(c), b])])
             }
             Expr::Let(defs, body) => {
-                let mut inside = scope.clone();
+                let mut inside = self.declared(defs, scope);
                 for d in t.let_defs(defs) {
                     let def = &t[d];
                     if !def.fn_bounds.is_empty() || matches!(t[def.body], Expr::Instance(_)) {
@@ -2605,7 +3093,7 @@ impl<'t> Compiler<'t> {
             Expr::Fair(strong, v, a) => {
                 let behind = self.behind(a, scope)?;
                 let whole = self.next == Some(behind);
-                let before = self.enabled.replace(scope.ctx);
+                let before = self.enabled.replace(self.instance_of(scope.ctx));
                 let enabled = self.root(|c| {
                     let a = c.act(a, scope, false, false)?;
                     let same = c.unchanged(v, scope)?;
@@ -2674,6 +3162,70 @@ type Lines<'t> = Vec<(&'t str, &'t Constant)>;
 struct Instanced<'t> {
     with: Vec<(&'t str, ExprId)>,
     scope: Scope<'t>,
+    /// The contexts of the modules that the instanced one extends.
+    made: RefCell<HashMap<(usize, u32), usize>>,
+    /// The variables that its variables stand for.
+    taken: RefCell<Vec<(&'t str, u32)>>,
+    /// The spec's own constants and variables that it puts something else in place of.
+    moved: RefCell<HashSet<&'t str>>,
+}
+
+/// What a module has under a name.
+#[derive(Clone)]
+struct Entry<'t> {
+    bind: Bind<'t>,
+    /// What `I!Op` is: not what a line of the config that names no module has in place of it.
+    plain: Bind<'t>,
+    /// What it is without the config.
+    own: Bind<'t>,
+    of: Of,
+    /// Whether it is of a standard module, or a line of the config that names a module is about it.
+    odd: bool,
+    /// Where a constant or a variable is declared: the tree and the place.
+    site: Option<(usize, u32)>,
+}
+
+impl<'t> Entry<'t> {
+    fn new(bind: Bind<'t>, of: Of) -> Self {
+        Entry { plain: bind.clone(), own: bind.clone(), bind, of, odd: false, site: None }
+    }
+
+    fn declared(bind: Bind<'t>, tree: usize, at: u32) -> Self {
+        Entry { site: Some((tree, at)), ..Entry::new(bind, Of::Declared) }
+    }
+}
+
+/// Who else has a name of a module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// Those that extend or instance it.
+    Defined,
+    /// Those that extend it: a constant or a variable.
+    Declared,
+    /// None: `LOCAL`.
+    Local,
+    /// It is of the module around this one.
+    Around,
+}
+
+/// Which definition it is, whatever the module that uses it. TLC tells them apart so, not by their names.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Which<'t> {
+    /// By its tree and number.
+    Def(usize, u32),
+    Standard(&'t str),
+    /// One that an unnamed instance makes, in the module of that tree and number.
+    Copy(usize, u32, &'t str),
+}
+
+#[derive(Clone)]
+struct Known<'t> {
+    id: Which<'t>,
+    /// What it says is said by this one, and by each that it is a copy of.
+    says: Vec<Which<'t>>,
+    local: bool,
+    /// Whether the module that defines it has no constant or variable.
+    free: bool,
 }
 
 fn place_of(d: &Decl) -> u32 {
@@ -2684,21 +3236,31 @@ fn params<'t>(t: &'t Tree, def: &Def) -> Vec<(&'t str, u32)> {
     def.params.iter().map(|p| (t.name(p.name), p.arity)).collect()
 }
 
+/// The name of the operator that `e` uses by its symbol: a spec may define it. The `-` of `-a` is `-.`.
+fn symbol(e: &Expr) -> Option<&'static str> {
+    match e {
+        Expr::Prefix(Tok::Minus, _) => Some(Tok::NegDot.text()),
+        Expr::Infix(op, ..) | Expr::Prefix(op, _) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
+        _ => None,
+    }
+}
+
 /// Whether `name` is anywhere in `e`.
 fn mentions(t: &Tree, e: ExprId, name: &str) -> bool {
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
-        if matches!(t[e], Expr::Name(_)) && t.word(e) == name {
+        if matches!(t[e], Expr::Name(_)) && t.word(e) == name || symbol(&t[e]) == Some(name) {
             return true;
         }
         if let Expr::Call(head, _) = t[e]
+            && matches!(t[head], Expr::Name(_))
             && t.word(head) == name
         {
             return true;
         }
         t.parts(e, &mut |p| todo.push(p));
         if let Expr::Let(defs, _) = t[e] {
-            todo.extend(t.let_defs(defs).map(|d| t[d].body));
+            todo.extend(t.let_defs(defs).flat_map(|d| t.inside(d)));
         }
     }
     false

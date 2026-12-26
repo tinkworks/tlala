@@ -19,13 +19,24 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 pub(crate) struct Fault {
     pub(crate) msg: String,
     pub(crate) at: Option<(u32, u32)>,
+    /// The set that failed only because it can't be written out, for what can still ask it.
+    pub(crate) held: Option<Box<crate::eval::Held>>,
+    /// Whether no node was told yet that it failed: `held` is then its own set, if it makes one.
+    pub(crate) fresh: bool,
+}
+
+impl Fault {
+    #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
+    pub(crate) fn new(msg: impl Into<String>) -> Box<Self> {
+        Box::new(Self { msg: msg.into(), at: None, held: None, fresh: true })
+    }
 }
 
 pub(crate) type Out<T> = Result<T, Box<Fault>>;
 
 #[cold]
 pub(crate) fn fault<T>(msg: impl Into<String>) -> Out<T> {
-    Err(Box::new(Fault { msg: msg.into(), at: None }))
+    Err(Fault::new(msg))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

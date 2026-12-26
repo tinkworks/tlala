@@ -234,6 +234,8 @@ pub(crate) struct Program {
     pub(crate) unused: Vec<(String, usize)>,
     /// The config names no behavior: only the assumptions are checked.
     pub(crate) no_behavior: bool,
+    /// What the config has in place of constants: it must have a value before there is a state.
+    pub(crate) constants: Vec<Root>,
     pub(crate) assumes: Vec<Root>,
     pub(crate) init: Root,
     pub(crate) next: Option<Root>,

@@ -267,9 +267,19 @@ impl Tree {
         self.list(parts).filter_map(|p| if let LetPart::Def(d) = self[p] { Some(d) } else { None })
     }
 
+    /// The expressions in a definition: what a function's is over, and what it says.
+    pub(crate) fn inside(&self, d: DefId) -> impl Iterator<Item = ExprId> {
+        self.list(self[d].fn_bounds).filter_map(|b| self[b].set).chain([self[d].body])
+    }
+
     /// Every module, nested ones first.
     pub(crate) fn modules(&self) -> &[Module] {
         &self.modules
+    }
+
+    /// Every `INSTANCE`, wherever it is.
+    pub(crate) fn instances(&self) -> &[Instance] {
+        &self.instances
     }
 
     pub(crate) fn module_ids(&self) -> impl Iterator<Item = ModuleId> {
