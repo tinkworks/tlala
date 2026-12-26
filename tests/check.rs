@@ -295,6 +295,13 @@ fn a_set_that_cannot_be_listed_leaves_nothing_behind() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
+/// `[]<><<A>>_v` compares `v` without working out the comparison, and an error in it still says where it is.
+#[test]
+fn an_error_in_comparing_a_subscript_has_its_place() {
+    let out = check(&checks().join("Unlike.tla"), &checks().join("Unlike.turned.cfg"), &[]);
+    assert!(text(&out).contains("Unlike.tla:9:47: can't compare"), "{}", text(&out));
+}
+
 /// How many threads look makes no difference to the answer, nor to how much there is.
 #[test]
 fn threads_do_not_change_the_answer() {

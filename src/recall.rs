@@ -108,6 +108,32 @@ struct Piece {
     missed: u32,
     /// Worked out each time: it differs from time to time, or too few of its answers were known.
     plain: bool,
+    /// How many more times it is worked out before its answers are looked up again, if it is plain because
+    /// too few were known: the first questions of a thread are no measure of the later ones.
+    rest: u32,
+    /// How often that happened.
+    rests: u32,
+    /// For `<<A>>_v` as it is asked of steps: the variables of `v`, in its order. The piece is `A`, and the
+    /// whole holds only of a step that changes one of them.
+    moves: Vec<(u32, NodeId)>,
+}
+
+impl Piece {
+    /// Sets how long a piece stays plain that has just become it for the answers that weren't known.
+    fn sit_out(&mut self) {
+        if self.plain {
+            self.rest = limit::rest() << self.rests.min(8);
+            self.rests += 1;
+        }
+    }
+
+    /// Notes that a plain piece was worked out once more. After enough of those it is looked up again.
+    fn rested(&mut self) {
+        if self.rest > 0 {
+            self.rest -= 1;
+            self.plain = self.rest > 0;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -117,6 +143,9 @@ enum What {
     /// A condition that is `\A x \in v : P` for a variable `v`: remembered for each `x`. The whole, the
     /// variable, the slot of `x` and `P`.
     Each(NodeId, u32, u32, NodeId),
+    /// A condition that is `v \subseteq S` for a variable `v` and a set `S` that is the same in every state:
+    /// remembered for each element of `v`. The whole, the variable and `S`.
+    Member(NodeId, u32, NodeId),
 }
 
 /// A place in a tree.
@@ -143,6 +172,11 @@ struct Whole {
     walked: u32,
     /// It takes longer than it saves.
     off: bool,
+    /// How many more questions it stays off for, if it was tried and may be tried again: the first states of
+    /// a search repeat less than the later ones. Only for conditions: for actions, trying again costs more
+    /// than it gains (docs: 8 to 17% of the instructions on two specs).
+    rest: u32,
+    rests: u32,
 }
 
 /// Numbers by a few values each.
@@ -216,7 +250,18 @@ impl Whole {
             let vars: Vec<u32> = (0..u128::BITS).filter(|v| piece.vars >> v & 1 == 1).collect();
             let off = piece.unsteady || vars.is_empty() || vars.len() > WIDE;
             let found = Tuples::new(vars.len());
-            all.push(Self { vars, mask: piece.vars, pieces: vec![small(i)], found, asked: 0, missed: 0, walked: 0, off });
+            all.push(Self {
+                vars,
+                mask: piece.vars,
+                pieces: vec![small(i)],
+                found,
+                asked: 0,
+                missed: 0,
+                walked: 0,
+                off,
+                rest: 0,
+                rests: 0,
+            });
         }
         all
     }
@@ -238,6 +283,18 @@ impl Whole {
             let (asked, missed) = (u64::from(self.asked), u64::from(self.missed));
             self.off = (asked - missed) * u64::from(self.walked) / missed < asked * 3 + missed * 25;
             (self.asked, self.missed, self.walked) = (0, 0, 0);
+            if self.off {
+                self.rest = limit::rest() << self.rests.min(8);
+                self.rests += 1;
+            }
+        }
+    }
+
+    /// Notes a question that one that is off wasn't asked. After enough of those it is on again.
+    fn rested(&mut self) {
+        if self.rest > 0 {
+            self.rest -= 1;
+            self.off = self.rest > 0;
         }
     }
 }
@@ -397,6 +454,8 @@ pub(crate) struct Memory {
     /// How many places were looked up.
     walked: u32,
     frame: u32,
+    /// The rows that the step being taken makes anew.
+    new_rows: Vec<(u32, u32)>,
 }
 
 /// The most pieces `Next` or the invariants are split into.
@@ -415,9 +474,12 @@ struct Limits {
     most: usize,
     /// How many rows made by changes are kept.
     made: usize,
+    /// How often a piece is worked out, or a [`Whole`] of conditions left out, before it is looked up again,
+    /// the first time. Each time after that it is twice as long.
+    rest: u32,
 }
 
-const LIMITS: Limits = Limits { live: 1 << 12, piece: 1 << 13, most: 1 << 23, made: 1 << 15 };
+const LIMITS: Limits = Limits { live: 1 << 12, piece: 1 << 13, most: 1 << 23, made: 1 << 18, rest: 1 << 15 };
 
 #[cfg(not(test))]
 mod limit {
@@ -432,6 +494,9 @@ mod limit {
     }
     pub(super) const fn made() -> usize {
         super::LIMITS.made
+    }
+    pub(super) const fn rest() -> u32 {
+        super::LIMITS.rest
     }
 }
 
@@ -453,6 +518,9 @@ mod limit {
     }
     pub(super) fn made() -> usize {
         NOW.get().made
+    }
+    pub(super) fn rest() -> u32 {
+        NOW.get().rest
     }
 }
 
@@ -483,6 +551,7 @@ impl Memory {
             way: Vec::new(),
             stamp: 0,
             walked: 0,
+            new_rows: Vec::new(),
             frame: conditions.iter().flat_map(|c| c.iter()).map(|c| c.1.frame).chain(next.map(|r| r.frame)).max().unwrap_or(0),
         };
         let mut found = Vec::new();
@@ -497,6 +566,13 @@ impl Memory {
                 m.split_test(p, w, root.id, &mut Vec::new(), &mut tests);
             }
             let of_step = i == Kind::Step as usize || i == Kind::ActionConstraint as usize;
+            // `v \subseteq S` by element never works out `S` for an empty `v`. That `S` is no error is known only of
+            // what is asked in the initial states, which conditions of steps are not.
+            for (_, what) in tests.iter_mut().filter(|_| of_step) {
+                if let What::Member(n, ..) = *what {
+                    *what = What::Test(n);
+                }
+            }
             let mut pieces: Vec<Piece> = tests.into_iter().map(|(slots, what)| m.piece(p, slots, what)).collect();
             for t in pieces.iter_mut().filter(|t| of_step || t.unsteady) {
                 t.when = match t.what {
@@ -513,10 +589,10 @@ impl Memory {
         let mut reach = Reach::new(p);
         match &what {
             What::Act(acts) => acts.iter().for_each(|&a| reach.act(a)),
-            What::Test(n) | What::Each(n, ..) => reach.node(*n),
+            What::Test(n) | What::Each(n, ..) | What::Member(n, ..) => reach.node(*n),
         }
         self.twigs.push(Twig::Bud);
-        let vars = reach.vars | if reach.twice { reach.same } else { reach.same & reach.set };
+        let vars = reach.reads();
         Piece {
             slots,
             what,
@@ -529,6 +605,9 @@ impl Memory {
             asked: 0,
             missed: 0,
             plain: reach.unsteady,
+            rest: 0,
+            rests: 0,
+            moves: Vec::new(),
         }
     }
 
@@ -538,7 +617,7 @@ impl Memory {
         for (i, &set) in sets.iter().enumerate() {
             let mut reach = Reach::new(p);
             reach.node(set);
-            if reach.vars != 0 || reach.unsteady {
+            if !reach.constant() {
                 return None;
             }
             let set = p.constant_set(w, frame, slots, set)?;
@@ -611,6 +690,16 @@ impl Memory {
                 (None, Op::Var(v)) if kids.len() == 2 => out.push((slots.clone(), What::Each(n, v, first, kids[0]))),
                 _ => out.push((slots.clone(), What::Test(n))),
             },
+            Op::SubsetEq => {
+                let mut reach = Reach::new(p);
+                reach.node(kids[1]);
+                match p.nodes[kids[0] as usize].op {
+                    Op::Var(v) if reach.constant() => {
+                        out.push((slots.clone(), What::Member(n, v, kids[1])));
+                    }
+                    _ => out.push((slots.clone(), What::Test(n))),
+                }
+            }
             _ => out.push((slots.clone(), What::Test(n))),
         }
     }
@@ -999,12 +1088,14 @@ impl Memory {
     fn go(&mut self, p: &Program, w: &mut Worker, here: &mut Here, i: u32, node: u32, found: &mut Take) -> Out<()> {
         let piece = &mut self.actions[i as usize];
         if piece.plain {
+            piece.rested();
             let What::Act(acts) = &piece.what else { return Ok(()) };
             return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
         }
         piece.asked += 1;
         if piece.asked >= limit::piece() {
             piece.plain = piece.missed > piece.asked / 3;
+            piece.sit_out();
             (piece.asked, piece.missed) = (0, 0);
         }
         let leaf = if let Some(leaf) = self.walk(&p.values, w, node) {
@@ -1019,23 +1110,31 @@ impl Memory {
 
     /// Gives `found` the steps in a range of [`Memory::steps`], from the worker's state.
     fn take(&mut self, p: &Program, w: &mut Worker, here: &mut Here, (from, to): (u32, u32), found: &mut Take) -> Out<()> {
+        let mut rows = std::mem::take(&mut self.new_rows);
+        let mut done = Ok(());
         for s in from..to {
             let step = self.steps[s as usize];
-            let (mut rows, mut count) = ([(0, 0); ROWS], 0);
+            rows.clear();
             for r in step.from..step.to {
                 let (at, changes) = self.rows[r as usize];
                 let old = here.near.rows[at as usize];
-                let new = self.make(p, here, at, old, changes)?;
-                if new != old {
-                    rows[count] = (at, new);
-                    count += 1;
+                match self.make(p, here, at, old, changes) {
+                    Ok(new) if new != old => rows.push((at, new)),
+                    Ok(_) => {}
+                    Err(e) => done = Err(e),
                 }
             }
-            let rows = &rows[..count];
-            let key = if rows.is_empty() { here.near.key } else { here.states.key_near(here.lately, here.near, rows) };
-            found(w, &Next { key, rows, changed: step.changed })?;
+            if done.is_err() {
+                break;
+            }
+            let key = if rows.is_empty() { here.near.key } else { here.states.key_near(here.lately, here.near, &rows) };
+            done = found(w, &Next { key, rows: &rows, changed: step.changed });
+            if done.is_err() {
+                break;
+            }
         }
-        Ok(())
+        self.new_rows = rows;
+        done
     }
 
     /// The row that some changes make of the row `old`, which is at `at`. The changes say which that is.
@@ -1065,6 +1164,9 @@ impl Memory {
         let known = matches!(kind, Kind::Invariant | Kind::Constraint);
         let Tests { pieces, wholes } = &mut tests;
         let hold = wholes.iter_mut().filter(|g| g.mask & changed != 0 || !known || g.off).all(|g| {
+            if g.off {
+                g.rested();
+            }
             let key = g.key(w);
             let key = &key[..g.vars.len().min(WIDE)];
             let known = known && !g.off;
@@ -1093,13 +1195,32 @@ impl Memory {
 
     /// Whether a condition holds in the worker's state and next state.
     fn holds(&mut self, p: &Program, w: &mut Worker, t: &mut Piece) -> Out<bool> {
-        let (What::Test(n) | What::Each(n, ..)) = t.what else { return Ok(false) };
+        let (What::Test(n) | What::Each(n, ..) | What::Member(n, ..)) = t.what else { return Ok(false) };
         if !t.plain && t.asked >= limit::piece() {
             t.plain = t.missed > t.asked / 3;
+            t.sit_out();
             (t.asked, t.missed) = (0, 0);
         }
         if t.plain {
+            t.rested();
             return p.note_test(w, self.frame, &t.slots, n, false);
+        }
+        if let What::Member(_, var, set) = t.what {
+            for &elem in p.values.elems(w.state[var as usize])? {
+                let node = self.child(t.root, elem);
+                let inside = if let Twig::Leaf(from, to) = self.twigs[node as usize] {
+                    (from, to) == HOLDS
+                } else {
+                    let inside = p.member(w, self.frame, &t.slots, elem, set)?;
+                    let leaf = if inside { HOLDS } else { FAILS };
+                    self.twigs[node as usize] = Twig::Leaf(leaf.0, leaf.1);
+                    inside
+                };
+                if !inside {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
         }
         let What::Each(_, var, slot, body) = t.what else { return self.holds_at(p, w, t, n, t.root) };
         t.slots.push((slot, UNSET));
@@ -1139,18 +1260,25 @@ impl Memory {
     /// Takes what [`Memory::ask`] is to be asked.
     pub(crate) fn set_literals(&mut self, p: &Program, literals: &[(Root, bool)]) {
         self.frame = literals.iter().map(|l| l.0.frame).chain([self.frame]).max().unwrap_or(0);
-        self.literals = literals.iter().map(|l| self.piece(p, Vec::new(), What::Test(l.0.id))).collect();
+        self.literals.clear();
+        for l in literals {
+            let (node, moves) = angle(p, l.0.id).filter(|_| l.1).unwrap_or((l.0.id, Vec::new()));
+            let mut piece = self.piece(p, Vec::new(), What::Test(node));
+            piece.moves = moves;
+            self.literals.push(piece);
+        }
     }
 
     /// Notes in `row` which of the literals that `which` accepts hold in the worker's state and next state.
-    pub(crate) fn ask(&mut self, p: &Program, w: &mut Worker, which: &dyn Fn(usize) -> bool, row: &mut [u64]) -> Out<()> {
+    pub(crate) fn ask(&mut self, p: &Program, w: &mut Worker, which: &dyn Fn(usize) -> bool, changed: u128, row: &mut [u64]) -> Out<()> {
         if self.edges.len > limit::most() {
             self.forget();
         }
         self.another();
         let mut all = std::mem::take(&mut self.literals);
         let done = all.iter_mut().enumerate().filter(|l| which(l.0)).try_for_each(|(i, l)| {
-            row[i / 64] |= u64::from(self.holds(p, w, l)?) << (i % 64);
+            let holds = (l.moves.is_empty() || moved(p, w, self.frame, &l.moves, changed)?) && self.holds(p, w, l)?;
+            row[i / 64] |= u64::from(holds) << (i % 64);
             Ok(())
         });
         self.literals = all;
@@ -1205,6 +1333,44 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
         }
     }
     matches!(p.nodes[n as usize].op, Op::Or).then(|| same(p, p.kids(n)[0])).flatten()
+}
+
+/// Whether a step that changes the variables in `changed` changes one of `vars`. Each is compared, up to the
+/// first that differs, as `~(v' = v)` does: two values that can't be compared are an error, and working out
+/// the comparison itself says where.
+fn moved(p: &Program, w: &mut Worker, frame: u32, vars: &[(u32, NodeId)], changed: u128) -> Out<bool> {
+    for &(v, same) in vars.iter().filter(|m| changed >> m.0 & 1 == 1) {
+        let stays = p.values.eq(w.next[v as usize], w.state[v as usize]);
+        if !stays.or_else(|_| p.note_test(w, frame, &[], same, false))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `<<A>>_v` as it is compiled, `~(v' = v) /\ A` with the tuple compared part by part: `A`, and the variables
+/// of `v` in the order in which they are compared, each with its comparison.
+fn angle(p: &Program, n: NodeId) -> Option<(NodeId, Vec<(u32, NodeId)>)> {
+    fn same(p: &Program, n: NodeId, vars: &mut Vec<(u32, NodeId)>) -> bool {
+        let kids = p.kids(n);
+        match p.nodes[n as usize].op {
+            Op::And => kids.iter().all(|&k| same(p, k, vars)),
+            Op::Eq => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
+                (Op::Prime(v), Op::Var(u)) if u == v => {
+                    vars.push((v, n));
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    let kids = p.kids(n);
+    if !matches!(p.nodes[n as usize].op, Op::And) || kids.len() != 2 || !matches!(p.nodes[kids[0] as usize].op, Op::Not) {
+        return None;
+    }
+    let mut vars = Vec::new();
+    same(p, p.kids(kids[0])[0], &mut vars).then_some((kids[1], vars))
 }
 
 /// The value of a part of `whole`.
@@ -1285,6 +1451,16 @@ impl<'p> Reach<'p> {
         }
     }
 
+    /// The variables that are read, with those that a step's value is compared with.
+    fn reads(&self) -> u128 {
+        self.vars | if self.twice { self.same } else { self.same & self.set }
+    }
+
+    /// Whether all of it is the same in every state and step.
+    fn constant(&self) -> bool {
+        self.reads() | self.nexts == 0 && !self.unsteady
+    }
+
     /// The variable `v` in a set of them. What an `ENABLED` gives a variable of an instance has a number too,
     /// but isn't in a state.
     fn bit(&self, v: u32) -> u128 {
@@ -1349,10 +1525,7 @@ impl<'p> Reach<'p> {
                 self.set |= self.bit(*v);
                 self.node(*n);
             }
-            Act::Same(v) => {
-                self.vars |= self.same & 1 << v;
-                self.same |= 1 << v;
-            }
+            Act::Same(v) => self.same |= 1 << v,
         }
     }
 }
@@ -1372,6 +1545,8 @@ mod tests {
         plain: usize,
         apart: usize,
         off: usize,
+        /// Pieces and wholes that were looked up again after a rest.
+        again: usize,
     }
 
     fn load(spec: &File, cfg: &File) -> Program {
@@ -1408,7 +1583,7 @@ mod tests {
         for state in first {
             let key = states.key(lately, &state);
             let keys = states.room(1);
-            let (_, new) = states.add(&keys, key, crate::states::NONE, None);
+            let (_, new) = states.add(&keys, key, crate::states::NONE, None, None);
             states.done(usize::from(!new));
         }
         let Some(next) = p.next else { return };
@@ -1495,7 +1670,7 @@ mod tests {
                     continue;
                 }
                 let keys = states.room(1);
-                let (number, new) = states.add(&keys, key, n, None);
+                let (number, new) = states.add(&keys, key, n, None, None);
                 states.done(usize::from(!new));
                 if new {
                     w.state.clone_from(&to);
@@ -1513,14 +1688,18 @@ mod tests {
         reached.plain += memory.actions.iter().filter(|a| a.plain).count();
         reached.apart += memory.live.iter().filter(|l| l.apart && l.pieces.len() > 1).count();
         reached.off += memory.wholes.iter().filter(|w| w.off).count();
+        reached.again += memory.actions.iter().filter(|a| a.rests > u32::from(a.plain)).count();
+        let tests = || memory.tests.iter();
+        reached.again += tests().flat_map(|t| &t.pieces).filter(|t| t.rests > u32::from(t.plain)).count();
+        reached.again += memory.wholes.iter().chain(tests().flat_map(|t| &t.wholes)).filter(|w| w.rests > u32::from(w.off)).count();
     }
 
     /// Limits from the real ones down to ones that a spec of a few states passes many times.
     const TRIED: [Limits; 4] = [
         LIMITS,
-        Limits { live: 1 << 5, piece: 1 << 6, most: 1 << 13, made: 1 << 6 },
-        Limits { live: 1 << 2, piece: 1 << 3, most: 1 << 10, made: 2 },
-        Limits { live: 1, piece: 1, most: 1 << 6, made: 1 },
+        Limits { live: 1 << 5, piece: 1 << 6, most: 1 << 13, made: 1 << 6, rest: 1 << 6 },
+        Limits { live: 1 << 2, piece: 1 << 3, most: 1 << 10, made: 2, rest: 1 << 3 },
+        Limits { live: 1, piece: 1, most: 1 << 6, made: 1, rest: 1 },
     ];
 
     #[test]
@@ -1541,7 +1720,8 @@ mod tests {
             }
         }
         limit::NOW.set(LIMITS);
-        assert!(reached.forgotten > 0 && reached.plain > 0 && reached.apart > 0 && reached.off > 0, "{reached:?}");
+        let all = [reached.plain, reached.apart, reached.off, reached.again];
+        assert!(reached.forgotten > 0 && all.iter().all(|&n| n > 0), "{reached:?}");
     }
 
     /// The same on every small spec that TLC finds no error of evaluation in. Not those with registers, which hold
@@ -1595,6 +1775,7 @@ mod tests {
                 reached.plain += one.plain;
                 reached.apart += one.apart;
                 reached.off += one.off;
+                reached.again += one.again;
             }
             println!("done {cfg} {reached:?}");
         }

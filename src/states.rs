@@ -12,7 +12,7 @@ use crate::program::VARS;
 use crate::table::{Index, Rows, hash};
 use crate::value::Val;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 const WIDTH: usize = 4;
@@ -42,7 +42,23 @@ pub(crate) struct States {
     taken: AtomicU64,
     /// Held while a state and its view are put in place, so that both have one number.
     one_by_one: Mutex<()>,
+    /// The numbers that no state got.
+    holes: AtomicU32,
 }
+
+/// Numbers that one thread gives its new states: states found one after the other are alike, and a thread
+/// that reads them later reads alike states one after the other.
+#[derive(Default)]
+pub(crate) struct Block {
+    next: u32,
+    end: u32,
+    /// The blocks that were taken, each from its first number to after its last.
+    pub(crate) taken: Vec<(u32, u32)>,
+}
+
+/// How many numbers a thread takes at a time: at first, and at most.
+const FIRST: u32 = 1 << 3;
+const BLOCK: u32 = 1 << 8;
 
 /// An open table: the hash of a key in the high half, and the number of its state in the low one, plus one.
 /// 0 is a free place.
@@ -68,7 +84,7 @@ pub(crate) struct Lately {
     rows: Vec<([u32; WIDTH], u32)>,
 }
 
-const NEAR: usize = 1 << 13;
+const NEAR: usize = 1 << 16;
 
 impl Lately {
     pub(crate) fn new() -> Self {
@@ -133,6 +149,7 @@ impl States {
             keys: RwLock::new(Keys::new(1 << 12)),
             taken: AtomicU64::new(0),
             one_by_one: Mutex::new(()),
+            holes: AtomicU32::new(0),
         }
     }
 
@@ -143,6 +160,33 @@ impl States {
 
     pub(crate) fn len(&self) -> u32 {
         self.all.len()
+    }
+
+    /// How many states there are.
+    pub(crate) fn count(&self) -> u32 {
+        self.all.len() - self.holes.load(Ordering::Relaxed)
+    }
+
+    /// Whether no state got the number `n`.
+    pub(crate) fn hole(&self, n: u32) -> bool {
+        self.all.get(n) == [NONE; WIDTH + 1]
+    }
+
+    /// Gives up the numbers of a block that weren't used.
+    pub(crate) fn close(&self, block: &mut Block) {
+        if block.next < block.end {
+            if let Some(last) = block.taken.last_mut() {
+                last.1 = block.next;
+            }
+            // Without this, a search with many small levels would leave most of its numbers unused.
+            if !self.all.give_back(block.next, block.end) {
+                self.holes.fetch_add(block.end - block.next, Ordering::Relaxed);
+                for n in block.next..block.end {
+                    self.all.put(n, [NONE; WIDTH + 1]);
+                }
+            }
+        }
+        block.next = block.end;
     }
 
     /// The key of a state.
@@ -161,17 +205,32 @@ impl States {
             }
             return key;
         }
-        let mut rows = [0; ROWS];
-        rows[..near.rows.len()].copy_from_slice(&near.rows);
         let mut changed = 0_u32;
-        for &(at, row) in new {
-            rows[at as usize] = row;
+        for &(at, _) in new {
             changed |= 1 << at;
         }
         for (i, part) in self.parts.iter().enumerate() {
             let changed = changed >> part.start & ((1 << part.len()) - 1);
-            if changed != 0 {
-                key[i] = self.part(lately, &rows[part.clone()], changed, &near.above[i]);
+            if changed == 0 {
+                continue;
+            }
+            let put = |rows: &mut [u32]| {
+                for &(at, row) in new {
+                    if part.contains(&(at as usize)) {
+                        rows[at as usize - part.start] = row;
+                    }
+                }
+            };
+            if part.len() <= WIDTH {
+                let mut four = [0; WIDTH];
+                four[..part.len()].copy_from_slice(&near.rows[part.clone()]);
+                put(&mut four);
+                key[i] = if part.len() == 1 { four[0] } else { self.row(lately, four) };
+            } else {
+                let mut rows = [0; ROWS];
+                rows[..part.len()].copy_from_slice(&near.rows[part.clone()]);
+                put(&mut rows);
+                key[i] = self.part(lately, &rows[..part.len()], changed, &near.above[i]);
             }
         }
         key
@@ -299,7 +358,7 @@ impl States {
     /// Adds the state with this key, which was reached from the state `from`: its number, and whether it is
     /// new. With a `view`, two states are the same when that is.
     #[expect(clippy::many_single_char_names, reason = "the four parts of a key")]
-    pub(crate) fn add(&self, keys: &Keys, key: Key, from: u32, view: Option<Val>) -> (u32, bool) {
+    pub(crate) fn add(&self, keys: &Keys, key: Key, from: u32, view: Option<Val>, mut block: Option<&mut Block>) -> (u32, bool) {
         let tag = tag(&key, view);
         let mut at = keys.place(tag);
         loop {
@@ -317,7 +376,21 @@ impl States {
                                 views.push([view.0]);
                                 self.all.push([a, b, c, d, from])
                             }
-                            _ => self.all.push([a, b, c, d, from]),
+                            _ => match block.as_deref_mut() {
+                                Some(block) => {
+                                    if block.next == block.end {
+                                        // Small ones first: a level of few states leaves few numbers unused.
+                                        let size = (FIRST << block.taken.len().min(8)).min(BLOCK);
+                                        block.next = self.all.take(size);
+                                        block.end = block.next + size;
+                                        block.taken.push((block.next, block.end));
+                                    }
+                                    block.next += 1;
+                                    self.all.put(block.next - 1, [a, b, c, d, from]);
+                                    block.next - 1
+                                }
+                                None => self.all.push([a, b, c, d, from]),
+                            },
                         };
                         slot.store(tag | (u64::from(n) + 1), Ordering::Release);
                         return (n, true);
@@ -373,6 +446,52 @@ impl States {
         }
     }
 
+    /// The same for a `vals` and a `path` that no one else writes to: what the state shares with the one
+    /// they held before stays as it is. States that were found one after the other share most.
+    pub(crate) fn get_near(&self, n: u32, vals: &mut Vec<Val>, path: &mut Path) {
+        if vals.len() != self.vars || path.rows.len() != self.order.len() {
+            return self.get(n, vals, path);
+        }
+        let all = self.all.get(n);
+        let key = [all[0], all[1], all[2], all[3]];
+        for (i, part) in self.parts.iter().enumerate() {
+            if key[i] == path.key[i] {
+                continue;
+            }
+            match part.len() {
+                0 => {}
+                1 => self.near_row(part.start, key[i], vals, path),
+                2..=WIDTH => {
+                    let rows = self.rows.get(key[i]);
+                    for (j, at) in part.clone().enumerate() {
+                        self.near_row(at, rows[j], vals, path);
+                    }
+                }
+                len => {
+                    let above = self.rows.get(key[i]);
+                    for a in 0..len.div_ceil(WIDTH) {
+                        if path.above[i][a] == above[a] {
+                            continue;
+                        }
+                        path.above[i][a] = above[a];
+                        let rows = self.rows.get(above[a]);
+                        for (j, at) in (part.start + a * WIDTH..part.end.min(part.start + (a + 1) * WIDTH)).enumerate() {
+                            self.near_row(at, rows[j], vals, path);
+                        }
+                    }
+                }
+            }
+        }
+        path.key = key;
+    }
+
+    fn near_row(&self, at: usize, row: u32, vals: &mut [Val], path: &mut Path) {
+        if path.rows[at] != row {
+            path.rows[at] = row;
+            self.put_row(small(at), row, vals);
+        }
+    }
+
     /// The states from an initial one to `n`.
     pub(crate) fn trace(&self, n: u32) -> Vec<u32> {
         let mut all = vec![n];
@@ -402,7 +521,7 @@ mod tests {
 
     fn add(s: &States, key: Key, from: u32, view: Option<Val>) -> (u32, bool) {
         let keys = s.room(1);
-        let (n, new) = s.add(&keys, key, from, view);
+        let (n, new) = s.add(&keys, key, from, view, None);
         s.done(usize::from(!new));
         (n, new)
     }
@@ -451,6 +570,24 @@ mod tests {
         assert_eq!(s.state(0), [Val(1), Val(3)]);
     }
 
+    #[test]
+    fn numbers_that_no_state_got_are_not_counted() {
+        let s = States::new(&[0], false);
+        let (mut a, mut b, mut lately) = (Block::default(), Block::default(), Lately::new());
+        let mut add = |v: u32, block: &mut Block| {
+            let key = s.key(&mut lately, &[Val(v)]);
+            s.add(&s.room(1), key, NONE, None, Some(block)).0
+        };
+        let first = [add(1, &mut a), add(2, &mut b), add(3, &mut a)];
+        // The numbers of `a` go before those of `b`, so what it leaves can't be given back.
+        s.close(&mut a);
+        s.close(&mut b);
+        assert_eq!(first, [0, FIRST, 1]);
+        assert_eq!((s.len(), s.count()), (FIRST + 1, 3));
+        assert_eq!((0..s.len()).filter(|&n| !s.hole(n)).collect::<Vec<_>>(), [0, 1, FIRST]);
+        assert_eq!((a.taken, b.taken), (vec![(0, 2)], vec![(FIRST, FIRST + 1)]));
+    }
+
     /// Threads that add the same states at once, while the table grows under them, agree on the numbers,
     /// and each state is there once.
     #[test]
@@ -464,7 +601,7 @@ mod tests {
                 let all: Vec<Key> =
                     (from..from + 50).map(|n| s.key(&mut lately, &[1, n % 7, n % 11, 9, n].map(|v| Val(v * 2 + 1)))).collect();
                 let keys = s.room(all.len());
-                let added: Vec<_> = all.iter().map(|&k| s.add(&keys, k, NONE, None)).collect();
+                let added: Vec<_> = all.iter().map(|&k| s.add(&keys, k, NONE, None, None)).collect();
                 s.done(added.iter().filter(|a| !a.1).count());
                 numbers.extend(added.iter().map(|a| a.0));
             }

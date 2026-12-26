@@ -301,19 +301,26 @@ fn ask(p: &Program, states: &States, graph: &Graph, literals: &[(Root, bool)], w
         let (mut steps, mut stays) = (Vec::new(), Vec::new());
         let (mut row, mut step) = (vec![0; words], vec![0; words]);
         for n in from..(from + BATCH).min(states.len()) {
-            states.get(n, &mut state, &mut path);
+            if states.hole(n) {
+                // No step leads there. What is said of it only keeps the numbers in line.
+                row.fill(0);
+                stays.push(told.rows.number(&row));
+                continue;
+            }
+            states.get_near(n, &mut state, &mut path);
             w.state.clone_from(&state);
             w.next.clone_from(&state);
             row.fill(0);
-            memory.ask(p, w, &of_state, &mut row)?;
+            memory.ask(p, w, &of_state, 0, &mut row)?;
             let to = &graph.to[graph.at[n as usize]..graph.at[n as usize + 1]];
             for (i, &to) in to.iter().chain([&n]).enumerate() {
                 step.copy_from_slice(&row);
                 if any_step {
-                    states.get(to, &mut next, &mut other);
+                    states.get_near(to, &mut next, &mut other);
                     w.state.clone_from(&state);
                     w.next.clone_from(&next);
-                    memory.ask(p, w, &of_step, &mut step)?;
+                    let changed = state.iter().zip(&next).enumerate().filter(|(_, (a, b))| a != b).fold(0, |all, (v, _)| all | 1 << v);
+                    memory.ask(p, w, &of_step, changed, &mut step)?;
                 }
                 if i < graph.at[n as usize + 1] - graph.at[n as usize] { &mut steps } else { &mut stays }.push(told.rows.number(&step));
             }

@@ -93,9 +93,7 @@ pub(crate) struct Worker {
     pub(crate) registers: Vec<(Val, Val)>,
     random: u64,
     /// Values with their model values renamed, by the way to rename them.
-    renamed: HashMap<(usize, Val), Val>,
-    /// The states that [`Program::stands_for`] was asked about lately, with its answers.
-    stands: HashMap<Vec<Val>, Vec<Val>>,
+    renamed: Vec<(u32, Val, Val)>,
     /// What is noted for [`Memory`] while something is worked out.
     pub(crate) notes: Notes,
     pub(crate) memory: Option<Box<Memory>>,
@@ -109,6 +107,8 @@ struct Remembered {
     value: Val,
 }
 
+/// How many values a thread remembers with their names changed.
+const RENAMED: usize = 1 << 16;
 /// How many answers a thread remembers.
 const REMEMBERED: usize = 1 << 15;
 /// The most calls inside each other; each takes some of the thread's stack.
@@ -148,8 +148,7 @@ impl Worker {
             named: ActId::MAX,
             registers: Vec::new(),
             random: 0x9E37_79B9_7F4A_7C15,
-            renamed: HashMap::new(),
-            stands: HashMap::new(),
+            renamed: Vec::new(),
             notes: Notes::default(),
             memory: None,
             lately: None,
@@ -262,25 +261,25 @@ impl Program {
     /// The state that stands for all that are the same as `state` but for the names of model values: of
     /// their rows of numbers, the smallest.
     pub(crate) fn stands_for(&self, w: &mut Worker, state: &[Val]) -> Out<Vec<Val>> {
-        // The same state is often reached in several ways.
-        if let Some(known) = w.stands.get(state) {
-            return Ok(known.clone());
-        }
         let mut least = state.to_vec();
-        if w.renamed.len() > REMEMBERED * 8 {
-            w.renamed.clear();
+        if w.renamed.is_empty() {
+            // No way to rename has this number.
+            w.renamed.resize(RENAMED, (u32::MAX, UNSET, UNSET));
         }
         let mut other = Vec::with_capacity(state.len());
         for (i, with) in self.symmetry.iter().enumerate() {
             other.clear();
             let mut smaller = false;
             for (at, &v) in state.iter().enumerate() {
-                let known = if let Some(&known) = w.renamed.get(&(i, v)) {
-                    known
-                } else {
-                    let new = self.values.renamed(v, &mut |m| with.iter().find(|p| p.0 == m).map_or(m, |p| p.1))?;
-                    w.renamed.insert((i, v), new);
-                    new
+                #[expect(clippy::cast_possible_truncation, reason = "any bits of a hash do")]
+                let slot = crate::table::hash(small(i), [v.0]) as usize % RENAMED;
+                let known = match w.renamed[slot] {
+                    (way, from, to) if way == small(i) && from == v => to,
+                    _ => {
+                        let new = self.values.renamed(v, &mut |m| with.iter().find(|p| p.0 == m).map_or(m, |p| p.1))?;
+                        w.renamed[slot] = (small(i), v, new);
+                        new
+                    }
                 };
                 if !smaller && known.0 > least[at].0 {
                     break;
@@ -292,10 +291,6 @@ impl Program {
                 std::mem::swap(&mut least, &mut other);
             }
         }
-        if w.stands.len() > REMEMBERED {
-            w.stands.clear();
-        }
-        w.stands.insert(state.to_vec(), least.clone());
         Ok(least)
     }
 
@@ -944,6 +939,12 @@ impl Program {
         });
         w.notes.on = false;
         done.map(drop)
+    }
+
+    /// Whether `v` is in the set `set`, which reads no variable.
+    pub(crate) fn member(&self, w: &mut Worker, frame: u32, slots: &[(u32, Val)], v: Val, set: NodeId) -> Out<bool> {
+        Self::ready(w, frame, slots, false);
+        self.is_in(w, v, set)
     }
 
     /// Whether the condition `n` holds in the worker's state and next state.
@@ -1794,6 +1795,8 @@ impl Program {
                 w.next[*var as usize] = UNSET;
                 stop
             }
+            // Said twice: it is the same already, whatever it is.
+            Act::Same(var) if !INIT && w.notes.on && w.next[*var as usize] == SAME => self.then::<INIT>(w, rest, found),
             Act::Same(var) => {
                 let v = w.state[*var as usize];
                 if w.notes.on {

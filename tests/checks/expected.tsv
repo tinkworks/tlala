@@ -1,4 +1,7 @@
 config	exit	verdict	distinct	trace
+Able.all.cfg	12	invariant All		3
+Able.part.cfg	12	invariant Part		3
+Able.pick.cfg	0	pass	3	0
 Again.cfg	0	pass	3	0
 Again.more.cfg	12	invariant Below		4
 Assume.cfg	0	pass	2	0
@@ -79,6 +82,10 @@ Hidden.standardvalue.cfg	0	pass	9	0
 Hidden.typed.cfg	12	invariant Typed		5
 Hidden.typedvalue.cfg	12	invariant Typed		5
 Hidden.visiblereplaced.cfg	0	pass	9	0
+Hollow.low.cfg	0	pass	2	0
+Hollow.part.cfg	255	error		0
+Hollow.state.cfg	75	error		0
+Hollow.step.cfg	255	error		0
 Implies.cfg	0	pass	2	0
 Implies.low.cfg	12	invariant Low		1
 Implies.step.cfg	0	pass	2	0
@@ -170,6 +177,17 @@ Order.both.cfg	12	invariant Early		4
 Order.branches.cfg	12	invariant Below		4
 Order.fault.cfg	12	invariant Early		4
 Order.step.cfg	13	action property One		3
+Parts.domain.cfg	12	invariant Domain		4
+Parts.function.cfg	76	error		4
+Parts.moving.cfg	0	pass	5	0
+Parts.movingto.cfg	12	invariant MovingTo		4
+Parts.product.cfg	12	invariant Product		4
+Parts.record.cfg	12	invariant Record		4
+Parts.sequence.cfg	12	invariant Sequence		4
+Parts.subset.cfg	12	invariant Subset		4
+Parts.subsets.cfg	12	invariant Subsets		4
+Parts.union.cfg	0	pass	5	0
+Parts.unionto.cfg	12	invariant UnionTo		4
 Pending.cfg	0	pass	2	0
 Pending.off.cfg	12	invariant Off		2
 Primed.deep.cfg	12	invariant Inv		2
@@ -243,6 +261,9 @@ Taken.two.cfg	0	pass	2	0
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
+Unlike.stays.cfg	255	error		0
+Unlike.turned.cfg	255	error		0
+Unlike.turns.cfg	255	error		0
 Unused.always.cfg	13	temporal property		3
 Unused.can.cfg	0	pass	2	0
 Unused.let.cfg	13	temporal property		3
