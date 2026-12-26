@@ -15,7 +15,8 @@ tlala check tests/specs/JobLease.tla --config tests/specs/JobLease.liveness.cfg 
 ```
 
 It looks at every state the spec can reach, on all cores, and prints `No error has been found` with the
-number of distinct states, or a shortest way to a state that is wrong. It checks `ASSUME`s, invariants,
+number of distinct states, or a shortest way to a state that is wrong. After a pass it says how much it checked, as
+`Checked 2 invariants, 1 temporal property.`, or `Checked no invariant and no property.` It checks `ASSUME`s, invariants,
 deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties (`[][A]_v`), and temporal
 properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
 but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,

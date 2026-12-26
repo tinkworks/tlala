@@ -277,6 +277,29 @@ const TWINS: &str = "---- MODULE A ----\n---- MODULE Z ----\nF == 1\n====\nI == 
                      ---- MODULE B ----\n---- MODULE Z ----\nF == 2\n====\nI == INSTANCE Z\n====\n";
 const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
 
+/// A pass says how many invariants and properties were checked, whatever comments and constraints the config has.
+#[test]
+fn a_pass_says_what_was_checked() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
+                OK == x < 2\nToo == x >= 0\nStep == [][x' # x]_x\nLive == []<>(x = 1)\nAll == x = 0 /\\ []OK /\\ []Too /\\ Step /\\ Live\n====\n";
+    for (test, config, said) in [
+        ("none", "", "no invariant and no property"),
+        ("comment", "(* (* nested *) INVARIANT OK *)\n\\* PROPERTY Live\n", "no invariant and no property"),
+        ("constraint", "CONSTRAINT OK\nACTION_CONSTRAINT Next\n", "no invariant and no property"),
+        ("one", "INVARIANT OK\n", "1 invariant"),
+        ("two", "INVARIANTS OK Too\nPROPERTY Live\n", "2 invariants, 1 temporal property"),
+        ("first", "PROPERTY Init\n", "1 property of the initial state"),
+        ("all", "PROPERTIES All Step\n", "1 invariant, 2 action properties, 1 temporal property, 1 property of the initial state"),
+    ] {
+        let out = check_text(&format!("checked-{test}"), spec, &format!("SPECIFICATION Spec\n{config}"));
+        assert_eq!(out.status.code(), Some(0), "{test}: {}", text(&out));
+        assert!(text(&out).lines().any(|l| l == format!("Checked {said}.")), "{test}: {}", text(&out));
+    }
+    let out = check_text("checked-wrong", spec, "SPECIFICATION Spec\nINVARIANT Init\n");
+    assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+    assert!(!text(&out).contains("Checked "), "{}", text(&out));
+}
+
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
 #[test]
 fn what_cannot_be_checked_has_its_own_exit_code() {
