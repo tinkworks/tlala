@@ -643,7 +643,7 @@ class Machine(Gen):
         v, t = r.choice(self.vars)
         rest = [w for w in self.vars if w[0] != v]
         if n and t == I and r.random() < 0.6:
-            act = Node(ACT, f"({v}' = {n} /\\ $0)", self.action(rest, 1, scope)) if rest else Node(ACT, f"{v}' = {n}")
+            act = Node(ACT, f"({v}' = {n} /\\ $0)", self.action(rest, 1, scope)) if rest else Node(ACT, f"({v}' = {n})")
         else:
             act = self.action(self.vars, 1, scope)
         same = r.choice([f"UNCHANGED {v}", f"UNCHANGED {v}", f"{v}' = {v}", None])
