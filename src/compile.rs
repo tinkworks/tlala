@@ -479,10 +479,19 @@ impl<'t> Compiler<'t> {
             let set = self.checked(name, *line, &scope)?;
             self.p.symmetry = self.symmetry(name, set)?;
         }
+        if let Some((name, line)) = &config.view {
+            let (view, at) = self.asked(name, *line, &scope)?;
+            let literal = matches!(self.tree(at.tree)[view], Expr::Num(_) | Expr::Str(_));
+            if !literal && self.level(view, &at)? == 0 {
+                return fault(format!("the `VIEW` `{name}` has no variable in it: TLC refuses that"));
+            }
+        }
         self.p.view = one(self, &config.view)?;
         self.p.alias = one(self, &config.alias)?;
+        // TLC takes the view of the least of the states that are the same but for the names. Which is the least depends on
+        // the order that it has the variables in, and that on how many names it has read.
         if self.p.view.is_some() && !self.p.symmetry.is_empty() {
-            return fault("a `VIEW` with a `SYMMETRY` can't be checked yet");
+            return fault("a `VIEW` with a `SYMMETRY` can't be checked: what it hides depends on the order that TLC has the variables in");
         }
         if let Some((name, line)) = &config.postcondition {
             return fault(format!("the config's line {line} has the `POSTCONDITION` `{name}`: that can't be checked yet"));

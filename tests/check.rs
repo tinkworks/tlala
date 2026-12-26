@@ -669,6 +669,7 @@ fn what_next_prints_is_printed_once_with_a_view() {
 fn a_step_that_uses_itself_in_a_way_that_is_not_checked_is_refused() {
     for (defs, config, says) in [
         ("RECURSIVE R(_, _)\nR(A, n) == IF n = 0 THEN A ELSE R(A, n - 1)\nNext == R(x' = 1 - x, 1)", "", "`x'` has no value yet"),
+        ("RECURSIVE R(_, _)\nR(n, v) == IF n = 0 THEN x' = 1 /\\ v = 1 ELSE R(n - 1, v)\nNext == R(1, x')", "", "`x'` has no value yet"),
         // Each of its steps is found on the way: with a walk back through all the calls this would take minutes.
         ("RECURSIVE R(_)\nR(n) == x' = 0 \\/ R(n + 1)\nNext == R(1)", "", "`R` calls itself more than 60000 times deep"),
         (
@@ -701,5 +702,34 @@ fn a_step_that_uses_itself_in_a_way_that_is_not_checked_is_refused() {
         let said = text(&out);
         assert_eq!(out.status.code(), Some(5), "{defs}: {said}");
         assert!(said.contains(says), "{defs}: {said}");
+    }
+}
+
+#[test]
+fn the_level_is_refused_where_it_is_not_one_number() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\n\
+                Late == <>(TLCGet(\"level\") > 2)\nSteps == [][TLCGet(\"level\") = x + 1]_x\nEnds == <>(x = 3)\nSeen == <<x, TLCGet(\"level\")>>\n\
+                Fair == Init /\\ [][Next]_x /\\ WF_x(TLCGet(\"level\") < 9 /\\ Next)\nCount == TLCGet(\"distinct\") > 0\n====\n";
+    for (config, code, says) in [
+        ("INIT Init\nNEXT Next\nPROPERTY Late\n", 5, "`TLCGet(\"level\")` in a temporal property"),
+        ("SPECIFICATION Fair\nPROPERTY Ends\n", 5, "`TLCGet(\"level\")` in a temporal property"),
+        ("INIT Init\nNEXT Next\nPROPERTY Steps\n", 0, "No error has been found"),
+        ("INIT Init\nNEXT Next\nVIEW Seen\nPROPERTY Ends\n", 5, "`TLCGet(\"level\")` in a temporal property"),
+        ("INIT Init\nNEXT Next\nVIEW Seen\n", 0, "No error has been found"),
+        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 5, "TLCGet(\"distinct\") can't be checked yet"),
+    ] {
+        let out = check_text("level", spec, &format!("{config}CHECK_DEADLOCK FALSE\n"));
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{config}: {said}");
+        assert!(said.contains(says), "{config}: {said}");
+    }
+}
+
+#[test]
+fn a_view_without_a_variable_is_refused() {
+    let spec = "---- MODULE T ----\nCONSTANT P\nVARIABLE x\nInit == x \\in P\nNext == x' \\in P\nSame == P\nZero == 0\n====\n";
+    for (view, code) in [("Same", 5), ("Zero", 0)] {
+        let out = check_text("same-view", spec, &format!("CONSTANT P = {{a, b}}\nINIT Init\nNEXT Next\nVIEW {view}\n"));
+        assert_eq!(out.status.code(), Some(code), "{view}: {}", text(&out));
     }
 }

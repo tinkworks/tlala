@@ -38,10 +38,11 @@ missed by chance.
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
 
-TLC has other codes (75, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; `VIEW` with
-`SYMMETRY`, or one that hides what a temporal property or the fairness reads; `\cdot`; decimal numbers; temporal
+TLC has other codes (75, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
+`SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; `\cdot`; decimal numbers; `TLCGet` of a name other than
+`"level"`, and that one in a temporal property or the fairness, or with one and a `VIEW`; temporal
 quantification; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
-has primes in its body and an argument that reads variables, or is given a step as an argument; operators that take operators and, by a line of the config, use each other; and a
+has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first.
 
@@ -82,7 +83,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 358 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 371 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 561 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
@@ -276,8 +277,8 @@ violations. On 76 broken versions of the specs it gives TLC's verdict and exit c
 is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Where several
 things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
-first, which may be another (`compare/same-depth.tsv`). A `VIEW` that leaves out what `Next`, an action constraint or anything that is checked reads is an
-exception: of the states it takes for one, the first that a thread comes to is checked.
+first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
+thread, and of the states with one view it keeps the one that TLC with one worker comes to first.
 
 | | tlala | tlx 0.3.2 (`-tlc`) |
 |---|---:|---:|
