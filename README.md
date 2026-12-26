@@ -38,8 +38,8 @@ missed by chance.
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
 
-TLC has other codes (75, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
-`SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; `\cdot`; decimal numbers; `TLCGet` of a name other than
+TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
+`SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot`; decimal numbers; `TLCGet` of a name other than
 `"level"`, and that one in a temporal property or the fairness, or with one and a `VIEW`; temporal
 quantification; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
@@ -85,7 +85,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 377 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 384 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 561 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

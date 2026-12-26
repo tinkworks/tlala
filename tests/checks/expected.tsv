@@ -42,6 +42,13 @@ Copied.over.cfg	0	pass	1	0
 Copied.own.cfg	0	pass	1	0
 Copied.root.cfg	0	pass	1	0
 Copied.uses.cfg	0	pass	1	0
+Couples.cfg	0	pass	38	0
+Couples.first.cfg	13	temporal property		4
+Couples.never.cfg	77	error		0
+Couples.none.cfg	77	error		0
+Couples.small.cfg	77	error		0
+Couples.two.cfg	0	pass	6	0
+Couples.unfair.cfg	13	temporal property		4
 Deeper.cfg	12	invariant JL		2
 Deeper.plain.cfg	151	error		0
 Depth.action.cfg	0	pass	14	0

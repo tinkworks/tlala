@@ -10,7 +10,7 @@ use crate::check::{Lasso, STACK};
 use crate::eval::Worker;
 use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
-use crate::recall::Memory;
+use crate::recall::{self, Memory};
 use crate::states::{Path, States};
 use crate::value::{Fault, Out, Val, fault};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,6 +53,72 @@ impl Graph {
         }
         Self { at, to }
     }
+}
+
+/// `t` with each condition that is the same in every state worked out, as `a # b` in `\A a, b \in S : a # b => WF_v(A(a, b))`:
+/// what is left is fairness that is asked of a loop, and isn't followed along the way. True is an `/\` of nothing, and
+/// false an `\/` of nothing. A `[]` or `<>` of one of them is the same if `inside`.
+fn known(p: &Program, w: &mut Worker, t: &Temporal, inside: bool) -> Temporal {
+    let known = |p: &Program, w: &mut Worker, t: &Temporal| known(p, w, t, inside);
+    match t {
+        // One that fails is asked, and fails, where it was before.
+        Temporal::Holds(root, _) if recall::is_constant(p, root.id) => p.holds(w, *root).map_or_else(|_| t.clone(), truth),
+        Temporal::Holds(..) => t.clone(),
+        Temporal::Not(t) => {
+            let t = known(p, w, t);
+            is(&t).map_or_else(|| Temporal::Not(Box::new(t)), |is| truth(!is))
+        }
+        Temporal::And(all) | Temporal::Or(all) => {
+            let and = matches!(t, Temporal::And(_));
+            let mut parts = Vec::new();
+            for t in all {
+                let t = known(p, w, t);
+                match is(&t) {
+                    Some(is) if is == and => {}
+                    Some(is) => return truth(is),
+                    None => parts.push(t),
+                }
+            }
+            if and { Temporal::And(parts) } else { Temporal::Or(parts) }
+        }
+        Temporal::Always(of) | Temporal::Eventually(of) => {
+            let of = known(p, w, of);
+            if inside && is(&of).is_some() {
+                of
+            } else if matches!(t, Temporal::Always(_)) {
+                Temporal::Always(Box::new(of))
+            } else {
+                Temporal::Eventually(Box::new(of))
+            }
+        }
+    }
+}
+
+fn truth(is: bool) -> Temporal {
+    if is { Temporal::And(Vec::new()) } else { Temporal::Or(Vec::new()) }
+}
+
+/// Whether `t` is one of the two that [`truth`] gives.
+fn is(t: &Temporal) -> Option<bool> {
+    match t {
+        Temporal::And(all) if all.is_empty() => Some(true),
+        Temporal::Or(all) if all.is_empty() => Some(false),
+        _ => None,
+    }
+}
+
+/// Refuses temporal properties that hold whatever the states are, as TLC does: they say nothing about the spec.
+pub(crate) fn can_fail(p: &Program, w: &mut Worker) -> Out<()> {
+    let Some((name, _)) = p.temporal.first() else { return Ok(()) };
+    if p.fairness.iter().any(|t| is(&known(p, w, t, false)) == Some(false)) {
+        return fault(format!(
+            "the fairness is FALSE whatever the states are, so the property `{name}` can't be violated: TLC refuses that"
+        ));
+    }
+    if p.temporal.iter().all(|(_, t)| is(&known(p, w, t, false)) == Some(true)) {
+        return fault(format!("the property `{name}` is TRUE whatever the states are: TLC refuses that"));
+    }
+    Ok(())
 }
 
 /// A formula with every `~` at its [`Formula::Is`].
@@ -223,7 +289,7 @@ impl Wanted {
         } else if let Formula::Or(all) = f.all[part as usize].clone() {
             let again: Vec<u32> = all.iter().filter_map(|&p| f.again(p)).collect();
             let settles: Vec<u32> = all.iter().filter_map(|&p| f.settles(p)).collect();
-            if again.len() + settles.len() < all.len() || settles.len() > 1 {
+            if again.len() + settles.len() < all.len() || settles.len() > 1 || all.is_empty() {
                 self.along.push(part);
                 return;
             }
@@ -1004,12 +1070,12 @@ pub(crate) fn check(p: &Program, states: &States, initial: Initial, found: &[Ste
     let mut f = Formulas::default();
     let mut fairness = Wanted::default();
     for t in &p.fairness {
-        let part = f.of(t, true);
+        let part = f.of(&known(p, &mut workers[0], t, true), true);
         fairness.add(&mut f, part);
     }
     let mut each = Vec::new();
     for (name, t) in &p.temporal {
-        let broken = f.of(t, false);
+        let broken = f.of(&known(p, &mut workers[0], t, true), false);
         // A behavior breaks one side of an `\/`.
         let ways = if let Formula::Or(any) = &f.all[broken as usize]
             && !f.plain(broken)

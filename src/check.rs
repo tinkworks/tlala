@@ -195,7 +195,11 @@ fn run(p: &Program, options: &Options) -> Report {
     let mut initial = 0;
     let mut depth = 0;
     let first = &mut workers[0];
-    if let Err(stop) = s.assumptions(first).and_then(|()| if p.no_behavior { Ok(()) } else { s.initial(first) }) {
+    if let Err(stop) = live::can_fail(p, first)
+        .map_err(Err)
+        .and_then(|()| s.assumptions(first))
+        .and_then(|()| if p.no_behavior { Ok(()) } else { s.initial(first) })
+    {
         s.stopped(stop, NONE, Some(first.state.clone()));
     } else {
         initial = s.states.len();
