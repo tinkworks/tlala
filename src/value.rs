@@ -176,6 +176,8 @@ pub(crate) fn draw(random: &mut u64, n: usize) -> usize {
     usize::try_from(*random >> 1).unwrap_or(0) % n
 }
 
+/// The largest set that an element is looked for in one after the other.
+const SCANNED: usize = 2048;
 /// The largest set that is written out: past it, a spec is asking for more than memory holds.
 const LARGEST: usize = 1 << 26;
 
@@ -804,6 +806,11 @@ impl Values {
             && usize::try_from(i64::from(last) - i64::from(first)) == Ok(set.len() - 1)
         {
             return usize::try_from(i64::from(n) - i64::from(first)).ok().filter(|&i| i < set.len());
+        }
+        // A value has one number, and many of them are looked at in the time that it takes to compare two values.
+        if set.len() <= SCANNED {
+            let at = set.chunks(32).position(|some| some.iter().fold(false, |is, &e| is | (e == v)))? * 32;
+            return set[at..].iter().position(|&e| e == v).map(|i| at + i);
         }
         self.place(set, v).ok()?.ok()
     }
