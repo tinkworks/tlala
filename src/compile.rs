@@ -1118,8 +1118,7 @@ impl<'t> Compiler<'t> {
                         self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
                     } else {
-                        let code = in_code(&self.sources[tree], name);
-                        code.map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
+                        in_code(&self.sources[tree], name).map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
                     };
                     let of = if def.local { Of::Local } else { Of::Defined };
                     let named = self.define(Which::Def(tree, d.number().get()), bind, of);
