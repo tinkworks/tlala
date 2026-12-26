@@ -645,6 +645,9 @@ fn what_next_prints_is_printed_once_with_a_view() {
 #[test]
 fn a_step_that_uses_itself_in_a_way_that_is_not_checked_is_refused() {
     for (defs, config, says) in [
+        ("RECURSIVE R(_, _)\nR(A, n) == IF n = 0 THEN A ELSE R(A, n - 1)\nNext == R(x' = 1 - x, 1)", "", "`x'` has no value yet"),
+        // Each of its steps is found on the way: with a walk back through all the calls this would take minutes.
+        ("RECURSIVE R(_)\nR(n) == x' = 0 \\/ R(n + 1)\nNext == R(1)", "", "`R` calls itself more than 60000 times deep"),
         (
             "RECURSIVE R(_, _)\nTo(k) == x' = k % 2\nR(T(_), n) == IF n = 0 THEN T(0) ELSE T(n) \\/ R(LAMBDA a : T(a + 1), n - 1)\nNext == R(To, 2)",
             "",
