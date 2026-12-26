@@ -314,7 +314,7 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             SPEC.replace("OK ==", "S == Init /\\ [][Next]_x\nAny == [](x < 2) /\\ \\EE y : [](y = x)\nOK =="),
             "SPECIFICATION S\nPROPERTY Any\n",
             5,
-            "T.tla:7:23: `\\EE` can't be checked",
+            "T.tla:7:21: `\\EE` can't be checked",
         ),
         ("temporal-unused", SPEC.replace("OK ==", "Any == \\EE y : [](y = x)\nOK =="), CONFIG, 0, "2 distinct states found"),
         ("twins", SPEC.replace("OK ==", &format!("{TWINS}OK ==")), CONFIG, 4, "T.tla:13:13: two modules in this file are named `Z`"),
