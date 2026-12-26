@@ -247,6 +247,9 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     } else {
         answer(report.wrong.as_ref())
     };
+    if code == 0 {
+        println!("{}", checked(&p));
+    }
     print_rest(&report);
     println!("Finished in {:.2} s with {workers} workers.", started.elapsed().as_secs_f64());
     code
@@ -265,6 +268,20 @@ fn answer(wrong: Option<&check::Wrong>) -> u8 {
     };
     println!("{text}");
     code
+}
+
+/// How many of the config's names were checked, by kind, so that a run that checked nothing can be told from one that
+/// found nothing wrong. A property counts as each kind that a part of it is: `[]P` is an invariant.
+fn checked(p: &program::Program) -> String {
+    let count = |names: &mut dyn Iterator<Item = &String>| names.collect::<std::collections::HashSet<_>>().len();
+    let kinds = [
+        (count(&mut p.invariants.iter().map(|n| &n.0)), "invariant", "invariants"),
+        (count(&mut p.steps.iter().map(|n| &n.0)), "action property", "action properties"),
+        (count(&mut p.temporal.iter().map(|n| &n.0)), "temporal property", "temporal properties"),
+        (count(&mut p.first.iter().map(|n| &n.0)), "property of the initial state", "properties of the initial state"),
+    ];
+    let said: Vec<_> = kinds.iter().filter(|k| k.0 > 0).map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
+    if said.is_empty() { "Checked no invariant and no property.".to_owned() } else { format!("Checked {}.", said.join(", ")) }
 }
 
 /// Prints the behavior that shows what is wrong, and how much was looked at.
