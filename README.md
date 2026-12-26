@@ -34,14 +34,14 @@ missed by chance.
 | 1 | a syntax error in the spec or the config, a name that is used twice or isn't known, a wrong number of arguments, or a level error (`x''`, `[](x' = 0)`) |
 | 2 | a wrong command line |
 | 3 | a file that can't be read |
-| 4 | TLA+ that tlala doesn't read (`\AA`, `\EE`), a module it doesn't have, or two modules with one name in a file |
+| 4 | a module tlala doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
 `SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot`; decimal numbers; `TLCGet` of a name other than
-`"level"`, and that one in a temporal property or the fairness, or with one and a `VIEW`; temporal
-quantification; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
+`"level"`, and that one in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
+`\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first.
@@ -173,9 +173,7 @@ tlala parse tests/specs/*.tla
 
 Exit codes: 0 every file parsed; 1 a syntax error, a precedence conflict, nesting too deep, or a module
 that isn't named as its `.tla` file, or a byte that isn't UTF-8 outside a comment; 2 a wrong command
-line; 3 a file that can't be read; 4 valid TLA+ that
-tlala doesn't read yet (`\AA`/`\EE`): the rest of the module is parsed first, and an
-error in it is exit 1.
+line; 3 a file that can't be read.
 
 A byte order mark at the start of a file is skipped. Bytes that aren't UTF-8, such as Latin-1 in an old
 spec, are read in comments and in the text around the module, each as one column; anywhere else the
@@ -233,7 +231,7 @@ of infix operators, each prefix operator before and after each infix one, each p
 after each infix and prefix one, each prefix operator before each, each synonym after its twin,
 and every triple of a dozen operators from across the table: SANY rejects 3,420 of them) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
-against the SHA-256 in `sany/pins.tsv` on every run, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
+against the SHA-256 in `sany/pins.tsv` on every run, as is the jar. Exit 0 counts as valid, 1 as invalid.
 All 11,716 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
 empty. CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now:
 delete its line, so the list only shrinks. A line that repeats a file or names no issue fails too, and

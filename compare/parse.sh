@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # Runs `tlala parse` on every .tla file of the repositories in compare/pins.tsv, at the commits there,
-# and writes a table of each file, its exit code and, where that isn't 0, what tlala said: for exit 4
-# the construct it doesn't read yet.
+# and writes a table of each file, its exit code and, where that isn't 0, what tlala said.
 #
 #   compare/parse.sh <tlala binary> [pins.tsv] [table.tsv]
 #
 # The table is compare/results/parse.tsv unless named. It is written whole or not at all, also when a
-# file fails. Exits 1 when a file's exit code isn't 0 or 4, when a repository can't be fetched and when
+# file fails. Exits 1 when a file's exit code isn't 0, when a repository can't be fetched and when
 # one has no .tla file.
 #
 # Needs git, and no Java. The files go to $COMPARE_DIR/specs (default target/compare/specs), apart
 # from the whole checkouts of compare/run.sh, and are reused while they are
 # unchanged from the pinned commit.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 3 ]] || { sed -n '2,14s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 3 ]] || { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 [[ -f "$1" && -x "$1" ]] || { echo "compare: $1 is not an executable" >&2; exit 2; }
 tlala=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -53,7 +52,7 @@ done
 part=$table.part
 trap 'rm -f "$part"' EXIT
 printf 'file\texit\tsaid\n' >"$part"
-files=0 unread=0 bad=0
+files=0 bad=0
 for name in "${names[@]}"; do
   found=0
   while IFS= read -r -d '' path; do
@@ -61,7 +60,6 @@ for name in "${names[@]}"; do
     said=$(cd "$specs" && "$tlala" parse "$file" 2>&1) || code=$?
     case $code in
       0) said= ;;
-      4) unread=$((unread + 1)) ;;
       *) bad=$((bad + 1)) && echo "compare: exit $code: $said" >&2 ;;
     esac
     said=${said%%$'\n'*} # without the file's name, which is the first column
@@ -73,5 +71,5 @@ for name in "${names[@]}"; do
   files=$((files + found))
 done
 mv "$part" "$table"
-echo "compare: $files files: $((files - unread - bad)) parsed, $unread not read yet, $bad failed"
+echo "compare: $files files: $((files - bad)) parsed, $bad failed"
 [[ $bad == 0 ]]

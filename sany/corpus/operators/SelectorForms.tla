@@ -1,6 +1,5 @@
 Text on the header's line, before it. ---- MODULE SelectorForms ----
-\* What follows a `!`, and the temporal quantifiers: SANY's parser accepts them all, and tlala says that
-\* it doesn't read them yet (exit 4) once it has parsed the rest.
+\* What follows a `!`, and the temporal quantifiers: SANY's parser accepts them all.
 EXTENDS Naturals
 VARIABLE v
 I(n) == INSTANCE Naturals

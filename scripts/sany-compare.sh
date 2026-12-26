@@ -7,7 +7,7 @@
 # The corpus: tests/specs/*.tla and sany/corpus/ (tinkworks' own specs, and proof and operator probes
 # that SANY accepts or rejects, so a wrong accept fails too), the mixes of operators that
 # scripts/precedence-cases.sh writes, and tlaplus/Examples' specifications/ at the commit in
-# sany/pins.tsv. tlala exit 0 or 4 means valid, 1 invalid; any other exit fails. SANY's side is
+# sany/pins.tsv. tlala exit 0 means valid, 1 invalid; any other exit fails. SANY's side is
 # sany/Parse.java, in up to four JVMs: the parser and the check of the module's name against
 # the file's, as `tlala parse` reads only the file it is given.
 #
@@ -115,7 +115,7 @@ awk -F'\t' -v gaps="sany/known-gaps.tsv" '
     }
     if (!(f in code)) { print "error: " f ": tlala gave no answer"; bad++; next }
     c = code[f]
-    if (c == 0 || c == 4) t = "accept"; else if (c == 1) t = "reject"
+    if (c == 0) t = "accept"; else if (c == 1) t = "reject"
     else { print "error: " f ": tlala exited " c ": " tsaid[f]; bad++; next }
     if (t != s) {
       if (!(f in want)) {

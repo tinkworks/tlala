@@ -1276,6 +1276,10 @@ impl<'t> Checker<'t> {
                 }
                 whole
             }
+            Expr::Temporal(op, bounds, body) => {
+                let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
+                self.bounded(e, &part(op.text(), TEMPORAL, ANY, false), &bounds, body)?
+            }
             Expr::Choose(b, body) => self.bounded(e, &part("CHOOSE", CONSTANT, VALUES, true), &[t[b]], body)?,
             Expr::SetFilter(b, body) => self.bounded(e, &part("{", CONSTANT, VALUES, true), &[t[b]], body)?,
             Expr::SetMap(body, bounds) => {

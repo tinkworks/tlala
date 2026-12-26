@@ -30,7 +30,8 @@ use clap::{Parser, Subcommand};
 
 /// Exit codes: 0 every file parsed; 1 a spec has a syntax error, nests too deep, isn't named as its
 /// file or has bytes that aren't UTF-8 outside its comments; 2 the command line is wrong (clap's); 3 a file
-/// can't be read; 4 a spec uses TLA+ that tlala doesn't read yet, and has no error.
+/// can't be read; 4 a module isn't there, or two in a file have one
+/// name.
 const SYNTAX: u8 = 1;
 const UNREADABLE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
@@ -342,7 +343,7 @@ fn parse_one(file: &Path) -> (u8, String) {
             let name = m.text(m.module().name);
             (0, format!("{shown}: module {name}, {constants} constants, {variables} variables, {defs} definitions"))
         }
-        Err(e) => (if e.unsupported { UNSUPPORTED } else { SYNTAX }, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
+        Err(e) => (SYNTAX, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
     }
 }
 
