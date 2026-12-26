@@ -20,6 +20,9 @@ Next == Put \/ \E a \in S : Add(a)
 Fair(a, b) == a # b => WF_vars(a \in on /\ b \in on /\ Put /\ (<<a, b>> \in order' \/ <<b, a>> \in order'))
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ (\A a \in S : WF_vars(Add(a))) /\ \A a, b \in S : Fair(a, b)
+Join(a) == a \notin on /\ on' = on \cup {a} /\ UNCHANGED order
+Joins == Unfair /\ \A a, b \in S : a # b => WF_vars(Join(a))
+Full == <>(on = S)
 Ordered == \A a, b \in S : a # b => <>(<<a, b>> \in order \/ <<b, a>> \in order)
 First == \A a, b \in S : a < b => <>(<<a, b>> \in order)
 None == \A a, b \in S : a = b \/ a # b \/ <>(<<a, b>> \in order)

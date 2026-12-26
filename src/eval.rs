@@ -1558,7 +1558,10 @@ impl Program {
 
     /// The value of `n`, looked up by the memo's inputs, or worked out and remembered.
     fn remembered(&self, w: &mut Worker, m: u32, n: NodeId) -> Out<Val> {
-        let count = m as usize + if w.notes.on { self.memos.len() } else { 0 };
+        // Slots alone are the same in every piece, and nothing that notes are of is read for the answer.
+        let slots = self.memos[m as usize].iter().all(|i| matches!(i, Input::Slot(_)));
+        let in_piece = w.notes.on && !slots;
+        let count = m as usize + if in_piece { self.memos.len() } else { 0 };
         let (asked, knew) = w.asked[count];
         // Not worth it here: too few answers were known.
         if asked == u32::MAX {
@@ -1572,7 +1575,7 @@ impl Program {
                 Input::Prime(v) => w.next[v as usize],
             };
         }
-        let noted = if w.notes.on { self.noted_in(w, m, &mut inputs)? } else { 0 };
+        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { 0 };
         if w.memo.is_empty() {
             w.memo = vec![Remembered { memo: u32::MAX, noted: 0, inputs: [UNSET; INPUTS], value: UNSET }; REMEMBERED];
         }
