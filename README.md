@@ -231,7 +231,7 @@ of infix operators, each prefix operator before and after each infix one, each p
 after each infix and prefix one, each prefix operator before each, each synonym after its twin,
 and every triple of a dozen operators from across the table: SANY rejects 3,420 of them) and the `specifications/` of
 [tlaplus/Examples](https://github.com/tlaplus/Examples) (MIT), fetched at the commit and checked
-against the SHA-256 in `sany/pins.tsv` on every run, as is the jar. Exit 0 or 4 counts as valid, 1 as invalid.
+against the SHA-256 in `sany/pins.tsv` on every run, as is the jar. Exit 0 counts as valid, 1 as invalid.
 All 11,716 agree, so `sany/known-gaps.tsv`, which lists each file that doesn't with its issue, is
 empty. CI fails on a disagreement the list doesn't hold, and on a listed file that agrees now:
 delete its line, so the list only shrinks. A line that repeats a file or names no issue fails too, and

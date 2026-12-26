@@ -6,7 +6,7 @@
 
 `made`: random modules, with others that they instantiate. `broken`: a spec from the folder, with one token of it
 changed. Prints how many each refuses, then the modules on which they differ, the shortest first; exits 1 if there
-are any. Modules that SANY's parser refuses, and those that use what tlala doesn't read yet, are only counted.
+are any. Modules that SANY's parser refuses, and those with a module that tlala doesn't find, are only counted.
 """
 
 import argparse
