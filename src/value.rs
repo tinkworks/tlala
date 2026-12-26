@@ -176,6 +176,8 @@ pub(crate) fn draw(random: &mut u64, n: usize) -> usize {
     usize::try_from(*random >> 1).unwrap_or(0) % n
 }
 
+/// The largest set whose subsets are listed.
+pub(crate) const SUBSETS_OF: usize = 24;
 /// The largest set that an element is looked for in one after the other.
 const SCANNED: usize = 2048;
 /// The largest set that is written out: past it, a spec is asking for more than memory holds.
@@ -455,21 +457,14 @@ impl Values {
             }
             Sym::Subsets(of) => {
                 let of = self.elems(*of)?;
-                if of.len() > 24 {
+                if of.len() > SUBSETS_OF {
                     return self.too_large(s);
                 }
                 let mut all = Vec::with_capacity(1 << of.len());
-                // By size, and those of one size by their first elements: that is the order of sets, so nothing is sorted.
-                for size in 0..=of.len() {
-                    let mut at: Vec<usize> = (0..size).collect();
-                    loop {
-                        all.push(self.sorted_set(&at.iter().map(|&i| of[i]).collect::<Vec<_>>()));
-                        // The last place that can go on does, and those after it follow it.
-                        let Some(i) = (0..size).rev().find(|&i| at[i] < of.len() - size + i) else { break };
-                        let from = at[i] + 1;
-                        at[i..].iter_mut().zip(from..).for_each(|(to, n)| *to = n);
-                    }
-                }
+                each_subset(of, &mut |some| {
+                    all.push(self.sorted_set(some));
+                    Ok(false)
+                })?;
                 Ok(self.sorted_set(&all))
             }
             Sym::Functions(dom, to) => {
@@ -656,6 +651,20 @@ impl Values {
     }
 
     fn eq_slow(&self, a: Val, b: Val) -> Out<bool> {
+        // Different numbers, so different values; but as TLC, say so when two parts can't be compared.
+        let first_differ = |x: &[Val], y: &[Val]| match x.iter().zip(y).find(|(p, q)| p != q) {
+            Some((&p, &q)) if x.len() == y.len() => self.eq(p, q).map(drop),
+            _ => Ok(()),
+        };
+        // Most often both are of one kind, which can always be compared.
+        match (self.data(a), self.data(b)) {
+            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => {
+                return first_differ(x, y).map(|()| false);
+            }
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => return first_differ(x, y).map(|()| false),
+            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => return Ok(false),
+            _ => {}
+        }
         if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
             return Ok(self.comparable(a, b)? && self.same_set(a, b)?);
         }
@@ -663,14 +672,7 @@ impl Values {
             return Ok(false);
         }
         self.record_with(a, b)?;
-        // Different numbers, so different values; but as TLC, say so when two parts can't be compared.
-        let first_differ = |x: &[Val], y: &[Val]| match x.iter().zip(y).find(|(p, q)| p != q) {
-            Some((&p, &q)) if x.len() == y.len() => self.eq(p, q).map(drop),
-            _ => Ok(()),
-        };
         match (self.data(a), self.data(b)) {
-            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => first_differ(x, y)?,
-            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => first_differ(x, y)?,
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if x.len() == y.len() => drop(self.eq(*d, *e)?),
             (Some(Data::Seq(x)), Some(Data::Fun(d, y))) | (Some(Data::Fun(d, y)), Some(Data::Seq(x))) if x.len() == y.len() => {
                 self.sequence_with(*d)?;
@@ -728,6 +730,20 @@ impl Values {
         if let (Some(x), Some(y)) = (a.small(), b.small()) {
             return Ok(x.cmp(&y));
         }
+        let each = |x: &[Val], y: &[Val]| -> Out<Ordering> {
+            if x.len() != y.len() {
+                return Ok(x.len().cmp(&y.len()));
+            }
+            x.iter().zip(y).find(|(p, q)| p != q).map_or(Ok(Ordering::Equal), |(&p, &q)| self.cmp(p, q))
+        };
+        // Most often both are of one kind, which can always be compared.
+        match (self.data(a), self.data(b)) {
+            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => return each(x, y),
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if d == e => return each(x, y),
+            // By which was made first, as TLC orders them by where it first meets them (`modules::values`).
+            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => return Ok(a.0.cmp(&b.0)),
+            _ => {}
+        }
         if self.as_sym(a).is_some() || self.as_sym(b).is_some() {
             return self.cmp(self.full(a)?, self.full(b)?);
         }
@@ -735,23 +751,14 @@ impl Values {
             return Ok(self.kind(a).0.cmp(&self.kind(b).0));
         }
         self.record_with(a, b)?;
-        let each = |x: &[Val], y: &[Val]| -> Out<Ordering> {
-            if x.len() != y.len() {
-                return Ok(x.len().cmp(&y.len()));
-            }
-            x.iter().zip(y).find(|(p, q)| p != q).map_or(Ok(Ordering::Equal), |(&p, &q)| self.cmp(p, q))
-        };
         match (self.data(a), self.data(b)) {
             (Some(Data::Bool(x)), Some(Data::Bool(y))) => Ok(x.cmp(y)),
-            // By which was made first, as TLC orders them by where it first meets them (`modules::values`).
-            (Some(Data::Str(_)), Some(Data::Str(_))) | (Some(Data::Model(_)), Some(Data::Model(_))) => Ok(a.0.cmp(&b.0)),
-            (Some(Data::Set(x)), Some(Data::Set(y))) | (Some(Data::Seq(x)), Some(Data::Seq(y))) => each(x, y),
             (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) => {
                 let size = x.len().cmp(&y.len());
                 if size != Ordering::Equal {
                     return Ok(size);
                 }
-                if d == e { each(x, y) } else { self.cmp(*d, *e) }
+                self.cmp(*d, *e)
             }
             (Some(Data::Seq(x)), Some(Data::Fun(d, y))) => self.cmp_seq(x, *d, y),
             (Some(Data::Fun(d, y)), Some(Data::Seq(x))) => Ok(self.cmp_seq(x, *d, y)?.reverse()),
@@ -837,6 +844,19 @@ impl Values {
             Some(Data::Sym(s)) => self.sym_contains(&s.0, v),
             _ => fault(format!("expected a set after `\\in`, found {}", self.show(set))),
         }
+    }
+
+    /// Fails if [`Values::contains`] may fail when it looks for `v` in a set that has `e` in it, but not `v`.
+    pub(crate) fn lookable(&self, e: Val, v: Val) -> Out<()> {
+        let v = self.full(v)?;
+        if e == v || self.kind(v).0 == 0 || self.kind(e).0 == 0 {
+            return Ok(());
+        }
+        self.eq(e, v)?;
+        if self.kind(v).0 >= 4 {
+            self.cmp(v, e)?;
+        }
+        Ok(())
     }
 
     fn sym_contains(&self, s: &Sym, v: Val) -> Out<bool> {
@@ -937,8 +957,13 @@ impl Values {
         if a == b && self.count(a).is_some() {
             return Ok(true);
         }
+        // Both are in one order, so each element is looked for after the one before it.
+        let of = self.as_set(b).filter(|of| of.len() <= 256).unwrap_or(&[]);
+        let mut next = 0;
         for &v in self.elems(a)? {
-            if !self.contains(b, v)? {
+            if let Some(at) = of[next..].iter().position(|&e| e == v) {
+                next += at + 1;
+            } else if !self.contains(b, v)? {
                 return Ok(false);
             }
         }
@@ -1117,6 +1142,27 @@ impl Values {
 /// Whether a record's field can be written without quotes.
 fn is_word(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Calls `f` with the subsets of `of`, a sorted set, until it says to stop; whether it did. They come by size, and those
+/// of one size by their first elements: that is the order of sets.
+pub(crate) fn each_subset(of: &[Val], f: &mut dyn FnMut(&[Val]) -> Out<bool>) -> Out<bool> {
+    let mut some = Vec::with_capacity(of.len());
+    for size in 0..=of.len() {
+        let mut at: Vec<usize> = (0..size).collect();
+        loop {
+            some.clear();
+            some.extend(at.iter().map(|&i| of[i]));
+            if f(&some)? {
+                return Ok(true);
+            }
+            // The last place that can go on does, and those after it follow it.
+            let Some(i) = (0..size).rev().find(|&i| at[i] < of.len() - size + i) else { break };
+            let from = at[i] + 1;
+            at[i..].iter_mut().zip(from..).for_each(|(to, n)| *to = n);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

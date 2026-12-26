@@ -126,6 +126,9 @@ pub(crate) enum Op {
     Union,
     Range,
     Subsets,
+    /// A `SUBSET S` that a loop goes through: its first part. The loop leaves out what isn't in each of the next parts,
+    /// so many of them, or doesn't have each of the others in it, before it does anything else.
+    Between(u32),
     Functions,
     Records(Val),
     Product,
