@@ -213,6 +213,8 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
         (funcs, steps) = (found, found_steps);
     };
     let needs: Vec<Needs> = needs.into_iter().map(Option::unwrap_or_default).collect();
+    let mut needs = needs;
+    narrow(p, &mut needs);
     let mut w = Wrapper { needs, done: HashMap::new() };
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
@@ -246,6 +248,92 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     }
     p.invariants = roots;
     Ok(())
+}
+
+/// Puts an [`Op::Between`] around each `SUBSET S` of a loop whose body begins with `x \subseteq T` or `T \subseteq x`.
+fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
+    for n in 0..p.nodes.len() {
+        let node = p.nodes[n];
+        let (Op::Forall(first) | Op::Exists(first) | Op::Choose(first)) = node.op else { continue };
+        let mut parts = Vec::new();
+        let body = p.kids(small(n))[0];
+        if let Op::Forall(_) = node.op {
+            if p.nodes[body as usize].op == Op::Implies {
+                conditions(p, p.kids(body)[0], &mut parts);
+            }
+        } else {
+            conditions(p, body, &mut parts);
+        }
+        let last = (node.first + node.len - 1) as usize;
+        if let Some(to) = between(p, needs, p.kids[last], first + node.len - 2, &parts) {
+            p.kids[last] = to;
+        }
+    }
+    for a in 0..p.acts.len() {
+        let Act::Exists(first, sets, body) = &p.acts[a] else { continue };
+        let mut parts = Vec::new();
+        guards(p, *body, &mut parts);
+        let (set, slot) = (sets[sets.len() - 1], first + small(sets.len()) - 1);
+        if let Some(to) = between(p, needs, set, slot, &parts)
+            && let Act::Exists(_, sets, _) = &mut p.acts[a]
+            && let Some(last) = sets.last_mut()
+        {
+            *last = to;
+        }
+    }
+}
+
+/// The conditions that `n` asks one after another.
+fn conditions(p: &Program, n: NodeId, all: &mut Vec<NodeId>) {
+    if p.nodes[n as usize].op == Op::And { p.kids(n).iter().for_each(|&k| conditions(p, k, all)) } else { all.push(n) }
+}
+
+/// The conditions that `a` asks before it does anything; whether that is all of it.
+fn guards(p: &Program, a: ActId, all: &mut Vec<NodeId>) -> bool {
+    match &p.acts[a as usize] {
+        Act::All(acts) => acts.iter().all(|&a| guards(p, a, all)),
+        Act::Named(_, _, a) => guards(p, *a, all),
+        Act::Guard(n) => {
+            conditions(p, *n, all);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The node for `set`, whose elements are put in `slot` and then asked `parts`, if the first of them say what a subset
+/// is between.
+fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, parts: &[NodeId]) -> Option<NodeId> {
+    if p.nodes[set as usize].op != Op::Subsets {
+        return None;
+    }
+    let (mut above, mut below) = (Vec::new(), Vec::new());
+    for &n in parts {
+        if p.nodes[n as usize].op != Op::SubsetEq {
+            break;
+        }
+        let (a, b) = (p.kids(n)[0], p.kids(n)[1]);
+        let is_it = |n: NodeId| p.nodes[n as usize].op == Op::Slot(slot);
+        let (bound, to) = if is_it(a) { (b, &mut above) } else { (a, &mut below) };
+        let of = &needs[bound as usize];
+        if is_it(a) == is_it(b) || of.impure || of.slots.contains(&slot) {
+            break;
+        }
+        to.push(bound);
+    }
+    let kids: Vec<NodeId> = [set].into_iter().chain(above.iter().copied()).chain(below).collect();
+    let mut all = Needs::default();
+    for &k in &kids {
+        all.add(&needs[k as usize]);
+    }
+    if kids.len() == 1 || all.is_constant() {
+        return None;
+    }
+    needs.push(all);
+    p.nodes.push(Node { op: Op::Between(small(above.len())), first: small(p.kids.len()), len: small(kids.len()) });
+    p.kids.extend(kids);
+    p.places.push(p.places[set as usize]);
+    Some(small(p.nodes.len() - 1))
 }
 
 struct Wrapper {

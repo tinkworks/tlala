@@ -176,6 +176,8 @@ pub(crate) fn draw(random: &mut u64, n: usize) -> usize {
     usize::try_from(*random >> 1).unwrap_or(0) % n
 }
 
+/// The largest set whose subsets are listed.
+pub(crate) const SUBSETS_OF: usize = 24;
 /// The largest set that an element is looked for in one after the other.
 const SCANNED: usize = 2048;
 /// The largest set that is written out: past it, a spec is asking for more than memory holds.
@@ -455,21 +457,14 @@ impl Values {
             }
             Sym::Subsets(of) => {
                 let of = self.elems(*of)?;
-                if of.len() > 24 {
+                if of.len() > SUBSETS_OF {
                     return self.too_large(s);
                 }
                 let mut all = Vec::with_capacity(1 << of.len());
-                // By size, and those of one size by their first elements: that is the order of sets, so nothing is sorted.
-                for size in 0..=of.len() {
-                    let mut at: Vec<usize> = (0..size).collect();
-                    loop {
-                        all.push(self.sorted_set(&at.iter().map(|&i| of[i]).collect::<Vec<_>>()));
-                        // The last place that can go on does, and those after it follow it.
-                        let Some(i) = (0..size).rev().find(|&i| at[i] < of.len() - size + i) else { break };
-                        let from = at[i] + 1;
-                        at[i..].iter_mut().zip(from..).for_each(|(to, n)| *to = n);
-                    }
-                }
+                each_subset(of, &mut |some| {
+                    all.push(self.sorted_set(some));
+                    Ok(false)
+                })?;
                 Ok(self.sorted_set(&all))
             }
             Sym::Functions(dom, to) => {
@@ -1134,6 +1129,27 @@ impl Values {
 /// Whether a record's field can be written without quotes.
 fn is_word(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Calls `f` with the subsets of `of`, a sorted set, until it says to stop; whether it did. They come by size, and those
+/// of one size by their first elements: that is the order of sets.
+pub(crate) fn each_subset(of: &[Val], f: &mut dyn FnMut(&[Val]) -> Out<bool>) -> Out<bool> {
+    let mut some = Vec::with_capacity(of.len());
+    for size in 0..=of.len() {
+        let mut at: Vec<usize> = (0..size).collect();
+        loop {
+            some.clear();
+            some.extend(at.iter().map(|&i| of[i]));
+            if f(&some)? {
+                return Ok(true);
+            }
+            // The last place that can go on does, and those after it follow it.
+            let Some(i) = (0..size).rev().find(|&i| at[i] < of.len() - size + i) else { break };
+            let from = at[i] + 1;
+            at[i..].iter_mut().zip(from..).for_each(|(to, n)| *to = n);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
