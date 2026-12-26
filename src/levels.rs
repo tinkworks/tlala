@@ -651,6 +651,8 @@ impl<'t> Checker<'t> {
             let most = params.iter().map(|p| (p.0, STEP)).collect();
             Op::new(params, Info { from, most, ..Info::default() })
         });
+        // Which parameters are operators isn't known before its definition.
+        op.params.iter_mut().for_each(|p| p.1 = 0);
         if let Some(f) = &self.floor {
             f.raise(&mut op);
         }
@@ -684,6 +686,7 @@ impl<'t> Checker<'t> {
         let mut given = Vec::new();
         let number = d.number().get();
         let params: Vec<_> = def.params.iter().enumerate().map(|(i, p)| self.bound(Binder::Def(number), i, p.arity)).collect();
+        self.shaped(name, &params);
         for (p, &(s, _)) in def.params.iter().zip(&params) {
             given.push(self.give(t.name(p.name), s));
         }
@@ -717,6 +720,29 @@ impl<'t> Checker<'t> {
         Ok(vec![(name.into(), self.symbol(Symbol::Op(op)))])
     }
 
+    /// The `RECURSIVE` declaration that `name` is of here.
+    fn declared(&self, name: &str) -> Option<Declaration> {
+        let s = *self.names.get(name)?;
+        self.kept.iter().find(|k| matches!(&self.symbols[s as usize], Symbol::Op(o) if Rc::ptr_eq(o, k.1))).map(|k| *k.0)
+    }
+
+    /// In its own definition a `RECURSIVE` operator has the operators among its parameters.
+    fn shaped(&mut self, name: &str, params: &[(Sym, u32)]) {
+        if params.iter().all(|p| p.1 == 0) {
+            return;
+        }
+        if let Some(key) = self.declared(name)
+            && let Some(op) = self.kept.get(&key)
+        {
+            let mut op = (**op).clone();
+            op.params.iter_mut().zip(params).for_each(|(own, p)| own.1 = p.1);
+            let op = Rc::new(op);
+            self.kept.insert(key, op.clone());
+            let s = self.symbol(Symbol::Op(op));
+            self.give(name, s);
+        }
+    }
+
     /// Makes the operator, and if it is `RECURSIVE` checks what that asks.
     fn defined(&mut self, at: u32, name: &str, params: Vec<(Sym, u32)>, body: Info, of: Option<ExprId>) -> Out<Rc<Op>> {
         let mut op = Op::new(params, body);
@@ -724,12 +750,7 @@ impl<'t> Checker<'t> {
         if self.floor.is_none() {
             return Ok(Rc::new(op));
         }
-        let declared = self.names.get(name).copied();
-        let recursive = self
-            .kept
-            .iter()
-            .find(|k| declared.is_some_and(|s| matches!(&self.symbols[s as usize], Symbol::Op(o) if Rc::ptr_eq(o, k.1))))
-            .map(|k| *k.0);
+        let recursive = self.declared(name);
         if recursive.is_some() {
             if let Some(i) = op.most.iter().position(|&l| l < STEP)
                 && self.floor.as_ref().is_some_and(|f| !f.again)

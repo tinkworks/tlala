@@ -220,7 +220,11 @@ impl<'t> Walk<'t> {
             None => Ok(()),
             Some(Kind::Recursive(n)) if kind == Kind::Def(n) => Ok(()),
             Some(Kind::Recursive(n)) => {
-                let what = if let Kind::Def(_) = kind { "with another number of arguments" } else { "and is something else here" };
+                let what = match kind {
+                    Kind::Def(u32::MAX) => "and its last parameter is an operator, which SANY refuses",
+                    Kind::Def(_) => "with another number of arguments",
+                    _ => "and is something else here",
+                };
                 Err(self.wrong(at, format!("`{name}` is declared RECURSIVE with {n} arguments, {what}")))
             }
             // Said twice, these are still one.
@@ -340,8 +344,8 @@ impl<'t> Walk<'t> {
             return Err(self.wrong(at, format!("`{name}` is what is being defined here")));
         }
         self.bound(t.list(bounds), params, def.body, steps);
-        // A `RECURSIVE` one takes no operators.
-        let arity = if def.params.iter().any(|p| p.arity > 0) { u32::MAX } else { crate::lexer::small(def.params.len()) };
+        // `RECURSIVE F(_)` says nothing of which of its parameters are operators, but SANY doesn't take one as the last.
+        let arity = if def.params.last().is_some_and(|p| p.arity > 0) { u32::MAX } else { crate::lexer::small(def.params.len()) };
         let kind = if here && !matches!(t[def.body], Expr::Instance(_)) { Kind::Def(arity) } else { Kind::Other };
         steps.push(Do::Name(name, place(def.name, def.at), kind));
         Ok(())

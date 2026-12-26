@@ -169,6 +169,7 @@ fn all_have_tlcs_answers(folder: &Path) {
             "pass" => said.contains("No error has been found") && distinct(&said).as_deref() == Some(states),
             "deadlock" => said.contains("Deadlock reached") && trace(&said).to_string() == length,
             "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
+            "property at once" => said.contains("is violated by the initial state") && trace(&said).to_string() == length,
             "temporal property" => said.contains("Error: Temporal property") && shown(&said) <= length.parse().expect("a length"),
             // TLC has other codes for an error in evaluating, and for a config that names nothing.
             "error" if exit == "10" => said.contains("Error: assumption"),
@@ -487,6 +488,17 @@ fn what_would_be_read_wrong_is_refused() {
              f[n \\in 0..1] == 0\nInv == x = 1 => G(x) = 0",
             "",
             "`f` is used in its LET before",
+        ),
+        (
+            "RECURSIVE R(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(LAMBDA a : a, n - 1)\nInv == R(LAMBDA a : a + 1, 2) = x",
+            "",
+            "the recursive `R` gives itself another operator for `T`",
+        ),
+        (
+            "RECURSIVE R(_, _)\nAp(T(_), a) == T(a)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE Ap(LAMBDA a : R(LAMBDA b : T(b), a), n - 1)\n\
+             Inv == R(LAMBDA a : a, 2) = x",
+            "",
+            "the recursive `R` gives itself another operator for `T`",
         ),
         ("E == ENABLED (x = 0)\nP == [][E']_x\nInv == TRUE", "PROPERTY P\n", "`ENABLED` in the next state"),
         ("Op == x = 0 /\\ TRUE\nOther == TRUE /\\ TRUE\nInv == Op!1", "CONSTANT Op <- Other\n", "a part of `Op`, which the config"),

@@ -541,3 +541,24 @@ LOCAL INSTANCE Bags ;; P == (x (+) x')'	refused
 LOCAL INSTANCE Bags ;; P == BagOfAll(LAMBDA z : x', x)'	refused
 B == INSTANCE Bags ;; P == B!BagOfAll(K, x)'	ok
 B == INSTANCE Bags ;; P == B!Sum(1)	refused
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1) ;; D(a) == a ;; A == R(D, 2)	ok
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1) ;; A == R(1, 2)	refused
+RECURSIVE R(_, _) ;; D(a) == a ;; A == R(D, 2) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1)	refused
+RECURSIVE R(_, _) ;; A == R(1, 2) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1)	ok
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(1, n - 1)	refused
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(LAMBDA a : a, n - 1)	ok
+RECURSIVE R(_, _) ;; D(a, b) == a ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(D, n - 1)	refused
+RECURSIVE R(_, _) ;; R(n, T(_)) == 1	refused
+RECURSIVE R(_) ;; R(T(_)) == 1	refused
+RECURSIVE R(_) ;; R(T(_), n) == 1	refused
+RECURSIVE R(_, _, _) ;; R(T(_, _), n, U(_)) == 1	refused
+RECURSIVE R(_, _, _) ;; R(T(_, _), U(_), n) == T(1, U(n))	ok
+A == LET RECURSIVE R(_, _) R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1) IN R(LAMBDA a : a, 2)	ok
+A == LET RECURSIVE R(_, _) R(n, T(_)) == 1 IN 1	refused
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1) ;; A == R(LAMBDA a : a', x)	ok
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1) ;; A == R(LAMBDA a : a + x', 2)	ok
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1) ;; A == R(LAMBDA a : x' + a, x')'	refused
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1)' ELSE R(T, n - 1) ;; A == R(LAMBDA a : x, 1)	refused
+RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1)' ELSE R(T, n - 1) ;; A == R(LAMBDA a : x', 1)	refused
+RECURSIVE R(_, _), Q(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE Q(1, n - 1) ;; Q(a, n) == a	ok
+RECURSIVE R(_, _), Q(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE Q(T, n - 1) ;; Q(T(_), n) == T(n)	refused

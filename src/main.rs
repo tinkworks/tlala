@@ -259,7 +259,7 @@ fn answer(wrong: Option<&check::Wrong>) -> u8 {
         Some(check::Wrong::Assumption(i)) => (10, format!("Error: assumption {} is false.", i + 1)),
         Some(check::Wrong::Deadlock) => (11, "Error: Deadlock reached.".to_owned()),
         Some(check::Wrong::Invariant(name)) => (12, format!("Error: Invariant {name} is violated.")),
-        Some(check::Wrong::First(name)) => (12, format!("Error: Property {name} is violated by the initial state.")),
+        Some(check::Wrong::First(name)) => (13, format!("Error: Property {name} is violated by the initial state.")),
         Some(check::Wrong::Temporal(name)) => (13, format!("Error: Temporal property {name} is violated.")),
         Some(check::Wrong::Step(name)) => (13, format!("Error: Action property {name} is violated.")),
     };
