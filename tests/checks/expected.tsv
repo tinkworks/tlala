@@ -1,4 +1,7 @@
 config	exit	verdict	distinct	trace
+Able.all.cfg	12	invariant All		3
+Able.part.cfg	12	invariant Part		3
+Able.pick.cfg	0	pass	3	0
 Again.cfg	0	pass	3	0
 Again.more.cfg	12	invariant Below		4
 Assume.cfg	0	pass	2	0
@@ -259,7 +262,7 @@ Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
 Unlike.stays.cfg	255	error		0
-Unlike.turned.cfg	75	error		0
+Unlike.turned.cfg	255	error		0
 Unlike.turns.cfg	255	error		0
 Unused.always.cfg	13	temporal property		3
 Unused.can.cfg	0	pass	2	0

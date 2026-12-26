@@ -115,7 +115,7 @@ struct Piece {
     rests: u32,
     /// For `<<A>>_v` as it is asked of steps: the variables of `v`, in its order. The piece is `A`, and the
     /// whole holds only of a step that changes one of them.
-    moves: Vec<u32>,
+    moves: Vec<(u32, NodeId)>,
 }
 
 impl Piece {
@@ -592,7 +592,7 @@ impl Memory {
             What::Test(n) | What::Each(n, ..) | What::Member(n, ..) => reach.node(*n),
         }
         self.twigs.push(Twig::Bud);
-        let vars = reach.vars | if reach.twice { reach.same } else { reach.same & reach.set };
+        let vars = reach.reads();
         Piece {
             slots,
             what,
@@ -617,7 +617,7 @@ impl Memory {
         for (i, &set) in sets.iter().enumerate() {
             let mut reach = Reach::new(p);
             reach.node(set);
-            if reach.vars != 0 || reach.unsteady {
+            if !reach.constant() {
                 return None;
             }
             let set = p.constant_set(w, frame, slots, set)?;
@@ -694,7 +694,7 @@ impl Memory {
                 let mut reach = Reach::new(p);
                 reach.node(kids[1]);
                 match p.nodes[kids[0] as usize].op {
-                    Op::Var(v) if reach.vars == 0 && reach.nexts == 0 && !reach.unsteady => {
+                    Op::Var(v) if reach.constant() => {
                         out.push((slots.clone(), What::Member(n, v, kids[1])));
                     }
                     _ => out.push((slots.clone(), What::Test(n))),
@@ -1277,7 +1277,7 @@ impl Memory {
         self.another();
         let mut all = std::mem::take(&mut self.literals);
         let done = all.iter_mut().enumerate().filter(|l| which(l.0)).try_for_each(|(i, l)| {
-            let holds = (l.moves.is_empty() || moved(p, w, &l.moves, changed)?) && self.holds(p, w, l)?;
+            let holds = (l.moves.is_empty() || moved(p, w, self.frame, &l.moves, changed)?) && self.holds(p, w, l)?;
             row[i / 64] |= u64::from(holds) << (i % 64);
             Ok(())
         });
@@ -1336,10 +1336,12 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
 }
 
 /// Whether a step that changes the variables in `changed` changes one of `vars`. Each is compared, up to the
-/// first that differs, as `~(v' = v)` does: two values that can't be compared are an error.
-fn moved(p: &Program, w: &Worker, vars: &[u32], changed: u128) -> Out<bool> {
-    for &v in vars.iter().filter(|&&v| changed >> v & 1 == 1) {
-        if !p.values.eq(w.next[v as usize], w.state[v as usize])? {
+/// first that differs, as `~(v' = v)` does: two values that can't be compared are an error, and working out
+/// the comparison itself says where.
+fn moved(p: &Program, w: &mut Worker, frame: u32, vars: &[(u32, NodeId)], changed: u128) -> Out<bool> {
+    for &(v, same) in vars.iter().filter(|m| changed >> m.0 & 1 == 1) {
+        let stays = p.values.eq(w.next[v as usize], w.state[v as usize]);
+        if !stays.or_else(|_| p.note_test(w, frame, &[], same, false))? {
             return Ok(true);
         }
     }
@@ -1347,15 +1349,15 @@ fn moved(p: &Program, w: &Worker, vars: &[u32], changed: u128) -> Out<bool> {
 }
 
 /// `<<A>>_v` as it is compiled, `~(v' = v) /\ A` with the tuple compared part by part: `A`, and the variables
-/// of `v` in the order in which they are compared.
-fn angle(p: &Program, n: NodeId) -> Option<(NodeId, Vec<u32>)> {
-    fn same(p: &Program, n: NodeId, vars: &mut Vec<u32>) -> bool {
+/// of `v` in the order in which they are compared, each with its comparison.
+fn angle(p: &Program, n: NodeId) -> Option<(NodeId, Vec<(u32, NodeId)>)> {
+    fn same(p: &Program, n: NodeId, vars: &mut Vec<(u32, NodeId)>) -> bool {
         let kids = p.kids(n);
         match p.nodes[n as usize].op {
             Op::And => kids.iter().all(|&k| same(p, k, vars)),
             Op::Eq => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
                 (Op::Prime(v), Op::Var(u)) if u == v => {
-                    vars.push(v);
+                    vars.push((v, n));
                     true
                 }
                 _ => false,
@@ -1447,6 +1449,16 @@ impl<'p> Reach<'p> {
             twice: false,
             unsteady: false,
         }
+    }
+
+    /// The variables that are read, with those that a step's value is compared with.
+    fn reads(&self) -> u128 {
+        self.vars | if self.twice { self.same } else { self.same & self.set }
+    }
+
+    /// Whether all of it is the same in every state and step.
+    fn constant(&self) -> bool {
+        self.reads() | self.nexts == 0 && !self.unsteady
     }
 
     /// The variable `v` in a set of them. What an `ENABLED` gives a variable of an instance has a number too,
