@@ -809,7 +809,7 @@ impl Values {
         }
         // A value has one number, and many of them are looked at in the time that it takes to compare two values.
         if set.len() <= SCANNED {
-            let at = set.chunks(32).position(|some| some.iter().fold(false, |is, &e| is | (e == v)))? * 32;
+            let at = set.chunks(32).position(|some| some.iter().filter(|&&e| e == v).count() > 0)? * 32;
             return set[at..].iter().position(|&e| e == v).map(|i| at + i);
         }
         self.place(set, v).ok()?.ok()
