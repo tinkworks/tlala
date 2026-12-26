@@ -277,6 +277,15 @@ Seen.cfg	0	pass	1	0
 Settled.before.cfg	255	error		1
 Settled.cfg	0	pass	2	0
 Settled.partly.cfg	255	error		1
+SettledLate.cfg	0	pass	2	0
+SettledLate.each.cfg	0	pass	2	0
+SettledLate.early.cfg	255	error		1
+SettledLate.if.cfg	255	error		2
+SettledLate.inside.cfg	0	pass	2	0
+SettledLate.let.cfg	0	pass	3	0
+SettledLate.lets.cfg	0	pass	1	0
+SettledLate.start.cfg	0	pass	1	0
+SettledLate.twice.cfg	0	pass	2	0
 Shared.inside.cfg	12	invariant Inside		1
 Shared.kept.cfg	12	invariant Kept		1
 Shared.outside.cfg	0	pass	1	0

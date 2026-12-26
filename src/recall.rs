@@ -1526,6 +1526,10 @@ impl<'p> Reach<'p> {
             // The arguments' values of a named one are only for a counterexample.
             Act::Let(_, a) | Act::Named(_, _, a) => self.act(*a),
             Act::Guard(n) => self.node(*n),
+            Act::Late(n, a) => {
+                self.node(*n);
+                self.act(*a);
+            }
             Act::Set(v, n) | Act::In(v, n) => {
                 self.vars |= self.set & self.bit(*v);
                 self.set |= self.bit(*v);

@@ -268,6 +268,8 @@ struct Compiler<'t> {
     enabled: Option<usize>,
     /// The variables, as bits, that the part of `Init` or `Next` before what is compiled gives a value.
     given: Option<u128>,
+    /// Those that it may give one: all, in the body of a step that uses itself.
+    may: u128,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -360,6 +362,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         inner: HashSet::new(),
         enabled: None,
         given: None,
+        may: 0,
         leveling: false,
         next: None,
         recursive: HashMap::new(),
@@ -443,10 +446,7 @@ impl<'t> Compiler<'t> {
             self.holds_or_varies("the specification, whose first state", *e, s)?;
         }
         self.given = Some(0);
-        self.p.init = self.root(|c| {
-            let all = init.iter().map(|(e, s)| c.act(*e, s, true, false)).collect::<Out<Vec<_>>>()?;
-            Ok(c.all_of(all))
-        })?;
+        self.p.init = self.root(|c| c.one_by_one(&init, true))?;
         if let Some((e, s)) = next.first() {
             self.next = Some(self.behind(*e, s)?);
             self.p.next = Some(self.root(|c| c.act(*e, s, false, true))?);
@@ -2896,10 +2896,78 @@ impl<'t> Compiler<'t> {
             Act::Any(any) => each(any),
             Act::If(_, a, b) => self.gives(*a) & self.gives(*b),
             Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) => self.gives(*a),
-            // What a call gives isn't known before its body is there. It only makes more ways to one step.
+            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.gives(*a),
+            // What a call gives isn't known before its body is there.
             Act::Forall(..) | Act::Guard(_) | Act::Call(..) => 0,
         }
+    }
+
+    /// Those that it gives one in some way that it goes.
+    fn may_give(&self, a: ActId) -> u128 {
+        let any = |all: &[ActId]| all.iter().fold(0, |sum, &a| sum | self.may_give(a));
+        match &self.p.acts[a as usize] {
+            Act::Set(v, _) | Act::In(v, _) | Act::Same(v) => 1_u128.checked_shl(*v).unwrap_or(0),
+            Act::All(all) | Act::Any(all) => any(all),
+            Act::If(_, a, b) => self.may_give(*a) | self.may_give(*b),
+            Act::Case(arms, other) => any(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
+            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.may_give(*a),
+            Act::Guard(_) => 0,
+            Act::Call(..) => u128::MAX,
+        }
+    }
+
+    /// Whether `a` is done in one way at most, and the same whether or not a variable has its value.
+    fn one_way(&self, a: ActId) -> bool {
+        match &self.p.acts[a as usize] {
+            Act::Guard(_) | Act::Set(..) | Act::In(..) | Act::Same(_) => true,
+            Act::All(all) => all.iter().all(|&a| self.one_way(a)),
+            Act::If(_, a, b) => self.one_way(*a) && self.one_way(*b),
+            Act::Case(arms, other) => arms.iter().map(|a| a.1).chain(*other).all(|a| self.one_way(a)),
+            Act::Let(_, a) | Act::Named(_, _, a) => self.one_way(*a),
+            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) => false,
+        }
+    }
+
+    /// The action of `e`, for where each variable may have its value before it: see [`Act::Late`].
+    fn late(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId) -> ActId {
+        let all = u128::MAX.checked_shr(128 - crate::lexer::small(self.p.vars.len().min(128))).unwrap_or(0);
+        if self.enabled.is_some() || self.given.is_none() || self.may & all != all || self.one_way(act) {
+            return act;
+        }
+        let (funcs, frames, making) = (self.p.funcs.len(), self.frames.len(), self.making.len());
+        let (at, depth, copying) = (self.at, self.depth, self.copying.clone());
+        let around = (self.enabled, self.given, self.may);
+        let node = match self.expr(e, scope) {
+            Ok(node) => node,
+            // It may never be asked for. What was begun is forgotten, as it is only half there.
+            Err(err) => {
+                self.funcs.retain(|_, f| (*f as usize) < funcs);
+                self.constants.retain(|_, f| (f.1 as usize) < funcs);
+                self.frames.truncate(frames);
+                self.making.truncate(making);
+                (self.at, self.depth, self.copying) = (at, depth, copying);
+                (self.enabled, self.given, self.may) = around;
+                self.failing(err.msg)
+            }
+        };
+        self.add_act(Act::Late(node, act))
+    }
+
+    /// All of these, one after the other.
+    fn one_by_one(&mut self, all: &[(ExprId, Scope<'t>)], init: bool) -> Out<ActId> {
+        let before = (self.given, self.may);
+        let mut acts = Vec::with_capacity(all.len());
+        for (i, (e, scope)) in all.iter().enumerate() {
+            let mut act = self.act(*e, scope, init, false)?;
+            if i > 0 {
+                act = self.late(*e, scope, act);
+            }
+            self.given = self.given.map(|g| g | self.gives(act));
+            self.may |= self.may_give(act);
+            acts.push(act);
+        }
+        (self.given, self.may) = before;
+        Ok(self.all_of(acts))
     }
 
     fn only_guards(&self, a: ActId) -> bool {
@@ -2932,16 +3000,8 @@ impl<'t> Compiler<'t> {
         let t = self.tree(scope.tree);
         match t[e] {
             Expr::And(_) | Expr::Infix(Tok::And, ..) => {
-                let all = self.chain(Tok::And, e, scope.tree);
-                let before = self.given;
-                let mut acts = Vec::with_capacity(all.len());
-                for e in all {
-                    let act = self.act(e, scope, init, false)?;
-                    self.given = self.given.map(|g| g | self.gives(act));
-                    acts.push(act);
-                }
-                self.given = before;
-                Ok(self.all_of(acts))
+                let all: Vec<_> = self.chain(Tok::And, e, scope.tree).into_iter().map(|e| (e, scope.clone())).collect();
+                self.one_by_one(&all, init)
             }
             Expr::Or(_) | Expr::Infix(Tok::Or, ..) => {
                 let any = self.chain(Tok::Or, e, scope.tree);
@@ -2961,7 +3021,11 @@ impl<'t> Compiler<'t> {
                     return self.guard(e, scope);
                 }
                 let Some((first, sets, inside)) = self.bounds(&bounds, scope)? else { return self.guard(e, scope) };
-                let body = self.act(body, &inside, init, false)?;
+                // Each is done after the one before, which may give all variables their values.
+                let (given, may) = (self.given, std::mem::replace(&mut self.may, u128::MAX));
+                let act = self.act(body, &inside, init, false)?;
+                let body = self.late(body, &inside, act);
+                (self.given, self.may) = (given, may);
                 if self.only_guards(body) {
                     return self.guard(e, scope);
                 }
@@ -3249,10 +3313,10 @@ impl<'t> Compiler<'t> {
             }
             let copying = std::mem::replace(&mut self.copying, vec![crate::compile::key(g)]);
             // It is used with other variables given each time.
-            let given = self.given;
+            let (given, may) = (self.given, std::mem::replace(&mut self.may, u128::MAX));
             self.given = given.map(|_| 0);
             let body = self.act(def.body, &inside, init, false);
-            (self.copying, self.given) = (copying, given);
+            (self.copying, self.given, self.may) = (copying, given, may);
             let frame = self.frames.pop().map_or(0, |f| f.slots);
             let f = &mut self.p.step_funcs[func as usize];
             (f.body, f.frame) = (body?, frame);
@@ -3281,12 +3345,12 @@ impl<'t> Compiler<'t> {
             let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
             inside = inside.with(p, Bind::Held(self.frame(), slot));
         }
-        let before = self.given;
+        let (before, may) = (self.given, std::mem::replace(&mut self.may, u128::MAX));
         self.given = before.map(|_| 0);
         self.making.push((r.scope.ctx, r.scope.tree, r.def.number().get()));
         let body = self.act(def.body, &inside, init, false);
         self.making.pop();
-        self.given = before;
+        (self.given, self.may) = (before, may);
         let frame = self.frames.pop();
         let body = body?;
         let Some(frame) = frame else { return fault("no frame") };

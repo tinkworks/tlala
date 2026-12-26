@@ -1795,6 +1795,11 @@ impl Program {
                 self.act::<INIT>(w, *a, rest, found)
             }
             Act::Guard(n) => Ok(self.test(w, *n)? && self.then::<INIT>(w, rest, found)?),
+            Act::Late(n, a) => {
+                let given = if INIT { &w.state } else { &w.next };
+                let last = if given.contains(&UNSET) { return self.act::<INIT>(w, *a, rest, found) } else { *n };
+                Ok(self.test(w, last)? && self.then::<INIT>(w, rest, found)?)
+            }
             Act::Set(var, n) if !INIT && w.notes.on && w.next[*var as usize] == UNSET => self.note_set(w, *var, *n, rest, found),
             Act::Set(var, n) => {
                 let v = self.eval(w, *n)?;
@@ -1828,35 +1833,45 @@ impl Program {
                 w.named = a;
                 self.act::<INIT>(w, *body, rest, found)
             }
-            Act::Call(f, args, own) => {
-                let func = &self.step_funcs[*f as usize];
-                if w.depth >= DEEPEST {
-                    return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
-                }
-                let from = w.slots.len();
-                self.given(w, args);
-                if *own {
-                    for i in 0..func.captured {
-                        w.slots.push(w.slot(func.params + i));
-                    }
-                }
-                w.slots.resize(from + func.frame as usize, UNSET);
-                let failures = w.failed.len();
-                let base = w.base;
-                let back = Rest { act: Todo::Return(base), then: rest };
-                // Where nothing follows in this frame, what follows is in the caller's: else each state that is found at the
-                // end of a long recursion would go back through all of it.
-                let back = rest.filter(|r| matches!(r.act, Todo::Return(_))).unwrap_or(&back);
-                w.base = from;
-                w.depth += 1;
-                let stop = self.act::<INIT>(w, func.body, Some(back), found);
-                w.depth -= 1;
-                w.base = base;
-                w.slots.truncate(from);
-                w.failed.truncate(failures);
-                stop
+            Act::Call(f, args, own) => self.step_of::<INIT>(w, *f, args, *own, rest, found),
+        }
+    }
+
+    /// The step that a use of the operator `f`, which uses itself, makes; `own` is in its own body.
+    fn step_of<const INIT: bool>(
+        &self,
+        w: &mut Worker,
+        f: u32,
+        args: &[NodeId],
+        own: bool,
+        rest: Option<&Rest>,
+        found: &mut Found,
+    ) -> Out<bool> {
+        let func = &self.step_funcs[f as usize];
+        if w.depth >= DEEPEST {
+            return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
+        }
+        let from = w.slots.len();
+        self.given(w, args);
+        if own {
+            for i in 0..func.captured {
+                w.slots.push(w.slot(func.params + i));
             }
         }
+        w.slots.resize(from + func.frame as usize, UNSET);
+        let base = w.base;
+        let back = Rest { act: Todo::Return(base), then: rest };
+        // Where nothing follows in this frame, what follows is in the caller's: else each state that is found at the
+        // end of a long recursion would go back through all of it.
+        let back = rest.filter(|r| matches!(r.act, Todo::Return(_))).unwrap_or(&back);
+        w.base = from;
+        w.depth += 1;
+        let stop = self.act::<INIT>(w, func.body, Some(back), found);
+        w.depth -= 1;
+        w.base = base;
+        w.slots.truncate(from);
+        // What failed is kept: what follows the call ran in the caller's frame, whose slots may hold it.
+        stop
     }
 
     fn give<const INIT: bool>(&self, w: &mut Worker, var: u32, v: Val, rest: Option<&Rest>, found: &mut Found) -> Out<bool> {

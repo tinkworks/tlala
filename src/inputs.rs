@@ -152,6 +152,10 @@ impl Finder<'_> {
                 all.without(*slot, 1);
             }
             Act::Guard(n) | Act::Set(_, n) | Act::In(_, n) => all = self.node(*n),
+            Act::Late(n, a) => {
+                all = self.act(*a);
+                all.add(&self.node(*n));
+            }
             Act::Same(v) => all.vars |= 1 << v,
             Act::Named(_, args, a) => {
                 all = self.act(*a);
@@ -226,7 +230,7 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     let mut acts = std::mem::take(&mut p.acts);
     for a in &mut acts {
         match a {
-            Act::If(n, ..) | Act::Guard(n) | Act::Set(_, n) | Act::In(_, n) => *n = w.wrap(p, *n),
+            Act::If(n, ..) | Act::Guard(n) | Act::Late(n, _) | Act::Set(_, n) | Act::In(_, n) => *n = w.wrap(p, *n),
             Act::Case(arms, _) => arms.iter_mut().for_each(|(n, _)| *n = w.wrap(p, *n)),
             Act::Exists(_, sets, _) | Act::Forall(_, sets, _) => sets.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::Named(_, args, _) => args.iter_mut().for_each(|(_, n)| *n = w.wrap(p, *n)),

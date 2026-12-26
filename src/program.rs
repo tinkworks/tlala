@@ -180,6 +180,9 @@ pub(crate) enum Act {
     Forall(u32, Vec<NodeId>, ActId),
     Let(u32, ActId),
     Guard(NodeId),
+    /// The same part as a condition and as an action: the condition if each variable has its value already, as in TLC,
+    /// where the spec doesn't say whether it has.
+    Late(NodeId, ActId),
     /// `x' = e`: gives the variable the value, or compares if it has one.
     Set(u32, NodeId),
     /// `x' \in S`.
