@@ -2,6 +2,7 @@
 //! as flat tables of nodes that name their parts by number, with every name resolved.
 
 use crate::value::{Val, Values};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// The number of a node in [`Program::nodes`].
@@ -244,6 +245,9 @@ pub(crate) struct Program {
     pub(crate) funcs: Vec<Func>,
     pub(crate) step_funcs: Vec<StepFunc>,
     pub(crate) acts: Vec<Act>,
+    /// For [`crate::recall`], which takes actions apart. Of an [`Act::If`]: what says that its condition holds, and what
+    /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
+    pub(crate) tests: HashMap<ActId, [ActId; 2]>,
     pub(crate) memos: Vec<Vec<Input>>,
     pub(crate) once: Vec<OnceLock<Val>>,
     pub(crate) texts: Vec<String>,
@@ -277,6 +281,20 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// The filter that the set `n` is, if it is one of a variable: the variable, the slot and the test.
+    pub(crate) fn picked(&self, mut n: NodeId) -> Option<(u32, u32, NodeId)> {
+        while let Op::Memo(_) | Op::Let(_) = self.nodes[n as usize].op {
+            n = self.kids(n)[0];
+        }
+        match (self.nodes[n as usize].op, self.kids(n)) {
+            (Op::Filter(slot), &[test, of]) => match self.nodes[of as usize].op {
+                Op::Var(v) => Some((v, slot, test)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn kids(&self, n: NodeId) -> &[NodeId] {
         let n = &self.nodes[n as usize];
         &self.kids[n.first as usize..(n.first + n.len) as usize]

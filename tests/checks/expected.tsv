@@ -352,6 +352,11 @@ Taken.each.cfg	75	error		0
 Taken.init.cfg	75	error		0
 Taken.next.cfg	75	error		1
 Taken.two.cfg	0	pass	2	0
+Taking.cfg	0	pass	2491	0
+Taking.few.cfg	0	pass	2491	0
+Taking.firstfails.cfg	75	error		1
+Taking.kept.cfg	12	invariant Kept		5
+Taking.testfails.cfg	75	error		2
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
