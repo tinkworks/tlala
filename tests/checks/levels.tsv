@@ -562,3 +562,31 @@ RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1)' ELSE R(T, n - 1) ;; A == 
 RECURSIVE R(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1)' ELSE R(T, n - 1) ;; A == R(LAMBDA a : x', 1)	refused
 RECURSIVE R(_, _), Q(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE Q(1, n - 1) ;; Q(a, n) == a	ok
 RECURSIVE R(_, _), Q(_, _) ;; R(T(_), n) == IF n = 0 THEN T(1) ELSE Q(T, n - 1) ;; Q(T(_), n) == T(n)	refused
+D == \EE v : v = x	ok
+D == \AA v, w : v = w	ok
+D == \EE v : v' = x	ok
+D == \EE v : v'' = x	refused
+D == \EE v : []v	ok
+D == (\EE v : v = x)'	refused
+D == ENABLED (\EE v : v = x)	refused
+D == \EE v : [][v' = x]_v	ok
+D == \EE v : WF_v(v' = x)	ok
+D == \EE v : \E n \in {v} : []n	ok
+D == \A z \in {x'} : \EE v : v = z	refused
+D == [](\EE v : v = C)	ok
+D == {\EE v : v = C}	refused
+D == IF \EE v : v = C THEN 1 ELSE 2	ok
+D == \EE v : 1	ok
+ASSUME \EE v : v = C	refused
+D == \EE v : ENABLED (v' = 1)	ok
+D == \EE x : TRUE	refused
+D == \EE v, v : TRUE	refused
+D == \EE v : \E v \in {1} : TRUE	refused
+D == \EE v : u	refused
+D == \EE v : v(1)	refused
+D == \EE v : K(v)	ok
+D == \EE v : K(v')	ok
+I(n) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- n ;; D == \EE w : I(w)!AA	ok
+I(n) == INSTANCE LevelsState WITH c <- n, k <- K, v <- x ;; D == \EE w : I(w)!AA	ok
+F(n) == n' ;; D == \EE w : F(w)	ok
+D == (\EE v : v = x) ~> (\AA v : v = x)	ok
