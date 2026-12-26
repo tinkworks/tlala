@@ -80,7 +80,7 @@ pub(crate) struct Worker {
     memo: Vec<Remembered>,
     /// What [`Program::part_of`] found.
     part: Val,
-    /// For each memo, how often it was asked and how often it knew.
+    /// For each memo, how often it was asked and how often it knew; then the same for when notes are taken.
     asked: Vec<(u32, u32)>,
     depth: u32,
     /// Why arguments that are in use failed.
@@ -108,6 +108,8 @@ pub(crate) struct Worker {
 #[derive(Clone, Copy)]
 struct Remembered {
     memo: u32,
+    /// What it was noted in, or 0: see [`Program::noted_in`].
+    noted: u64,
     inputs: [Val; INPUTS],
     value: Val,
 }
@@ -148,7 +150,7 @@ impl Worker {
             stack: Vec::new(),
             memo: Vec::new(),
             part: UNSET,
-            asked: vec![(0, 0); p.memos.len()],
+            asked: vec![(0, 0); 2 * p.memos.len()],
             depth: 0,
             failed: Vec::new(),
             constants: HashMap::new(),
@@ -727,14 +729,14 @@ impl Program {
             }
             return Ok(next);
         }
-        let mut is = w.state[v as usize];
+        let is = w.state[v as usize];
         w.notes.read(v, false, Part::Whole, is);
-        if next == CHANGED {
-            for c in w.notes.changes.iter().filter(|c| c.var == v) {
-                is = recall::apply(&self.values, is, c.how)?;
-            }
-        }
-        Ok(is)
+        if next == CHANGED { self.changed(w, v) } else { Ok(is) }
+    }
+
+    /// A variable's value with the changes that are noted for it.
+    fn changed(&self, w: &Worker, v: u32) -> Out<Val> {
+        (w.notes.changes.iter().filter(|c| c.var == v)).try_fold(w.state[v as usize], |is, c| recall::apply(&self.values, is, c.how))
     }
 
     /// Whether this compares a variable with its next value, and it is known if they are the same without
@@ -919,6 +921,7 @@ impl Program {
             w.put(s, v);
         }
         w.notes.on = noted;
+        w.notes.work += 1;
         w.notes.reads.clear();
         w.notes.changes.clear();
     }
@@ -1533,11 +1536,32 @@ impl Program {
         }
     }
 
+    /// What a memo's answer holds for while notes are taken: this one piece that is worked out. What was read for the
+    /// answer is in its notes already, and the state is the same all through. But what is read of a next value that is
+    /// [`SAME`] or [`CHANGED`] is another than of one that was set: so which of these each is, is in it too, and the
+    /// values that they stand for are put in `inputs`.
+    fn noted_in(&self, w: &Worker, m: u32, inputs: &mut [Val; INPUTS]) -> Out<u64> {
+        let mut kinds = u64::from(w.notes.next);
+        for (is, from) in inputs.iter_mut().zip(&self.memos[m as usize]) {
+            kinds <<= 2;
+            let Input::Prime(v) = *from else { continue };
+            if *is == SAME {
+                kinds |= 1;
+                *is = w.state[v as usize];
+            } else if *is == CHANGED {
+                kinds |= 2;
+                *is = self.changed(w, v)?;
+            }
+        }
+        Ok(w.notes.work << (2 * INPUTS + 1) | kinds)
+    }
+
     /// The value of `n`, looked up by the memo's inputs, or worked out and remembered.
     fn remembered(&self, w: &mut Worker, m: u32, n: NodeId) -> Out<Val> {
-        let (asked, knew) = w.asked[m as usize];
-        // Not worth it here: too few answers were known. And notes are of the parts that are read inside.
-        if asked == u32::MAX || w.notes.on && self.memos[m as usize].iter().any(|i| !matches!(i, Input::Slot(_))) {
+        let count = m as usize + if w.notes.on { self.memos.len() } else { 0 };
+        let (asked, knew) = w.asked[count];
+        // Not worth it here: too few answers were known.
+        if asked == u32::MAX {
             return self.eval(w, n);
         }
         let mut inputs = [UNSET; INPUTS];
@@ -1548,19 +1572,21 @@ impl Program {
                 Input::Prime(v) => w.next[v as usize],
             };
         }
+        let noted = if w.notes.on { self.noted_in(w, m, &mut inputs)? } else { 0 };
         if w.memo.is_empty() {
-            w.memo = vec![Remembered { memo: u32::MAX, inputs: [UNSET; INPUTS], value: UNSET }; REMEMBERED];
+            w.memo = vec![Remembered { memo: u32::MAX, noted: 0, inputs: [UNSET; INPUTS], value: UNSET }; REMEMBERED];
         }
-        let hash = crate::table::hash(m, inputs.iter().map(|v| v.0));
+        #[expect(clippy::cast_possible_truncation, reason = "any bits do")]
+        let hash = crate::table::hash(m ^ noted as u32, inputs.iter().map(|v| v.0));
         #[expect(clippy::cast_possible_truncation, reason = "any bits of a hash do")]
         let at = hash as usize & (REMEMBERED - 1);
         let known = &w.memo[at];
-        if known.memo == m && known.inputs == inputs {
+        if known.memo == m && known.noted == noted && known.inputs == inputs {
             let v = known.value;
-            w.asked[m as usize] = (asked + 1, knew + 1);
+            w.asked[count] = (asked + 1, knew + 1);
             return Ok(v);
         }
-        w.asked[m as usize] = if asked >= 4096 && knew < asked / 8 {
+        w.asked[count] = if asked >= 4096 && knew < asked / 8 {
             (u32::MAX, 0)
         } else if asked >= 1 << 20 {
             (asked / 2, knew / 2)
@@ -1570,7 +1596,7 @@ impl Program {
         let v = self.eval(w, n)?;
         // An argument that failed says so again only from its own error.
         if !inputs.iter().any(|&v| failed(v).is_some()) {
-            w.memo[at] = Remembered { memo: m, inputs, value: v };
+            w.memo[at] = Remembered { memo: m, noted, inputs, value: v };
         }
         Ok(v)
     }

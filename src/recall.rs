@@ -76,6 +76,8 @@ pub(crate) struct Notes {
     pub(crate) on: bool,
     /// Whether next values are read too, or are what is being worked out.
     pub(crate) next: bool,
+    /// The number of the piece that is worked out.
+    pub(crate) work: u64,
     pub(crate) reads: Vec<(Place, Val)>,
     pub(crate) changes: Vec<Change>,
 }
@@ -1423,6 +1425,13 @@ pub(crate) fn apply(vals: &Values, old: Val, how: How) -> Out<Val> {
             None => crate::value::fault("Append to what isn't a sequence"),
         },
     }
+}
+
+/// Whether `n` has the same value in every state and step.
+pub(crate) fn is_constant(p: &Program, n: NodeId) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(n);
+    reach.constant()
 }
 
 /// Finds which variables a part of a program can read, and whether it is the same each time.
