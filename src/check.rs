@@ -152,6 +152,8 @@ struct Search<'p> {
     found: Mutex<Option<Found>>,
     /// The steps, if a temporal property needs them.
     steps: Option<Mutex<Vec<Steps>>>,
+    /// For such a property, the initial states that have the `VIEW` of one found before, each with that one's number.
+    merged: Mutex<Vec<(u32, Vec<Val>)>>,
 }
 
 /// What a thread stopped for: what is wrong, the last state that was found before it, and the one after it.
@@ -188,6 +190,7 @@ fn run(p: &Program, options: &Options) -> Report {
         stop: AtomicBool::new(false),
         found: Mutex::new(None),
         steps: (!p.temporal.is_empty()).then(|| Mutex::new(Vec::new())),
+        merged: Mutex::default(),
     };
     let mut initial = 0;
     let mut depth = 0;
@@ -222,7 +225,8 @@ fn run(p: &Program, options: &Options) -> Report {
         }
     } else if let Some(steps) = s.steps.take() {
         let steps = steps.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match live::check(p, &s.states, initial, &steps, &mut workers) {
+        let merged = std::mem::take(s.merged.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
+        match live::check(p, &s.states, (initial, merged), &steps, &mut workers) {
             Ok(None) => {}
             Ok(Some((name, states, lasso))) => {
                 report.wrong = Some(Wrong::Temporal(name));
@@ -309,15 +313,15 @@ impl Search<'_> {
         Ok((self.states.key(lately, state), None))
     }
 
-    /// Adds one state; whether it is new.
-    fn add_one(&self, w: &mut Worker, state: &[Val]) -> Out<bool> {
+    /// Adds one state: its number, and whether it is new.
+    fn add_one(&self, w: &mut Worker, state: &[Val]) -> Out<(u32, bool)> {
         let mut lately = w.lately.take().unwrap_or_else(|| Box::new(Lately::new()));
         let key = self.key(w, &mut lately, state);
         w.lately = Some(lately);
         let (key, view) = key?;
-        let (_, new) = self.states.add(&self.states.room(1), key, NONE, view, None);
+        let (at, new) = self.states.add(&self.states.room(1), key, NONE, view, None);
         self.states.done(usize::from(!new));
-        Ok(new)
+        Ok((at, new))
     }
 
     fn initial(&self, w: &mut Worker) -> Result<(), Stop> {
@@ -334,8 +338,14 @@ impl Search<'_> {
         for state in all {
             w.state.clone_from(&state);
             let in_model = self.broken(w, &self.p.constraints).map_err(Err)?.is_none();
-            if in_model && !self.add_one(w, &state).map_err(Err)? {
-                continue;
+            if in_model {
+                let (at, new) = self.add_one(w, &state).map_err(Err)?;
+                if !new {
+                    if self.steps.is_some() && self.p.view.is_some() {
+                        self.merged.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((at, state));
+                    }
+                    continue;
+                }
             }
             w.state.clone_from(&state);
             if let Some(name) = self.broken(w, &self.p.invariants).map_err(Err)? {
