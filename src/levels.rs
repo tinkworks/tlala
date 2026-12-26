@@ -166,7 +166,11 @@ enum Symbol {
     },
     Op(Rc<Op>),
     /// `I == INSTANCE M`: only what it has is an operator.
-    Instance(u32),
+    Instance {
+        arity: u32,
+        /// Whether `M` may have names that tlala doesn't know ([`Has::open`]).
+        open: bool,
+    },
     /// Nothing is known of it, so nothing about it is wrong.
     Open,
 }
@@ -686,11 +690,8 @@ impl<'t> Checker<'t> {
         if let Expr::Instance(i) = t[def.body] {
             let made = self.instance(i, &params, Some(name));
             self.take_back(given);
-            let mut made = made?;
             self.instances += 1;
-            let s = self.symbol(Symbol::Instance(crate::lexer::small(params.len())));
-            made.push((name.into(), s));
-            return Ok(made);
+            return made;
         }
         let mut binds = None;
         let body = if def.fn_bounds.is_empty() {
@@ -825,7 +826,7 @@ impl<'t> Checker<'t> {
     /// What `s` with these arguments is.
     fn apply(&mut self, at: u32, name: &str, s: Sym, args: &[Arg]) -> Out<Info> {
         match self.symbols[s as usize].clone() {
-            Symbol::Open | Symbol::Instance(_) => Ok(Info::default()),
+            Symbol::Open | Symbol::Instance { .. } => Ok(Info::default()),
             Symbol::Op(op) => self.apply_op(at, name, &op, args),
             Symbol::Declared { level, .. } => {
                 let mut whole = Info::of_level(level);
@@ -958,11 +959,11 @@ impl<'t> Checker<'t> {
             }
             Expr::Member(of, part) => {
                 let Some((name, sym)) = self.head(of, args, whole)? else { return Ok(Some((String::new(), 0))) };
-                match &self.symbols[sym as usize] {
-                    Symbol::Instance(n) if args.len() != *n as usize && !(whole && args.is_empty()) => {
+                let open = match &self.symbols[sym as usize] {
+                    Symbol::Instance { arity: n, .. } if args.len() != *n as usize && !(whole && args.is_empty()) => {
                         return self.wrong(t.at(e), format!("`{name}` takes {}, and here are {}", arguments(*n as usize), args.len()));
                     }
-                    Symbol::Instance(_) => {}
+                    Symbol::Instance { open, .. } => *open,
                     Symbol::Declared { .. } => return self.wrong(t.at(e), format!("`{name}` isn't defined, so it has no parts")),
                     // A part of a definition, or of an assumption or a theorem.
                     Symbol::Op(op)
@@ -975,11 +976,11 @@ impl<'t> Checker<'t> {
                         args.clear();
                         return Ok(Some((name, 0)));
                     }
-                }
+                };
                 let name_of = format!("{name}!{}", t.word(part));
                 match self.names.get(name_of.as_str()) {
                     Some(&sym) => Ok(Some((name_of, sym))),
-                    None if self.open => Ok(Some((name_of, 0))),
+                    None if open || self.open => Ok(Some((name_of, 0))),
                     None => self.wrong(t.at(e), format!("the module of `{name}` has no `{}`", t.word(part))),
                 }
             }
@@ -991,9 +992,8 @@ impl<'t> Checker<'t> {
     fn arities(&self, s: Sym) -> Option<Vec<u32>> {
         match &self.symbols[s as usize] {
             Symbol::Open => None,
-            Symbol::Instance(n) => Some(vec![0; *n as usize]),
             Symbol::Op(op) => Some(op.params.iter().map(|p| p.1).collect()),
-            Symbol::Declared { arity, .. } => Some(vec![0; *arity as usize]),
+            Symbol::Instance { arity, .. } | Symbol::Declared { arity, .. } => Some(vec![0; *arity as usize]),
         }
     }
 
@@ -1021,7 +1021,7 @@ impl<'t> Checker<'t> {
             }
             return Ok(Info::default());
         };
-        if let Symbol::Instance(_) = self.symbols[sym as usize] {
+        if let Symbol::Instance { .. } = self.symbols[sym as usize] {
             return self.wrong(at, format!("`{name}` is an instance, not a value"));
         }
         if arities.len() != all.len() {
@@ -1086,7 +1086,7 @@ impl<'t> Checker<'t> {
                         let own = if matches!(is, Is::Constant | Is::Param) { BTreeSet::from([s]) } else { BTreeSet::new() };
                         Ok(Arg { info: Info { level, from: own.clone(), all: own, ..Info::default() }, op: Some(Given::Param(s)) })
                     }
-                    Symbol::Op(_) | Symbol::Declared { .. } | Symbol::Instance(_) => {
+                    Symbol::Op(_) | Symbol::Declared { .. } | Symbol::Instance { .. } => {
                         self.wrong(at, format!("`{of}` takes an operator of {} here, and `{name}` isn't one", arguments(arity as usize)))
                     }
                 }
@@ -1461,7 +1461,8 @@ impl<'t> Checker<'t> {
         Ok(whole)
     }
 
-    /// The operators that an `INSTANCE` with these parameters gives, named `I!Op` with a name of its own.
+    /// The operators that an `INSTANCE` with these parameters gives, named `I!Op` with a name of its own, which then
+    /// comes last.
     fn instance(&mut self, id: InstanceId, params: &[(Sym, u32)], own: Option<&str>) -> Out<Made> {
         let t = self.t();
         let instance = &t[id];
@@ -1522,10 +1523,14 @@ impl<'t> Checker<'t> {
                     let body = op.body.with(&subs, m.constant, &self.symbols);
                     Symbol::Op(self.defined(at, &name, all, body, None)?)
                 }
-                Symbol::Instance(n) => Symbol::Instance(n + crate::lexer::small(params.len())),
+                Symbol::Instance { arity, open } => Symbol::Instance { arity: arity + crate::lexer::small(params.len()), open },
                 other => other,
             };
             made.push((name, self.symbol(given)));
+        }
+        if let Some(own) = own {
+            let s = self.symbol(Symbol::Instance { arity: crate::lexer::small(params.len()), open: m.open });
+            made.push((own.into(), s));
         }
         Ok(made)
     }
@@ -1542,7 +1547,7 @@ impl<'t> Checker<'t> {
             }
             Symbol::Op(op) if arity > 0 => Arg::operator(op),
             Symbol::Open => Arg { info: Info::default(), op: Some(Given::Open) },
-            Symbol::Instance(_) => return self.wrong(at, format!("`{name}` is declared in `{module}`, and here it is an instance")),
+            Symbol::Instance { .. } => return self.wrong(at, format!("`{name}` is declared in `{module}`, and here it is an instance")),
             _ => Arg { info: self.apply(at, name, s, &[])?, op: None },
         })
     }

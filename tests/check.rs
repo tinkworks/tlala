@@ -402,3 +402,35 @@ fn what_would_be_read_wrong_is_refused() {
         assert!(said.contains(says), "{defs}: {said}");
     }
 }
+
+/// tlala knows the modules for proofs only by name, so it can't say that one of them doesn't have a name: not in an
+/// instance with a name of its own either, nor in one of a module that has it from there. `compare/small.py` can't
+/// record these, as TLC doesn't come with those modules.
+#[test]
+fn names_of_a_module_for_proofs_are_taken() {
+    let more = [
+        ("Uses", "---- MODULE Uses ----\nEXTENDS NaturalsInduction\nCONSTANT N\nA == N\n====\n"),
+        ("Holds", "---- MODULE Holds ----\nW == INSTANCE WellFoundedInduction\nA == 1\n====\n"),
+        ("Plain", "---- MODULE Plain ----\nA == 1\n====\n"),
+    ];
+    for (units, refused) in [
+        ("W == INSTANCE WellFoundedInduction\nD(R, S) == W!IsWellFoundedOn(R, S)", None),
+        ("W == INSTANCE TLAPS\nD == W!SMT", None),
+        ("F == INSTANCE FiniteSetTheorems\nD == F!Any(LAMBDA a : a, 1)", None),
+        ("S == INSTANCE SequenceTheorems\nD == LET T == INSTANCE SequenceTheorems IN T!Any(S!Other)", None),
+        ("I(N) == INSTANCE Uses\nD == I(1)!NatInductiveDefHypothesis(1, 2, 3)", None),
+        ("H == INSTANCE Holds\nD(R, S) == H!W!IsWellFoundedOn(R, S)", None),
+        // What is known of them is still looked at.
+        ("I(N) == INSTANCE Uses\nD == I(1, 2)!Any", Some("`I` takes one argument")),
+        ("I(N) == INSTANCE Uses\nD == I(1)!A(2)", Some("`I!A` takes one argument")),
+        ("H == INSTANCE Holds\nD == H!Any", Some("the module of `H` has no `Any`")),
+        ("W == INSTANCE WellFoundedInduction\nP == INSTANCE Plain\nD == P!Any", Some("the module of `P` has no `Any`")),
+        ("W == INSTANCE WellFoundedInduction\nD == IsWellFoundedOn(1, 2)", Some("`IsWellFoundedOn` isn't defined")),
+    ] {
+        let spec = SPEC.replace("OK ==", &format!("{units}\nOK =="));
+        let out = check_texts("proofs", &spec, CONFIG, &more);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(i32::from(refused.is_some())), "{units}: {said}");
+        assert!(said.contains(refused.unwrap_or("2 distinct states found")), "{units}: {said}");
+    }
+}

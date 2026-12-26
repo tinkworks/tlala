@@ -74,6 +74,8 @@ Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in
 `Op!1` or a label, whether there is one, and its level; a label outside a definition, given twice, with other parameters than the names bound around it, or
 in an `EXCEPT`; two instances that give one name with different numbers of arguments; and modules that extend each other in a circle.
 
+A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
+
 `cargo t` holds it to TLC 1.7.4's recorded answers: the value of 487 expressions, 218 of them errors, 266 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 540 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
