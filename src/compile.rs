@@ -13,7 +13,7 @@ use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
 use crate::modules::{Builtin, Source, standard};
-use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, Temporal, VARS};
+use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, StepFunc, Temporal, VARS};
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +36,8 @@ enum Bind<'t> {
     Recursive(Rc<Recursive<'t>>),
     /// The same in its own body.
     Itself(Rc<Made>),
+    /// The same in the body of a step.
+    Again(Rc<Again<'t>>),
     Var(u32),
     Const(Val),
     Builtin(Builtin),
@@ -93,6 +95,19 @@ struct Made {
     level: u8,
     /// The places and names of its parameters that are operators: it is made for one of each.
     operators: Vec<(usize, String)>,
+}
+
+/// The name of a step that uses itself, in its body.
+struct Again<'t> {
+    /// Which of [`Program::step_funcs`].
+    func: u32,
+    frame: u32,
+    enabled: Option<usize>,
+    level: u8,
+    /// The places and names of its parameters that are operators.
+    operators: Vec<(usize, String)>,
+    /// What it is where it isn't a step, or is one in another frame.
+    of: Rc<Recursive<'t>>,
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +232,8 @@ struct Compiler<'t> {
     /// are kept by the context. The scope is kept too, so that its names' addresses stay theirs.
     level_instances: HashMap<(Key, bool, Around<'t>), (usize, Scope<'t>)>,
     funcs: HashMap<(Key, bool, Option<usize>), u32>,
+    /// The same for operators that are steps, or with `true` states of an `Init`.
+    step_funcs: HashMap<(Key, bool, Option<usize>), u32>,
     /// The constant definitions: each is worked out once.
     constants: HashMap<Key, (u32, u32)>,
     /// The context of each standard module.
@@ -292,6 +309,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         places: Vec::new(),
         kids: Vec::new(),
         funcs: Vec::new(),
+        step_funcs: Vec::new(),
         acts: Vec::new(),
         memos: Vec::new(),
         once: Vec::new(),
@@ -325,6 +343,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         instances: HashMap::new(),
         level_instances: HashMap::new(),
         funcs: HashMap::new(),
+        step_funcs: HashMap::new(),
         constants: HashMap::new(),
         standard: HashMap::new(),
         known: HashMap::new(),
@@ -1521,6 +1540,7 @@ impl<'t> Compiler<'t> {
             }
             Bind::Recursive(r) => r.level,
             Bind::Itself(m) => m.level,
+            Bind::Again(a) => a.level,
             Bind::Def(g) => return self.global_level(g),
             Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS,
             _ => 0,
@@ -2079,9 +2099,10 @@ impl<'t> Compiler<'t> {
             }
             Bind::Recursive(_) | Bind::Itself(_) => {
                 let m = self.made(bind, scope)?;
-                let args = self.passed_on(&m, args, scope)?;
+                let args = self.passed_on(&self.p.funcs[m.func as usize].name, &m.operators, args, scope)?;
                 self.recursive_use(&m, &args, scope)?
             }
+            Bind::Again(a) => return self.used(&Bind::Recursive(a.of.clone()), args, scope),
             Bind::Var(v) => {
                 alone("a variable")?;
                 self.node(if scope.primed { Op::Prime(*v) } else { Op::Var(*v) }, &[])
@@ -2395,8 +2416,8 @@ impl<'t> Compiler<'t> {
         Ok(Made { captured: Some(frame.captured), operators, ..made })
     }
 
-    /// Uses a recursive operator that takes operators: a function is made for those it is given here.
-    fn recursive_with(&mut self, r: &Recursive<'t>, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
+    /// A recursive operator with the operators that it is given here, and its other arguments.
+    fn given_operators(&mut self, r: &Recursive<'t>, args: &[ExprId], scope: &Scope<'t>) -> Out<(Recursive<'t>, Vec<ExprId>)> {
         let t = self.tree(r.scope.tree);
         let def = &t[r.def];
         let (name, params) = (t.name(def.name), params(t, def));
@@ -2423,6 +2444,13 @@ impl<'t> Compiler<'t> {
             given.operators.push((i, p));
             given.scope = given.scope.with(p, bind);
         }
+        Ok((given, values))
+    }
+
+    /// Uses a recursive operator that takes operators: a function is made for those it is given here.
+    fn recursive_with(&mut self, r: &Recursive<'t>, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
+        let (given, values) = self.given_operators(r, args, scope)?;
+        let key = (r.scope.ctx, r.scope.tree, r.def.number().get());
         let primed = scope.primed || r.scope.primed;
         let enabled = if primed || given.level & PRIMES != 0 { self.enabled } else { None };
         self.making.push(key);
@@ -2431,16 +2459,16 @@ impl<'t> Compiler<'t> {
         self.recursive_use(&made?, &values, scope)
     }
 
-    /// The values of `args`, where `m` uses itself: it was made for the operators that it was given, so it can only pass these on.
-    fn passed_on(&self, m: &Made, args: &[ExprId], scope: &Scope<'t>) -> Out<Vec<ExprId>> {
+    /// The values of `args`, where the recursive `name` uses itself: what is made of it is made for the `operators` that it
+    /// was given, so it can only pass these on.
+    fn passed_on(&self, name: &str, operators: &[(usize, String)], args: &[ExprId], scope: &Scope<'t>) -> Out<Vec<ExprId>> {
         let t = self.tree(scope.tree);
-        for (i, p) in &m.operators {
+        for (i, p) in operators {
             if args.get(*i).is_some_and(|&e| !matches!(t[e], Expr::Name(_)) || t.word(e) != p) {
-                let name = &self.p.funcs[m.func as usize].name;
                 return fault(format!("the recursive `{name}` gives itself another operator for `{p}`: that can't be checked yet"));
             }
         }
-        Ok(args.iter().enumerate().filter(|(i, _)| m.operators.iter().all(|o| o.0 != *i)).map(|(_, &e)| e).collect())
+        Ok(args.iter().enumerate().filter(|(i, _)| operators.iter().all(|o| o.0 != *i)).map(|(_, &e)| e).collect())
     }
 
     /// Whether the name of the definition `g` stands for it in its module, and not for what the config has in place of it.
@@ -2869,7 +2897,8 @@ impl<'t> Compiler<'t> {
             Act::If(_, a, b) => self.gives(*a) & self.gives(*b),
             Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
             Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) => self.gives(*a),
-            Act::Forall(..) | Act::Guard(_) => 0,
+            // What a call gives isn't known before its body is there. It only makes more ways to one step.
+            Act::Forall(..) | Act::Guard(_) | Act::Call(..) => 0,
         }
     }
 
@@ -3004,10 +3033,26 @@ impl<'t> Compiler<'t> {
                 let changed = self.add_act(Act::Guard(changed));
                 Ok(self.all_of(vec![a, changed]))
             }
-            Expr::Name(_) | Expr::Member(..) => self.act_used(e, e, &[], scope, init, spine),
+            Expr::Name(_) | Expr::Member(..) => {
+                if matches!(t[e], Expr::Name(_)) && matches!(t.word(e), "BOOLEAN" | "STRING") {
+                    return self.guard(e, scope);
+                }
+                let of = self.resolve(e, scope)?;
+                self.act_used(e, of, &[], scope, init, spine)
+            }
             Expr::Call(head, args) => {
                 let args: Vec<ExprId> = t.list(args).collect();
-                self.act_used(e, head, &args, scope, init, spine)
+                let of = self.resolve(head, scope)?;
+                self.act_used(e, of, &args, scope, init, spine)
+            }
+            // An operator of the spec's own, as `a ++ b`.
+            Expr::Infix(op, a, b) if self.is_own(op, scope) => {
+                let of = self.symbol(op, scope)?;
+                self.act_used(e, of, &[a, b], scope, init, spine)
+            }
+            Expr::Prefix(op, a) | Expr::Postfix(op, a) if self.is_own(op, scope) => {
+                let of = self.symbol(op, scope)?;
+                self.act_used(e, of, &[a], scope, init, spine)
             }
             _ => self.guard(e, scope),
         }
@@ -3092,18 +3137,30 @@ impl<'t> Compiler<'t> {
         lets.iter().rev().fold(body, |body, &slot| self.add_act(Act::Let(slot, body)))
     }
 
-    fn act_used(&mut self, e: ExprId, head: ExprId, args: &[ExprId], scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
-        let t = self.tree(scope.tree);
-        if matches!(t[head], Expr::Name(_)) && matches!(t.word(head), "BOOLEAN" | "STRING") {
-            return self.guard(e, scope);
-        }
-        match self.resolve(head, scope)? {
+    /// Whether the symbol `op` stands for an operator that the spec defines.
+    fn is_own(&self, op: Tok, scope: &Scope<'t>) -> bool {
+        matches!(self.find(op.text(), scope), Some(Bind::Def(_) | Bind::Op(_) | Bind::Recursive(_) | Bind::Again(_)))
+    }
+
+    /// The use `e` of what `of` is, with these arguments.
+    fn act_used(&mut self, e: ExprId, of: Bind<'t>, args: &[ExprId], scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
+        match of {
             Bind::Def(g) => {
                 let of = self.tree(g.tree);
                 let def = &of[g.def];
                 let name = of.name(def.name);
-                if !def.fn_bounds.is_empty() || self.copying.contains(&key(&g)) {
+                if !def.fn_bounds.is_empty() {
                     return self.guard(e, scope);
+                }
+                if self.copying.contains(&key(&g)) {
+                    return self.act_again(e, &g, args, scope, init);
+                }
+                let own_frame = def.params.iter().any(|p| p.arity > 0) || self.inner.contains(&g.ctx);
+                if own_frame && mentions(of, def.body, name) && self.is_step(e, scope, init)? {
+                    let around = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+                    let r = Rc::new(self.recursive(g.def, &around, self.is_its_name(&g))?);
+                    let body = self.act_recursive(&r, args, scope, init)?;
+                    return Ok(if spine { self.add_act(Act::Named(name.to_owned(), Vec::new(), body)) } else { body });
                 }
                 let c = Closure {
                     params: params(of, def),
@@ -3136,8 +3193,110 @@ impl<'t> Compiler<'t> {
                 let body = self.act(inner, &inside, init, spine)?;
                 Ok(self.let_act(&lets, body))
             }
+            Bind::Again(a) if self.is_step(e, scope, init)? => {
+                if a.frame != self.frame() || a.enabled != self.enabled {
+                    return fault("a recursive definition is used inside another one in its LET: that can't be checked yet");
+                }
+                let f = &self.p.step_funcs[a.func as usize];
+                let (name, count) = (f.name.clone(), f.params as usize);
+                let values = self.passed_on(&name, &a.operators, args, scope)?;
+                if values.len() != count {
+                    return fault(format!("{} arguments for `{name}`, which takes {count}", values.len()));
+                }
+                let values = self.exprs(values, scope)?;
+                Ok(self.add_act(Act::Call(a.func, values, true)))
+            }
+            Bind::Recursive(r) if self.tree(r.scope.tree)[r.def].fn_bounds.is_empty() && self.is_step(e, scope, init)? => {
+                self.act_recursive(&r, args, scope, init)
+            }
             _ => self.guard(e, scope),
         }
+    }
+
+    /// Whether `e` may give a variable a value.
+    fn is_step(&mut self, e: ExprId, scope: &Scope<'t>, init: bool) -> Out<bool> {
+        Ok(self.level(e, scope)? & if init { LEVEL_VARS } else { PRIMES } != 0)
+    }
+
+    /// The use `e` of the operator `g` inside itself. Its body is done in a frame of its own.
+    fn act_again(&mut self, e: ExprId, g: &Global, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<ActId> {
+        let t = self.tree(g.tree);
+        let def = &t[g.def];
+        let (name, params) = (t.name(def.name), params(t, def));
+        if !self.is_step(e, scope, init)? {
+            return self.guard(e, scope);
+        }
+        if params.iter().any(|p| p.1 > 0) || self.inner.contains(&g.ctx) {
+            let why = if self.inner.contains(&g.ctx) { "is of an instance in a LET or with arguments" } else { "takes an operator" };
+            return fault(format!("the recursive `{name}` {why}: it can't be checked as a step or an initial state yet"));
+        }
+        if args.len() != params.len() {
+            return fault(format!("{} arguments for `{name}`, which takes {}", args.len(), params.len()));
+        }
+        let key = (key(g), init, self.enabled);
+        let func = if let Some(&f) = self.step_funcs.get(&key) {
+            f
+        } else {
+            let count = crate::lexer::small(params.len());
+            self.p.step_funcs.push(StepFunc { name: name.to_owned(), params: count, captured: 0, frame: count, body: 0 });
+            let func = crate::lexer::small(self.p.step_funcs.len() - 1);
+            self.step_funcs.insert(key, func);
+            self.enter(count, 0);
+            let mut inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+            for (i, &(p, _)) in params.iter().enumerate() {
+                let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
+                inside = inside.with(p, Bind::Held(self.frame(), slot));
+            }
+            let copying = std::mem::replace(&mut self.copying, vec![crate::compile::key(g)]);
+            // It is used with other variables given each time.
+            let given = self.given;
+            self.given = given.map(|_| 0);
+            let body = self.act(def.body, &inside, init, false);
+            (self.copying, self.given) = (copying, given);
+            let frame = self.frames.pop().map_or(0, |f| f.slots);
+            let f = &mut self.p.step_funcs[func as usize];
+            (f.body, f.frame) = (body?, frame);
+            func
+        };
+        let args = self.exprs(args.iter().copied(), scope)?;
+        Ok(self.add_act(Act::Call(func, args, false)))
+    }
+
+    /// The use of what uses itself in a `LET`, takes operators or is of an instance with arguments: its body is
+    /// done in a frame of its own, for the operators it is given here.
+    fn act_recursive(&mut self, r: &Rc<Recursive<'t>>, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<ActId> {
+        let t = self.tree(r.scope.tree);
+        let def = &t[r.def];
+        let name = t.name(def.name);
+        let (given, values) = self.given_operators(r, args, scope)?;
+        let count = crate::lexer::small(values.len());
+        self.p.step_funcs.push(StepFunc { name: name.to_owned(), params: count, captured: 0, frame: count, body: 0 });
+        let func = crate::lexer::small(self.p.step_funcs.len() - 1);
+        let around = self.frame();
+        self.enter(count, CAPTURED);
+        let operators = given.operators.iter().map(|&(i, p)| (i, p.to_owned())).collect();
+        let again = Again { func, frame: self.frame(), enabled: self.enabled, level: given.level, operators, of: r.clone() };
+        let mut inside = if r.own { given.scope.with(name, Bind::Again(Rc::new(again))) } else { given.scope };
+        for (i, &(p, _)) in params(t, def).iter().filter(|p| p.1 == 0).enumerate() {
+            let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
+            inside = inside.with(p, Bind::Held(self.frame(), slot));
+        }
+        let before = self.given;
+        self.given = before.map(|_| 0);
+        self.making.push((r.scope.ctx, r.scope.tree, r.def.number().get()));
+        let body = self.act(def.body, &inside, init, false);
+        self.making.pop();
+        self.given = before;
+        let frame = self.frames.pop();
+        let body = body?;
+        let Some(frame) = frame else { return fault("no frame") };
+        let f = &mut self.p.step_funcs[func as usize];
+        (f.body, f.frame, f.captured) = (body, frame.slots, crate::lexer::small(frame.captured.len()));
+        let mut args = self.exprs(values, scope)?;
+        for node in frame.captured {
+            args.push(self.reach(around, node)?);
+        }
+        Ok(self.add_act(Act::Call(func, args, false)))
     }
 
     // Temporal formulas.

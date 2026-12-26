@@ -1532,6 +1532,17 @@ impl<'p> Reach<'p> {
                 self.node(*n);
             }
             Act::Same(v) => self.same |= 1 << v,
+            // It may be done more than once, with other arguments: what it reads isn't noted.
+            Act::Call(f, args, _) => {
+                (self.twice, self.unsteady) = (true, true);
+                for &n in args {
+                    self.node(n);
+                }
+                let body = self.p.step_funcs[*f as usize].body;
+                if !self.acts.contains(&body) {
+                    self.act(body);
+                }
+            }
         }
     }
 }

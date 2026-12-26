@@ -128,6 +128,8 @@ enum Todo<'a> {
     All(ActId, usize),
     /// These, one after the other.
     These(&'a [ActId]),
+    /// What follows an [`Act::Call`], in the frame that starts here.
+    Return(usize),
 }
 
 /// Is given each state that an action leads to, in [`Worker::next`]; says whether to stop.
@@ -1485,6 +1487,28 @@ impl Program {
             return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
         }
         let from = w.slots.len();
+        self.given(w, args);
+        if own {
+            for i in 0..func.captured {
+                let v = w.slot(func.params + i);
+                w.slots.push(v);
+            }
+        }
+        w.slots.resize(from + func.frame as usize, UNSET);
+        // Not before the arguments: one may be the first to read a definition of the caller, whose slot keeps why it failed.
+        let failures = w.failed.len();
+        let base = std::mem::replace(&mut w.base, from);
+        w.depth += 1;
+        let v = self.eval(w, func.body);
+        w.depth -= 1;
+        w.base = base;
+        w.slots.truncate(from);
+        w.failed.truncate(failures);
+        v
+    }
+
+    /// Puts the values of a call's arguments after the slots that are in use.
+    fn given(&self, w: &mut Worker, args: &[NodeId]) {
         for &a in args {
             // One that failed already is the same here.
             if let Op::Slot(s) = self.nodes[a as usize].op
@@ -1503,23 +1527,6 @@ impl Program {
             };
             w.slots.push(v);
         }
-        if own {
-            for i in 0..func.captured {
-                let v = w.slot(func.params + i);
-                w.slots.push(v);
-            }
-        }
-        w.slots.resize(from + func.frame as usize, UNSET);
-        // Not before the arguments: one may be the first to read a definition of the caller, whose slot keeps why it failed.
-        let failures = w.failed.len();
-        let base = std::mem::replace(&mut w.base, from);
-        w.depth += 1;
-        let v = self.eval(w, func.body);
-        w.depth -= 1;
-        w.base = base;
-        w.slots.truncate(from);
-        w.failed.truncate(failures);
-        v
     }
 
     /// The value of `n`, looked up by the memo's inputs, or worked out and remembered.
@@ -1717,6 +1724,12 @@ impl Program {
         match rest.act {
             Todo::All(a, from) => self.all::<INIT>(w, a, from, rest.then, found),
             Todo::These([]) => self.then::<INIT>(w, rest.then, found),
+            Todo::Return(to) => {
+                let base = std::mem::replace(&mut w.base, to);
+                let stop = self.then::<INIT>(w, rest.then, found);
+                w.base = base;
+                stop
+            }
             Todo::These([first, more @ ..]) => self.act::<INIT>(w, *first, Some(&Rest { act: Todo::These(more), then: rest.then }), found),
         }
     }
@@ -1814,6 +1827,34 @@ impl Program {
             Act::Named(_, _, body) => {
                 w.named = a;
                 self.act::<INIT>(w, *body, rest, found)
+            }
+            Act::Call(f, args, own) => {
+                let func = &self.step_funcs[*f as usize];
+                if w.depth >= DEEPEST {
+                    return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
+                }
+                let from = w.slots.len();
+                self.given(w, args);
+                if *own {
+                    for i in 0..func.captured {
+                        w.slots.push(w.slot(func.params + i));
+                    }
+                }
+                w.slots.resize(from + func.frame as usize, UNSET);
+                let failures = w.failed.len();
+                let base = w.base;
+                let back = Rest { act: Todo::Return(base), then: rest };
+                // Where nothing follows in this frame, what follows is in the caller's: else each state that is found at the
+                // end of a long recursion would go back through all of it.
+                let back = rest.filter(|r| matches!(r.act, Todo::Return(_))).unwrap_or(&back);
+                w.base = from;
+                w.depth += 1;
+                let stop = self.act::<INIT>(w, func.body, Some(back), found);
+                w.depth -= 1;
+                w.base = base;
+                w.slots.truncate(from);
+                w.failed.truncate(failures);
+                stop
             }
         }
     }

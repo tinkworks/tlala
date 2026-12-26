@@ -289,6 +289,19 @@ Start.lettwice.cfg	0	pass	2	0
 Start.recursive.cfg	0	pass	2	0
 Start.second.cfg	12	invariant AfterTwo		1
 Stepped.cfg	12	invariant Inv		2
+Stepping.each.cfg	0	pass	5	0
+Stepping.enabled.cfg	12	invariant CanUp		2
+Stepping.even.cfg	0	pass	3	0
+Stepping.fair.cfg	0	pass	4	0
+Stepping.from.cfg	0	pass	2	0
+Stepping.in.cfg	0	pass	4	0
+Stepping.infix.cfg	0	pass	2	0
+Stepping.lambda.cfg	0	pass	3	0
+Stepping.let.cfg	0	pass	6	0
+Stepping.onlyone.cfg	13	action property OnlyOne		2
+Stepping.own.cfg	0	pass	3	0
+Stepping.pick.cfg	0	pass	14	0
+Stepping.up.cfg	0	pass	4	0
 Still.moves.cfg	0	pass	2	0
 Still.part.cfg	75	error		0
 Still.stay.cfg	75	error		0
