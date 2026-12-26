@@ -35,19 +35,12 @@ fn parse_names_the_line_and_column_of_an_error() {
 }
 
 #[test]
-fn parse_says_when_tla_is_valid_but_not_read_yet() {
+fn parse_reads_temporal_quantifiers_and_on() {
     let out = tlala_parse("Inst.tla", "---- MODULE Inst ----\nX == \\AA y : y\n====\n");
-    assert_eq!(out.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't read yet"));
-}
-
-/// An error after what tlala doesn't read yet is still an error (#35).
-#[test]
-fn parse_reports_a_syntax_error_after_what_it_doesnt_read_yet() {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
     let out = tlala_parse("Late.tla", "---- MODULE Late ----\nX == \\AA y : y\nY == (1 +\n====\n");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("Late.tla:4:1: expected an expression") && !err.contains("read yet"), "{err}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Late.tla:4:1: expected an expression"), "{out:?}");
 }
 
 /// A module is named as its `.tla` file, letter case too, and ends with `====` (#31).
@@ -210,7 +203,7 @@ fn pinned_repo(dir: &std::path::Path, name: &str, files: &[(&str, &str)]) -> Str
     format!("repo\t{name}\tfile://{}\t{}\n", repo.display(), git(&["rev-parse", "HEAD"]))
 }
 
-/// `compare/parse.sh` records every file's exit code and names what isn't read yet. It fails on a syntax
+/// `compare/parse.sh` records every file's exit code and says what is wrong. It fails on a syntax
 /// error, and on a repository it can't fetch or that has no spec, where it writes no table (#18).
 #[cfg(unix)]
 #[test]
@@ -220,8 +213,8 @@ fn compare_parse_records_each_file_and_its_exit_code() {
         std::fs::remove_dir_all(&dir).expect("clear the test directory");
     }
     let ok = ("Ok.tla", "---- MODULE Ok ----\n====\n");
-    let good =
-        pinned_repo(&dir, "good", &[ok, ("Unread.tla", "---- MODULE Unread ----\nX == \\AA y : y\n====\n"), ("Ok.cfg", "INIT Init\n")]);
+    let too = ("Too.tla", "---- MODULE Too ----\nX == \\AA y : y\n====\n");
+    let good = pinned_repo(&dir, "good", &[ok, too, ("Ok.cfg", "INIT Init\n")]);
     let bad = pinned_repo(&dir, "bad", &[("Bad.tla", "---- MODULE Bad ----\nX ==\n====\n")]);
     let none = pinned_repo(&dir, "none", &[("README.md", "no specs\n")]);
     let gone = format!("repo\tgone\tfile://{}\t{}\n", dir.join("gone").display(), "0".repeat(40));
@@ -243,8 +236,7 @@ fn compare_parse_records_each_file_and_its_exit_code() {
         (out.status.code(), table, String::from_utf8_lossy(&out.stderr).into_owned())
     };
 
-    let read =
-        "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Unread.tla\t4\t2:6: temporal quantification is valid TLA+ that tlala doesn't read yet\n";
+    let read = "file\texit\tsaid\ngood/Ok.tla\t0\t\ngood/Too.tla\t0\t\n";
     let (code, table, err) = run(&good);
     assert_eq!((code, table.as_deref()), (Some(0), Some(read)), "{err}");
 

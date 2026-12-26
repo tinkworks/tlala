@@ -329,7 +329,7 @@ impl Tree {
                 f(a);
                 f(b);
             }
-            Expr::Forall(b, a) | Expr::Exists(b, a) | Expr::SetMap(a, b) | Expr::Function(b, a) => {
+            Expr::Forall(b, a) | Expr::Exists(b, a) | Expr::Temporal(_, b, a) | Expr::SetMap(a, b) | Expr::Function(b, a) => {
                 bounds(b, f);
                 f(a);
             }
@@ -355,7 +355,9 @@ impl Tree {
     pub(crate) fn binds<'a>(&'a self, e: ExprId, f: &mut impl FnMut(&'a str)) {
         let mut all = |bound: BoundId| self.list(self[bound].vars).for_each(|v| f(self.word(v)));
         match self[e] {
-            Expr::Forall(b, _) | Expr::Exists(b, _) | Expr::SetMap(_, b) | Expr::Function(b, _) => self.list(b).for_each(all),
+            Expr::Forall(b, _) | Expr::Exists(b, _) | Expr::Temporal(_, b, _) | Expr::SetMap(_, b) | Expr::Function(b, _) => {
+                self.list(b).for_each(all);
+            }
             Expr::Choose(b, _) | Expr::SetFilter(b, _) => all(b),
             Expr::Lambda(names, _) => self.list(names).for_each(|n| f(self.word(n))),
             _ => {}
@@ -618,6 +620,8 @@ pub(crate) enum Expr {
     Or(List<ExprId>),
     Forall(List<BoundId>, ExprId),
     Exists(List<BoundId>, ExprId),
+    /// `\AA x, y : p` and `\EE x : p`, whose names are variables and have no set.
+    Temporal(Tok, List<BoundId>, ExprId),
     /// Its bound has one variable or tuple, and a set or none.
     Choose(BoundId, ExprId),
     SetEnum(List<ExprId>),

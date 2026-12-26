@@ -342,7 +342,7 @@ fn parse_one(file: &Path) -> (u8, String) {
             let name = m.text(m.module().name);
             (0, format!("{shown}: module {name}, {constants} constants, {variables} variables, {defs} definitions"))
         }
-        Err(e) => (if e.unsupported { UNSUPPORTED } else { SYNTAX }, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
+        Err(e) => (SYNTAX, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
     }
 }
 

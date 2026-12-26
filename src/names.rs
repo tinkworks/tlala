@@ -261,7 +261,11 @@ impl<'t> Walk<'t> {
     fn look(&self, e: ExprId, steps: &mut Vec<Do<'t>>) -> Result<(), Wrong> {
         let t = self.t;
         match t[e] {
-            Expr::Forall(b, body) | Expr::Exists(b, body) | Expr::Function(b, body) | Expr::SetMap(body, b) => {
+            Expr::Forall(b, body)
+            | Expr::Exists(b, body)
+            | Expr::Temporal(_, b, body)
+            | Expr::Function(b, body)
+            | Expr::SetMap(body, b) => {
                 self.bound(t.list(b), Vec::new(), body, steps);
             }
             Expr::Choose(b, body) | Expr::SetFilter(b, body) => self.bound([b].into_iter(), Vec::new(), body, steps),

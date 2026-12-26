@@ -599,6 +599,7 @@ impl<'a> Printer<'a> {
             Expr::Or(items) => self.junction("\\/ ", items),
             Expr::Forall(bounds, p) => self.binder("\\A ", bounds, p),
             Expr::Exists(bounds, p) => self.binder("\\E ", bounds, p),
+            Expr::Temporal(op, bounds, p) => self.binder(if op == Tok::ForallTemporal { "\\AA " } else { "\\EE " }, bounds, p),
             Expr::Choose(bound, p) => {
                 self.text("CHOOSE ");
                 self.todo.push(Piece::Bound(bound));
@@ -953,6 +954,9 @@ mod tests {
                 Expr::Or(es) => node("Or", [self.all(es)]),
                 Expr::Forall(bs, e) => node("Forall", [self.bounds(bs), sx(e)]),
                 Expr::Exists(bs, e) => node("Exists", [self.bounds(bs), sx(e)]),
+                Expr::Temporal(op, bs, e) => {
+                    node(if op == Tok::ForallTemporal { "ForallTemporal" } else { "ExistsTemporal" }, [self.bounds(bs), sx(e)])
+                }
                 Expr::Choose(b, e) => node("Choose", [self.bound(b), sx(e)]),
                 Expr::SetEnum(es) => node("SetEnum", [self.all(es)]),
                 Expr::SetFilter(b, e) => node("SetFilter", [self.bound(b), sx(e)]),
@@ -1342,7 +1346,7 @@ mod tests {
                     return self.pick(ATOMS);
                 }
                 let d = depth - 1;
-                Ok(match self.below(38)? {
+                Ok(match self.below(39)? {
                     0 => self.pick(ATOMS)?,
                     1 => format!("({})", indented(&self.expr(d)?, 1)),
                     2..=6 => format!("{} {} {}", self.operand(d)?, self.pick(INFIX)?, self.operand(d)?),
@@ -1377,6 +1381,7 @@ mod tests {
                         _ => format!("<<{}>>_{}", self.expr(d)?, self.subscript(d)?),
                     },
                     35 | 36 => self.member(d)?,
+                    37 => format!("{} {} : {}", self.pick(&["\\AA", "\\EE"])?, self.some(", ", Self::name)?, self.expr(d)?),
                     34 => format!("{}{}({})", self.pick(&["WF_", "SF_"])?, self.subscript(d)?, self.arg(d)?),
                     _ if self.in_proof && self.below(2)? == 0 => self.pick(&["<1>2", "<1>2(x)", "(<1>a).f"])?,
                     _ => format!("{} :: {}", self.pick(&["L", "L(x, y)", " + ", "TRUE"])?, self.operand(d)?),
@@ -1532,11 +1537,13 @@ mod tests {
             "Define(",
             "Except(",
             "Exists(",
+            "ExistsTemporal(",
             "Extends(Naturals",
             "Fair(false",
             "Fair(true",
             "Field(",
             "Forall(",
+            "ForallTemporal(",
             "Function(",
             "FunctionSet(",
             "Have(",
