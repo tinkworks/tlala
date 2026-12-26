@@ -949,8 +949,13 @@ impl Values {
         if a == b && self.count(a).is_some() {
             return Ok(true);
         }
+        // Both are in one order, so each element is looked for after the one before it.
+        let of = self.as_set(b).filter(|of| of.len() <= 256).unwrap_or(&[]);
+        let mut next = 0;
         for &v in self.elems(a)? {
-            if !self.contains(b, v)? {
+            if let Some(at) = of[next..].iter().position(|&e| e == v) {
+                next += at + 1;
+            } else if !self.contains(b, v)? {
                 return Ok(false);
             }
         }
