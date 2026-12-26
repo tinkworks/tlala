@@ -249,6 +249,18 @@ fn levels_are_refused_where_tlc_refuses_them() {
 
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
+/// TLC goes through all subsets, so it doesn't finish this one.
+#[test]
+fn a_set_with_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
+    let spec = format!(
+        "{HEAD}VARIABLE got\nInit == got = {{}}\nNext == \\E s \\in SUBSET (1..60) : s \\subseteq 7..9 /\\ got \\subseteq s /\\ got' = s\n\
+        Inv == \\E s \\in SUBSET (1..60) : got \\subseteq s /\\ s \\subseteq got \\cup {{60}} /\\ s # got\n====\n"
+    );
+    let out = check_text("bounds", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("8 distinct states found"), "{}", text(&out));
+}
+
 /// Each expression has TLC's value, and is an error where it is one in TLC.
 #[test]
 fn expressions_have_tlcs_values() {

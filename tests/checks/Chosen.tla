@@ -18,6 +18,8 @@ ASSUME /\ Cardinality(RandomSubset(10, [1..8 -> 1..10])) = 10 /\ RandomSubset(10
 \* They aren't all the same: that they are by chance is less likely than 1 in 10 ^ 50.
 ASSUME /\ Cardinality(RandomSetOfSubsets(50, 5, 1..10)) > 1
        /\ Cardinality({RandomSubset(5, 1..(10000 + 0 * i)) : i \in 1..9}) > 1
+\* A set that is chosen is chosen once, whatever is asked of its subsets.
+ASSUME \A i \in 1..9 : \E x \in SUBSET RandomSubset(3, 1..(100 + 0 * i)) : (\A y \in x : y > 0) /\ Cardinality(x) = 3
 Init == s \in RandomSubset(5, SUBSET S) /\ n = 0
 InitThree == s = Three /\ n = 0
 Next == n < 3 /\ n' = n + 1 /\ UNCHANGED s

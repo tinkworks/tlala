@@ -6,7 +6,7 @@ use crate::lexer::small;
 use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, Program, Root, VARS};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
 use crate::symmetry::Renaming;
-use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, Values, fault};
+use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sym, TRUE, UNSET, Val, Values, each_subset, fault};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -286,8 +286,9 @@ impl Program {
     #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
     fn place(&self, n: NodeId, mut e: Box<Fault>) -> Box<Fault> {
         let own = match self.nodes[n as usize].op {
-            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_) => true,
-            op => makes_sets(op) && e.fresh,
+            op if makes_sets(op) => e.fresh,
+            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
+            op => matches!(op, Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_)),
         };
         if !own {
             e.held = None;
@@ -630,6 +631,7 @@ impl Program {
                 Held::Val(of) => vals.sym(&Sym::Subsets(of)),
                 of => return Held::Subsets(of.into()).unlisted(),
             },
+            Op::Between(_) => return self.eval(w, kids[0]),
             Op::Seqs => match self.operand(w, kids[0])? {
                 Held::Val(of) => vals.sym(&Sym::Seqs(of)),
                 of => return Held::Seqs(of.into()).unlisted(),
@@ -1366,6 +1368,19 @@ impl Program {
                     Ok(p.test(w, kids[0])? && f(p, w, v)?)
                 });
             }
+            Op::Between(above) => {
+                let set = self.eval(w, kids[0])?;
+                let mark = w.mark();
+                return match self.between(w, set, &kids[1..], above as usize) {
+                    Ok(Some((least, free))) => self.each_between(w, set, &least, &free, f),
+                    Ok(None) => Ok(false),
+                    // What is wrong with a bound may never come up, or first in another way.
+                    Err(_) => {
+                        w.back(mark);
+                        self.each_of(w, set, f)
+                    }
+                };
+            }
             _ => None,
         };
         let set = if range.is_none() { self.eval(w, set)? } else { UNSET };
@@ -1391,6 +1406,64 @@ impl Program {
             }
         }
         Ok(false)
+    }
+
+    /// What every set in `set`, a `SUBSET S`, has in it that is in each of the first `above` sets of `bounds` and has
+    /// each of the others in it, and what it may have; nothing if there is none. It fails if a set of `S`'s elements may
+    /// not be comparable with one of them.
+    fn between(&self, w: &mut Worker, set: Val, bounds: &[NodeId], above: usize) -> Out<Option<(Vec<Val>, Vec<Val>)>> {
+        let vals = &self.values;
+        let Some(&Sym::Subsets(of)) = vals.as_sym(set) else { return fault("not the subsets of a set") };
+        let mut free = vals.elems(of)?.to_vec();
+        let mut least = Vec::new();
+        for (i, &bound) in bounds.iter().enumerate() {
+            let bound = self.eval(w, bound)?;
+            if i < above {
+                let mut kept = Vec::with_capacity(free.len());
+                for &v in &free {
+                    if vals.contains(bound, v)? {
+                        kept.push(v);
+                    }
+                }
+                free = kept;
+            } else {
+                for &v in vals.elems(bound)? {
+                    // `v` is looked for in each subset, so it may be compared with each element that isn't it.
+                    vals.elems(of)?.iter().try_for_each(|&e| vals.lookable(e, v))?;
+                    if !vals.contains(of, v)? {
+                        return Ok(None);
+                    }
+                    least.push(v);
+                }
+            }
+        }
+        if least.iter().any(|v| !free.contains(v)) {
+            return Ok(None);
+        }
+        free.retain(|v| !least.contains(v));
+        if free.len() > SUBSETS_OF { fault("too many sets") } else { Ok(Some((least, free))) }
+    }
+
+    /// Calls `f` with the sets that have `least` and some of `free` in them, in the order that they have in `set`.
+    fn each_between(
+        &self,
+        w: &mut Worker,
+        set: Val,
+        least: &[Val],
+        free: &[Val],
+        f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>,
+    ) -> Out<bool> {
+        let vals = &self.values;
+        let of = if let (Some(&Sym::Subsets(of)), false) = (vals.as_sym(set), least.is_empty()) { vals.elems(of)? } else { &[] };
+        let mut all = Vec::new();
+        each_subset(free, &mut |some| {
+            if least.is_empty() {
+                return f(self, w, vals.sorted_set(some));
+            }
+            all.clear();
+            all.extend(of.iter().filter(|v| least.contains(v) || some.contains(v)));
+            f(self, w, vals.sorted_set(&all))
+        })
     }
 
     /// The elements of `of` that pass a test, as it is in the frame of now.
