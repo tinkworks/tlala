@@ -25,12 +25,17 @@ use std::sync::OnceLock;
 enum Bind<'t> {
     /// A bound variable or a parameter: a node of the frame with this number.
     Node(u32, NodeId),
+    /// A parameter of a function made of a recursive definition of the present state: that has the argument's value
+    /// there, and nothing of its next one.
+    Held(u32, NodeId),
     /// An argument or a definition of a `LET`: its node, and what it is of, to read it in the next state.
     Lazy(u32, NodeId, Rc<Closure<'t>>),
     /// An operator to copy to where it is used.
     Op(Rc<Closure<'t>>),
     /// A `LET`'s operator or function that uses itself, and the function made of it.
-    Recursive(Rc<Recursive>),
+    Recursive(Rc<Recursive<'t>>),
+    /// The same in its own body.
+    Itself(Rc<Made>),
     Var(u32),
     Const(Val),
     Builtin(Builtin),
@@ -56,15 +61,33 @@ struct Global {
     def: DefId,
 }
 
-struct Recursive {
+/// A `LET`'s operator or function that uses itself, or one of an instance that is in a `LET` or has arguments.
+/// It becomes a function where it is used: another one for the next state, and for an `ENABLED` if it has primes.
+struct Recursive<'t> {
+    def: DefId,
+    /// What is around it.
+    scope: Scope<'t>,
+    level: u8,
+    /// Whether its name in its body is itself, and not what the config has in place of it.
+    own: bool,
+    made: RefCell<Vec<Rc<Made>>>,
+}
+
+/// The function made of a [`Recursive`], or of a module's function that uses itself.
+struct Made {
     func: u32,
+    /// Its frame.
     frame: u32,
-    /// The frame around its `LET`, which what it captures and its domain are nodes of.
+    /// What it captures; none while it is being made: then only its own frame can call it.
+    captured: Option<Vec<NodeId>>,
+    /// The frame that what it captures and its domain are nodes of.
     around: u32,
     /// For a function, the node of its domain.
     domain: Option<NodeId>,
     /// Whether it is of the next state.
     primed: bool,
+    /// The `ENABLED` that its primes are of.
+    enabled: Option<usize>,
     level: u8,
 }
 
@@ -228,6 +251,12 @@ struct Compiler<'t> {
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
     next: Option<(ExprId, usize, usize)>,
+    /// Those that use themselves, of a context in `inner`.
+    recursive: HashMap<Key, Rc<Recursive<'t>>>,
+    /// The ones of these that a function is being made of.
+    making: Vec<Key>,
+    /// The slots of the arguments of the instances in the name being resolved, where the expression that uses it keeps them.
+    instance_lets: Option<Vec<u32>>,
     levels: HashMap<Key, u8>,
     /// The levels being worked out.
     leveled: Leveling,
@@ -310,6 +339,9 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         given: None,
         leveling: false,
         next: None,
+        recursive: HashMap::new(),
+        making: Vec::new(),
+        instance_lets: None,
         levels: HashMap::new(),
         leveled: Leveling::default(),
         copying: Vec::new(),
@@ -1244,6 +1276,21 @@ impl<'t> Compiler<'t> {
         }
     }
 
+    /// The node that `then` makes with what `e` stands for, around which the arguments of `e`'s instances keep their values.
+    fn keeping(&mut self, e: ExprId, scope: &Scope<'t>, then: impl FnOnce(&mut Self, Bind<'t>) -> Out<NodeId>) -> Out<NodeId> {
+        let (bind, lets) = self.resolve_kept(e, scope)?;
+        let node = then(self, bind)?;
+        Ok(self.let_node(&lets, node))
+    }
+
+    /// What `e` stands for, and the slots that keep the arguments of its instances: for a [`Compiler::let_node`] around its use.
+    fn resolve_kept(&mut self, e: ExprId, scope: &Scope<'t>) -> Out<(Bind<'t>, Vec<u32>)> {
+        let before = self.instance_lets.replace(Vec::new());
+        let bind = self.resolve(e, scope);
+        let lets = std::mem::replace(&mut self.instance_lets, before).unwrap_or_default();
+        Ok((bind?, lets))
+    }
+
     /// What `head!part` stands for.
     fn member(&mut self, head: ExprId, part: ExprId, scope: &Scope<'t>) -> Out<Bind<'t>> {
         let t = self.tree(scope.tree);
@@ -1266,18 +1313,30 @@ impl<'t> Compiler<'t> {
             }
         };
         let Body::Instance(i) = c.body else { return fault("not an instance") };
+        let mut keep = self.instance_lets.take();
         let inside = if args.is_empty() && c.params.is_empty() {
             c.scope.clone()
         } else if self.leveling {
             c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)))
         } else {
             let (inside, lets) = self.arguments(&c, &args, scope, false)?;
-            if !lets.is_empty() {
-                return fault("an instance's argument that isn't a name or a constant isn't read yet");
+            if lets.is_empty() {
+                inside
+            } else if let Some(keep) = &mut keep {
+                keep.extend(lets);
+                inside
+            } else {
+                // No expression is around all that uses the value: each use works it out.
+                let mut inside = Scope { primed: inside.primed, ..c.scope.clone() };
+                for (&(name, arity), &e) in c.params.iter().zip(&args) {
+                    let bind = if arity > 0 { self.operator(e, scope)? } else { self.argument(e, scope)? };
+                    inside = inside.with(name, bind);
+                }
+                inside
             }
-            inside
         };
         let ctx = self.instance_ctx(i, &inside)?;
+        self.instance_lets = keep;
         let name = t.word(part);
         // As in TLC, `Op` as it is written, whatever the config has in place of it in the spec's module.
         let named = self.ctxs[ctx].get(name).filter(|n| n.of == Of::Defined).cloned();
@@ -1444,7 +1503,7 @@ impl<'t> Compiler<'t> {
 
     fn bind_level(&mut self, bind: &Bind<'t>) -> Out<u8> {
         Ok(match bind {
-            Bind::Var(_) => LEVEL_VARS,
+            Bind::Var(_) | Bind::Held(..) => LEVEL_VARS,
             // In an `ENABLED` it has a next value of its own, whatever it stands for.
             Bind::Mapped(_, _, b) => LEVEL_VARS | self.bind_level(b)?,
             Bind::Lazy(_, _, c) | Bind::Op(c) => {
@@ -1457,6 +1516,7 @@ impl<'t> Compiler<'t> {
                 in_scope(level, &c.scope)
             }
             Bind::Recursive(r) => r.level,
+            Bind::Itself(m) => m.level,
             Bind::Def(g) => return self.global_level(g),
             Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS,
             _ => 0,
@@ -1612,10 +1672,7 @@ impl<'t> Compiler<'t> {
                     self.used(&bind, &[], scope)?
                 }
             },
-            Expr::Member(..) => {
-                let bind = self.resolve(e, scope)?;
-                self.used(&bind, &[], scope)?
-            }
+            Expr::Member(..) => self.keeping(e, scope, |c, bind| c.used(&bind, &[], scope))?,
             Expr::Num(span) => {
                 let Some(n) = number(t.text(span)) else { return fault(format!("{} takes more than 32 bits", t.text(span))) };
                 let v = self.p.values.int(n);
@@ -1635,8 +1692,7 @@ impl<'t> Compiler<'t> {
             Expr::Op(op) => return fault(format!("the operator `{}` can only be an argument here", op.text())),
             Expr::Call(head, args) => {
                 let args: Vec<ExprId> = t.list(args).collect();
-                let bind = self.resolve(head, scope)?;
-                self.used(&bind, &args, scope)?
+                self.keeping(head, scope, |c, bind| c.used(&bind, &args, scope))?
             }
             Expr::Apply(f, args) => {
                 let args: Vec<ExprId> = t.list(args).collect();
@@ -1991,7 +2047,8 @@ impl<'t> Compiler<'t> {
     fn used(&mut self, bind: &Bind<'t>, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
         let alone = |what: &str| if args.is_empty() { Ok(()) } else { fault(format!("{what} takes no arguments")) };
         Ok(match bind {
-            Bind::Node(frame, node) => {
+            Bind::Held(..) if scope.primed => return fault("a recursive definition primes its parameter: that can't be checked"),
+            Bind::Node(frame, node) | Bind::Held(frame, node) => {
                 alone("a value")?;
                 self.reach(*frame, *node)?
             }
@@ -2013,7 +2070,10 @@ impl<'t> Compiler<'t> {
                 self.copying.pop();
                 self.let_node(&lets, body?)
             }
-            Bind::Recursive(r) => self.recursive_use(r, args, scope)?,
+            Bind::Recursive(_) | Bind::Itself(_) => {
+                let m = self.made(bind, scope)?;
+                self.recursive_use(&m, args, scope)?
+            }
             Bind::Var(v) => {
                 alone("a variable")?;
                 self.node(if scope.primed { Op::Prime(*v) } else { Op::Var(*v) }, &[])
@@ -2209,17 +2269,12 @@ impl<'t> Compiler<'t> {
             if !def.fn_bounds.is_empty() {
                 inside = inside.with(name, Bind::Unread);
             }
-            let body = match t[def.body] {
-                Expr::Instance(i) => Body::Instance(i),
-                _ if def.fn_bounds.is_empty() => Body::Expr(def.body),
-                _ => Body::Function(d),
+            let (body, bind) = self.let_def(d, &inside)?;
+            let Bind::Op(of) = bind else {
+                inside = after.with(name, bind);
+                continue;
             };
-            let of = Rc::new(Closure { params: params(t, def), body, scope: inside.clone() });
-            let bind = if matches!(body, Body::Instance(_)) {
-                Bind::Instance(of)
-            } else if mentions(t, def.body, name) {
-                self.recursive_let(name, def, &inside)?
-            } else if !def.params.is_empty() || self.def_level(def, &inside, &inside)? & (PRIMES | TEMPORAL) != 0 {
+            let bind = if !def.params.is_empty() || self.def_level(def, &inside, &inside)? & (PRIMES | TEMPORAL) != 0 {
                 Bind::Op(of)
             } else {
                 let node = self.body(body, &inside)?;
@@ -2228,6 +2283,26 @@ impl<'t> Compiler<'t> {
             inside = after.with(name, bind);
         }
         Ok((inside, lets))
+    }
+
+    /// What a definition of a `LET` is where its value isn't kept.
+    fn let_def(&mut self, d: DefId, scope: &Scope<'t>) -> Out<(Body, Bind<'t>)> {
+        let t = self.tree(scope.tree);
+        let def = &t[d];
+        let body = match t[def.body] {
+            Expr::Instance(i) => Body::Instance(i),
+            _ if def.fn_bounds.is_empty() => Body::Expr(def.body),
+            _ => Body::Function(d),
+        };
+        let of = Rc::new(Closure { params: params(t, def), body, scope: scope.clone() });
+        Ok((
+            body,
+            match body {
+                Body::Instance(_) => Bind::Instance(of),
+                _ if mentions(t, def.body, t.name(def.name)) => Bind::Recursive(Rc::new(self.recursive(d, scope, true)?)),
+                _ => Bind::Op(of),
+            },
+        ))
     }
 
     /// `scope` with what a `LET` declares `RECURSIVE`: until it is defined its name is of nothing else.
@@ -2242,29 +2317,59 @@ impl<'t> Compiler<'t> {
         inside
     }
 
-    /// Makes a function of a `LET`'s operator or function that uses itself.
-    fn recursive_let(&mut self, name: &'t str, def: &'t Def, scope: &Scope<'t>) -> Out<Bind<'t>> {
-        let t = self.tree(scope.tree);
-        let level = self.level(def.body, &self.opaque(scope, def).with(name, Bind::Const(FALSE)))?;
-        if level & (PRIMES | TEMPORAL) != 0 || level & ENABLED_PRIMES != 0 && !def.params.is_empty() {
-            return fault(format!("the recursive `{name}` has primes: that can't be checked yet"));
+    fn recursive(&mut self, d: DefId, scope: &Scope<'t>, own: bool) -> Out<Recursive<'t>> {
+        let def = &self.tree(scope.tree)[d];
+        let name = self.tree(scope.tree).name(def.name);
+        let inside = self.opaque(scope, def);
+        let inside = if own { inside.with(name, Bind::Const(FALSE)) } else { inside };
+        let level = self.level(def.body, &inside)? | self.bounds_level(def, scope)?;
+        Ok(Recursive { def: d, scope: scope.clone(), level, own, made: RefCell::default() })
+    }
+
+    /// The function made of what uses itself, for where `scope` is.
+    fn made(&mut self, bind: &Bind<'t>, scope: &Scope<'t>) -> Out<Rc<Made>> {
+        let r = match bind {
+            Bind::Recursive(r) => r,
+            Bind::Itself(m) if m.primed == scope.primed && (m.enabled == self.enabled || !m.primed && m.level & PRIMES == 0) => {
+                return Ok(m.clone());
+            }
+            _ => return fault("a prime or an `ENABLED` of a recursive definition of a LET in itself can't be checked yet"),
+        };
+        let primed = scope.primed || r.scope.primed;
+        let enabled = if primed || r.level & PRIMES != 0 { self.enabled } else { None };
+        let fits = |m: &&Rc<Made>| m.primed == primed && m.enabled == enabled && self.frames.iter().any(|f| f.id == m.around);
+        if let Some(m) = r.made.borrow().iter().find(fits) {
+            return Ok(m.clone());
         }
-        let level = in_scope(level | self.bounds_level(def, scope)?, scope);
+        let made = Rc::new(self.make(r, primed, enabled)?);
+        r.made.borrow_mut().push(made.clone());
+        Ok(made)
+    }
+
+    fn make(&mut self, r: &Recursive<'t>, primed: bool, enabled: Option<usize>) -> Out<Made> {
+        let scope = &r.scope.primed(primed);
+        let t = self.tree(scope.tree);
+        let def = &t[r.def];
+        let name = t.name(def.name);
+        if r.level & TEMPORAL != 0 {
+            return fault(format!("the recursive `{name}` is a temporal formula: that can't be checked"));
+        }
+        let level = in_scope(r.level, scope);
         let func = self.new_func(name, if def.fn_bounds.is_empty() { def.params.len() } else { 1 });
         let domain = if def.fn_bounds.is_empty() { None } else { Some(self.domain(def, scope)?) };
         let around = self.frame();
         self.enter(self.p.funcs[func as usize].params, CAPTURED);
-        let primed = scope.primed;
-        let me = Bind::Recursive(Rc::new(Recursive { func, frame: self.frame(), around, domain: None, primed, level }));
+        let made = Made { func, frame: self.frame(), captured: None, around, domain, primed, enabled, level };
         // Inside, the function's domain is worked out again where it is asked for.
-        let mut inside = scope.with(name, me);
+        let itself = Bind::Itself(Rc::new(Made { domain: None, ..made }));
+        let mut inside = if r.own { scope.with(name, itself) } else { scope.clone() };
         let body = if def.fn_bounds.is_empty() {
             for (i, &(p, arity)) in params(t, def).iter().enumerate() {
                 if arity > 0 {
                     return fault(format!("the recursive `{name}` takes an operator: that can't be checked yet"));
                 }
                 let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
-                inside = inside.with(p, Bind::Node(self.frame(), slot));
+                inside = inside.with(p, if primed { Bind::Node(self.frame(), slot) } else { Bind::Held(self.frame(), slot) });
             }
             self.expr(def.body, &inside)
         } else {
@@ -2277,10 +2382,36 @@ impl<'t> Compiler<'t> {
         let f = &mut self.p.funcs[func as usize];
         f.body = body;
         f.frame = frame.slots;
-        f.captured = crate::lexer::small(frame.captured.len());
         // The values it captures go after its arguments.
-        let captured = self.node(Op::SeqOf, &frame.captured);
-        Ok(Bind::Recursive(Rc::new(Recursive { func, frame: captured | OUTSIDE, around, domain, primed, level })))
+        f.captured = crate::lexer::small(frame.captured.len());
+        Ok(Made { captured: Some(frame.captured), ..made })
+    }
+
+    /// Whether the name of the definition `g` stands for it in its module, and not for what the config has in place of it.
+    /// In TLC a line of the config changes what an operator that uses itself uses, but not what a function does.
+    fn is_its_name(&self, g: &Global) -> bool {
+        let t = self.tree(g.tree);
+        matches!(self.within(g.ctx, t.name(t[g.def].name)), Some(Bind::Def(of)) if key(of) == key(g))
+    }
+
+    /// The function made of the definition `g`, which uses itself, of an instance in a `LET` or with arguments.
+    fn made_inside(&mut self, g: &Global, scope: &Scope<'t>) -> Out<Rc<Made>> {
+        let r = if let Some(r) = self.recursive.get(&key(g)) {
+            r.clone()
+        } else {
+            let own = !self.tree(g.tree)[g.def].fn_bounds.is_empty() || self.is_its_name(g);
+            let r = Rc::new(self.recursive(g.def, &Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false }, own)?);
+            self.recursive.insert(key(g), r.clone());
+            r
+        };
+        if self.making.contains(&key(g)) {
+            let t = self.tree(g.tree);
+            return fault(format!("the recursive `{}` of an instance in a LET can't be checked yet", t.name(t[g.def].name)));
+        }
+        self.making.push(key(g));
+        let made = self.made(&Bind::Recursive(r), scope);
+        self.making.pop();
+        made
     }
 
     fn new_func(&mut self, name: &str, params: usize) -> u32 {
@@ -2328,39 +2459,34 @@ impl<'t> Compiler<'t> {
         scope
     }
 
-    /// Calls a `LET`'s recursive operator, or gives its recursive function as a value.
-    fn recursive_use(&mut self, r: &Recursive, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
-        let params = self.p.funcs[r.func as usize].params;
-        if r.primed != scope.primed {
-            return fault("a prime of a recursive definition in a LET can't be checked yet");
-        }
-        if let (Some(domain), []) = (r.domain, args) {
+    /// Calls a recursive operator, or gives a recursive function as a value.
+    fn recursive_use(&mut self, m: &Made, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
+        let f = &self.p.funcs[m.func as usize];
+        if let (Some(domain), []) = (m.domain, args) {
             let slot = self.slots(1);
             let x = self.node(Op::Slot(slot), &[]);
-            let call = self.recursive_call(r, vec![x])?;
-            let domain = self.reach(r.around, domain)?;
+            let call = self.recursive_call(m, vec![x])?;
+            let domain = self.reach(m.around, domain)?;
             return Ok(self.node(Op::Function(slot), &[call, domain]));
         }
-        if args.len() != params as usize {
-            return fault(format!("{} arguments for `{}`, which takes {params}", args.len(), self.p.funcs[r.func as usize].name));
+        if args.len() != f.params as usize {
+            return fault(format!("{} arguments for `{}`, which takes {}", args.len(), f.name, f.params));
         }
         let args = self.exprs(args.iter().copied(), scope)?;
-        self.recursive_call(r, args)
+        self.recursive_call(m, args)
     }
 
-    fn recursive_call(&mut self, r: &Recursive, mut args: Vec<NodeId>) -> Out<NodeId> {
-        if r.frame & OUTSIDE == 0 {
-            if self.frame() != r.frame {
+    fn recursive_call(&mut self, m: &Made, mut args: Vec<NodeId>) -> Out<NodeId> {
+        let Some(captured) = &m.captured else {
+            if self.frame() != m.frame {
                 return fault("a recursive definition is used inside another one in its LET: that can't be checked yet");
             }
-            return Ok(self.node(Op::CallSelf(r.func), &args));
+            return Ok(self.node(Op::CallSelf(m.func), &args));
+        };
+        for &node in captured {
+            args.push(self.reach(m.around, node)?);
         }
-        let captured = self.p.nodes[(r.frame & !OUTSIDE) as usize];
-        let captured = self.p.kids[captured.first as usize..(captured.first + captured.len) as usize].to_vec();
-        for node in captured {
-            args.push(self.reach(r.around, node)?);
-        }
-        Ok(self.node(Op::Call(r.func), &args))
+        Ok(self.node(Op::Call(m.func), &args))
     }
 
     /// `f[x]` where `f` is a function definition that uses itself: a call, so that `f`'s domain may be
@@ -2370,31 +2496,36 @@ impl<'t> Compiler<'t> {
         if !matches!(t[f], Expr::Name(_) | Expr::Member(..)) {
             return Ok(None);
         }
-        let (call, domain) = match self.resolve(f, scope)? {
-            Bind::Recursive(r) if r.primed == scope.primed && (r.domain.is_some() || self.p.funcs[r.func as usize].params == 1) => {
-                (self.recursive_call(&r, vec![x])?, r.domain.map(|d| self.reach(r.around, d)).transpose()?)
-            }
+        let (bind, lets) = self.resolve_kept(f, scope)?;
+        let made = match bind {
+            Bind::Recursive(r) if self.tree(r.scope.tree)[r.def].fn_bounds.is_empty() => return Ok(None),
+            bind @ (Bind::Recursive(_) | Bind::Itself(_)) => self.made(&bind, scope)?,
             Bind::Def(g) => {
-                let Some((func, domain)) = self.recursive_function(&g, scope)? else { return Ok(None) };
-                (self.node(Op::Call(func), &[x]), Some(domain))
+                let Some(made) = self.recursive_function(&g, scope)? else { return Ok(None) };
+                made
             }
             _ => return Ok(None),
         };
-        Ok(Some(match domain {
-            Some(domain) => self.node(Op::InDomain, &[call, x, domain]),
-            None => call,
-        }))
+        if self.p.funcs[made.func as usize].params != 1 {
+            return Ok(None);
+        }
+        let mut call = self.recursive_call(&made, vec![x])?;
+        if let Some(domain) = made.domain {
+            let domain = self.reach(made.around, domain)?;
+            call = self.node(Op::InDomain, &[call, x, domain]);
+        }
+        Ok(Some(self.let_node(&lets, call)))
     }
 
-    /// The function made of a module's `f[x \in S] == ...` that uses itself, and its domain here.
-    fn recursive_function(&mut self, g: &Global, scope: &Scope<'t>) -> Out<Option<(u32, NodeId)>> {
+    /// The function made of a module's `f[x \in S] == ...` that uses itself.
+    fn recursive_function(&mut self, g: &Global, scope: &Scope<'t>) -> Out<Option<Rc<Made>>> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
         if def.fn_bounds.is_empty() || !mentions(t, def.body, t.name(def.name)) {
             return Ok(None);
         }
-        if self.inner.contains(&g.ctx) {
-            return fault(format!("the recursive `{}` of an instance in a LET can't be checked yet", t.name(def.name)));
+        if self.inner.contains(&g.ctx) || !self.is_its_name(g) {
+            return self.made_inside(g, scope).map(Some);
         }
         let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: scope.primed };
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
@@ -2410,7 +2541,10 @@ impl<'t> Compiler<'t> {
             (f.body, f.frame) = (body?, frame);
             func
         };
-        Ok(Some((func, self.domain(def, &inside)?)))
+        let domain = Some(self.domain(def, &inside)?);
+        let around = self.frame();
+        let (primed, enabled) = (scope.primed, self.enabled);
+        Ok(Some(Rc::new(Made { func, frame: around, captured: Some(Vec::new()), around, domain, primed, enabled, level: 0 })))
     }
 
     /// Uses a definition of a module.
@@ -2444,11 +2578,8 @@ impl<'t> Compiler<'t> {
                 return Ok(self.node(Op::Once(once), &[call]));
             }
         }
-        if let Some((func, domain)) = self.recursive_function(g, scope)? {
-            let slot = self.slots(1);
-            let x = self.node(Op::Slot(slot), &[]);
-            let call = self.node(Op::Call(func), &[x]);
-            return Ok(self.node(Op::Function(slot), &[call, domain]));
+        if let Some(made) = self.recursive_function(g, scope)? {
+            return self.recursive_use(&made, &[], scope);
         }
         let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
         let takes_operators = def.params.iter().any(|p| p.arity > 0);
@@ -2468,6 +2599,10 @@ impl<'t> Compiler<'t> {
             let node = self.body(body, &inside);
             self.copying.pop();
             return Ok(self.let_node(&lets, node?));
+        }
+        if inner && mentions(t, def.body, name) {
+            let made = self.made_inside(g, scope)?;
+            return self.recursive_use(&made, args, scope);
         }
         if inner {
             return fault(format!("the recursive `{name}` of an instance in a LET can't be checked yet"));
@@ -3014,14 +3149,15 @@ impl<'t> Compiler<'t> {
     fn split_property(&mut self, name: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
         self.conjuncts(e, scope, &mut |c, e, s| {
             c.holds_or_varies(&format!("a part of the property `{name}`"), e, s)?;
+            // To TLC a LET, or a prime that isn't used, makes it a temporal property whatever is in it.
+            let in_let = matches!(c.tree(s.tree)[e], Expr::Let(..));
             let of = match c.temporal(e, s)? {
-                Temporal::Holds(root, false) => {
+                Temporal::Holds(root, false) if !in_let => {
                     c.p.first.push((name.to_owned(), root));
                     return Ok(());
                 }
                 Temporal::Always(inside) => match *inside {
-                    // To TLC a prime that isn't used makes it a temporal property still.
-                    Temporal::Holds(_, false) if c.level(e, s)? & PRIMES != 0 => Temporal::Always(inside),
+                    Temporal::Holds(_, false) if in_let || c.level(e, s)? & PRIMES != 0 => Temporal::Always(inside),
                     Temporal::Holds(root, step) => {
                         let list = if step { &mut c.p.steps } else { &mut c.p.invariants };
                         list.push((name.to_owned(), root));
@@ -3081,12 +3217,8 @@ impl<'t> Compiler<'t> {
             Expr::Let(defs, body) => {
                 let mut inside = self.declared(defs, scope);
                 for d in t.let_defs(defs) {
-                    let def = &t[d];
-                    if !def.fn_bounds.is_empty() || matches!(t[def.body], Expr::Instance(_)) {
-                        return fault("this LET in a temporal formula can't be checked yet");
-                    }
-                    let of = Closure { params: params(t, def), body: Body::Expr(def.body), scope: inside.clone() };
-                    inside = inside.with(t.name(def.name), Bind::Op(Rc::new(of)));
+                    let (_, bind) = self.let_def(d, &inside)?;
+                    inside = inside.with(t.name(t[d].name), bind);
                 }
                 self.temporal(body, &inside)?
             }
@@ -3152,9 +3284,6 @@ impl<'t> Compiler<'t> {
         })
     }
 }
-
-/// Marks a [`Recursive`] seen from outside: the rest of its number is the node with what it captures.
-const OUTSIDE: u32 = 1 << 31;
 
 /// Lines of a config's `CONSTANTS`, each with its name.
 type Lines<'t> = Vec<(&'t str, &'t Constant)>;

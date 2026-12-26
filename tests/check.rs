@@ -430,19 +430,6 @@ fn no_deadlock_is_the_configs_check_deadlock() {
     assert_eq!(check(&spec, &config, &["--no-deadlock"]).status.code(), Some(0));
 }
 
-/// Finding what a definition reads ends too where the recursive operator is the instance's own. TLC passes this
-/// one, with 4 states; tlala refuses it by name, as the instance has a parameter.
-#[test]
-fn a_recursive_operator_of_an_instance_with_a_parameter_is_refused() {
-    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recursive-instance.cfg");
-    std::fs::write(&config, "INIT Init\nNEXT Next\nINVARIANT OwnAll\nCHECK_DEADLOCK FALSE\n").expect("write the config");
-    let out = check(&checks().join("Rounds.tla"), &config, &[]);
-    std::fs::remove_file(&config).expect("remove the config");
-    let said = text(&out);
-    assert_eq!(out.status.code(), Some(5), "{said}");
-    assert!(said.contains("the recursive `Down` of an instance in a LET can't be checked yet"), "{said}");
-}
-
 /// A recursive operator has its arguments' values, so one that primes a parameter is refused by name where
 /// an argument reads variables, never taken for the value in the present state. TLC refuses these too:
 /// "Argument 1 of recursive operator R is primed".
@@ -476,7 +463,11 @@ fn what_would_be_read_wrong_is_refused() {
     let held = "---- MODULE Held ----\nEXTENDS Naturals\nCONSTANT c\n\
                 f[n \\in 0..1] == IF n = 0 THEN (IF \\A k \\in {0} : k = 0 THEN c ELSE 0) ELSE f[n - 1]\nIs == c\n====\n";
     for (defs, config, says) in [
-        ("I(c) == INSTANCE Held\nInv == x = 1 => I(1)!f[1] = 0", "", "the recursive `f` of an instance in a LET"),
+        (
+            "P == [][LET f[n \\in 0..1] == IF n = 0 THEN x ELSE f[n - 1]' IN f[1] = x']_x\nInv == TRUE",
+            "PROPERTY P\n",
+            "a prime or an `ENABLED` of a recursive definition of a LET in itself",
+        ),
         (
             "G(m) == LET RECURSIVE A(_), B(_)\n A(n) == IF n = 0 THEN 0 ELSE B(n - 1)\n B(n) == IF n = 0 THEN 1 ELSE A(n - 1)\n \
              IN A(m)\nB(n) == 0\nInv == G(x) = 0",
@@ -488,11 +479,6 @@ fn what_would_be_read_wrong_is_refused() {
              f[n \\in 0..1] == 0\nInv == x = 1 => G(x) = 0",
             "",
             "`f` is used in its LET before",
-        ),
-        (
-            "P == LET RECURSIVE F(_) F(n) == IF n = 0 THEN 1 ELSE F(n - 1) IN [](x < F(1))\nF(n) == 9\nInv == TRUE",
-            "PROPERTY P\n",
-            "`F` is used in its LET before",
         ),
         ("E == ENABLED (x = 0)\nP == [][E']_x\nInv == TRUE", "PROPERTY P\n", "`ENABLED` in the next state"),
         ("Op == x = 0 /\\ TRUE\nOther == TRUE /\\ TRUE\nInv == Op!1", "CONSTANT Op <- Other\n", "a part of `Op`, which the config"),
