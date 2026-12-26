@@ -400,6 +400,30 @@ fn run(at: &Path, program: &str, args: &[&str]) {
 
 #[test]
 #[ignore = "needs Lean 4, and git"]
+fn lean_itself_refuses_a_file_without_leans_own_basics() {
+    let d = dir("bare").canonicalize().expect("the directory");
+    let own = "inductive False : Prop\naxiom propext : False\ntheorem bad : False := propext\n";
+    let says = "starts with `prelude` and doesn't import `Init`";
+    check(&d, "", &write_in(&d, "Bare.lean", &format!("prelude\n{own}")), 14, &format!("it {says}"));
+    // With a part of `Init`, there is no `propext` yet.
+    let part = "prelude\nimport Init.Prelude\naxiom propext : False\ntheorem bad : False := propext\n";
+    check(&d, "", &write_in(&d, "Part.lean", part), 14, &format!("it {says}"));
+    check(&d, "", &write_in(&d, "Whole.lean", "prelude\nimport Init\ntheorem t : 1 = 1 := rfl\n"), 0, FINE);
+    check(&d, "", &write_in(&d, "Module.lean", "module\ntheorem t : 1 = 1 := rfl\n"), 0, FINE);
+    // Through a module of the project.
+    project(&d, "p", "[[lean_lib]]\nname = \"Dep\"\n");
+    write(&d, "p/Dep.lean", &format!("prelude\n{own}"));
+    write(&d, "p/Use.lean", "prelude\nimport Dep\ntheorem t : False := bad\n");
+    check(&d, "p", "Use.lean", 14, &format!("`Dep` {says}"));
+}
+
+fn write_in(d: &Path, name: &str, text: &str) -> String {
+    write(d, name, text);
+    name.to_owned()
+}
+
+#[test]
+#[ignore = "needs Lean 4, and git"]
 fn lean_itself_checks_the_modules_that_a_file_imports_and_no_others() {
     let d = dir("modules").canonicalize().expect("the directory");
     project(&d, "p", "[[lean_lib]]\nname = \"Lib\"\n");
