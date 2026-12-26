@@ -55,6 +55,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
 - `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
+- An error in a part that can't change the answer isn't looked for, where TLC stops: before a `\E` over a constant set that is
+  empty, as in `Head(<<>>) = 1 /\ \E i \in {} : A`, and in the `A` of `[][A]_v` on a step that leaves `v` as it is. A `Next` with no action
+  that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
 
 Refused by name, as TLC's answer there isn't what the spec says:
 
@@ -271,7 +274,7 @@ violations. On 76 broken versions of the specs it gives TLC's verdict and exit c
 is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Where several
 things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
-first, which may be another (`compare/same-depth.tsv`). A `VIEW` that leaves out what the invariants or `Next` read is an
+first, which may be another (`compare/same-depth.tsv`). A `VIEW` that leaves out what `Next`, an action constraint or anything that is checked reads is an
 exception: of the states it takes for one, the first that a thread comes to is checked.
 
 | | tlala | tlx 0.3.2 (`-tlc`) |

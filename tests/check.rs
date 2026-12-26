@@ -374,6 +374,14 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("record", "ASSUME [i \\in {\"a\", \"b\"} |-> 1] # <<1>>\n", "", 5),
         ("is-a-bag", "INSTANCE Bags\nASSUME ~IsABag(3)\n", "", 5),
         ("bag-union", "INSTANCE Bags\nASSUME BagUnion({3}) = 3\n", "", 5),
+        (
+            "never",
+            "VARIABLE x\nInit == x = 0\nNext == (Head(<<>>) = 1 /\\ \\E i \\in {} : x' = i) \\/ x' = 1 - x\n",
+            "INIT Init\nNEXT Next\n",
+            0,
+        ),
+        ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
+        ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
         let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
