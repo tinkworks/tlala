@@ -99,7 +99,8 @@ struct Piece {
     nexts: u128,
     /// The variables that an action gives values.
     sets: u128,
-    /// A condition of a step holds if none of these changes; one of a state, if it held before.
+    /// A condition of a step holds if none of these changes; one of a state, if it held before. If it is all ones,
+    /// a step that changes nothing is asked about too: working it out may be an error.
     when: u128,
     /// Whether it may say something else for the same state.
     unsteady: bool,
@@ -1184,7 +1185,7 @@ impl Memory {
             let before = self.walked;
             for &i in &g.pieces {
                 let t = &mut pieces[i as usize];
-                if t.when & changed != 0 && !matches!(self.holds(p, w, t), Ok(true)) {
+                if (t.when & changed != 0 || t.when == u128::MAX) && !matches!(self.holds(p, w, t), Ok(true)) {
                     return false;
                 }
             }
