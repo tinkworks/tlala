@@ -585,6 +585,8 @@ class Machine(Gen):
             part(head, self.expr(ty, 2, [*self.vars, *own]))
             self.ops.append((f"D{i}", params, ty))
         part("Init", self.action(self.vars, 1, [], init=True))
+        for i in range(r.choice([0, 1, 1, 2])):
+            self.able(i, part)
         acts = []
         for i in range(r.choice([1, 2, 2, 3])):
             if r.random() < 0.4:
@@ -616,6 +618,36 @@ class Machine(Gen):
         head = [f"VARIABLES {', '.join(names)}", f"vars == {all_vars}"]
         tail = ["Spec == Init /\\ [][Next]_vars /\\ " + " /\\ ".join(fair)]
         return Node(SPEC, "\n".join([*head, *lines, *tail, "@@@", *cfg]), *kids)
+
+    def able(self, i, part):
+        """Whether a step is possible, or the set of numbers for which it is, and invariants about that set."""
+        r = self.r
+        if r.random() < 0.5:
+            part(f"Can{i}", Node(B, "(ENABLED $0)", self.possible(None)))
+            self.ops.append((f"Can{i}", [], B))
+            return
+        n, m, least = self.fresh(), self.fresh(), r.choice([1, 2, 2, 3])
+        part(f"Can{i}", Node(("set", I), f"{{{n} \\in -1..3 : ENABLED $0}}", self.possible(n)))
+        self.ops.append((f"Can{i}", [], ("set", I)))
+        holds = self.expr(B, 1, [*self.vars, (m, I)])
+        part(f"Each{i}", Node(B, f"(\\A {m} \\in Can{i} : $0 \\/ {m} < {least})", holds), f"INVARIANT Each{i}")
+        for v in [v for v, t in self.vars if t == ("set", I)]:
+            more = r.choice(["0", "1", "1, 2", "0, 2", "-1, 0, 1"])
+            part(f"Sub{i}{v}", Node(B, f"({v} \\subseteq (Can{i} \\cup {{{more}}}))"), f"INVARIANT Sub{i}{v}")
+
+    def possible(self, n):
+        """An action for `ENABLED`, most often with a variable that is given a value, `n` for one, and must stay the
+        same too: only comparing the two reads it."""
+        r = self.r
+        scope = [*self.vars, (n, I)] if n else self.vars
+        v, t = r.choice(self.vars)
+        rest = [w for w in self.vars if w[0] != v]
+        if n and t == I and r.random() < 0.6:
+            act = Node(ACT, f"({v}' = {n} /\\ $0)", self.action(rest, 1, scope)) if rest else Node(ACT, f"{v}' = {n}")
+        else:
+            act = self.action(self.vars, 1, scope)
+        same = r.choice([f"UNCHANGED {v}", f"UNCHANGED {v}", f"{v}' = {v}", None])
+        return Node(ACT, r.choice([f"($0 /\\ {same})", f"({same} /\\ $0)"]), act) if same else act
 
     def action(self, todo, depth, scope, init=False):
         """An action that gives each variable of `todo` a next value once, whatever way it goes."""
