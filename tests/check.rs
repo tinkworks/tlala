@@ -261,6 +261,16 @@ fn a_set_with_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
     assert!(text(&out).contains("8 distinct states found"), "{}", text(&out));
 }
 
+/// TLC goes through all 2^32 sets of sets here, which takes it minutes: these are the 2^10 sets of pairs.
+#[test]
+fn a_filter_of_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
+    let spec = "---- MODULE T ----\nEXTENDS FiniteSets, Integers\nVARIABLE x\nNodes == 1..5\n\
+        Pairs == {E \\in SUBSET (SUBSET Nodes) : \\A e \\in E : Cardinality(e) = 2}\n\
+        Init == x \\in Pairs\nNext == UNCHANGED x\nKept == Cardinality(Pairs) = 1024 /\\ x \\in Pairs\n====\n";
+    let out = check_text("filter-between", spec, "INIT Init\nNEXT Next\nINVARIANT Kept\n");
+    assert_eq!((out.status.code(), distinct(&text(&out)).as_deref()), (Some(0), Some("1024")), "{}", text(&out));
+}
+
 /// Each expression has TLC's value, and is an error where it is one in TLC.
 #[test]
 fn expressions_have_tlcs_values() {

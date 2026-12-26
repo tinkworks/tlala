@@ -1359,6 +1359,16 @@ impl Program {
                     }
                     return Ok(false);
                 }
+                if let Op::Between(_) = self.nodes[kids[1] as usize].op
+                    && let Ok(within) = self.bounds(w, of, kids[1])
+                {
+                    return within.map_or(Ok(false), |(least, free)| {
+                        self.each_between(w, of, &least, &free, &mut |p, w, v| {
+                            w.put(s, v);
+                            Ok(p.test(w, kids[0])? && f(p, w, v)?)
+                        })
+                    });
+                }
                 if let Err(e) = self.values.elems(of) {
                     let held = Self::filtered(w, Held::Val(of), s, kids[0]);
                     return if self.is_set(of).is_ok() { held.fault(e.msg) } else { Err(e) };
@@ -1368,17 +1378,13 @@ impl Program {
                     Ok(p.test(w, kids[0])? && f(p, w, v)?)
                 });
             }
-            Op::Between(above) => {
-                let set = self.eval(w, kids[0])?;
-                let mark = w.mark();
-                return match self.between(w, set, &kids[1..], above as usize) {
-                    Ok(Some((least, free))) => self.each_between(w, set, &least, &free, f),
+            Op::Between(_) => {
+                let of = self.eval(w, kids[0])?;
+                return match self.bounds(w, of, set) {
+                    Ok(Some((least, free))) => self.each_between(w, of, &least, &free, f),
                     Ok(None) => Ok(false),
                     // What is wrong with a bound may never come up, or first in another way.
-                    Err(_) => {
-                        w.back(mark);
-                        self.each_of(w, set, f)
-                    }
+                    Err(_) => self.each_of(w, of, f),
                 };
             }
             _ => None,
@@ -1406,6 +1412,17 @@ impl Program {
             }
         }
         Ok(false)
+    }
+
+    /// [`Program::between`] for `n`, an [`Op::Between`] of `set`. If it fails, `set` can still be gone through.
+    fn bounds(&self, w: &mut Worker, set: Val, n: NodeId) -> Out<Option<(Vec<Val>, Vec<Val>)>> {
+        let Op::Between(above) = self.nodes[n as usize].op else { return fault("no bounds") };
+        let mark = w.mark();
+        let within = self.between(w, set, &self.kids(n)[1..], above as usize);
+        if within.is_err() {
+            w.back(mark);
+        }
+        within
     }
 
     /// What every set in `set`, a `SUBSET S`, has in it that is in each of the first `above` sets of `bounds` and has

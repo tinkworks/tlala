@@ -250,12 +250,13 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     Ok(())
 }
 
-/// Puts an [`Op::Between`] around each `SUBSET S` of a loop whose body begins with `x \subseteq T`, `T \subseteq x` or
-/// `\A y \in x : P`, which is `x \subseteq {y \in S : P}`.
+/// Puts an [`Op::Between`] around each `SUBSET S` of a loop or a filter whose body begins with `x \subseteq T`,
+/// `T \subseteq x` or `\A y \in x : P`, which is `x \subseteq {y \in S : P}`. One that is constant in a body that isn't
+/// gets an [`Op::Once`], and is all of `SUBSET S` again.
 fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
-        let (Op::Forall(first) | Op::Exists(first) | Op::Choose(first)) = node.op else { continue };
+        let (Op::Forall(first) | Op::Exists(first) | Op::Choose(first) | Op::Filter(first)) = node.op else { continue };
         let mut parts = Vec::new();
         let body = p.kids(small(n))[0];
         if let Op::Forall(_) = node.op {
@@ -343,7 +344,7 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
     for &k in &kids {
         all.add(&needs[k as usize]);
     }
-    if kids.len() == 1 || all.is_constant() {
+    if kids.len() == 1 {
         return None;
     }
     needs.push(all);
