@@ -1446,9 +1446,10 @@ impl<'t> Compiler<'t> {
             let own = match t[e] {
                 Expr::Prime(_) | Expr::Prefix(Tok::Unchanged, _) => PRIMES | LEVEL_VARS,
                 Expr::BoxAction(..) | Expr::AngleAction(..) => PRIMES,
-                Expr::Prefix(Tok::Always | Tok::Eventually, _) | Expr::Infix(Tok::LeadsTo | Tok::PlusArrow, ..) | Expr::Fair(..) => {
-                    TEMPORAL
-                }
+                Expr::Prefix(Tok::Always | Tok::Eventually, _)
+                | Expr::Infix(Tok::LeadsTo | Tok::PlusArrow, ..)
+                | Expr::Fair(..)
+                | Expr::Temporal(..) => TEMPORAL,
                 // Its primes are its own, but for those of a parameter.
                 Expr::Prefix(Tok::Enabled, inside) => {
                     let level = c.level(inside, scope)?;
@@ -1816,6 +1817,7 @@ impl<'t> Compiler<'t> {
                 self.node(Op::And, &[changed, a])
             }
             Expr::Fair(..) => return fault("a fairness condition can't be part of a state or a step"),
+            Expr::Temporal(op, ..) => return fault(format!("`{}` can't be checked", op.text())),
         })
     }
 
@@ -3583,6 +3585,7 @@ impl<'t> Compiler<'t> {
                 }
             }
             Expr::Label(_, a) => self.temporal(a, scope)?,
+            Expr::Temporal(op, ..) => return fault(format!("`{}` can't be checked", op.text())),
             _ => return fault("this temporal formula can't be checked yet"),
         })
     }

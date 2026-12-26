@@ -16,7 +16,7 @@ pub(crate) struct ParseError {
     pub(crate) line: usize,
     pub(crate) col: usize,
     pub(crate) msg: String,
-    /// Valid TLA+ that tlala doesn't read yet, rather than a mistake in the spec.
+    /// Valid TLA+ that tlala can't use, rather than a mistake in the spec: two modules of one name in a file.
     pub(crate) unsupported: bool,
 }
 
@@ -24,7 +24,6 @@ pub(crate) struct ParseError {
 struct Fail {
     at: u32,
     msg: String,
-    unsupported: bool,
 }
 
 /// In a box, so that what every step of the parser returns fits in two registers.
@@ -33,7 +32,7 @@ type Result<T> = std::result::Result<T, Box<Fail>>;
 /// Parses the first module in `src`, a file's bytes; it must be named `file`, its name without `.tla`.
 ///
 /// The whole module is read before the answer: a syntax error anywhere in it comes before a wrong name,
-/// as in SANY, and both before TLA+ that tlala doesn't read yet (#35).
+/// as in SANY.
 ///
 /// It runs on the parser's thread: its stack holds [`MAX_DEPTH`] levels,
 /// whatever the caller's stack is. One thread serves every parse: a new thread for each made a
@@ -69,7 +68,7 @@ fn parse_here(src: Source, file: Option<&str>) -> std::result::Result<Tree, Pars
         Ok(tree) => Ok(tree.with_text(src.text)),
         Err(e) => {
             let (line, col) = place(&src.text, e.at);
-            Err(ParseError { line, col, msg: e.msg, unsupported: e.unsupported })
+            Err(ParseError { line, col, msg: e.msg, unsupported: false })
         }
     }
 }
@@ -88,7 +87,6 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
         bare: false,
         opened: 0,
         angle_actions: 0,
-        unread: None,
         tree: Tree::new(src.len()),
         pending: Vec::new(),
         source,
@@ -102,7 +100,7 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
     if let Some(bad) = p.toks.bad()
         && !parsed.as_ref().is_err_and(|e| e.at < bad.at)
     {
-        return Err(Box::new(Fail { at: bad.at, msg: bad.msg, unsupported: false }));
+        return Err(Box::new(Fail { at: bad.at, msg: bad.msg }));
     }
     let name = p.tree[parsed?].name;
     if let Some(file) = file
@@ -112,12 +110,9 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
         let case = if file.eq_ignore_ascii_case(name) { " (upper and lower case differ)" } else { "" };
         let msg =
             format!("module `{name}` is in a file named `{file}.tla`{case}: rename the file to `{name}.tla`, or the module to `{file}`");
-        return Err(Box::new(Fail { at, msg, unsupported: false }));
+        return Err(Box::new(Fail { at, msg }));
     }
-    match p.unread {
-        Some(e) => Err(e),
-        None => Ok(p.tree),
-    }
+    Ok(p.tree)
 }
 
 /// Adds to `e` what the lexer made of `\mod`, if that is what was read last before it but for a name on the
@@ -385,10 +380,6 @@ struct Parser<'a> {
     opened: u32,
     /// How many `<<A>>_v` were read.
     angle_actions: u32,
-    /// The first place with TLA+ that tlala doesn't read yet. The parser goes on after it, as SANY's
-    /// grammar has it, so that a syntax error later on is found; the tree holds something else there,
-    /// and nobody gets it.
-    unread: Option<Box<Fail>>,
     tree: Tree,
     /// The items of the lists being read, by their numbers; a list goes to the tree when it ends.
     pending: Vec<NonZeroU32>,
@@ -535,15 +526,7 @@ impl<'a> Parser<'a> {
 
     #[cold]
     fn fail_at<T>(at: u32, msg: impl Into<String>) -> Result<T> {
-        Err(Box::new(Fail { at, msg: msg.into(), unsupported: false }))
-    }
-
-    /// Notes that `what`, at the next token, isn't read yet, unless something before it wasn't.
-    fn unsupported(&mut self, what: &str) {
-        let at = self.at();
-        self.unread.get_or_insert_with(|| {
-            Box::new(Fail { at, msg: format!("{what} is valid TLA+ that tlala doesn't read yet"), unsupported: true })
-        });
+        Err(Box::new(Fail { at, msg: msg.into() }))
     }
 
     fn expect(&mut self, tok: Tok) -> Result<()> {
@@ -1555,13 +1538,10 @@ impl<'a> Parser<'a> {
         whole
     }
 
-    /// `\A x \in S : p`, `\E x, y : p`, and `\AA` and `\EE`, which aren't read yet.
+    /// `\A x \in S : p`, `\E x, y : p`, `\AA x : p` and `\EE x, y : p`.
     fn quantifier(&mut self, tok: Tok) -> Result<ExprId> {
         let at = self.at();
         let temporal = matches!(tok, Tok::ForallTemporal | Tok::ExistsTemporal);
-        if temporal {
-            self.unsupported("temporal quantification");
-        }
         self.toks.skip(1);
         let bounds = if temporal { self.names()? } else { self.names_or_bounds()? };
         if temporal && self.is(Tok::In) {
@@ -1570,7 +1550,12 @@ impl<'a> Parser<'a> {
         }
         self.expect(Tok::Colon)?;
         let body = self.expr()?;
-        Ok(self.tree.node(at, if tok == Tok::Exists { Expr::Exists(bounds, body) } else { Expr::Forall(bounds, body) }))
+        let whole = match tok {
+            Tok::Exists => Expr::Exists(bounds, body),
+            Tok::Forall => Expr::Forall(bounds, body),
+            _ => Expr::Temporal(tok, bounds, body),
+        };
+        Ok(self.tree.node(at, whole))
     }
 
     fn choose(&mut self) -> Result<ExprId> {
@@ -2032,6 +2017,7 @@ mod tests {
                 Expr::Or(es) => format!("(or {})", self.all(es)),
                 Expr::Forall(bs, b) => format!("(A {} {})", self.bounds(bs), sx(b)),
                 Expr::Exists(bs, b) => format!("(E {} {})", self.bounds(bs), sx(b)),
+                Expr::Temporal(op, bs, b) => format!("({} {} {})", &op.text()[1..], self.bounds(bs), sx(b)),
                 Expr::Choose(b, p) => format!("(choose {} {})", self.bound(b), sx(p)),
                 Expr::If(es) => format!("(if {})", self.all(es)),
                 Expr::Case(arms, other) => {
@@ -2302,11 +2288,9 @@ mod tests {
     }
 
     #[test]
-    fn errors_name_the_place_and_unsupported_forms_say_so() {
+    fn errors_name_the_place() {
         let e = parse("---- MODULE M ----\nX == (a + \n====").unwrap_err();
         assert_eq!((e.line, e.col, e.unsupported), (3, 1, false));
-        let e = parse("---- MODULE M ----\nX == \\AA y : y\n====").unwrap_err();
-        assert!(e.unsupported, "{e:?}");
         let e = parse("---- MODULE M ----\nX == a = b = c\n====").unwrap_err();
         assert_eq!((e.line, e.col, e.msg.as_str()), (2, 12, "precedence conflict between `=` and `=`: add parentheses"));
     }
@@ -2370,19 +2354,27 @@ mod tests {
         assert_eq!(sx(&m), "(instance N (F (lambda (y) y)))");
     }
 
-    /// What tlala doesn't read yet is reported only where the rest of the module has no syntax error
-    /// (#35), and then the first of it.
+    /// The names of `\AA` and `\EE` have no set, and what is after them is read on (#35).
     #[test]
-    fn a_syntax_error_wins_over_what_isnt_read_yet() {
+    fn temporal_quantifiers_take_names_alone() {
+        assert_eq!(body("\\AA y, z : y = z"), "(AA (y z) (= y z))");
+        assert_eq!(body("a /\\ \\EE y : []y"), "(/\\ a (EE (y) ([] y)))");
+        for (src, col) in [("x == \\EE y \\in S : y", 12), ("x == \\AA <<y, z>> : y", 10), ("x == \\EE : y", 10)] {
+            let (l, c, msg, _) = error(src);
+            assert_eq!((l, c), (2, col), "{src}: {msg}");
+        }
+    }
+
+    #[test]
+    fn a_syntax_error_is_found_after_any_form() {
         assert_eq!(error("x = 1"), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false));
-        for unread in ["\\AA y, z : y", "1 + (\\EE y : y)", "[a]_v /\\ \\AA y : M!F(LAMBDA x : x)!(1)"] {
-            let (line, col, msg, unsupported) = error(&format!("x == {unread}\ny == \\EE z : 1"));
-            assert!(unsupported && line == 2, "{unread}: {line}:{col}: {msg}");
+        for form in ["\\AA y, z : y", "1 + (\\EE y : y)", "[a]_v /\\ \\AA y : M!F(LAMBDA x : x)!(1)"] {
+            module(&format!("x == {form}\ny == \\EE z : 1"));
             for (bad, line, col) in
                 [("y == (1 +", 4, 1), ("y == ;", 3, 6), ("y == \"a", 3, 6), ("INSTANCE Naturals\ny == (1 +", 5, 1), ("y == 1 2", 3, 8)]
             {
-                let (l, c, msg, unsupported) = error(&format!("x == {unread}\n{bad}"));
-                assert_eq!((l, c, unsupported), (line, col, false), "{unread}, {bad}: {msg}");
+                let (l, c, msg, _) = error(&format!("x == {form}\n{bad}"));
+                assert_eq!((l, c), (line, col), "{form}, {bad}: {msg}");
             }
         }
         for (src, col) in [("x == M!Op +", 1), ("x == M!L ::  1", 10), ("THEOREM TRUE\n<1>1. TRUE\n<1> QED BY <1>1!1 1", 19)] {
@@ -2580,7 +2572,6 @@ mod tests {
         for line in include_str!("../sany/trees.tsv").lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (src, want) = line.split_once('\t').unwrap_or_else(|| panic!("no tree: {line}"));
             let got = match module(&src.replace('¶', "\n")) {
-                Err(e) if e.unsupported => format!("unsupported: {}", e.msg),
                 Err(_) => "reject".to_owned(),
                 Ok(m) => {
                     let (tree, back) = (sx(&m), crate::print::expr(&m, first(&m).body));
@@ -3060,7 +3051,6 @@ mod tests {
                 let r = on_2_mib(|| parse(&src).map(|m| m.module().units.len()));
                 match r {
                     Ok(_) => assert!(ok, "{open}…{close} {n} deep parsed"),
-                    Err(e) if ok && e.unsupported => {}
                     Err(e) => {
                         assert!(!ok, "{open}…{close} {n} deep: {e:?}");
                         assert!(e.msg.contains(&format!("more than {MAX_DEPTH} levels")), "{open}…{close}: {e:?}");

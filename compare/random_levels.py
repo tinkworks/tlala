@@ -6,7 +6,7 @@
 
 `made`: random modules, with others that they instantiate. `broken`: a spec from the folder, with one token of it
 changed. Prints how many each refuses, then the modules on which they differ, the shortest first; exits 1 if there
-are any. Modules that SANY's parser refuses, and those that use what tlala doesn't read yet, are only counted.
+are any. Modules that SANY's parser refuses, and those with a module that tlala doesn't find, are only counted.
 """
 
 import argparse
@@ -109,6 +109,7 @@ class Maker:
                 lambda: f"([][{e(2)}]_({e(1)}))",
                 lambda: f"(<><<{e(2)}>>_({e(1)}))",
                 lambda: f"({self.pick('WF', 'SF')}_({e(1)})({e(2)}))",
+                lambda: self.hiding(level, depth, scope),
             ]
         return self.r.choice(forms)()
 
@@ -128,6 +129,11 @@ class Maker:
         body = self.expr(v, depth - 1, inner)
         choose = self.pick(f"(CHOOSE {in_set} : {body})", f"(CHOOSE {b} : {body})")
         return self.pick(f"{{{in_set} : {body}}}", f"{{{body} : {in_set}}}", f"[{in_set} |-> {body}]", choose)
+
+    def hiding(self, level, depth, scope):
+        names = [self.name("b") for _ in range(self.pick(1, 1, 2))]
+        body = self.expr(level, depth - 1, [*scope, *[(b, 0, []) for b in names]])
+        return f"({self.pick(chr(92) + 'EE', chr(92) + 'AA')} {', '.join(names)} : {body})"
 
     def let(self, level, depth, scope):
         v, kind = min(level, 2), self.r.random()

@@ -48,8 +48,7 @@ cargo build && compare/parse.sh target/debug/tlala    # needs git, not Java
 runs `tlala parse` on every `.tla` file of the eight repositories at the commits in `pins.tsv` and writes
 [results/parse.tsv](results/parse.tsv): the file, its exit code, and what tlala said where that isn't 0. It
 fails if a file has a syntax error (exit 1) or can't be read. All 24 files exit 0
-(2026-12-25, a 4-core Intel Xeon @ 2.30 GHz Linux VM);
-none uses what tlala doesn't read yet (exit 4), which the [README](../README.md) lists. In spectra's
+(2026-12-25, a 4-core Intel Xeon @ 2.30 GHz Linux VM). In spectra's
 `PublishCrates.tla` the PlusCal algorithm is a comment, so tlala reads the module around it, not the
 algorithm or its translation.
 
