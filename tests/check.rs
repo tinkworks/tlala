@@ -733,3 +733,16 @@ fn a_view_without_a_variable_is_refused() {
         assert_eq!(out.status.code(), Some(code), "{view}: {}", text(&out));
     }
 }
+
+/// Such a step leads to a state of its own if the `VIEW` has the level in it. TLC says the same, but fails to write
+/// the whole behavior: `Idle` in `tests/checks` has the cases that it has an answer for.
+#[test]
+fn an_invariant_with_the_level_is_asked_after_a_step_that_changes_nothing() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x' = x\nSeen == <<x, TLCGet(\"level\")>>\n\
+                Short == TLCGet(\"level\") < 5\nFew == TLCGet(\"level\") < 3\n====\n";
+    let out = check_text("level-idle", spec, "INIT Init\nNEXT Next\nVIEW Seen\nCONSTRAINT Short\nINVARIANT Few\n");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(12), "{said}");
+    assert!(said.contains("Few is violated"), "{said}");
+    assert_eq!(trace(&said), 4, "{said}");
+}

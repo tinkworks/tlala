@@ -584,7 +584,8 @@ impl Search<'_> {
                     known += 1;
                     (NONE, true)
                 };
-                if new && !step.wrong && step.changed & matters != 0 {
+                // What reads more than variables, as the level, can fail after a step that changes none.
+                if new && !step.wrong && (step.changed & matters != 0 || matters == u128::MAX) {
                     batch.new.push((small(i), at));
                 }
             }
