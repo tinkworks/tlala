@@ -53,6 +53,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   whole, in rows it shares with others, never as a fingerprint.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
+- `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.
 - `src/live.rs`: temporal properties, on the graph of the states found. Its counterexample is the fair loop nearest to an
   initial state.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
