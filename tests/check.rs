@@ -480,6 +480,17 @@ fn what_would_be_read_wrong_is_refused() {
             "",
             "`f` is used in its LET before",
         ),
+        (
+            "RECURSIVE R(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(LAMBDA a : a, n - 1)\nInv == R(LAMBDA a : a + 1, 2) = x",
+            "",
+            "the recursive `R` gives itself another operator for `T`",
+        ),
+        (
+            "RECURSIVE R(_, _)\nAp(T(_), a) == T(a)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE Ap(LAMBDA a : R(LAMBDA b : T(b), a), n - 1)\n\
+             Inv == R(LAMBDA a : a, 2) = x",
+            "",
+            "the recursive `R` gives itself another operator for `T`",
+        ),
         ("E == ENABLED (x = 0)\nP == [][E']_x\nInv == TRUE", "PROPERTY P\n", "`ENABLED` in the next state"),
         ("Op == x = 0 /\\ TRUE\nOther == TRUE /\\ TRUE\nInv == Op!1", "CONSTANT Op <- Other\n", "a part of `Op`, which the config"),
     ] {

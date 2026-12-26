@@ -47,6 +47,16 @@ Fixed.state.cfg	151	error		0
 Fixed.step.cfg	151	error		0
 Fixed.temporal.cfg	151	error		0
 Fixed.unread.cfg	0	pass	2	0
+Folding.can.cfg	0	pass	4	0
+Folding.live.cfg	0	pass	4	0
+Folding.moved.cfg	0	pass	4	0
+Folding.movedfew.cfg	13	action property MovedFew		5
+Folding.nested.cfg	0	pass	4	0
+Folding.primed.cfg	0	pass	4	0
+Folding.primedfew.cfg	13	action property PrimedFew		4
+Folding.sums.cfg	0	pass	4	0
+Folding.sumsfew.cfg	12	invariant SumsFew		4
+Folding.within.cfg	0	pass	4	0
 Given.lastover.cfg	0	pass	4	0
 Given.lastoverfew.cfg	12	invariant L		2
 Given.overvalue.cfg	0	pass	4	0

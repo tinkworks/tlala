@@ -222,10 +222,25 @@ class Maker:
                 names.append((d, level, []))
         return lines, names
 
+    def taking(self, level, scope):
+        """Recursive operators that take operators: `RECURSIVE` says nothing of that, so before its definition each takes values."""
+        made = [(self.name("r"), [(self.name("p"), 0, [0] * self.pick(0, 1, 1, 2)) for _ in range(self.pick(1, 2, 2, 3))]) for _ in range(self.pick(1, 1, 2))]
+        lines = ["RECURSIVE " + ", ".join(f"{f}({', '.join('_' * len(params))})" for f, params in made)]
+        known = {f: (f, 0, [0] * len(params)) for f, params in made}
+        for f, params in made:
+            shape = [len(p[2]) for p in params]
+            known[f] = (f, 0, shape)
+            own = ", ".join(p[0] for p in params)
+            body = self.expr(level, 2, [*scope, *known.values(), *params])
+            lines.append(f"{self.head(f, params)} == IF {self.expr(0, 1, scope + params)} THEN {f}({own}) ELSE {body}")
+        return lines, [(f, level, known[f][2]) for f, _ in made]
+
     def unit(self, scope):
         """A unit's lines, and the names it gives."""
         kind, level = self.r.random(), self.pick(0, 1, 1, 2, 2, 3)
         v = min(level, 2)
+        if kind < 0.07:
+            return self.taking(v, scope)
         if kind < 0.12:
             f, g, p, q = self.name("r"), self.name("r"), self.name("p"), self.name("p")
             both = [(f, 0, [0]), (g, 0, [0])]
