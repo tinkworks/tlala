@@ -1540,7 +1540,7 @@ mod tests {
     fn load(spec: &File, cfg: &File) -> Program {
         let config = config::parse(&std::fs::read_to_string(cfg).expect("a config")).expect("a config that parses");
         let name = spec.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let (sources, by_name) = modules::load(spec, name.as_deref()).ok().expect("a spec that loads");
+        let (sources, by_name) = modules::load(spec, name.as_deref(), &[]).ok().expect("a spec that loads");
         compile::compile(&sources, &by_name, &config).expect("a spec that compiles")
     }
 

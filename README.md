@@ -21,7 +21,8 @@ properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` incl
 but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
 Integers, Sequences, FiniteSets, Bags and TLC (TLAPS and its theorems count as empty); any other must be
-beside the spec, `Reals` and those of CommunityModules too.
+beside the spec, or in a folder that `--library` names, `Reals` and those of
+[CommunityModules](https://github.com/tlaplus/CommunityModules) too.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.

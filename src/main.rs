@@ -73,6 +73,10 @@ enum Cmd {
         /// Don't mind a state without a next one, as `CHECK_DEADLOCK FALSE` in a config.
         #[arg(long)]
         no_deadlock: bool,
+        /// A folder with modules that aren't beside the spec, such as TLA+'s community modules. May be given again: the
+        /// first that has a module is used.
+        #[arg(long, value_name = "DIR")]
+        library: Vec<PathBuf>,
     },
     /// Check Lean 4 proofs with the Lean that is installed: no error, no `sorry`, and no axiom but Lean's own.
     Prove {
@@ -89,9 +93,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
-        Cmd::Check { spec, config, workers, no_deadlock } => {
+        Cmd::Check { spec, config, workers, no_deadlock, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
-            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock)
+            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library)
         }
         Cmd::Prove { files, allow_axiom } => prove_all(&files, &allow_axiom),
     })
@@ -156,8 +160,12 @@ fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTree
 }
 
 /// Checks one spec and prints the answer as TLC does; returns its exit code.
-fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool) -> u8 {
+fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, library: &[PathBuf]) -> u8 {
     let started = std::time::Instant::now();
+    if let Some(dir) = library.iter().find(|d| !d.is_dir()) {
+        eprintln!("{}: `--library` takes a folder", dir.display());
+        return UNREADABLE;
+    }
     let text = match std::fs::read_to_string(config) {
         Ok(t) => t,
         Err(e) => {
@@ -173,7 +181,7 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool) -> u
             return SYNTAX;
         }
     };
-    let (sources, by_name) = match modules::load(spec, module_name(spec).as_deref()) {
+    let (sources, by_name) = match modules::load(spec, module_name(spec).as_deref(), library) {
         Ok(s) => s,
         Err(modules::LoadError::Unreadable(path, e)) => {
             eprintln!("{}: {e}", path.display());
@@ -184,7 +192,7 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool) -> u
             return if e.unsupported { UNSUPPORTED } else { SYNTAX };
         }
         Err(modules::LoadError::Missing(name, path)) => {
-            eprintln!("{}: there is no `{name}.tla` beside it, and tlala has no module `{name}`", path.display());
+            eprintln!("{}: there is no `{name}.tla` beside it or in a `--library`, and tlala has no module `{name}`", path.display());
             return UNSUPPORTED;
         }
     };
