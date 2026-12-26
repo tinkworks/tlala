@@ -457,11 +457,18 @@ impl Values {
                     return self.too_large(s);
                 }
                 let mut all = Vec::with_capacity(1 << of.len());
-                for mask in 0_u32..1 << of.len() {
-                    let some: Vec<Val> = of.iter().enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, &v)| v).collect();
-                    all.push(self.sorted_set(&some));
+                // By size, and those of one size by their first elements: that is the order of sets, so nothing is sorted.
+                for size in 0..=of.len() {
+                    let mut at: Vec<usize> = (0..size).collect();
+                    loop {
+                        all.push(self.sorted_set(&at.iter().map(|&i| of[i]).collect::<Vec<_>>()));
+                        // The last place that can go on does, and those after it follow it.
+                        let Some(i) = (0..size).rev().find(|&i| at[i] < of.len() - size + i) else { break };
+                        let from = at[i] + 1;
+                        at[i..].iter_mut().zip(from..).for_each(|(to, n)| *to = n);
+                    }
                 }
-                self.set(&mut all)
+                Ok(self.sorted_set(&all))
             }
             Sym::Functions(dom, to) => {
                 let (dom, to) = (self.full(*dom)?, self.elems(*to)?);
@@ -609,28 +616,6 @@ impl Values {
                 let all = self.elems(set)?;
                 all[draw(random, all.len())]
             }
-        })
-    }
-
-    /// `v` with each model value replaced as `with` says.
-    pub(crate) fn renamed(&self, v: Val, with: &mut impl FnMut(Val) -> Val) -> Out<Val> {
-        let v = self.full(v)?;
-        Ok(match self.data(v) {
-            Some(Data::Model(_)) => with(v),
-            Some(Data::Seq(all)) => {
-                let all: Vec<Val> = all.iter().map(|&v| self.renamed(v, with)).collect::<Out<_>>()?;
-                self.seq(&all)
-            }
-            Some(Data::Set(all)) => {
-                let mut all: Vec<Val> = all.iter().map(|&v| self.renamed(v, with)).collect::<Out<_>>()?;
-                self.set(&mut all)?
-            }
-            Some(Data::Fun(dom, all)) => {
-                let args = self.elems(*dom)?;
-                let pairs = args.iter().zip(all).map(|(&x, &y)| Ok((self.renamed(x, with)?, self.renamed(y, with)?)));
-                self.fun_of(pairs.collect::<Out<_>>()?)?
-            }
-            _ => v,
         })
     }
 
@@ -1179,5 +1164,20 @@ mod tests {
         assert_eq!(vals.elems(some).expect("a set").len(), 5);
         assert!(vals.subset(some, huge).expect("whether they are in it"));
         assert!(vals.elems(huge).is_err());
+    }
+
+    #[test]
+    fn subsets_are_listed_in_the_order_of_sets() -> Out<()> {
+        let vals = Values::new();
+        let of = [vals.seq(&[vals.int(2)]), vals.seq(&[]), vals.seq(&[vals.int(1), vals.int(1)]), vals.seq(&[vals.int(1)])];
+        for size in 0..=of.len() {
+            let set = vals.set(&mut of[..size].to_vec())?;
+            let all = vals.elems(vals.sym(&Sym::Subsets(set)))?;
+            assert_eq!(all.len(), 1 << size);
+            for two in all.windows(2) {
+                assert_eq!(vals.cmp(two[0], two[1])?, Ordering::Less);
+            }
+        }
+        Ok(())
     }
 }

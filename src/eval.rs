@@ -5,6 +5,7 @@
 use crate::lexer::small;
 use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, Program, Root, VARS};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
+use crate::symmetry::Renaming;
 use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, Sym, TRUE, UNSET, Val, Values, fault};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -97,8 +98,7 @@ pub(crate) struct Worker {
     /// What `TLCGet("level")` is: how deep the state is that a step is from, and 0 before the first step. None where
     /// that isn't one number, as in a temporal property.
     pub(crate) level: Option<u32>,
-    /// Values with their model values renamed, by the way to rename them.
-    renamed: Vec<(u32, Val, Val)>,
+    renaming: Option<Box<Renaming>>,
     /// What is noted for [`Memory`] while something is worked out.
     pub(crate) notes: Notes,
     pub(crate) memory: Option<Box<Memory>>,
@@ -114,8 +114,6 @@ struct Remembered {
     value: Val,
 }
 
-/// How many values a thread remembers with their names changed.
-const RENAMED: usize = 1 << 16;
 /// How many answers a thread remembers.
 const REMEMBERED: usize = 1 << 15;
 /// The most calls inside each other; each takes some of the thread's stack.
@@ -159,7 +157,7 @@ impl Worker {
             random: 0x9E37_79B9_7F4A_7C15,
             quiet: false,
             level: Some(0),
-            renamed: Vec::new(),
+            renaming: None,
             notes: Notes::default(),
             memory: None,
             lately: None,
@@ -269,40 +267,10 @@ impl Program {
         }
     }
 
-    /// The state that stands for all that are the same as `state` but for the names of model values: of
-    /// their rows of numbers, the smallest.
+    /// The state that stands for all that are the same as `state` but for the names of model values.
     pub(crate) fn stands_for(&self, w: &mut Worker, state: &[Val]) -> Out<Vec<Val>> {
-        let mut least = state.to_vec();
-        if w.renamed.is_empty() {
-            // No way to rename has this number.
-            w.renamed.resize(RENAMED, (u32::MAX, UNSET, UNSET));
-        }
-        let mut other = Vec::with_capacity(state.len());
-        for (i, with) in self.symmetry.iter().enumerate() {
-            other.clear();
-            let mut smaller = false;
-            for (at, &v) in state.iter().enumerate() {
-                #[expect(clippy::cast_possible_truncation, reason = "any bits of a hash do")]
-                let slot = crate::table::hash(small(i), [v.0]) as usize % RENAMED;
-                let known = match w.renamed[slot] {
-                    (way, from, to) if way == small(i) && from == v => to,
-                    _ => {
-                        let new = self.values.renamed(v, &mut |m| with.iter().find(|p| p.0 == m).map_or(m, |p| p.1))?;
-                        w.renamed[slot] = (small(i), v, new);
-                        new
-                    }
-                };
-                if !smaller && known.0 > least[at].0 {
-                    break;
-                }
-                smaller = smaller || known.0 < least[at].0;
-                other.push(known);
-            }
-            if smaller && other.len() == state.len() {
-                std::mem::swap(&mut least, &mut other);
-            }
-        }
-        Ok(least)
+        let renaming = w.renaming.get_or_insert_with(|| Box::new(Renaming::new(self.symmetry.len())));
+        renaming.stands_for(&self.values, &self.symmetry, state)
     }
 
     /// The arguments that a named action has now, for a counterexample.

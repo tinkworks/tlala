@@ -19,6 +19,7 @@ mod program;
 mod prove;
 mod recall;
 mod states;
+mod symmetry;
 mod table;
 mod value;
 
