@@ -1486,7 +1486,9 @@ impl<'p> Reach<'p> {
                     self.node(self.p.funcs[f as usize].body);
                 }
             }
-            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::JavaTime) => self.unsteady = true,
+            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::RandomPick | Lib::JavaTime) => {
+                self.unsteady = true;
+            }
             Op::Enabled(a) => self.act(a),
             _ => {}
         }

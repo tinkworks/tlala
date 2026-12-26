@@ -7,9 +7,8 @@ LOCAL INSTANCE TLC
 LOCAL IsCount(k) == k \in Nat
 LOCAL Check(holds, what) == Assert(holds, what)
 
-RECURSIVE RandomPick(_, _)
-LOCAL RandomMore(k, S, one) == {one} \cup RandomPick(k - 1, S \ {one})
-LOCAL RandomPick(k, S) == IF k = 0 \/ S = {} THEN {} ELSE RandomMore(k, S, RandomElement(S))
+\* Any such set. tlala has code for this one, which chooses at random and doesn't list a large `S`: src/modules.rs.
+LOCAL RandomPick(k, S) == CHOOSE T \in SUBSET S : Cardinality(T) = IF k < Cardinality(S) THEN k ELSE Cardinality(S)
 
 \* `k` elements of `S`, or all if it has fewer.
 RandomSubset(k, S) ==

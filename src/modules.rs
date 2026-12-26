@@ -104,6 +104,11 @@ fn bundled(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The code that tlala has for a definition in one of its own modules, whose text says only what it means.
+pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
+    (source.own && name == "RandomPick").then_some(Builtin::Lib(Lib::RandomPick))
+}
+
 /// The names in the standard modules, in the order they are in TLC's: it meets these too.
 fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
     match name {

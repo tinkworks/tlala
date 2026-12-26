@@ -406,6 +406,9 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ),
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
+        ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
+        ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
+        ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
         let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
