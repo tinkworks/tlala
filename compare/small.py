@@ -3,6 +3,10 @@
 
     python3 -I compare/small.py <tla2tools.jar>            write them
     python3 -I compare/small.py <tla2tools.jar> --check    say whether they are still what TLC says
+    python3 -I compare/small.py <a newer jar> --newer      write those of tests/checks/newer/
+
+tests/checks/newer/ has what TLC 1.7.4 can't check. Its answers are of the TLC that its tlc.txt names: upstream replaces
+the file of its 1.8.0 release with each change. More jars go with it after a `:`, like that of the CommunityModules.
 
 tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
 TLA+ too, or `error`. `m1` and `m2` are model values.
@@ -42,13 +46,15 @@ Next == UNCHANGED <<x, y>>
 NAMES_CONFIG = "INIT Init\nNEXT Next\n"
 
 
-def tlc(jar, spec, cfg, cwd):
+def tlc(jar, spec, cfg, cwd, more=()):
     with tempfile.TemporaryDirectory() as meta:
         # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
-        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}", "-cp", jar]
+        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}"]
+        # A newer TLC checks `\cdot` only with this.
+        cmd += ["-Dtlc2.tool.impl.Tool.cdot=true", "-cp", jar]
         # TLC picks a hash at random for each run, and with it the loop it shows for a temporal property.
         cmd += ["tlc2.TLC", "-workers", "1", "-fp", "0"]
-        r = subprocess.run(cmd + ["-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(cmd + [*more, "-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
     return r.stdout + r.stderr, r.returncode
 
 
@@ -99,8 +105,8 @@ def levels(jar, rows):
     return ["ok" if stage == "ok" else "refused" for stage, _ in said]
 
 
-def answer(jar, cfg):
-    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent)
+def answer(jar, cfg, more=()):
+    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent, more)
     r = parse(text, code)
     if r["verdict"].startswith("error"):
         # TLC names an action property of an instance by its place in the text.
@@ -113,8 +119,25 @@ def answer(jar, cfg):
     return [cfg.name, code, r["verdict"], r.get("distinct", "") if r["verdict"] == "pass" else "", r["trace"]]
 
 
+def table(rows):
+    rows = [["config", "exit", "verdict", "distinct", "trace"], *rows]
+    return "".join("\t".join(map(str, r)) + "\n" for r in rows)
+
+
+def newer(jar):
+    folder = CHECKS / "newer"
+    more = ["-noGenerateSpecTE"]
+    with ThreadPoolExecutor(4) as pool:
+        rows = list(pool.map(lambda c: answer(jar, c, more), sorted(folder.glob("*.cfg"))))
+    (folder / "expected.tsv").write_text(table(rows))
+    said, _ = tlc(jar, "none.tla", "none.cfg", folder)
+    (folder / "tlc.txt").write_text(re.search(r"TLC2 Version .*", said)[0] + "\n")
+
+
 def main():
-    jar = str(Path(sys.argv[1]).resolve())
+    jar = ":".join(str(Path(j).resolve()) for j in sys.argv[1].split(":"))
+    if "--newer" in sys.argv:
+        return newer(jar)
     old = (CHECKS / "values.tsv").read_text()
     exprs = [ln.split("\t")[0] for ln in old.splitlines() if ln and not ln.startswith("# ")]
     comments = [ln for ln in old.splitlines() if ln.startswith("# ")]
@@ -140,8 +163,7 @@ def main():
     rows = [f"{u}\t{a}" for u, a in zip(units, refused.result())]
     files[CHECKS / "levels.tsv"] = "\n".join(about_levels + rows) + "\n"
     for folder in (CHECKS, SPECS):
-        rows = [["config", "exit", "verdict", "distinct", "trace"], *(a for c, a in answers if c.parent == folder)]
-        files[folder / "expected.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in rows)
+        files[folder / "expected.tsv"] = table(a for c, a in answers if c.parent == folder)
     if "--check" in sys.argv:
         wrong = [str(f) for f, now in files.items() if f.read_text() != now]
         print("small: TLC's answers are" + (" not the recorded ones: " + ", ".join(wrong) if wrong else " the recorded ones"))

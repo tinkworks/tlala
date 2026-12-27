@@ -23,7 +23,9 @@ but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `S
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
 Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
-[CommunityModules](https://github.com/tlaplus/CommunityModules) too.
+[CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
+reads it. Of what those read, write or run, only the environment (`IOEnv`) is there: the rest is an error where a check comes
+to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.
@@ -39,12 +41,15 @@ missed by chance.
 | 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
-`SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot`; decimal numbers; `TLCGet` of a name other than
+`SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
+step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
+no definition or argument from around it that reads variables; decimal numbers; `TLCGet` of a name other than
 `"level"`, and that one in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
-PlusCal is read as a comment: translate it first.
+PlusCal is read as a comment: translate it first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
+here; TLC takes the steps of `A` for the state's own, and finds none.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
 
@@ -279,6 +284,9 @@ things are wrong at the same depth, it names a deadlock first, then the invarian
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
 thread, and of the states with one view it keeps the one that TLC with one worker comes to first.
+Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
+`LET` or an argument like `x + TLCGet(1)` in a condition of `Init`, an argument of a recursive operator in an `ENABLED` or a
+prime, and an argument that is itself a part of an action after another way of an `IF`, `\/` or `\E` used its value.
 
 | | tlala | tlx 0.3.2 (`-tlc`) |
 |---|---:|---:|

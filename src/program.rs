@@ -68,6 +68,15 @@ pub(crate) enum Lib {
     /// `RandomPick(k, S)` of tlala's Randomization.
     RandomPick,
     JavaTime,
+    /// `atoi(str)` of the community's `IOUtils`.
+    Atoi,
+}
+
+impl Lib {
+    /// Whether it says the same each time for the same arguments, and does nothing else.
+    pub(crate) fn is_steady(self) -> bool {
+        !matches!(self, Self::Print | Self::PrintT | Self::TlcGet | Self::TlcSet | Self::RandomElement | Self::RandomPick | Self::JavaTime)
+    }
 }
 
 /// What a node does with its parts. A slot is a place for a value in the frame of the function being
@@ -200,6 +209,8 @@ pub(crate) enum Act {
     /// The body of an operator that uses itself, in a frame of its own: which of [`Program::step_funcs`], and its
     /// arguments. `true` in that body itself: what it captured is passed on.
     Call(u32, Vec<NodeId>, bool),
+    /// `A \cdot B`: a step of `A`, then one of `B` from the state that it leads to, as one step.
+    Compose(ActId, ActId),
 }
 
 /// An operator that uses itself and is a step, or a state of an `Init`.

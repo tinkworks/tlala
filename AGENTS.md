@@ -16,7 +16,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
-- Same answer as TLC 1.7.4, or a named, tested reason why not. A spec tlala can't read yet is an
+- Same answer as TLC 1.7.4, or a named, tested reason why not. What 1.7.4 can't check has a newer TLC's answer, and
+  `tests/checks/newer/tlc.txt` names that one. A spec tlala can't read yet is an
   error naming the construct, never a silent pass.
 
 ## Map
@@ -38,7 +39,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   what each theorem rests on (`AUDIT`). CI has no Lean: `tests/prove.rs` uses
   stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.
 - `src/config.rs`, `src/modules.rs`: a TLC config, and a spec with the modules it extends.
-  `src/modules/`: the standard modules that are written in TLA+; `standard_names` has their names in TLC's order.
+  `src/modules/`: the standard modules that are written in TLA+, and definitions to use for those of the CommunityModules
+  that can't be worked out as written (`coded`); `standard_names` has their names in TLC's order.
 - `src/names.rs`: refuses a name that is already in use where it is defined, declared or bound, as SANY does. Only for
   `check`: `parse` reads the same files as SANY's parser alone.
 - `src/levels.rs`: refuses a name that isn't known where it is used, a wrong number of arguments, and a level that doesn't
@@ -58,7 +60,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   initial state.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
-  difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there.
+  difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there; what only a newer TLC
+  can check, a config in `tests/checks/newer/`.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.

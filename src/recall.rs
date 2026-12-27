@@ -16,7 +16,7 @@
 
 use crate::eval::Worker;
 use crate::lexer::small;
-use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root};
+use crate::program::{Act, ActId, NodeId, Op, Program, Root};
 use crate::states::{Key, Lately, Path, ROWS, States};
 use crate::table::hash;
 use crate::value::{Data, FALSE, Out, TRUE, UNSET, Val, Values};
@@ -746,6 +746,8 @@ impl Memory {
     fn split_test(&self, p: &Program, w: &mut Worker, n: NodeId, slots: &mut Vec<(u32, Val)>, out: &mut Vec<(Vec<(u32, Val)>, What)>) {
         let kids = p.kids(n);
         match p.nodes[n as usize].op {
+            // A value that all its parts share, and that isn't the same each time, is worked out once for them all.
+            Op::Let(s) if shares_unsteady(p, kids[0], s) => out.push((slots.clone(), What::Test(n))),
             Op::Memo(_) | Op::Let(_) => self.split_test(p, w, kids[0], slots, out),
             Op::And if out.len() + kids.len() <= PIECES => kids.iter().for_each(|&k| self.split_test(p, w, k, slots, out)),
             Op::Forall(first) => match (Self::choices(p, w, self.frame, slots, first, &kids[1..]), p.nodes[kids[1] as usize].op) {
@@ -1639,6 +1641,25 @@ pub(crate) fn is_constant(p: &Program, n: NodeId) -> bool {
     reach.constant()
 }
 
+/// Whether `n` reads a next value, or isn't the same each time.
+pub(crate) fn is_of_step(p: &Program, n: NodeId) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(n);
+    reach.nexts != 0 || reach.unsteady
+}
+
+/// Whether `body` keeps a value in `slot` that isn't the same each time that it is worked out.
+fn shares_unsteady(p: &Program, body: NodeId, slot: u32) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(body);
+    let kept = |n: NodeId| {
+        let mut reach = Reach::new(p);
+        reach.node(n);
+        reach.unsteady
+    };
+    reach.unsteady && reach.nodes.iter().any(|&n| p.nodes[n as usize].op == Op::Lazy(slot) && kept(n))
+}
+
 /// Finds which variables a part of a program can read, and whether it is the same each time.
 struct Reach<'p> {
     p: &'p Program,
@@ -1700,9 +1721,7 @@ impl<'p> Reach<'p> {
                     self.node(self.p.funcs[f as usize].body);
                 }
             }
-            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::RandomPick | Lib::JavaTime) => {
-                self.unsteady = true;
-            }
+            Op::Lib(l) if !l.is_steady() => self.unsteady = true,
             Op::Enabled(a) => self.act(a),
             _ => {}
         }
@@ -1752,6 +1771,12 @@ impl<'p> Reach<'p> {
                 self.node(*n);
             }
             Act::Same(v) => self.same |= 1 << v,
+            // What the second reads is of another state: it isn't noted.
+            Act::Compose(a, b) => {
+                (self.twice, self.unsteady) = (true, true);
+                self.act(*a);
+                self.act(*b);
+            }
             // It may be done more than once, with other arguments: what it reads isn't noted.
             Act::Call(f, args, _) => {
                 (self.twice, self.unsteady) = (true, true);

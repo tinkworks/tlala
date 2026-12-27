@@ -12,8 +12,9 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
-use crate::modules::{Builtin, Source, in_code, standard};
+use crate::modules::{Builtin, Source, coded, in_code, standard};
 use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, StepFunc, Temporal, VARS};
+use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -63,6 +64,8 @@ struct Global {
     def: DefId,
 }
 
+const AROUND: &str = "a definition or an argument from around a `\\cdot` that reads variables can't be used in it yet";
+
 /// A `LET`'s operator or function that uses itself, or one of an instance that is in a `LET` or has arguments.
 /// It becomes a function where it is used: another one for the next state, and for an `ENABLED` if it has primes.
 struct Recursive<'t> {
@@ -74,6 +77,8 @@ struct Recursive<'t> {
     own: bool,
     /// Its parameters that are operators, by their places: `scope` has what they are.
     operators: Vec<(usize, &'t str)>,
+    /// How many nodes there were before it.
+    at: usize,
     made: RefCell<Vec<Rc<Made>>>,
 }
 
@@ -192,6 +197,9 @@ const TEMPORAL: u8 = 4;
 const ENABLED_PRIMES: u8 = 8;
 /// It reads a register (`TLCGet`), which a step may change: not the same each time, though it reads no variable.
 const REGISTERS: u8 = 16;
+/// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
+/// What reads nothing else is still a constant, which TLC works out once.
+const UNSTEADY: u8 = 32;
 
 /// The most levels an operator is copied into another before it becomes a function.
 const COPIES: usize = 5;
@@ -270,6 +278,17 @@ struct Compiler<'t> {
     given: Option<u128>,
     /// Those that it may give one: all, in the body of a step that uses itself.
     may: u128,
+    /// For each action of a `\cdot` that what is compiled is in: how many nodes there were before it, and whether it is
+    /// the second.
+    composing: Vec<(usize, bool)>,
+    /// The contexts of instances.
+    in_instance: HashSet<usize>,
+    /// Of each node, whether it may say something else, or do something, each time that it is worked out in one state.
+    unsteady: Vec<bool>,
+    /// How many definitions of a `LET` around an action had no value kept: as a condition the same may say something else.
+    again: usize,
+    /// The kept values that are unsteady and were used so far.
+    valued: Vec<NodeId>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -364,6 +383,11 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         enabled: None,
         given: None,
         may: 0,
+        composing: Vec::new(),
+        in_instance: HashSet::new(),
+        unsteady: Vec::new(),
+        again: 0,
+        valued: Vec::new(),
         leveling: false,
         next: None,
         recursive: HashMap::new(),
@@ -441,7 +465,7 @@ impl<'t> Compiler<'t> {
             return fault("the specification has two `[][Next]_v`: tlala reads one");
         }
         for (e, s) in &init {
-            if self.config.init.is_some() && self.level(*e, s)? == 0 {
+            if self.config.init.is_some() && self.level(*e, s)? & !UNSTEADY == 0 {
                 return fault("the first state follows from an `INIT` that has no variable in it: TLC refuses that");
             }
             self.holds_or_varies("the specification, whose first state", *e, s)?;
@@ -483,7 +507,7 @@ impl<'t> Compiler<'t> {
         if let Some((name, line)) = &config.view {
             let (view, at) = self.asked(name, *line, &scope)?;
             let literal = matches!(self.tree(at.tree)[view], Expr::Num(_) | Expr::Str(_));
-            if !literal && self.level(view, &at)? == 0 {
+            if !literal && self.level(view, &at)? & !UNSTEADY == 0 {
                 return fault(format!("the `VIEW` `{name}` has no variable in it: TLC refuses that"));
             }
         }
@@ -503,7 +527,7 @@ impl<'t> Compiler<'t> {
     /// Fails where `e` has no variable in it and isn't true, as TLC does: a constraint that no state is within leaves
     /// nothing to check.
     fn holds_or_varies(&mut self, what: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
-        if self.level(e, scope)? == 0 {
+        if self.level(e, scope)? & !UNSTEADY == 0 {
             let root = self.root(|c| c.expr(e, scope))?;
             let mut w = Worker::new(&self.p);
             // One that has no value fails when a state asks for it, if there is one.
@@ -1009,7 +1033,7 @@ impl<'t> Compiler<'t> {
     /// The definition `id`, which stands for `bind` where the config says nothing of it.
     fn define(&self, id: Which<'t>, bind: Bind<'t>, of: Of) -> Entry<'t> {
         let rewritten = self.rewritten.get(&id).cloned();
-        let odd = rewritten.is_some() || matches!(id, Which::Standard(_));
+        let odd = rewritten.is_some() || matches!(id, Which::Standard(_)) || matches!(bind, Bind::Builtin(Builtin::Env));
         let plain = rewritten.unwrap_or_else(|| bind.clone());
         Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None }
     }
@@ -1029,6 +1053,16 @@ impl<'t> Compiler<'t> {
             };
             self.put(ctx, name, named);
         }
+    }
+
+    /// What the definition `def` stands for, which tlala may have code or a definition of its own for.
+    fn defined(&mut self, ctx: usize, tree: usize, def: DefId) -> Out<Bind<'t>> {
+        let of = match coded(self.sources, tree, &self.tree(tree)[def]) {
+            Some((code, def)) => Global { ctx: self.module_ctx(code, self.tree(code).main_module())?, tree: code, def },
+            None => Global { ctx, tree, def },
+        };
+        let t = self.tree(of.tree);
+        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name)).map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
     }
 
     /// The context of a standard module.
@@ -1119,7 +1153,7 @@ impl<'t> Compiler<'t> {
                         self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
                     } else {
-                        in_code(&self.sources[tree], name).map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
+                        self.defined(ctx, tree, *d)?
                     };
                     let of = if def.local { Of::Local } else { Of::Defined };
                     let named = self.define(Which::Def(tree, d.number().get()), bind, of);
@@ -1194,6 +1228,7 @@ impl<'t> Compiler<'t> {
         if self.inner.contains(&of) {
             self.inner.insert(ctx);
         }
+        self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(with))?;
         Ok(ctx)
     }
@@ -1243,6 +1278,7 @@ impl<'t> Compiler<'t> {
         if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
             return fault("an instance in a LET of a module within this one: SANY fails for that");
         }
+        self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(&with))?;
         self.note_moved(ctx, &with);
         Ok(ctx)
@@ -1553,7 +1589,8 @@ impl<'t> Compiler<'t> {
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
             Bind::Def(g) => return self.global_level(g),
-            Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS,
+            Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS | UNSTEADY,
+            Bind::Builtin(Builtin::Lib(l)) if !l.is_steady() => UNSTEADY,
             _ => 0,
         })
     }
@@ -1614,6 +1651,13 @@ impl<'t> Compiler<'t> {
         let first = crate::lexer::small(self.p.kids.len());
         self.p.kids.extend(kids);
         self.p.nodes.push(Node { op, first, len: crate::lexer::small(kids.len()) });
+        let itself = match op {
+            Op::Lib(l) => !l.is_steady(),
+            // One that is being made has no body yet.
+            Op::Call(f) => self.unsteady.get(self.p.funcs[f as usize].body as usize).is_some_and(|&u| u),
+            _ => false,
+        };
+        self.unsteady.push(itself || kids.iter().any(|&k| self.unsteady[k as usize]));
         self.p.places.push(self.at);
         crate::lexer::small(self.p.nodes.len() - 1)
     }
@@ -1653,6 +1697,7 @@ impl<'t> Compiler<'t> {
     /// The node `node` of the frame `frame` as the function being compiled reads it: one of a frame
     /// around it is captured.
     fn reach(&mut self, frame: u32, node: NodeId) -> Out<NodeId> {
+        self.not_from_around(node)?;
         self.reach_from(self.frames.len() - 1, frame, node)
     }
 
@@ -1802,7 +1847,7 @@ impl<'t> Compiler<'t> {
                 self.node(Op::Case(other.is_some()), &parts)
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope, false)?;
+                let (inside, lets) = self.let_scope(defs, scope, false, false)?;
                 let body = self.expr(body, &inside)?;
                 self.let_node(&lets, body)
             }
@@ -1906,9 +1951,13 @@ impl<'t> Compiler<'t> {
             Tok::Enabled if scope.primed => return fault("`ENABLED` in the next state, as in `(ENABLED A)'`, can't be checked yet"),
             Tok::Enabled => {
                 let before = self.enabled.replace(self.instance_of(scope.ctx));
+                let first = self.unsteady.len();
                 let act = self.act(a, scope, false, false);
                 self.enabled = before;
-                return Ok(self.node(Op::Enabled(act?), &[]));
+                let unsteady = self.unsteady[first..].contains(&true);
+                let node = self.node(Op::Enabled(act?), &[]);
+                self.unsteady[node as usize] = unsteady;
+                return Ok(node);
             }
             Tok::Minus => {
                 let bind = self.symbol(Tok::NegDot, scope)?;
@@ -1960,7 +2009,7 @@ impl<'t> Compiler<'t> {
                 return Ok(self.node(Op::Not, &[is]));
             }
             Tok::LeadsTo | Tok::PlusArrow => return fault(format!("`{}` can't be part of a state or a step", op.text())),
-            Tok::Cdot => return fault("`\\cdot` can't be checked"),
+            Tok::Cdot => return fault("`\\cdot` can be checked only as a step of `Next`, not in a property or a constraint yet"),
             _ => {
                 let bind = self.symbol(op, scope)?;
                 return self.used(&bind, &[a, b], scope);
@@ -2090,10 +2139,13 @@ impl<'t> Compiler<'t> {
             }
             Bind::Lazy(frame, node, c) => {
                 alone("a value")?;
-                if scope.primed && !c.scope.primed {
-                    let inside = c.scope.primed(true);
+                // TLC keeps no value where an `ENABLED` or a prime uses it, which shows where a register is read.
+                let again = self.unsteady[*node as usize] && (self.enabled.is_some() || scope.primed);
+                if again || scope.primed && !c.scope.primed {
+                    let inside = c.scope.primed(scope.primed || c.scope.primed);
                     return self.body(c.body, &inside);
                 }
+                self.has_value(*node);
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
@@ -2204,7 +2256,10 @@ impl<'t> Compiler<'t> {
                 Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() }))
             } else {
                 let of = Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() });
+                // To pass a value on isn't to use it.
+                let valued = self.valued.len();
                 let node = self.expr(e, scope)?;
+                self.valued.truncate(valued);
                 self.kept(node, of, init, &mut lets)
             };
             inside = inside.with(name, bind);
@@ -2225,6 +2280,20 @@ impl<'t> Compiler<'t> {
             }
         };
         Bind::Lazy(self.frame(), node, of)
+    }
+
+    /// Notes that the value of `node` is used, and with it those that it is made of.
+    fn has_value(&mut self, node: NodeId) {
+        let (mut todo, mut seen) = (vec![node], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !self.unsteady[n as usize] || self.valued.contains(&n) || !seen.insert(n) {
+                continue;
+            }
+            if matches!(self.p.nodes[n as usize].op, Op::Lazy(_)) {
+                self.valued.push(n);
+            }
+            todo.extend(self.p.kids(n));
+        }
     }
 
     /// Whether the value of `node` may depend on the variables. It looks at what was compiled, for
@@ -2300,8 +2369,9 @@ impl<'t> Compiler<'t> {
     }
 
     /// The scope inside a `LET`, and the slots that keep the values of its definitions. `init` is whether its
-    /// body is a part of an `Init` (see [`Compiler::kept`]).
-    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
+    /// body is a part of an `Init` (see [`Compiler::kept`]), and `act` whether it is that or an action: around one TLC
+    /// keeps no value, so a register, or what is random, is asked for again at each use.
+    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, act: bool, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
         let mut inside = self.declared(defs, scope);
         let mut lets = Vec::new();
@@ -2320,8 +2390,15 @@ impl<'t> Compiler<'t> {
             let bind = if !def.params.is_empty() || self.def_level(def, &inside, &inside)? & (PRIMES | TEMPORAL) != 0 {
                 Bind::Op(of)
             } else {
+                let valued = self.valued.len();
                 let node = self.body(body, &inside)?;
-                self.kept(node, of, init, &mut lets)
+                self.valued.truncate(valued);
+                if act && self.unsteady[node as usize] {
+                    self.again += 1;
+                    Bind::Lazy(self.frame(), node, of)
+                } else {
+                    self.kept(node, of, init, &mut lets)
+                }
             };
             inside = after.with(name, bind);
         }
@@ -2366,7 +2443,7 @@ impl<'t> Compiler<'t> {
         let inside = self.opaque(scope, def);
         let inside = if own { inside.with(name, Bind::Const(FALSE)) } else { inside };
         let level = self.level(def.body, &inside)? | self.bounds_level(def, scope)?;
-        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), made: RefCell::default() })
+        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), at: self.p.nodes.len(), made: RefCell::default() })
     }
 
     /// The function made of what uses itself, for where `scope` is.
@@ -2378,6 +2455,11 @@ impl<'t> Compiler<'t> {
             }
             _ => return fault("a prime or an `ENABLED` of a recursive definition of a LET in itself can't be checked yet"),
         };
+        // TLC keeps a function of a LET as it was in the first state that asked.
+        let function = !self.tree(r.scope.tree)[r.def].fn_bounds.is_empty();
+        if function && r.level != 0 && self.composing.iter().any(|&(before, second)| second && r.at < before) {
+            return fault(AROUND);
+        }
         let primed = scope.primed || r.scope.primed;
         let enabled = if primed || r.level & PRIMES != 0 { self.enabled } else { None };
         let fits = |m: &&Rc<Made>| m.primed == primed && m.enabled == enabled && self.frames.iter().any(|f| f.id == m.around);
@@ -2441,8 +2523,15 @@ impl<'t> Compiler<'t> {
         if self.making.iter().filter(|&&k| k == key).count() > WITHIN_ITSELF {
             return fault(format!("the recursive `{name}` takes an operator, and others that it uses use it: that can't be checked yet"));
         }
-        let mut given =
-            Recursive { def: r.def, scope: r.scope.clone(), level: r.level, own: r.own, operators: Vec::new(), made: RefCell::default() };
+        let mut given = Recursive {
+            def: r.def,
+            scope: r.scope.clone(),
+            level: r.level,
+            own: r.own,
+            operators: Vec::new(),
+            at: r.at,
+            made: RefCell::default(),
+        };
         let mut values = Vec::new();
         for (i, (&(p, arity), &e)) in params.iter().zip(args).enumerate() {
             if arity == 0 {
@@ -2667,7 +2756,7 @@ impl<'t> Compiler<'t> {
                 let call = self.node(Op::Call(func), &[]);
                 return Ok(self.node(Op::Once(once), &[call]));
             }
-            if self.bind_level(&Bind::Def(g.clone()))? == 0 {
+            if self.bind_level(&Bind::Def(g.clone()))? & !UNSTEADY == 0 {
                 let func = self.new_func(name, 0);
                 self.p.once.push(OnceLock::new());
                 let once = crate::lexer::small(self.p.once.len() - 1);
@@ -2693,7 +2782,9 @@ impl<'t> Compiler<'t> {
         // A function has its arguments' values, not their next ones: where one may be primed, only a copy will do.
         let primes = self.primes_argument(g, args, scope)?;
         let small = self.copying.len() < COPIES && t.at_most(def.body, SMALL);
-        let copy = takes_operators || (!using_itself && !mentions(t, def.body, name) && (inner || primes || small));
+        // Nor is an argument's value kept in an `ENABLED` or a prime.
+        let again = (self.enabled.is_some() || scope.primed) && self.any_unsteady(args, scope)?;
+        let copy = takes_operators || (!using_itself && !mentions(t, def.body, name) && (inner || primes || again || small));
         if copy {
             if takes_operators && mentions(t, def.body, name) {
                 let r = self.recursive(g.def, &inside, self.is_its_name(g))?;
@@ -2742,6 +2833,15 @@ impl<'t> Compiler<'t> {
         };
         let args = self.exprs(args.iter().copied(), scope)?;
         Ok(self.node(Op::Call(func), &args))
+    }
+
+    fn any_unsteady(&mut self, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        for &a in args {
+            if self.level(a, scope)? & UNSTEADY != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the definition `g` may prime a parameter that stands for something with variables in it.
@@ -2821,7 +2921,7 @@ impl<'t> Compiler<'t> {
 
     fn builtin(&mut self, b: Builtin, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
         let takes = match b {
-            Builtin::Nat | Builtin::Int | Builtin::Lib(Lib::JavaTime) => 0,
+            Builtin::Nat | Builtin::Int | Builtin::Env | Builtin::Lib(Lib::JavaTime) => 0,
             Builtin::Neg | Builtin::Seqs => 1,
             Builtin::Lib(l) => match l {
                 Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet | Lib::RandomPick => 2,
@@ -2834,6 +2934,11 @@ impl<'t> Compiler<'t> {
             return fault(format!("{} arguments for a standard operator that takes {takes}", args.len()));
         }
         let op = match b {
+            Builtin::Env => {
+                let env = std::env::vars_os().map(|(k, v)| [k, v].map(|s| self.p.values.str(&s.to_string_lossy())));
+                let env = self.p.values.fun_of(env.map(|[k, v]| (k, v)).collect())?;
+                return Ok(self.constant(env));
+            }
             Builtin::Nat | Builtin::Int => {
                 let v = self.p.values.sym(if b == Builtin::Nat { &Sym::Nat } else { &Sym::Int });
                 return Ok(self.constant(v));
@@ -2908,7 +3013,7 @@ impl<'t> Compiler<'t> {
             Act::Any(any) => each(any),
             Act::If(_, a, b) => self.gives(*a) & self.gives(*b),
             Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.gives(*a),
+            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => self.gives(*a),
             // What a call gives isn't known before its body is there.
             Act::Forall(..) | Act::Guard(_) | Act::Call(..) => 0,
         }
@@ -2922,7 +3027,9 @@ impl<'t> Compiler<'t> {
             Act::All(all) | Act::Any(all) => any(all),
             Act::If(_, a, b) => self.may_give(*a) | self.may_give(*b),
             Act::Case(arms, other) => any(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.may_give(*a),
+            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => {
+                self.may_give(*a)
+            }
             Act::Guard(_) => 0,
             Act::Call(..) => u128::MAX,
         }
@@ -2936,19 +3043,21 @@ impl<'t> Compiler<'t> {
             Act::If(_, a, b) => self.one_way(*a) && self.one_way(*b),
             Act::Case(arms, other) => arms.iter().map(|a| a.1).chain(*other).all(|a| self.one_way(a)),
             Act::Let(_, a) | Act::Named(_, _, a) => self.one_way(*a),
-            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) => false,
+            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) | Act::Compose(..) => false,
         }
     }
 
     /// The action of `e`, for where each variable may have its value before it: see [`Act::Late`].
-    fn late(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId) -> ActId {
+    /// `again` is whether a condition would keep values that the action doesn't.
+    fn late(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId, again: bool) -> ActId {
         let all = u128::MAX.checked_shr(128 - crate::lexer::small(self.p.vars.len().min(128))).unwrap_or(0);
-        if self.enabled.is_some() || self.given.is_none() || self.may & all != all || self.one_way(act) {
+        if self.enabled.is_some() || self.given.is_none() || self.may & all != all || !again && self.one_way(act) {
             return act;
         }
         let (funcs, frames, making) = (self.p.funcs.len(), self.frames.len(), self.making.len());
         let (at, depth, copying) = (self.at, self.depth, self.copying.clone());
         let around = (self.enabled, self.given, self.may);
+        let valued = self.valued.len();
         let node = match self.expr(e, scope) {
             Ok(node) => node,
             // It may never be asked for. What was begun is forgotten, as it is only half there.
@@ -2962,6 +3071,7 @@ impl<'t> Compiler<'t> {
                 self.failing(err.msg)
             }
         };
+        self.valued.truncate(valued);
         self.add_act(Act::Late(node, act))
     }
 
@@ -2970,9 +3080,10 @@ impl<'t> Compiler<'t> {
         let before = (self.given, self.may);
         let mut acts = Vec::with_capacity(all.len());
         for (i, (e, scope)) in all.iter().enumerate() {
+            let count = self.again;
             let mut act = self.act(*e, scope, init, false)?;
             if i > 0 {
-                act = self.late(*e, scope, act);
+                act = self.late(*e, scope, act, self.again > count);
             }
             self.given = self.given.map(|g| g | self.gives(act));
             self.may |= self.may_give(act);
@@ -2989,6 +3100,43 @@ impl<'t> Compiler<'t> {
             Act::Let(_, a) | Act::Named(_, _, a) => self.only_guards(*a),
             _ => false,
         }
+    }
+
+    /// `A \cdot B`.
+    fn composed(&mut self, a: ExprId, b: ExprId, scope: &Scope<'t>) -> Out<ActId> {
+        if self.enabled.is_some() {
+            return fault("`\\cdot` in an `ENABLED` or in the fairness can't be checked yet");
+        }
+        // What an instance has for a variable goes in before the primes do: the two actions share no names then.
+        if self.in_instance.contains(&scope.ctx) {
+            return fault("`\\cdot` in a module that is instantiated can't be checked yet");
+        }
+        // Its parameters hold what they were given in the first state.
+        if self.frames.len() > 1 {
+            return fault("`\\cdot` in a step that uses itself can't be checked yet");
+        }
+        let around = (self.given, self.may);
+        (self.given, self.may) = (around.0.map(|_| 0), 0);
+        let one = |c: &mut Self, e, second| {
+            c.composing.push((c.p.nodes.len(), second));
+            let act = c.act(e, scope, false, false);
+            c.composing.pop();
+            act
+        };
+        let both = one(self, a, false).and_then(|a| Ok((a, one(self, b, true)?)));
+        (self.given, self.may) = around;
+        let (a, b) = both?;
+        Ok(self.add_act(Act::Compose(a, b)))
+    }
+
+    /// Refuses, in an action of a `\cdot`, a value from around it that is kept: TLC has the one of the state where it
+    /// was first worked out, and the spec says the one of the state where it is used.
+    fn not_from_around(&self, node: NodeId) -> Out<()> {
+        let other = |&(before, second): &(usize, bool)| {
+            let read = if second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) };
+            (node as usize) < before && read
+        };
+        if self.composing.iter().any(other) { fault(AROUND) } else { Ok(()) }
     }
 
     /// The steps `e` describes, or with `init` its states. On the `spine`, from `Next` through what it
@@ -3029,16 +3177,19 @@ impl<'t> Compiler<'t> {
             }
             Expr::Forall(bounds, body) => {
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
-                if self.level(body, scope)? & if init { LEVEL_VARS } else { PRIMES } == 0 {
+                if self.level(body, scope)? & (UNSTEADY | if init { LEVEL_VARS } else { PRIMES }) == 0 {
                     return self.guard(e, scope);
                 }
                 let Some((first, sets, inside)) = self.bounds(&bounds, scope)? else { return self.guard(e, scope) };
+                // As in TLC, it is gone through as an action where that shows: nothing that a `LET` in it defines is kept.
                 // Each is done after the one before, which may give all variables their values.
                 let (given, may) = (self.given, std::mem::replace(&mut self.may, u128::MAX));
+                let before = self.again;
                 let act = self.act(body, &inside, init, false)?;
-                let body = self.late(body, &inside, act);
+                let again = self.again > before;
+                let body = self.late(body, &inside, act, again);
                 (self.given, self.may) = (given, may);
-                if self.only_guards(body) {
+                if !again && self.only_guards(body) {
                     return self.guard(e, scope);
                 }
                 let body = self.guarded(&bounds, first, scope, body);
@@ -3059,7 +3210,7 @@ impl<'t> Compiler<'t> {
                 Ok(self.add_act(Act::Case(all, other)))
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope, init)?;
+                let (inside, lets) = self.let_scope(defs, scope, true, init)?;
                 let body = self.act(body, &inside, init, spine)?;
                 Ok(self.let_act(&lets, body))
             }
@@ -3067,8 +3218,9 @@ impl<'t> Compiler<'t> {
             // As TLC: where `a` is false there is one way, which says nothing, and else the ways of `b`.
             Expr::Infix(Tok::Implies, a, b) => {
                 let c = self.expr(a, scope)?;
+                let before = self.again;
                 let then = self.act(b, scope, init, false)?;
-                if self.only_guards(then) {
+                if self.again == before && self.only_guards(then) {
                     return self.guard(e, scope);
                 }
                 let holds = self.all_of(Vec::new());
@@ -3095,6 +3247,7 @@ impl<'t> Compiler<'t> {
                 self.same(v, scope, &mut all)?;
                 Ok(self.all_of(all))
             }
+            Expr::Infix(Tok::Cdot, a, b) if !init => self.composed(a, b, scope),
             Expr::BoxAction(a, v) => {
                 let a = self.act(a, scope, init, spine)?;
                 let mut all = Vec::new();
@@ -3284,6 +3437,12 @@ impl<'t> Compiler<'t> {
             }
             Bind::Recursive(r) if self.tree(r.scope.tree)[r.def].fn_bounds.is_empty() && self.is_step(e, scope, init)? => {
                 self.act_recursive(&r, args, scope, init)
+            }
+            // TLC goes through an argument as a part of the action, and keeps no value of it, unless it has one already.
+            Bind::Lazy(_, node, c) if self.unsteady[node as usize] && !self.valued.contains(&node) => {
+                let Body::Expr(inner) = c.body else { return self.guard(e, scope) };
+                self.again += 1;
+                self.act(inner, &c.scope, init, false)
             }
             _ => self.guard(e, scope),
         }

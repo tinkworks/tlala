@@ -1,0 +1,26 @@
+config	exit	verdict	distinct	trace
+Compose.all.cfg	0	pass	16	0
+Compose.can.cfg	0	pass	4	0
+Compose.cfg	12	invariant NotEight		3
+Compose.chain.cfg	0	pass	126	0
+Compose.named.cfg	0	pass	15	0
+Compose.never.cfg	0	pass	5	0
+Compose.part.cfg	0	pass	4	0
+Compose.up.cfg	13	action property Up		3
+Compose.ways.cfg	0	pass	56	0
+Environment.blank.cfg	76	error		3
+Environment.cfg	0	pass	4	0
+Environment.inside.cfg	0	pass	4	0
+Environment.insideall.cfg	75	error		0
+Environment.large.cfg	76	error		3
+Environment.number.cfg	76	error		3
+Environment.word.cfg	76	error		3
+Later.below.cfg	12	invariant Below		3
+Later.cfg	0	pass	3	0
+Later.odd.cfg	12	invariant Other		4
+Paths.cfg	0	pass	512	0
+Paths.joined.cfg	12	invariant Connected		2
+Paths.missing.cfg	255	error		2
+Paths.missingparts.cfg	255	error		2
+Paths.missingpath.cfg	255	error		2
+Paths.primed.cfg	13	action property Primed		3

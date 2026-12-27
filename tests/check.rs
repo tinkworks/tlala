@@ -59,6 +59,150 @@ fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
 }
 
+/// What TLC 1.7.4 can't check: the answers are those of a newer TLC, which `compare/small.py --newer` records.
+#[test]
+fn newer_specs_have_a_newer_tlcs_answers() {
+    all_have_tlcs_answers(&checks().join("newer"));
+}
+
+/// TLC 1.8 counts the steps of A as steps of `A \cdot B`, so it says that this has no deadlock.
+#[test]
+fn a_composition_whose_second_action_never_applies_is_a_deadlock() {
+    let spec = "---- MODULE T ----\nVARIABLE x\nInit == x = 0\nNext == (x' = 1) \\cdot (x = 2 /\\ x' = 3)\n====\n";
+    let out = check_texts("compose-deadlock", spec, "INIT Init\nNEXT Next\n", &[]);
+    assert_eq!(out.status.code(), Some(11), "{}", text(&out));
+}
+
+/// Where `\cdot` isn't checked, or where TLC's answer isn't what the spec says, it is an error and not an answer.
+#[test]
+fn a_composition_that_is_not_checked_is_an_error() {
+    for (next, more, says) in [
+        ("A \\cdot B", "", ""),
+        ("x < 5 /\\ (A \\cdot B)", "", ""),
+        ("(A \\cdot B) /\\ x' < 5", "", "with more after it in a conjunction"),
+        ("y' = 0 /\\ (A \\cdot B)", "", "after a part of the step that gives a variable its value"),
+        ("(x' = 1) \\cdot B", "", "the first action of a `\\cdot` says nothing about the variable `y`"),
+        ("LET d == x + 1 IN A \\cdot (x' = d /\\ y' = 0)", "", "from around a `\\cdot`"),
+        ("F(x + 1)", "", "from around a `\\cdot`"),
+        ("F(x)", "", "from around a `\\cdot`"),
+        ("x < 20 /\\ R(1, 0)", "", "in a step that uses itself"),
+        ("LET e == x + 1 IN e < 50 /\\ (C \\cdot ((x' = e /\\ y' = y) \\cdot A))", "", "from around a `\\cdot`"),
+        ("LET e == x + 1 IN C \\cdot ((x' = e /\\ y' = y) \\cdot A)", "", "from around a `\\cdot`"),
+        ("LET d == x + 1 G IN f[0] < 50 /\\ (C \\cdot (x' = f[1] /\\ y' = y))", "", "from around a `\\cdot`"),
+        ("LET d == x G IN C \\cdot (x' = f[1] /\\ y' = y)", "", "from around a `\\cdot`"),
+        ("LET d == 1 G IN C \\cdot (x' = f[1] /\\ y' = y)", "", ""),
+        ("C \\cdot (LET d == x G IN x' = f[1] % 3 /\\ y' = y)", "", ""),
+        ("\\E n \\in {1, 2} : C \\cdot (A \\cdot (x' = n /\\ y' = y))", "", ""),
+        ("LET t == TLCGet(1) IN C \\cdot (x' = t /\\ y' = y)", "", "from around a `\\cdot`"),
+        ("F(3)", "", ""),
+        ("A \\cdot (TLCGet(\"level\") < 9 /\\ B)", "", "second action of a `\\cdot`"),
+        ("B", "INVARIANT Can\n", "in an `ENABLED`"),
+        ("B", "PROPERTY Is\n", "only as a step of `Next`"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Integers, TLC\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nA == x' = x + 1 /\\ y' = y\n\
+             B == x' = x % 3 /\\ y' = y\nF(n) == A \\cdot (x' = n % 3 /\\ y' = y)\nC == x' = 10 /\\ y' = y\n\
+             RECURSIVE R(_, _)\nR(k, n) == IF k > 0 THEN R(k - 1, x + 1) ELSE C \\cdot (x' = n /\\ y' = y)\nCan == ENABLED (A \\cdot B)\nIs == [][A \\cdot B]_x\n\
+             Next == {next}\n====\n"
+        );
+        let spec = spec.replace(" G IN ", " f[i \\in 0..3] == IF i = 0 THEN d ELSE f[i - 1] + 1 IN ");
+        let out = check_texts("compose", &spec, &format!("INIT Init\nNEXT Next\n{more}"), &[]);
+        let said = text(&out);
+        assert_eq!(out.status.success(), says.is_empty(), "{next}: {said}");
+        assert!(said.contains(says), "{next}: {said}");
+    }
+}
+
+/// The `CommunityModules` define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
+/// a check comes to one that is an error. What the environment has is there.
+#[test]
+fn what_works_with_files_and_programs_is_an_error() {
+    let modules = [
+        ("IOUtils", "LOCAL INSTANCE Integers\nIOSerialize(val, absoluteFilename, compress) == TRUE\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE"),
+        ("CSV", "LOCAL INSTANCE Integers\nCSVRecords(file) ==\n  CHOOSE n : n \\in Nat\n\nCSVWrite(template, val, file) ==\n  TRUE"),
+        ("Json", "JsonSerialize(absoluteFilename, value) ==\n  TRUE\n\nLOCAL IsAny(x) == x\nToJsonArrayString(F, D) == \"\"\n\
+             ToJsonArray(value) ==\n  IF DOMAIN value = {} THEN\n    \"[]\"\n  ELSE\n    ToJsonArrayString(value, DOMAIN value)"),
+        ("Statistics", "ChiSquare(expected, actual, alpha) ==\n    TRUE"),
+        ("GraphViz", "DotDiGraph(G, VL(_), EL(_)) ==\n\tTRUE"),
+        ("SVG", "SVGElemToString(elem) == \n    TRUE    \nNodeOfRingNetwork(cx, cy, r, n, m) ==\n    [ x |-> 0, y |-> 0 ]"),
+    ]
+    .map(|(name, text)| (name, format!("---- MODULE {name} ----\n{text}\n====\n")));
+    let modules: Vec<_> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    for (is, exit, says) in [
+        ("x = 0 \\/ FALSE", 0, "1 distinct states found"),
+        ("x = 1 /\\ CSVWrite(\"\", <<>>, \"f\")", 12, "Is is violated"),
+        ("CSVWrite(\"\", <<>>, \"f\")", 5, "CSVWrite reads or writes a file"),
+        ("CSVRecords(\"f\") >= 0", 5, "CSVRecords reads or writes a file"),
+        ("JsonSerialize(\"f\", <<>>)", 5, "JsonSerialize reads or writes a file"),
+        ("IOSerialize(1, \"f\", FALSE)", 5, "IOSerialize reads or writes a file"),
+        ("ToJsonArray(<<1, 2>>) # \"[1,2]\"", 5, "ToJsonArray is worked out by code of TLC's own"),
+        ("ChiSquare(<<1>>, <<2>>, <<1, 2>>)", 5, "ChiSquare is worked out"),
+        ("DotDiGraph(x, LAMBDA v : v, LAMBDA e : e) = TRUE", 5, "DotDiGraph is worked out"),
+        ("SVGElemToString(<<>>) = TRUE", 5, "SVGElemToString is worked out"),
+        ("NodeOfRingNetwork(1, 1, 1, 1, 1).x = 0", 5, "NodeOfRingNetwork is worked out"),
+        ("IOEnv.CARGO_PKG_NAME = \"tlala\"", 0, "1 distinct states found"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Integers, IOUtils, CSV, Json, Statistics, GraphViz, SVG\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n"
+        );
+        let out = check_texts("files", &spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &modules);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{is}: {said}");
+        assert!(said.contains(says), "{is}: {said}");
+    }
+}
+
+/// tlala's definitions are only for the text that the `CommunityModules` have: another module of the name says what it says.
+#[test]
+fn a_graphs_module_with_another_text_is_what_it_says() {
+    let graphs = std::fs::read_to_string(checks().join("newer/Graphs.tla")).expect("read the module");
+    let spec = "---- MODULE T ----\nEXTENDS Graphs\nVARIABLE x\nInit == x = AreConnectedIn(1, 1, [node |-> {1}, edge |-> {}])\n\
+                Next == x' = x\nIs == x\n====\n";
+    let (seq, holds) = ("Seq(G.node)", "(p[Len(p)] = n)");
+    for (from, to, exit) in [
+        ("", "", 0),
+        (holds, "(p[Len(p)] = n)\\* the last one\n", 0),
+        (seq, "{<<1>>}", 0),
+        (seq, "{<<2>>}", 12),
+        (holds, "(p[Len(p)] = n) /\\ m # n", 5),
+        (holds, "(p[Len(p)] # n)", 5),
+    ] {
+        let out = check_texts("graphs", spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &[("Graphs", &graphs.replacen(from, to, 1))]);
+        assert_eq!(out.status.code(), Some(exit), "{from}, {to}: {}", text(&out));
+    }
+}
+
+/// Of the modules in one file, a later one is found where no file has its name, and its errors have their own line.
+#[test]
+fn a_later_module_of_the_file_is_the_last_that_is_looked_for() {
+    let spec = |second: &str| {
+        format!(
+            "---- MODULE T ----\nEXTENDS Second\nVARIABLE x\nInit == x = second\nNext == x' = x\nIs == x = 1\n====\n\n\
+             -----  MODULE Second ----\n{second}\n====\nnot TLA+\n"
+        )
+    };
+    let config = "INIT Init\nNEXT Next\nINVARIANT Is\n";
+    for (second, more, exit, says) in [
+        ("second == 1", None, 0, "1 distinct states found"),
+        ("second == 1", Some("---- MODULE Second ----\nsecond == 2\n====\n"), 12, "Is is violated"),
+        ("second == == 1", None, 1, "T.tla:10:"),
+        ("second == third", None, 1, "T.tla:10:"),
+    ] {
+        let more: Vec<_> = more.into_iter().map(|m| ("Second", m)).collect();
+        let out = check_texts("later", &spec(second), config, &more);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{second}: {said}");
+        assert!(said.contains(says), "{second}: {said}");
+    }
+    for (line, exit) in
+        [("---- MODULE Second --", 4), ("--- MODULE Second ----", 4), ("  ---- MODULE Second ----", 4), ("----MODULE\tSecond----\r", 0)]
+    {
+        let spec = spec("second == 1").replace("-----  MODULE Second ----", line);
+        let out = check_text("later-line", &spec, config);
+        assert_eq!(out.status.code(), Some(exit), "{line}: {}", text(&out));
+    }
+}
+
 /// The same for the specs that tlala is for, in tests/specs. Not here, as it takes seconds: reseetz's
 /// `ReceiptProtocol`, and mek's `Provenance.deep.cfg` (compare/README.md).
 #[test]
@@ -615,6 +759,17 @@ fn what_would_be_read_wrong_is_refused() {
         assert_eq!(out.status.code(), Some(5), "{defs}: {said}");
         assert!(said.contains(says), "{defs}: {said}");
     }
+}
+
+/// Named in the README: in a condition of an `Init`, TLC 1.7.4 reads the register again at the second `c`, and finds no
+/// initial state.
+#[test]
+fn a_register_read_with_a_variable_in_an_init_is_read_once() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\n\
+                Init == TLCSet(1, 0) /\\ x = 1 /\\ LET c == x + TLCGet(1) IN c = 1 /\\ TLCSet(1, 3) /\\ c = 1\nNext == UNCHANGED x\n====\n";
+    let out = check_text("register", spec, "INIT Init\nNEXT Next\n");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("1 distinct states found"), "{}", text(&out));
 }
 
 /// tlala knows the modules for proofs only by name, so it can't say that one of them doesn't have a name: not in an
