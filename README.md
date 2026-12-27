@@ -58,6 +58,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
 - A file of JSON must be JSON, with integers of 32 bits: TLC 1.8 takes `[a, 'b']` too, and reads `1.5` as 1 and `2147483648` as
   a negative number.
+- A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
+  states and the depth are the same, but `TLCGet("stats").generated` may be lower.
+- `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
 - A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
   and refuses some that always hold.
 - The empty function is `<<>>`, so changing it at what isn't a number (`[f EXCEPT !["a"] = 1]`) is an error, as TLC has it for

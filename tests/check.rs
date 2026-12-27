@@ -523,8 +523,20 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
         ("post-alone", SPEC.to_owned(), "POSTCONDITION OK\n", 5, "no behavior to check it after"),
         ("post-reads", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "T.tla:6:7: "),
-        ("early", SPEC.replace("x < 2", "TLCGet(\"distinct\") < x").replace("Naturals", "Naturals, TLC"), CONFIG, 5, "only be checked in a `POSTCONDITION`"),
-        ("exit", SPEC.replace("x < 2", "x < 1 \\/ TLCSet(\"exit\", TRUE)").replace("Naturals", "Naturals, TLC"), CONFIG, 5, "TLCSet(\"exit\", ..) can't"),
+        (
+            "early",
+            SPEC.replace("x < 2", "TLCGet(\"distinct\") < x").replace("Naturals", "Naturals, TLC"),
+            CONFIG,
+            5,
+            "only be checked in a `POSTCONDITION`",
+        ),
+        (
+            "exit",
+            SPEC.replace("x < 2", "x < 1 \\/ TLCSet(\"exit\", TRUE)").replace("Naturals", "Naturals, TLC"),
+            CONFIG,
+            5,
+            "TLCSet(\"exit\", ..) can't",
+        ),
     ] {
         let out = check_text(test, &spec, config);
         let all = text(&out);
@@ -603,6 +615,12 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("bag-union", "INSTANCE Bags\nASSUME BagUnion({3}) = 3\n", "", 5),
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
+        (
+            "generated",
+            "VARIABLE x\nInit == x = 0\nNext == LET a == x < 5 \\/ x < 4 IN a /\\ x' = x + 1\nP == TLCGet(\"stats\").generated = 6\n",
+            "INIT Init\nNEXT Next\nPOSTCONDITION P\nCHECK_DEADLOCK FALSE\n",
+            0,
+        ),
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
@@ -927,7 +945,7 @@ fn the_level_is_refused_where_it_is_not_one_number() {
         ("INIT Init\nNEXT Next\nPROPERTY Steps\n", 0, "No error has been found"),
         ("INIT Init\nNEXT Next\nVIEW Seen\nPROPERTY Ends\n", 5, "`TLCGet(\"level\")` in a temporal property"),
         ("INIT Init\nNEXT Next\nVIEW Seen\n", 0, "No error has been found"),
-        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 5, "TLCGet(\"distinct\") can't be checked yet"),
+        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 5, "TLCGet(\"distinct\") can only be checked in a `POSTCONDITION`"),
     ] {
         let out = check_text("level", spec, &format!("{config}CHECK_DEADLOCK FALSE\n"));
         let said = text(&out);
