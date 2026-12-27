@@ -136,6 +136,11 @@ Kept.cfg	0	pass	27	0
 Kept.fails.cfg	75	error		0
 Kept.never.cfg	12	invariant Never		2
 Kept.wrong.cfg	75	error		0
+KeptLarge.cfg	0	pass	32	0
+KeptLarge.changing.cfg	75	error		0
+KeptLarge.model.cfg	75	error		0
+KeptLarge.number.cfg	75	error		0
+KeptLarge.texts.cfg	75	error		0
 Layers.argument.cfg	12	invariant Argument		4
 Layers.arguments.cfg	12	invariant Arguments		5
 Layers.bounds.cfg	75	error		0

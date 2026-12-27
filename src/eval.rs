@@ -450,6 +450,17 @@ impl Program {
                 .ok_or_else(|| Fault::new("no value in the set of this CHOOSE satisfies it"))?
             }
             Op::Filter(s) => {
+                // One of too many subsets to list is asked about a value and not listed, however few pass: TLC asks
+                // `SUBSET S` about it, which may be an error. [`Program::each`] can still go through it.
+                if self.is_narrowed(n) {
+                    let of = self.eval(w, kids[1])?;
+                    if let Some(&Sym::Subsets(all)) = vals.as_sym(of)
+                        && !vals.elems(all).is_ok_and(|all| all.len() <= SUBSETS_OF)
+                        && let Err(e) = vals.elems(of)
+                    {
+                        return Self::filtered(w, Held::Val(of), s, kids[0]).fault(e.msg);
+                    }
+                }
                 let from = w.stack.len();
                 let mut asked = false;
                 let done = self.each(w, kids[1], &mut |p, w, v| {
@@ -1330,6 +1341,37 @@ impl Program {
         if self.values.as_set(v).is_none() && self.values.as_sym(v).is_none() { self.values.elems(v).map(drop) } else { Ok(()) }
     }
 
+    /// Whether `n` is a filter that goes only through the subsets between some bounds, or what remembers the value of one:
+    /// a definition without parameters is a function that is called once.
+    fn is_narrowed(&self, n: NodeId) -> bool {
+        let kids = self.kids(n);
+        match self.nodes[n as usize].op {
+            Op::Filter(_) => matches!(self.nodes[kids[1] as usize].op, Op::Between(_)),
+            Op::Once(_) | Op::Memo(_) => self.is_narrowed(kids[0]),
+            Op::Call(f) => kids.is_empty() && self.is_narrowed(self.funcs[f as usize].body),
+            _ => false,
+        }
+    }
+
+    /// [`Program::each`] of what the function `func`, which has no parameters, gives: `f` is called in the caller's frame.
+    fn each_called(&self, w: &mut Worker, func: u32, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        let func = &self.funcs[func as usize];
+        let from = w.slots.len();
+        w.slots.resize(from + func.frame as usize, UNSET);
+        let failures = w.failed.len();
+        let base = std::mem::replace(&mut w.base, from);
+        let done = self.each(w, func.body, &mut |p, w, v| {
+            let inside = std::mem::replace(&mut w.base, base);
+            let stop = f(p, w, v);
+            w.base = inside;
+            stop
+        });
+        w.base = base;
+        w.slots.truncate(from);
+        w.failed.truncate(failures);
+        done
+    }
+
     /// Calls `f` with each value of the set `set` gives, in order, until it says to stop; whether it did.
     fn each(&self, w: &mut Worker, set: NodeId, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let kids = self.kids(set);
@@ -1389,7 +1431,19 @@ impl Program {
             }
             _ => None,
         };
-        let set = if range.is_none() { self.eval(w, set)? } else { UNSET };
+        let set = if range.is_some() {
+            UNSET
+        } else {
+            let mark = w.mark();
+            match (self.eval(w, set), self.nodes[set as usize].op) {
+                (Ok(v), _) => v,
+                (Err(e), op) if e.held.is_some() && self.is_narrowed(set) => {
+                    w.back(mark);
+                    return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
+                }
+                (Err(e), _) => return Err(e),
+            }
+        };
         match range {
             Some((a, b)) => self.each_in(w, a..=b, f),
             None => self.each_of(w, set, f),
@@ -1673,9 +1727,7 @@ impl Program {
             let said = self.eval(w, kids[1])?;
             return fault(format!("Assert failed: {}", vals.show(said)));
         }
-        if l == Lib::Cardinality
-            && let Op::Filter(_) = self.nodes[kids[0] as usize].op
-        {
+        if l == Lib::Cardinality && (matches!(self.nodes[kids[0] as usize].op, Op::Filter(_)) || self.is_narrowed(kids[0])) {
             let mut n = 0;
             self.each(w, kids[0], &mut |_, _, _| {
                 n += 1;
