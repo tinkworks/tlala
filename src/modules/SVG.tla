@@ -21,8 +21,8 @@ PointOnLineCode(from, to, segment) ==
             LET d == IF segment < 0 THEN a - b ELSE b - a
                 down == a + (d \div s)
             IN  CASE s # 0 -> IF down < 0 /\ d % s # 0 THEN down + 1 ELSE down
-                  [] b > a -> 2147483647
-                  [] b < a -> -2147483647 - 1
+                  [] d > 0 -> 2147483647
+                  [] d < 0 -> -2147483647 - 1
                   [] OTHER -> 0
     IN  [x |-> On(from.x, to.x), y |-> On(from.y, to.y)]
 ====

@@ -699,6 +699,20 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
             "",
             0,
         ),
+        (
+            "point-half-exact",
+            "INSTANCE SVG\nASSUME PointOnLine([x |-> 5000000, y |-> 0], [x |-> -2142483646, y |-> 0], -2147483647).x = 5000000\n",
+            "",
+            0,
+        ),
+        (
+            "point-far-by-none",
+            "INSTANCE SVG\nASSUME PointOnLine([x |-> -2000000000, y |-> 0], [x |-> 2000000000, y |-> 0], 0).x = 2147483647\n",
+            "",
+            5,
+        ),
+        ("point-sum", "INSTANCE SVG\nASSUME PointOnLine([x |-> 2147483647, y |-> 0], [x |-> 0, y |-> 0], -1).x = 2147483647\n", "", 5),
+        ("point-segment", "INSTANCE SVG\nASSUME PointOnLine([x |-> 5, y |-> 0], [x |-> 0, y |-> 0], -2147483647 - 1).x = 5\n", "", 5),
         ("point-too-far", "INSTANCE SVG\nASSUME PointOnLine([x |-> -2000000000, y |-> 0], [x |-> 2000000000, y |-> 0], 2).x = 0\n", "", 5),
         (
             "concurrent-by-sums",
