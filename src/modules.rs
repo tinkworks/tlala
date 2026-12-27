@@ -38,6 +38,8 @@ pub(crate) enum Builtin {
     Seqs,
     SelectSeq,
     SortSeq,
+    /// The variables of the environment, as a record.
+    Env,
     Lib(Lib),
 }
 
@@ -108,15 +110,24 @@ fn bundled(name: &str) -> Option<&'static str> {
 
 /// The code that tlala has for a definition in one of its own modules, whose text says only what it means.
 pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
-    (source.own && name == "RandomPick").then_some(Builtin::Lib(Lib::RandomPick))
+    match name {
+        _ if !source.own => None,
+        "RandomPick" => Some(Builtin::Lib(Lib::RandomPick)),
+        "IOEnvCode" => Some(Builtin::Env),
+        "atoiCode" => Some(Builtin::Lib(Lib::Atoi)),
+        _ => None,
+    }
 }
 
 /// tlala's module for one of the CommunityModules that TLC has code for: it says in definitions of its own what those of
-/// the file say of a set without end.
+/// the file say of a set without end or of the world outside.
 fn code_for(name: &str) -> Option<&'static str> {
     match name {
         "Graphs" => Some(include_str!("modules/Graphs.tla")),
         "UndirectedGraphs" => Some(include_str!("modules/UndirectedGraphs.tla")),
+        "IOUtils" => Some(include_str!("modules/IOUtils.tla")),
+        "CSV" => Some(include_str!("modules/CSV.tla")),
+        "Json" => Some(include_str!("modules/Json.tla")),
         _ => None,
     }
 }
@@ -132,16 +143,17 @@ pub(crate) fn coded(sources: &[Source], at: usize, def: &Def) -> Option<(usize, 
     })?;
     let main = theirs.defs().any(|d| d.at == def.at);
     let same = |n| said(ours, n).is_some_and(|s| said(theirs, n) == Some(s));
-    (main && same(name) && same("Path")).then_some((code, id))
+    let paths = ours.defs().any(|d| ours.name(d.name) == "Path");
+    (main && same(name) && (!paths || same("Path"))).then_some((code, id))
 }
 
-/// The tokens of the definition of `name`, up to the next one or a line.
+/// The tokens of the definition of `name`, up to the next one, a `LOCAL` or a line.
 fn said(tree: &Tree, name: &str) -> Option<Vec<String>> {
     let at = tree.defs().find(|d| tree.name(d.name) == name)?.at;
     let next = tree.defs().map(|d| d.at).filter(|&a| a > at).min().unwrap_or(u32::MAX);
     let source = lexer::Source::new(tree.source().as_bytes());
     let all = tokens(&source).skip_while(|t| t.span.from < at);
-    let all = all.take_while(|t| t.span.from < next && !matches!(t.tok, Tok::Dashes | Tok::End));
+    let all = all.take_while(|t| t.span.from < next && !matches!(t.tok, Tok::Dashes | Tok::End | Tok::Local));
     Some(all.map(|t| t.text(&source.text).to_owned()).collect())
 }
 

@@ -1,4 +1,9 @@
 config	exit	verdict	distinct	trace
+Environment.blank.cfg	75	error		3
+Environment.cfg	0	pass	4	0
+Environment.large.cfg	75	error		3
+Environment.number.cfg	75	error		3
+Environment.word.cfg	75	error		3
 Later.below.cfg	12	invariant Below		3
 Later.cfg	0	pass	3	0
 Later.odd.cfg	12	invariant Other		4

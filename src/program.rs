@@ -68,6 +68,8 @@ pub(crate) enum Lib {
     /// `RandomPick(k, S)` of tlala's Randomization.
     RandomPick,
     JavaTime,
+    /// `atoi(str)` of the CommunityModules' `IOUtils`.
+    Atoi,
 }
 
 /// What a node does with its parts. A slot is a place for a value in the frame of the function being

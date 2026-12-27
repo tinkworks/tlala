@@ -1119,8 +1119,10 @@ impl<'t> Compiler<'t> {
                         self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
                     } else if let Some((code, def)) = coded(self.sources, tree, def) {
-                        let ctx = self.module_ctx(code, self.tree(code).main_module())?;
-                        Bind::Def(Rc::new(Global { ctx, tree: code, def }))
+                        let ours = self.tree(code);
+                        let ctx = self.module_ctx(code, ours.main_module())?;
+                        in_code(&self.sources[code], ours.name(ours[def].name))
+                            .map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree: code, def })), Bind::Builtin)
                     } else {
                         in_code(&self.sources[tree], name).map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
                     };
@@ -2824,7 +2826,7 @@ impl<'t> Compiler<'t> {
 
     fn builtin(&mut self, b: Builtin, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
         let takes = match b {
-            Builtin::Nat | Builtin::Int | Builtin::Lib(Lib::JavaTime) => 0,
+            Builtin::Nat | Builtin::Int | Builtin::Env | Builtin::Lib(Lib::JavaTime) => 0,
             Builtin::Neg | Builtin::Seqs => 1,
             Builtin::Lib(l) => match l {
                 Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet | Lib::RandomPick => 2,
@@ -2837,6 +2839,11 @@ impl<'t> Compiler<'t> {
             return fault(format!("{} arguments for a standard operator that takes {takes}", args.len()));
         }
         let op = match b {
+            Builtin::Env => {
+                let env = std::env::vars_os().map(|(k, v)| [k, v].map(|s| self.p.values.str(&s.to_string_lossy())));
+                let env = self.p.values.fun_of(env.map(|[k, v]| (k, v)).collect())?;
+                return Ok(self.constant(env));
+            }
             Builtin::Nat | Builtin::Int => {
                 let v = self.p.values.sym(if b == Builtin::Nat { &Sym::Nat } else { &Sym::Int });
                 return Ok(self.constant(v));

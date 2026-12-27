@@ -65,6 +65,36 @@ fn newer_specs_have_a_newer_tlcs_answers() {
     all_have_tlcs_answers(&checks().join("newer"));
 }
 
+/// The CommunityModules define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
+/// a check comes to one that is an error. What the environment has is there.
+#[test]
+fn what_works_with_files_and_programs_is_an_error() {
+    let modules = [
+        ("IOUtils", "LOCAL INSTANCE Integers\nIOSerialize(val, absoluteFilename, compress) == TRUE\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE"),
+        ("CSV", "LOCAL INSTANCE Integers\nCSVRecords(file) ==\n  CHOOSE n : n \\in Nat\n\nCSVWrite(template, val, file) ==\n  TRUE"),
+        ("Json", "JsonSerialize(absoluteFilename, value) ==\n  TRUE\n\nLOCAL IsAny(x) == x"),
+    ]
+    .map(|(name, text)| (name, format!("---- MODULE {name} ----\n{text}\n====\n")));
+    let modules: Vec<_> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    for (is, exit, says) in [
+        ("x = 0 \\/ FALSE", 0, "1 distinct states found"),
+        ("FALSE /\\ CSVWrite(\"\", <<>>, \"f\")", 12, "Is is violated"),
+        ("CSVWrite(\"\", <<>>, \"f\")", 5, "CSVWrite reads or writes a file"),
+        ("CSVRecords(\"f\") >= 0", 5, "CSVRecords reads or writes a file"),
+        ("JsonSerialize(\"f\", <<>>)", 5, "JsonSerialize reads or writes a file"),
+        ("IOSerialize(1, \"f\", FALSE)", 5, "IOSerialize reads or writes a file"),
+        ("IOEnv.CARGO_PKG_NAME = \"tlala\"", 0, "1 distinct states found"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Integers, IOUtils, CSV, Json\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n"
+        );
+        let out = check_texts("files", &spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &modules);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{is}: {said}");
+        assert!(said.contains(says), "{is}: {said}");
+    }
+}
+
 /// tlala's definitions are only for the text that the CommunityModules have: another module of the name says what it says.
 #[test]
 fn a_graphs_module_with_another_text_is_what_it_says() {
