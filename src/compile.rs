@@ -2964,7 +2964,7 @@ impl<'t> Compiler<'t> {
         let op = match b {
             Builtin::Env => {
                 let env = std::env::vars_os().map(|(k, v)| [k, v].map(|s| self.p.values.str(&s.to_string_lossy())));
-                let env = self.p.values.fun_of(env.map(|[k, v]| (k, v)).collect())?;
+                let env = self.p.values.fun_of(&env.map(|[k, v]| (k, v)).collect::<Vec<_>>())?;
                 return Ok(self.constant(env));
             }
             Builtin::Nat | Builtin::Int => {

@@ -310,7 +310,7 @@ impl Search<'_> {
         let counts = [0, report.distinct.into(), report.generated, report.depth.into(), seconds];
         w.registers.extend(stats.iter().zip(counts).filter(|(_, n)| i32::try_from(*n).is_ok()).map(|(s, _)| *s));
         stats.extend([(vals.str("initial"), int(initial)), (vals.str("worker"), int(0))]);
-        w.registers.push((vals.str("stats"), vals.fun_of(stats)?));
+        w.registers.push((vals.str("stats"), vals.fun_of(&stats)?));
         w.level = Some(0);
         w.state.clear();
         w.state.resize(self.p.vars.len(), UNSET);

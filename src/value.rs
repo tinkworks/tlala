@@ -340,12 +340,17 @@ impl Values {
     }
 
     /// A function from its pairs, which may be in any order but hold each argument once.
-    pub(crate) fn fun_of(&self, mut pairs: Vec<(Val, Val)>) -> Out<Val> {
+    pub(crate) fn fun_of(&self, pairs: &[(Val, Val)]) -> Out<Val> {
         let mut dom: Vec<Val> = pairs.iter().map(|p| p.0).collect();
         let set = self.set(&mut dom)?;
-        let place = |v: Val| dom.iter().position(|&d| d == v);
-        pairs.sort_by_key(|p| place(p.0));
-        let vals: Vec<Val> = pairs.iter().map(|p| p.1).collect();
+        let mut vals = vec![UNSET; dom.len()];
+        for &(x, to) in pairs {
+            // Values of different kinds can be in one set and not be comparable to each other: then it is looked for.
+            let Some(at) = self.find(&dom, x).or_else(|| dom.iter().position(|&d| d == x)) else {
+                return fault(format!("{} is twice in the domain of a function", self.show(x)));
+            };
+            vals[at] = to;
+        }
         Ok(self.fun(set, &vals))
     }
 
@@ -1217,6 +1222,28 @@ mod tests {
         assert_eq!(vals.elems(some).expect("a set").len(), 5);
         assert!(vals.subset(some, huge).expect("whether they are in it"));
         assert!(vals.elems(huge).is_err());
+    }
+
+    /// Its pairs may be in any order, and its arguments of kinds that are compared in different ways.
+    #[test]
+    fn a_function_of_pairs_takes_each_argument_to_its_value() -> Out<()> {
+        let vals = Values::new();
+        for size in [0, 1, 2, 16, 17, 40, 300] {
+            let numbers = |step: i32| (0..size).map(|i| vals.int((i * 7919 % 307) * step)).collect::<Vec<_>>();
+            let tuples = numbers(1).iter().map(|&n| vals.seq(&[n, TRUE])).collect();
+            let texts = (0..size).map(|i| vals.str(&format!("{}", i * 7919 % 307))).collect();
+            let mut named = numbers(2);
+            named.extend([vals.model("m"), vals.model("k")]);
+            for args in [numbers(1), numbers(3), tuples, texts, named] {
+                let pairs: Vec<_> = args.iter().enumerate().map(|(i, &x)| (x, vals.int(i32::try_from(i).expect("small")))).collect();
+                let f = vals.fun_of(&pairs)?;
+                assert_eq!(vals.domain_of(f)?, Some(vals.set(&mut args.clone())?), "{size}");
+                for (x, to) in pairs {
+                    assert_eq!(vals.apply(f, x)?, to, "{size}: {}", vals.show(x));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

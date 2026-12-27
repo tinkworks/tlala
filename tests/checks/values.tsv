@@ -102,6 +102,16 @@ BOOLEAN	{FALSE, TRUE}
 (1 :> "a") @@ (2 :> "b")	<<"a", "b">>
 (1 :> "a" @@ 2 :> "b") @@ (1 :> "z" @@ 3 :> "c")	<<"a", "b", "c">>
 ("a" :> 1) @@ ("b" :> 2)	[a |-> 1, b |-> 2]
+LET f == [x \in 1..40 |-> x] @@ [x \in 30..90 |-> 0 - x] IN <<DOMAIN f = 1..90, f[30], f[40], f[41], f[90]>>	<<TRUE, 30, 40, -41, -90>>
+LET f == [x \in {y * 3 : y \in 1..200} |-> 3] @@ [x \in {y * 2 : y \in 1..200} |-> 2] IN <<Cardinality(DOMAIN f), f[6], f[8], f[9], f[400], f[600]>>	<<334, 3, 2, 3, 2, 3>>
+LET f == (<<5, 5>> :> "x") @@ [p \in (1..20) \X (1..20) |-> p[1] * p[2]] IN <<Cardinality(DOMAIN f), f[<<5, 5>>], f[<<5, 6>>], f[<<20, 20>>]>>	<<400, "x", 30, 400>>
+LET f == [x \in 1..20 |-> x] @@ (m1 :> 0) @@ (m2 :> 1) IN <<f[m1], f[m2], f[1], f[20]>>	<<0, 1, 1, 20>>
+([x \in 1..20 |-> x] @@ ("a" :> 0))[3]	error
+((1 :> 2) @@ ("a" :> 3))[1]	error
+DOMAIN ((1 :> 2) @@ ("a" :> 3))	error
+DOMAIN ((m1 :> 1) @@ (1 :> 2) @@ ("a" :> 3))	error
+(1 :> 2) @@ <<>>	<<2>>
+(1 :> 2) @@ {}	error
 Permutations({1, 2})	{<<1, 2>>, <<2, 1>>}
 ToString(<<1, "a">>)	"<<1, \"a\">>"
 ToString({1, 2})	"{1, 2}"
@@ -477,7 +487,7 @@ SUBSET {1, 2} \subseteq SUBSET {1, 2}	TRUE
 Seq({}) = {<<>>}	error
 Cardinality(Seq({}))	error
 {x \in Seq({}) : TRUE}	error
-[a : {}, b : Int] = {}	TRUE
+[left1 : {}, right1 : Int] = {}	TRUE
 {v \in {} \X Nat : TRUE}	{}
 {v \in Nat \X {} : TRUE}	error
 {v \in [{} -> Nat] : TRUE}	error
