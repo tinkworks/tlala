@@ -65,6 +65,14 @@ fn newer_specs_have_a_newer_tlcs_answers() {
     all_have_tlcs_answers(&checks().join("newer"));
 }
 
+/// TLC 1.8 counts the steps of A as steps of `A \cdot B`, so it says that this has no deadlock.
+#[test]
+fn a_composition_whose_second_action_never_applies_is_a_deadlock() {
+    let spec = "---- MODULE T ----\nVARIABLE x\nInit == x = 0\nNext == (x' = 1) \\cdot (x = 2 /\\ x' = 3)\n====\n";
+    let out = check_texts("compose-deadlock", spec, "INIT Init\nNEXT Next\n", &[]);
+    assert_eq!(out.status.code(), Some(11), "{}", text(&out));
+}
+
 /// Where `\cdot` isn't checked, or where TLC's answer isn't what the spec says, it is an error and not an answer.
 #[test]
 fn a_composition_that_is_not_checked_is_an_error() {
