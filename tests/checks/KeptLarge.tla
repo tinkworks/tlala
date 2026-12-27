@@ -17,6 +17,15 @@ All == {F \in Nothing : TRUE}
 \* The test of a small one fails, in a loop in a loop: it is asked once.
 RECURSIVE Deep(_)
 Deep(n) == \E E \in {F \in SUBSET (1..3) : F \subseteq 1..n /\ (IF n = 0 THEN 1 \div n = 1 ELSE Deep(n - 1))} : E # {9}
+\* The same where it is a bound that fails.
+RECURSIVE DeepBound(_)
+DeepBound(n) == \E E \in {F \in SUBSET (1..3) :
+                          F \subseteq (IF n = 0 THEN {1 \div n} ELSE IF DeepBound(n - 1) THEN {1} ELSE {2})} : E # {9}
+RECURSIVE DeepEach(_)
+DeepEach(n) == \E E \in {F \in SUBSET (1..3) : \A y \in F : IF n = 0 THEN 1 \div n = 1 ELSE DeepEach(n - 1)} : E = {1, 2, 3}
+\* It ends only because the first part keeps the second from being asked about `n` and more.
+RECURSIVE Good(_)
+Good(n) == {E \in SUBSET (1..3) : E \subseteq 1..(n - 1) /\ \A y \in E : Good(y)} # {}
 Init == x = {} /\ got = {}
 Next == \/ \E i \in 1..3 : i \notin x /\ x' = x \cup {i} /\ got' = got
         \/ \E i, j \in 1..2 : i # j /\ got' = got \cup {<<i, j>>} /\ x' = x
@@ -36,5 +45,8 @@ Texts == {"a"} \notin Pairs
 Number == 5 \notin Nothing
 Twice == 5 \notin All
 Fails == Deep(40)
+FailsBound == DeepBound(40)
+FailsEach == DeepEach(40)
+Ends == Good(3)
 Changing == 5 \notin {E \in SUBSET (1..30) : x \subseteq E /\ E \subseteq x}
 =============================================================================

@@ -5,6 +5,7 @@
 
 use crate::lexer::small;
 use crate::program::{Act, ActId, INPUTS, Input, Lib, Node, NodeId, Op, Program, VARS};
+use crate::recall::uses_itself;
 use crate::value::{Out, fault};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -252,7 +253,8 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
 
 /// Puts an [`Op::Between`] around each `SUBSET S` of a loop or a filter whose body begins with `x \subseteq T`,
 /// `T \subseteq x` or `\A y \in x : P`, which is `x \subseteq {y \in S : P}`. One that is constant in a body that isn't
-/// gets an [`Op::Once`], and is all of `SUBSET S` again.
+/// gets an [`Op::Once`], and is all of `SUBSET S` again. `S` and `T` may be worked out once more for this, so not if they
+/// use a definition that uses itself: that would double what is done at each depth, or never end.
 fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
@@ -317,7 +319,7 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
             let all = p.kids(set)[0];
             let mut of = needs[test as usize].clone();
             // `S` is worked out for the bound too: a random one would be another set there.
-            if of.impure || needs[all as usize].impure || of.slots.contains(&slot) {
+            if of.impure || needs[all as usize].impure || of.slots.contains(&slot) || uses_itself(p, test) {
                 break;
             }
             of.without(each, 1);
@@ -334,7 +336,7 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
         let is_it = |n: NodeId| p.nodes[n as usize].op == Op::Slot(slot);
         let (bound, to) = if is_it(a) { (b, &mut above) } else { (a, &mut below) };
         let of = &needs[bound as usize];
-        if is_it(a) == is_it(b) || of.impure || of.slots.contains(&slot) {
+        if is_it(a) == is_it(b) || of.impure || of.slots.contains(&slot) || uses_itself(p, bound) {
             break;
         }
         to.push(bound);
@@ -344,7 +346,7 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
     for &k in &kids {
         all.add(&needs[k as usize]);
     }
-    if kids.len() == 1 {
+    if kids.len() == 1 || uses_itself(p, set) {
         return None;
     }
     needs.push(all);
