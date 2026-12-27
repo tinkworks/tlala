@@ -37,7 +37,9 @@ missing_panics_doc = "allow"
 needless_pass_by_value = "allow"
 format_push_string = "allow"
 
+# Unoptimized, the slowest tests take 28 s of the 30 s they have on a slow CI runner. Debug assertions stay on.
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
