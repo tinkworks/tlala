@@ -37,6 +37,25 @@ Given == n = 0 /\ Around(TLCGet(1)) /\ n' = 1 /\ UNCHANGED s
 Defined == n = 0 /\ (ENABLED (n' = 1 /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0)) /\ n' = 1 /\ UNCHANGED s
 \* Nor in what is primed.
 Primed == n = 0 /\ n' = 1 /\ UNCHANGED s /\ (LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0)'
+\* An argument that is a part of the action itself isn't kept, unless it was used as a value before.
+Twice(c) == c /\ TLCSet(1, 7) /\ c
+Conjunct == n = 0 /\ Twice(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
+Valued(c) == c = TRUE /\ TLCSet(1, 7) /\ c
+Known == n = 0 /\ Valued(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
+\* What is random is picked at each use too: the same eight times is one in 10^8.
+Picked == /\ n = 0
+          /\ \A i \in {1} : LET r == RandomElement(1..100) IN r = r /\ r = r /\ r = r /\ r = r
+          /\ n' = 1
+          /\ UNCHANGED s
+\* The size of an operator changes nothing.
+Long(c) == /\ c = 0
+           /\ TLCSet(1, 7)
+           /\ c = 0
+           /\ {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25} # {}
+LongPrimed == n = 0 /\ n' = 1 /\ UNCHANGED s /\ Long(TLCGet(1))'
+LongEnabled == n = 0 /\ (ENABLED (IF Long(TLCGet(1)) THEN n' = 1 ELSE FALSE)) /\ n' = 1 /\ UNCHANGED s
+\* An ENABLED that reads a register is worked out at each use.
+Asked == n = 0 /\ LET e == ENABLED (n' = 1 /\ TLCGet(1) = 0) IN e /\ TLCSet(1, 7) /\ e /\ n' = 1 /\ UNCHANGED s
 Outside == n = 0 /\ Kept(TLCGet(1)) /\ n' = 1 /\ UNCHANGED s
 \* In an Init, and in a condition of one.
 Start == s = {1} /\ TLCSet(1, 0) /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 3) /\ n \in 0..c
