@@ -1769,7 +1769,7 @@ impl Program {
                     return match w.registers.iter().find(|r| r.0 == a) {
                         Some(r) => Ok(r.1),
                         None if matches!(name, "stats" | "diameter" | "generated" | "distinct" | "queue" | "duration") => {
-                            fault(format!("TLCGet(\"{name}\") can only be checked in a `POSTCONDITION`"))
+                            fault(format!("TLCGet(\"{name}\") can only be checked in a `POSTCONDITION`, and up to 2147483647"))
                         }
                         None => fault(format!("TLCGet(\"{name}\") can't be checked yet")),
                     };
