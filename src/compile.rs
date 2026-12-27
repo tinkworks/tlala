@@ -1021,7 +1021,7 @@ impl<'t> Compiler<'t> {
     /// The definition `id`, which stands for `bind` where the config says nothing of it.
     fn define(&self, id: Which<'t>, bind: Bind<'t>, of: Of) -> Entry<'t> {
         let rewritten = self.rewritten.get(&id).cloned();
-        let odd = rewritten.is_some() || matches!(id, Which::Standard(_));
+        let odd = rewritten.is_some() || matches!(id, Which::Standard(_)) || matches!(bind, Bind::Builtin(Builtin::Env));
         let plain = rewritten.unwrap_or_else(|| bind.clone());
         Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None }
     }
@@ -2894,7 +2894,7 @@ impl<'t> Compiler<'t> {
 
     fn builtin(&mut self, b: Builtin, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
         let takes = match b {
-            Builtin::Nat | Builtin::Int | Builtin::Lib(Lib::JavaTime) => 0,
+            Builtin::Nat | Builtin::Int | Builtin::Env | Builtin::Lib(Lib::JavaTime) => 0,
             Builtin::Neg | Builtin::Seqs => 1,
             Builtin::Lib(l) => match l {
                 Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet | Lib::RandomPick => 2,
@@ -2907,6 +2907,11 @@ impl<'t> Compiler<'t> {
             return fault(format!("{} arguments for a standard operator that takes {takes}", args.len()));
         }
         let op = match b {
+            Builtin::Env => {
+                let env = std::env::vars_os().map(|(k, v)| [k, v].map(|s| self.p.values.str(&s.to_string_lossy())));
+                let env = self.p.values.fun_of(env.map(|[k, v]| (k, v)).collect())?;
+                return Ok(self.constant(env));
+            }
             Builtin::Nat | Builtin::Int => {
                 let v = self.p.values.sym(if b == Builtin::Nat { &Sym::Nat } else { &Sym::Int });
                 return Ok(self.constant(v));

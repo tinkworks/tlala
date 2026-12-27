@@ -1787,6 +1787,10 @@ impl Program {
                 Some(k) => vals.some_of(k, b, &mut w.random)?,
                 None => return fault(format!("{} isn't a number of elements", vals.show(a))),
             },
+            Lib::Atoi => match vals.as_str(a).and_then(|s| s.parse().ok()) {
+                Some(n) => vals.int(n),
+                None => return fault(format!("atoi of {}, which isn't a string that is a number", vals.show(a))),
+            },
             Lib::JavaTime => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 vals.int(i32::try_from(now & 0x7FFF_FFFF).unwrap_or(0))

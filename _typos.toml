@@ -10,3 +10,5 @@ mek = "mek"
 thm = "thm"
 # Names in waaagh's specs, quoted in compare/results.
 recognisable = "recognisable"
+# `ndJsonSerialize` of the CommunityModules: newline-delimited.
+nd = "nd"
