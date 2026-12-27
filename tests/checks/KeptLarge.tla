@@ -26,6 +26,14 @@ DeepEach(n) == \E E \in {F \in SUBSET (1..3) : \A y \in F : IF n = 0 THEN 1 \div
 \* It ends only because the first part keeps the second from being asked about `n` and more.
 RECURSIVE Good(_)
 Good(n) == {E \in SUBSET (1..3) : E \subseteq 1..(n - 1) /\ \A y \in E : Good(y)} # {}
+\* The same, where what comes back is in an argument: a set that isn't written out.
+RECURSIVE Few(_, _), GoodSet(_)
+Few(d, n) == IF n > 9 THEN Few(d, 9)
+             ELSE {E \in SUBSET (1..3) : E \subseteq 1..(n - 1) /\ \A y \in E : y \in d} # {}
+GoodSet(n) == Few({k \in Nat : GoodSet(k)}, n)
+AllIn(d) == \E E \in {F \in SUBSET (1..3) : \A y \in F : y \in d} : E = {1, 2, 3}
+RECURSIVE Chain(_, _)
+Chain(d, n) == IF n = 0 THEN AllIn(d) ELSE Chain({k \in Nat : AllIn(d)}, n - 1)
 Init == x = {} /\ got = {}
 Next == \/ \E i \in 1..3 : i \notin x /\ x' = x \cup {i} /\ got' = got
         \/ \E i, j \in 1..2 : i # j /\ got' = got \cup {<<i, j>>} /\ x' = x
@@ -48,5 +56,7 @@ Fails == Deep(40)
 FailsBound == DeepBound(40)
 FailsEach == DeepEach(40)
 Ends == Good(3)
+EndsSet == GoodSet(3)
+FailsChain == Chain({k \in Nat : 1 \div (k - k) = 1}, 40)
 Changing == 5 \notin {E \in SUBSET (1..30) : x \subseteq E /\ E \subseteq x}
 =============================================================================
