@@ -1016,7 +1016,7 @@ impl<'t> Compiler<'t> {
     /// The definition `id`, which stands for `bind` where the config says nothing of it.
     fn define(&self, id: Which<'t>, bind: Bind<'t>, of: Of) -> Entry<'t> {
         let rewritten = self.rewritten.get(&id).cloned();
-        let odd = rewritten.is_some() || matches!(id, Which::Standard(_));
+        let odd = rewritten.is_some() || matches!(id, Which::Standard(_)) || matches!(bind, Bind::Builtin(Builtin::Env));
         let plain = rewritten.unwrap_or_else(|| bind.clone());
         Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None }
     }

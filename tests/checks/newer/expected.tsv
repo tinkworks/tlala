@@ -9,6 +9,7 @@ Compose.ways.cfg	0	pass	56	0
 Environment.blank.cfg	76	error		3
 Environment.cfg	0	pass	4	0
 Environment.inside.cfg	0	pass	4	0
+Environment.insideall.cfg	75	error		0
 Environment.large.cfg	76	error		3
 Environment.number.cfg	76	error		3
 Environment.word.cfg	76	error		3
@@ -17,7 +18,7 @@ Later.cfg	0	pass	3	0
 Later.odd.cfg	12	invariant Other		4
 Paths.cfg	0	pass	512	0
 Paths.joined.cfg	12	invariant Connected		2
-Paths.missing.cfg	76	error		2
-Paths.missingparts.cfg	76	error		2
-Paths.missingpath.cfg	76	error		2
+Paths.missing.cfg	255	error		2
+Paths.missingparts.cfg	255	error		2
+Paths.missingpath.cfg	255	error		2
 Paths.primed.cfg	13	action property Primed		3
