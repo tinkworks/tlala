@@ -41,6 +41,11 @@ Init == edges \in SUBSET (N \X N) /\ n = 0
 Next == \E e \in N \X N : edges' = edges \cup {e} /\ n' = n
 Grown == [node |-> N, edge |-> edges]
 Connected == ~D!AreConnectedIn(1, 3, Grown)
+\* The field has another name, which TLC finds though there is no node 5.
+Typo == [node |-> N, edges |-> edges]
+Missing == edges = {} \/ ~D!AreConnectedIn(5, 1, Typo)
+MissingPath == edges = {} \/ D!SimplePath(Typo) # {}
+MissingParts == edges = {} \/ U!ConnectedComponents([Typo EXCEPT !.node = {}]) = {}
 Start == edges = {} /\ n = 0
 Primed == [][D!AreConnectedIn(1, 3, Grown)' => <<1, 3>> \in edges']_edges
 ====

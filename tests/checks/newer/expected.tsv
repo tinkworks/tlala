@@ -4,4 +4,7 @@ Later.cfg	0	pass	3	0
 Later.odd.cfg	12	invariant Other		4
 Paths.cfg	0	pass	512	0
 Paths.joined.cfg	12	invariant Connected		2
+Paths.missing.cfg	76	error		2
+Paths.missingparts.cfg	76	error		2
+Paths.missingpath.cfg	76	error		2
 Paths.primed.cfg	13	action property Primed		3
