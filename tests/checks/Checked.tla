@@ -31,6 +31,12 @@ CheckFails == Way /\ Soon /\ ((\E p \in Procs : at'[p] = 2) => at'[0] = 0)
 \* With no way at all, the check, which would fail, isn't asked.
 Nobody == (\E p \in Procs : Send(p)) /\ at'[0] = 0
 
+\* Many ways that each read all there is.
+Many == /\ \E i \in 1..10, j \in 1..10 : /\ turn + at[1] + wait[2] + i + j = 12 /\ sent = {}
+                                         /\ turn' = (turn + i) % 10 /\ at' = [at EXCEPT ![1] = (@ + j) % 10]
+                                         /\ wait' = [wait EXCEPT ![2] = (@ + i * 3) % 10] /\ UNCHANGED sent
+        /\ turn' + at'[1] < 17
+
 Alone == \A p \in Procs : at[p] # 2
 Low == \A p \in Procs : wait[p] <= Most
 ====
