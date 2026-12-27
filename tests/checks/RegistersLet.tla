@@ -1,6 +1,6 @@
 ---- MODULE RegistersLet ----
 \* How often a value that a LET defines is worked out, which shows where it reads a register: each time that it is used
-\* around an action, in a part of an Init and in an ENABLED, and once where the LET is part of a value or a condition.
+\* around an action, in a part of an Init, in an ENABLED and in a prime, and once where the LET is part of another value.
 \* No state is wrong: TLC takes the steps of a counterexample again, with what the registers hold by then.
 EXTENDS Naturals, TLC
 VARIABLES s, n
@@ -22,18 +22,25 @@ Passed(c) == /\ n = 0
 Argument == Passed(TLCGet(1))
 \* One after the other in one step.
 Next == n = 0 /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ n' = c /\ UNCHANGED s
-\* As a condition: once each variable has its value, and before that.
+\* A condition is a value once each variable has its next one, and before that a part of the action.
 After == n = 0 /\ n' = 1 /\ UNCHANGED s /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0
 Before == n = 0 /\ (LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0) /\ n' = 1 /\ UNCHANGED s
+Later == n = 0 /\ ((n' = 1 /\ UNCHANGED s) \/ FALSE) /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0
+All == n = 0 /\ (\A i \in {1} : LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0) /\ n' = 1 /\ UNCHANGED s
+Implied == n = 0 /\ (TRUE => LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0) /\ n' = 1 /\ UNCHANGED s
 Value == n = 0 /\ n' = (LET c == TLCGet(1) IN IF c = 0 /\ TLCSet(1, 7) THEN c ELSE 9) /\ UNCHANGED s
 \* In an ENABLED an argument isn't kept either.
 Kept(c) == c = 0 /\ TLCSet(1, 7) /\ c = 0
 Enabled == n = 0 /\ (ENABLED (n' = 1 /\ Kept(TLCGet(1)))) /\ n' = 1 /\ UNCHANGED s
+Around(c) == LET d == c + 0 IN ENABLED (n' = 1 /\ d = 0 /\ TLCSet(1, 7) /\ d = 0)
+Given == n = 0 /\ Around(TLCGet(1)) /\ n' = 1 /\ UNCHANGED s
+Defined == n = 0 /\ (ENABLED (n' = 1 /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0)) /\ n' = 1 /\ UNCHANGED s
+\* Nor in what is primed.
+Primed == n = 0 /\ n' = 1 /\ UNCHANGED s /\ (LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 7) /\ c = 0)'
 Outside == n = 0 /\ Kept(TLCGet(1)) /\ n' = 1 /\ UNCHANGED s
-\* In an Init, and in a condition of one: with a variable in it, and without.
+\* In an Init, and in a condition of one.
 Start == s = {1} /\ TLCSet(1, 0) /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 3) /\ n \in 0..c
 Tested == s = {1} /\ TLCSet(1, 0) /\ n = 1 /\ LET c == TLCGet(1) IN c = 0 /\ TLCSet(1, 3) /\ c = 0
-Reading == s = {1} /\ TLCSet(1, 0) /\ n = 1 /\ LET c == n + TLCGet(1) IN c = 1 /\ TLCSet(1, 3) /\ c = 1
 \* An invariant keeps it for all its parts, in each state.
 Step == n < 2 /\ n' = n + 1 /\ UNCHANGED s /\ TLCSet(1, TLCGet(1) + 1)
 Parts == LET c == TLCGet(1) IN c \in {0, 8} /\ TLCSet(1, 7) /\ c \in {0, 8}
