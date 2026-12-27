@@ -670,6 +670,7 @@ fn a_file_that_is_not_utf_8_is_an_error() {
 /// Where README.md says that tlala's answer isn't TLC's.
 #[test]
 fn what_differs_from_tlc_is_as_the_readme_says() {
+    let clocks = std::fs::read_to_string(checks().join("newer/VectorClocks.tla")).expect("read the module");
     for (test, spec, config, code) in [
         ("itself", "ASSUME (Nat \\cup {1}) = (Nat \\cup {1}) /\\ [{} -> {}] = [{} -> {1}]\n", "", 0),
         ("always", "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nP == <>TRUE\n", "SPECIFICATION S\nPROPERTY P\n", 0),
@@ -686,6 +687,36 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
         (
+            "concurrent-by-sums",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 2], [b |-> 1], [c |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[b |-> 1], [c |-> 1], [a |-> 2]>>\n",
+            "",
+            0,
+        ),
+        (
+            "clock-with-a-gap",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 3, b |-> 1], [a |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[a |-> 1], [a |-> 3, b |-> 1]>>\n",
+            "",
+            0,
+        ),
+        (
+            "clock-without-its-node",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[b |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[b |-> 1]>>\n",
+            "",
+            0,
+        ),
+        (
+            "large-clock",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 2000000000, b |-> 2000000000]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<>>\n",
+            "",
+            5,
+        ),
+        (
+            "equal-clocks",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<1, 2>>, LAMBDA l : <<1>>, LAMBDA l : 1, LAMBDA c : {1}) # <<>>\n",
+            "",
+            5,
+        ),
+        (
             "generated",
             "VARIABLE x\nInit == x = 0\nNext == LET a == x < 5 \\/ x < 4 IN a /\\ x' = x + 1\nP == TLCGet(\"stats\").generated = 6\n",
             "INIT Init\nNEXT Next\nPOSTCONDITION P\nCHECK_DEADLOCK FALSE\n",
@@ -696,7 +727,7 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
-        let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
+        let out = check_texts(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config, &[("VectorClocks", &clocks)]);
         assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
     }
 }

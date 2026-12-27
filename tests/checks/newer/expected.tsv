@@ -10,6 +10,9 @@ After.odd.cfg	10	error		0
 After.reads.cfg	10	error		0
 After.rises.cfg	0	pass	7	0
 After.second.cfg	10	postcondition		0
+Causal.cfg	0	pass	7	0
+Causal.fault.cfg	76	error		3
+Causal.strays.cfg	10	postcondition		0
 Compose.all.cfg	0	pass	16	0
 Compose.can.cfg	0	pass	4	0
 Compose.cfg	12	invariant NotEight		3

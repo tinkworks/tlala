@@ -1,0 +1,6 @@
+{"node": "b", "event": "get", "vc": {"a": 1, "b": 1}}
+{"node": "a", "event": "send", "vc": {"a": 1}}
+{"node": "b", "event": "get", "vc": {"a": 2, "b": 3}}
+{"node": "a", "event": "send", "vc": {"a": 2, "b": 0}}
+{"node": "b", "event": "note", "vc": {"a": 1, "b": 2}}
+{"node": "a", "event": "note", "vc": {"a": 3, "b": 3}}
