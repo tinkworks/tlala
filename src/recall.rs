@@ -686,7 +686,7 @@ impl Memory {
     /// Splits the action that does all of `acts` into its ways, as far as they are the same in every state.
     fn split(&self, p: &Program, w: &mut Worker, mut acts: Vec<ActId>, slots: &mut Vec<(u32, Val)>, out: &mut Vec<(Slots, Vec<ActId>)>) {
         // What only tests, before the part that branches, goes to each of its ways, and so does what follows.
-        // An `IF`, or a part that something follows, is split only if one of its ways goes through a variable's
+        // An `IF`, or a part that more than tests follow, is split only if one of its ways goes through a variable's
         // elements: ways that aren't remembered better on their own only do what they share more often. No part is
         // split if what its ways share may not say the same each time: `TLCSet` may be done only once.
         let mut lets = Vec::new();
@@ -697,7 +697,9 @@ impl Memory {
             let way = |new: &[ActId]| [&acts[..at], new, &acts[at + 1..]].concat();
             // What a `LET` defines is worked out where it is first read, for all that follows.
             let same = || steady(p, &acts[..at]) && (lets.is_empty() || defines_steady(p, &acts, &lets));
-            let apart = last && (end || goes_through(p, acts[at])) && same();
+            // What only tests says no more of a step than whether it is one: each way reads less without the others.
+            let checked = !matches!(p.acts[acts[at] as usize], Act::If(..)) && acts[at + 1..].iter().all(|&a| tests(p, a));
+            let apart = last && (end || checked || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
                 Act::Named(_, _, a) => acts[at] = *a,
                 Act::Let(slot, a) => {
@@ -2001,6 +2003,17 @@ mod tests {
         notes.forget_reads();
         notes.read(7, false, Part::Whole, TRUE);
         assert_eq!(notes.reads.len(), 1);
+    }
+
+    /// Choices that only checks follow are remembered way by way: a tick, and three things that each process does.
+    #[test]
+    fn choices_that_only_checks_follow_are_split() {
+        let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+        for config in ["Checked.cfg", "Checked.before.cfg", "Checked.fails.cfg"] {
+            let p = load(&dir.join("Checked.tla"), &dir.join(config));
+            let memory = Memory::new(&p, &mut Worker::new(&p), p.next, &vec![0; p.vars.len()]);
+            assert_eq!(memory.actions.len(), 7, "{config}");
+        }
     }
 
     #[test]
