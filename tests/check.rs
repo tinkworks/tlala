@@ -621,6 +621,8 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
             "INSTANCE VectorClocks\nASSUME CausalOrder(<<1, 2>>, LAMBDA l : <<1>>, LAMBDA l : 1, LAMBDA c : {1}) # <<>>\n",
             "",
             5,
+        ),
+        (
             "generated",
             "VARIABLE x\nInit == x = 0\nNext == LET a == x < 5 \\/ x < 4 IN a /\\ x' = x + 1\nP == TLCGet(\"stats\").generated = 6\n",
             "INIT Init\nNEXT Next\nPOSTCONDITION P\nCHECK_DEADLOCK FALSE\n",
