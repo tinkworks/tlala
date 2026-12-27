@@ -588,6 +588,7 @@ fn what_tlc_reads_otherwise_is_refused() {
 /// Where README.md says that tlala's answer isn't TLC's.
 #[test]
 fn what_differs_from_tlc_is_as_the_readme_says() {
+    let clocks = std::fs::read_to_string(checks().join("newer/VectorClocks.tla")).expect("read the module");
     for (test, spec, config, code) in [
         ("itself", "ASSUME (Nat \\cup {1}) = (Nat \\cup {1}) /\\ [{} -> {}] = [{} -> {1}]\n", "", 0),
         ("always", "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nP == <>TRUE\n", "SPECIFICATION S\nPROPERTY P\n", 0),
@@ -603,12 +604,18 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("bag-union", "INSTANCE Bags\nASSUME BagUnion({3}) = 3\n", "", 5),
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
+        (
+            "equal-clocks",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<1, 2>>, LAMBDA l : <<1>>, LAMBDA l : 1, LAMBDA c : {1}) # <<>>\n",
+            "",
+            5,
+        ),
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
-        let out = check_text(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config);
+        let out = check_texts(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config, &[("VectorClocks", &clocks)]);
         assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
     }
 }

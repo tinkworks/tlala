@@ -133,6 +133,7 @@ fn code_for(name: &str) -> Option<&'static str> {
         "Statistics" => Some(include_str!("modules/Statistics.tla")),
         "GraphViz" => Some(include_str!("modules/GraphViz.tla")),
         "SVG" => Some(include_str!("modules/SVG.tla")),
+        "VectorClocks" => Some(include_str!("modules/VectorClocks.tla")),
         _ => None,
     }
 }

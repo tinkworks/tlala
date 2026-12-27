@@ -10,6 +10,9 @@ After.odd.cfg	10	error		0
 After.reads.cfg	10	error		0
 After.rises.cfg	0	pass	7	0
 After.second.cfg	10	postcondition		0
+Causal.cfg	0	pass	7	0
+Causal.fault.cfg	76	error		3
+Causal.strays.cfg	10	postcondition		0
 Compose.all.cfg	0	pass	16	0
 Compose.can.cfg	0	pass	4	0
 Compose.cfg	12	invariant NotEight		3
@@ -26,6 +29,13 @@ Environment.insideall.cfg	75	error		0
 Environment.large.cfg	76	error		3
 Environment.number.cfg	76	error		3
 Environment.word.cfg	76	error		3
+Files.below.cfg	12	invariant Below		3
+Files.cfg	0	pass	4	0
+Files.lines.cfg	76	error		2
+Files.missing.cfg	76	error		2
+Files.named.cfg	76	error		3
+Files.null.cfg	76	error		2
+Files.number.cfg	76	error		2
 Later.below.cfg	12	invariant Below		3
 Later.cfg	0	pass	3	0
 Later.odd.cfg	12	invariant Other		4
@@ -41,10 +51,3 @@ Run.off.cfg	0	pass	4	0
 Timed.cfg	0	pass	4	0
 Timed.plain.cfg	0	pass	2	0
 Timed.states.cfg	0	pass	3	0
-Files.below.cfg	12	invariant Below		3
-Files.cfg	0	pass	4	0
-Files.lines.cfg	76	error		2
-Files.missing.cfg	76	error		2
-Files.named.cfg	76	error		3
-Files.null.cfg	76	error		2
-Files.number.cfg	76	error		2

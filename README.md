@@ -58,6 +58,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
 - A file of JSON must be JSON, with integers of 32 bits: TLC 1.8 takes `[a, 'b']` too, and reads `1.5` as 1 and `2147483648` as
   a negative number.
+- `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
+  hash table. It fails for two equal clocks, which are in no order, where TLC leaves out events.
 - A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
   and refuses some that always hold.
 - The empty function is `<<>>`, so changing it at what isn't a number (`[f EXCEPT !["a"] = 1]`) is an error, as TLC has it for
