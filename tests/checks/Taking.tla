@@ -52,4 +52,17 @@ TestFails == Next \/ \E m \in {o \in sent : IF o.n = 2 THEN o.none ELSE TRUE} : 
 \* What is tested first fails only later, when it went well before, and with nothing to go through too.
 LaterFails == Next \/ (/\ (turn = 1 /\ at[1] = 2 => at[0] > 0)
                        /\ \E m \in sent : m.n > 5 /\ UNCHANGED vars)
+\* What is tested first fails, and with no processes there is nothing after it: in the middle, and at the end.
+Nobody == /\ at[0] > 0
+          /\ \E p \in Procs : \E m \in sent : got' = [got EXCEPT ![p] = {m}]
+          /\ UNCHANGED <<sent, at, turn>>
+NobodyLast == at[0] > 0 /\ \E p \in Procs : \E m \in sent : m.n > p /\ UNCHANGED vars
+\* The variable isn't a set in the first state, where what is tested first says so.
+InitNone == sent = "none" /\ got = [p \in Procs |-> {}] /\ at = [p \in Procs |-> 0] /\ turn = 0
+NextNone == \/ /\ turn = 0 /\ turn' = 1
+               /\ sent' = {[from |-> 1, n |-> 0], [from |-> 1, n |-> 1]}
+               /\ UNCHANGED <<got, at>>
+            \/ /\ at[1] + turn > 0 /\ at[1] < 3
+               /\ \E m \in sent : at' = [at EXCEPT ![1] = @ + m.n + 1]
+               /\ UNCHANGED <<sent, got, turn>>
 ====

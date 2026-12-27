@@ -60,8 +60,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
 - `RandomSubset(k, S)` of a large set of subsets or tuples (`SUBSET (1..100)`, `(1..10000) \X (1..10000)`) has a value, where
   TLC says that `S` has too many elements. Neither takes a few elements of a large union, intersection or difference without listing it.
-- An error in a part that can't change the answer isn't looked for, where TLC stops: in `Next`, in the guards before a `\E`
-  over a constant set that is empty, as in `Head(<<>>) = 1 /\ \E i \in {} : A`, and in the `A` of `[][A]_v` on a step that leaves `v` as it is. A `Next` with no action
+- An error in a part that can't change the answer isn't looked for, where TLC stops: in the `A` of `[][A]_v` on a step that
+  leaves `v` as it is. A `Next` with no action
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
 
 Refused by name, as TLC's answer there isn't what the spec says:
@@ -85,7 +85,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 494 expressions, 222 of them errors, 399 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 494 expressions, 222 of them errors, 402 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 561 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

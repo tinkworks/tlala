@@ -689,19 +689,24 @@ impl Memory {
         // An `IF`, or a part that something follows, is split only if one of its ways goes through a variable's
         // elements: ways that aren't remembered better on their own only do what they share more often. No part is
         // split if what its ways share may not say the same each time: `TLCSet` may be done only once.
-        let mut lets = false;
+        let mut lets = Vec::new();
         while let Some(at) = acts.iter().position(|&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_))) {
             // Not where more branches follow: there would be a piece for each way through all of them.
             let last = !acts[at + 1..].iter().any(|&a| branches(p, a));
             let end = at + 1 == acts.len() && acts[..at].iter().all(|&a| matches!(p.acts[a as usize], Act::Guard(_)));
             let way = |new: &[ActId]| [&acts[..at], new, &acts[at + 1..]].concat();
             // What a `LET` defines is worked out where it is first read, for all that follows.
-            let same = || steady(p, if lets { &acts } else { &acts[..at] });
+            let same = || steady(p, &acts[..at]) && (lets.is_empty() || defines_steady(p, &acts, &lets));
             let apart = last && (end || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
                 Act::Named(_, _, a) => acts[at] = *a,
-                Act::Let(_, a) => (acts[at], lets) = (*a, true),
+                Act::Let(slot, a) => {
+                    lets.push(*slot);
+                    acts[at] = *a;
+                }
                 Act::All(all) => acts = way(all),
+                // With no ways, what comes before would no longer be asked, and it may fail.
+                Act::Any(any) if any.is_empty() && at > 0 => break,
                 Act::Any(any) if apart && out.len() + any.len() <= PIECES => {
                     for &a in any {
                         self.split(p, w, way(&[a]), slots, out);
@@ -720,7 +725,7 @@ impl Memory {
                 }
                 Act::Exists(first, sets, body) if apart => {
                     let Some(all) = Self::choices(p, w, self.frame, slots, *first, sets) else { break };
-                    if out.len() + all.len() > PIECES {
+                    if out.len() + all.len() > PIECES || (all.is_empty() && at > 0) {
                         break;
                     }
                     let n = slots.len();
@@ -1486,6 +1491,22 @@ fn steady(p: &Program, acts: &[ActId]) -> bool {
         reach.act(a);
     }
     !reach.unsteady
+}
+
+/// Whether what is defined in these slots, where actions read it, is the same each time in one state.
+fn defines_steady(p: &Program, acts: &[ActId], slots: &[u32]) -> bool {
+    let mut reach = Reach::new(p);
+    for &a in acts {
+        reach.act(a);
+    }
+    !reach.unsteady
+        || reach.nodes.iter().all(|&n| {
+            let mut of = Reach::new(p);
+            if matches!(p.nodes[n as usize].op, Op::Lazy(slot) if slots.contains(&slot)) {
+                of.node(n);
+            }
+            !of.unsteady
+        })
 }
 
 /// Whether an action only tests, in one way.
