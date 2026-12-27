@@ -61,8 +61,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   and no half of a surrogate pair: TLC 1.8 takes `[a, 'b']` too, and reads `1.5` as 1 and `2147483648` as
   a negative number.
 - `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
-  hash table. It has one for a log with a gap too,
-  where TLC may fail. It fails for two equal clocks, which are in no order, where TLC leaves out events.
+  hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,
+  or with a gap. Two equal clocks are in no order, so they are an error, where TLC keeps both or leaves out events. So is a clock whose sum
+  is over 2147483647.
 - A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
   states and the depth are the same, but `TLCGet("stats").generated` may be lower.
 - `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.

@@ -629,6 +629,30 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
         (
+            "concurrent-by-sums",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 2], [b |-> 1], [c |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[b |-> 1], [c |-> 1], [a |-> 2]>>\n",
+            "",
+            0,
+        ),
+        (
+            "clock-with-a-gap",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 3, b |-> 1], [a |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[a |-> 1], [a |-> 3, b |-> 1]>>\n",
+            "",
+            0,
+        ),
+        (
+            "clock-without-its-node",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[b |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[b |-> 1]>>\n",
+            "",
+            0,
+        ),
+        (
+            "large-clock",
+            "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 2000000000, b |-> 2000000000]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<>>\n",
+            "",
+            5,
+        ),
+        (
             "equal-clocks",
             "INSTANCE VectorClocks\nASSUME CausalOrder(<<1, 2>>, LAMBDA l : <<1>>, LAMBDA l : 1, LAMBDA c : {1}) # <<>>\n",
             "",
