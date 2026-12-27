@@ -78,7 +78,7 @@ fn what_works_with_files_and_programs_is_an_error() {
     let modules: Vec<_> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
     for (is, exit, says) in [
         ("x = 0 \\/ FALSE", 0, "1 distinct states found"),
-        ("FALSE /\\ CSVWrite(\"\", <<>>, \"f\")", 12, "Is is violated"),
+        ("x = 1 /\\ CSVWrite(\"\", <<>>, \"f\")", 12, "Is is violated"),
         ("CSVWrite(\"\", <<>>, \"f\")", 5, "CSVWrite reads or writes a file"),
         ("CSVRecords(\"f\") >= 0", 5, "CSVRecords reads or writes a file"),
         ("JsonSerialize(\"f\", <<>>)", 5, "JsonSerialize reads or writes a file"),
