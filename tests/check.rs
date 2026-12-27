@@ -91,7 +91,7 @@ fn a_later_module_of_the_file_is_the_last_that_is_looked_for() {
     let spec = |second: &str| {
         format!(
             "---- MODULE T ----\nEXTENDS Second\nVARIABLE x\nInit == x = second\nNext == x' = x\nIs == x = 1\n====\n\n\
-             -----  MODULE Second ---\n{second}\n====\nnot TLA+\n"
+             -----  MODULE Second ----\n{second}\n====\nnot TLA+\n"
         )
     };
     let config = "INIT Init\nNEXT Next\nINVARIANT Is\n";
@@ -110,7 +110,7 @@ fn a_later_module_of_the_file_is_the_last_that_is_looked_for() {
     for (line, exit) in
         [("---- MODULE Second --", 4), ("--- MODULE Second ----", 4), ("  ---- MODULE Second ----", 4), ("----MODULE\tSecond----\r", 0)]
     {
-        let spec = spec("second == 1").replace("-----  MODULE Second ---", line);
+        let spec = spec("second == 1").replace("-----  MODULE Second ----", line);
         let out = check_text("later-line", &spec, config);
         assert_eq!(out.status.code(), Some(exit), "{line}: {}", text(&out));
     }
