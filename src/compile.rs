@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
-use crate::modules::{Builtin, Source, in_code, standard};
+use crate::modules::{Builtin, Source, coded, in_code, standard};
 use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, StepFunc, Temporal, VARS};
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
@@ -1118,6 +1118,9 @@ impl<'t> Compiler<'t> {
                         let scope = Scope { names: None, ctx, tree, primed: false };
                         self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
+                    } else if let Some((code, def)) = coded(self.sources, tree, def) {
+                        let ctx = self.module_ctx(code, self.tree(code).main_module())?;
+                        Bind::Def(Rc::new(Global { ctx, tree: code, def }))
                     } else {
                         in_code(&self.sources[tree], name).map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
                     };

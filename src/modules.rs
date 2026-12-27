@@ -1,7 +1,7 @@
 //! The modules of a spec: the files it extends and instantiates, and the standard modules, whose operators
 //! are part of tlala, or written in TLA+ (`src/modules/`).
 
-use crate::ast::Tree;
+use crate::ast::{Def, DefId, Tree, Unit};
 use crate::config::{Config, Constant, Given};
 use crate::lexer::{self, Tok, Token, Tokens};
 use crate::parser::{self, ParseError};
@@ -16,6 +16,8 @@ pub(crate) struct Source {
     pub(crate) tree: Tree,
     /// Whether it is one of tlala's own ([`bundled`]), and not a file.
     pub(crate) own: bool,
+    /// The one with tlala's code for some of its definitions ([`code_for`]).
+    code: Option<usize>,
 }
 
 pub(crate) enum LoadError {
@@ -107,6 +109,40 @@ fn bundled(name: &str) -> Option<&'static str> {
 /// The code that tlala has for a definition in one of its own modules, whose text says only what it means.
 pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
     (source.own && name == "RandomPick").then_some(Builtin::Lib(Lib::RandomPick))
+}
+
+/// tlala's module for one of the CommunityModules that TLC has code for: it says in definitions of its own what those of
+/// the file say of a set without end.
+fn code_for(name: &str) -> Option<&'static str> {
+    match name {
+        "Graphs" => Some(include_str!("modules/Graphs.tla")),
+        "UndirectedGraphs" => Some(include_str!("modules/UndirectedGraphs.tla")),
+        _ => None,
+    }
+}
+
+/// tlala's definition to use for `def` of the module `at`, which says the same: only where the text is the one it is for.
+pub(crate) fn coded(sources: &[Source], at: usize, def: &Def) -> Option<(usize, DefId)> {
+    let code = sources[at].code?;
+    let (theirs, ours) = (&sources[at].tree, &sources[code].tree);
+    let name = theirs.name(def.name);
+    let id = ours.module().units.iter().find_map(|u| match u {
+        Unit::Def(d) if ours.name(ours[*d].name).strip_suffix("Code") == Some(name) => Some(*d),
+        _ => None,
+    })?;
+    let main = theirs.defs().any(|d| d.at == def.at);
+    let same = |n| said(ours, n).is_some_and(|s| said(theirs, n) == Some(s));
+    (main && same(name) && same("Path")).then_some((code, id))
+}
+
+/// The tokens of the definition of `name`, up to the next one or a line.
+fn said(tree: &Tree, name: &str) -> Option<Vec<String>> {
+    let at = tree.defs().find(|d| tree.name(d.name) == name)?.at;
+    let next = tree.defs().map(|d| d.at).filter(|&a| a > at).min().unwrap_or(u32::MAX);
+    let source = lexer::Source::new(tree.source().as_bytes());
+    let all = tokens(&source).skip_while(|t| t.span.from < at);
+    let all = all.take_while(|t| t.span.from < next && !matches!(t.tok, Tok::Dashes | Tok::End));
+    Some(all.map(|t| t.text(&source.text).to_owned()).collect())
 }
 
 /// The names in the standard modules, in the order they are in TLC's: it meets these too.
@@ -307,7 +343,7 @@ fn read(path: &Path, name: Option<&str>, src: Vec<u8>) -> Result<Tree, LoadError
 /// of the folders of `library` that has it, or else from further down in `path` itself.
 pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
     let main = bytes(path)?;
-    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name, main.clone())?, own: false }];
+    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name, main.clone())?, own: false, code: None }];
     let mut by_name = HashMap::new();
     by_name.insert(sources[0].tree.text(sources[0].tree.module().name).to_owned(), 0);
     let mut at = 0;
@@ -321,18 +357,26 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
             let mut files = std::iter::once(path.with_file_name(&file)).chain(library.iter().map(|dir| dir.join(&file)));
             let source = if let Some(file) = files.find(|f| f.exists()) {
                 let tree = read(&file, Some(&name), bytes(&file)?)?;
-                Source { path: file, tree, own: false }
+                Source { path: file, tree, own: false, code: None }
             } else if let Some(text) = bundled(&name) {
                 let path = PathBuf::from(format!("tlala's {name}.tla"));
                 let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
-                Source { path, tree, own: true }
+                Source { path, tree, own: true, code: None }
             } else if let Some(text) = later(&main, &name) {
-                Source { path: path.to_owned(), tree: read(path, Some(&name), text)?, own: false }
+                Source { path: path.to_owned(), tree: read(path, Some(&name), text)?, own: false, code: None }
             } else {
                 return Err(LoadError::Missing(name, sources[at].path.clone()));
             };
-            by_name.insert(name, sources.len());
+            by_name.insert(name.clone(), sources.len());
             sources.push(source);
+            // It has no name that a spec could use.
+            if let Some(text) = code_for(&name).filter(|_| !sources[sources.len() - 1].own) {
+                let path = PathBuf::from(format!("tlala's {name}.tla"));
+                let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
+                let at = sources.len();
+                sources[at - 1].code = Some(at);
+                sources.push(Source { path, tree, own: true, code: None });
+            }
         }
         at += 1;
     }
