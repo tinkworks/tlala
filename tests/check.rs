@@ -114,6 +114,14 @@ fn a_composition_that_is_not_checked_is_an_error() {
         ("LET d == x + 1 IN A \\cdot (x' = d /\\ y' = 0)", "", "from around a `\\cdot`"),
         ("F(x + 1)", "", "from around a `\\cdot`"),
         ("F(x)", "", "from around a `\\cdot`"),
+        ("x < 20 /\\ R(1, 0)", "", "in a step that uses itself"),
+        ("LET e == x + 1 IN e < 50 /\\ (C \\cdot ((x' = e /\\ y' = y) \\cdot A))", "", "from around a `\\cdot`"),
+        ("LET e == x + 1 IN C \\cdot ((x' = e /\\ y' = y) \\cdot A)", "", "from around a `\\cdot`"),
+        ("LET d == x + 1 G IN f[0] < 50 /\\ (C \\cdot (x' = f[1] /\\ y' = y))", "", "from around a `\\cdot`"),
+        ("LET d == x G IN C \\cdot (x' = f[1] /\\ y' = y)", "", "from around a `\\cdot`"),
+        ("LET d == 1 G IN C \\cdot (x' = f[1] /\\ y' = y)", "", ""),
+        ("C \\cdot (LET d == x G IN x' = f[1] % 3 /\\ y' = y)", "", ""),
+        ("\\E n \\in {1, 2} : C \\cdot (A \\cdot (x' = n /\\ y' = y))", "", ""),
         ("F(3)", "", ""),
         ("A \\cdot (TLCGet(\"level\") < 9 /\\ B)", "", "second action of a `\\cdot`"),
         ("B", "INVARIANT Can\n", "in an `ENABLED`"),
@@ -121,9 +129,11 @@ fn a_composition_that_is_not_checked_is_an_error() {
     ] {
         let spec = format!(
             "---- MODULE T ----\nEXTENDS Integers, TLC\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nA == x' = x + 1 /\\ y' = y\n\
-             B == x' = x % 3 /\\ y' = y\nF(n) == A \\cdot (x' = n % 3 /\\ y' = y)\nCan == ENABLED (A \\cdot B)\nIs == [][A \\cdot B]_x\n\
+             B == x' = x % 3 /\\ y' = y\nF(n) == A \\cdot (x' = n % 3 /\\ y' = y)\nC == x' = 10 /\\ y' = y\n\
+             RECURSIVE R(_, _)\nR(k, n) == IF k > 0 THEN R(k - 1, x + 1) ELSE C \\cdot (x' = n /\\ y' = y)\nCan == ENABLED (A \\cdot B)\nIs == [][A \\cdot B]_x\n\
              Next == {next}\n====\n"
         );
+        let spec = spec.replace(" G IN ", " f[i \\in 0..3] == IF i = 0 THEN d ELSE f[i - 1] + 1 IN ");
         let out = check_texts("compose", &spec, &format!("INIT Init\nNEXT Next\n{more}"), &[]);
         let said = text(&out);
         assert_eq!(out.status.success(), says.is_empty(), "{next}: {said}");
