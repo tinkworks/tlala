@@ -68,7 +68,7 @@ pub(crate) enum Lib {
     /// `RandomPick(k, S)` of tlala's Randomization.
     RandomPick,
     JavaTime,
-    /// `atoi(str)` of the CommunityModules' `IOUtils`.
+    /// `atoi(str)` of the community's `IOUtils`.
     Atoi,
 }
 

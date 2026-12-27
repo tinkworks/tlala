@@ -65,7 +65,7 @@ fn newer_specs_have_a_newer_tlcs_answers() {
     all_have_tlcs_answers(&checks().join("newer"));
 }
 
-/// The CommunityModules define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
+/// The `CommunityModules` define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
 /// a check comes to one that is an error. What the environment has is there.
 #[test]
 fn what_works_with_files_and_programs_is_an_error() {
@@ -95,7 +95,7 @@ fn what_works_with_files_and_programs_is_an_error() {
     }
 }
 
-/// tlala's definitions are only for the text that the CommunityModules have: another module of the name says what it says.
+/// tlala's definitions are only for the text that the `CommunityModules` have: another module of the name says what it says.
 #[test]
 fn a_graphs_module_with_another_text_is_what_it_says() {
     let graphs = std::fs::read_to_string(checks().join("newer/Graphs.tla")).expect("read the module");
@@ -121,7 +121,7 @@ fn a_later_module_of_the_file_is_the_last_that_is_looked_for() {
     let spec = |second: &str| {
         format!(
             "---- MODULE T ----\nEXTENDS Second\nVARIABLE x\nInit == x = second\nNext == x' = x\nIs == x = 1\n====\n\n\
-             -----  MODULE Second ---\n{second}\n====\nnot TLA+\n"
+             -----  MODULE Second ----\n{second}\n====\nnot TLA+\n"
         )
     };
     let config = "INIT Init\nNEXT Next\nINVARIANT Is\n";
@@ -140,7 +140,7 @@ fn a_later_module_of_the_file_is_the_last_that_is_looked_for() {
     for (line, exit) in
         [("---- MODULE Second --", 4), ("--- MODULE Second ----", 4), ("  ---- MODULE Second ----", 4), ("----MODULE\tSecond----\r", 0)]
     {
-        let spec = spec("second == 1").replace("-----  MODULE Second ---", line);
+        let spec = spec("second == 1").replace("-----  MODULE Second ----", line);
         let out = check_text("later-line", &spec, config);
         assert_eq!(out.status.code(), Some(exit), "{line}: {}", text(&out));
     }
