@@ -263,6 +263,7 @@ fn answer(wrong: Option<&check::Wrong>) -> u8 {
     let (code, text) = match wrong {
         None => (0, "Model checking completed. No error has been found.".to_owned()),
         Some(check::Wrong::Assumption(i)) => (10, format!("Error: assumption {} is false.", i + 1)),
+        Some(check::Wrong::Postcondition(name)) => (10, format!("Error: Postcondition {name} is false.")),
         Some(check::Wrong::Deadlock) => (11, "Error: Deadlock reached.".to_owned()),
         Some(check::Wrong::Invariant(name)) => (12, format!("Error: Invariant {name} is violated.")),
         Some(check::Wrong::First(name)) => (13, format!("Error: Property {name} is violated by the initial state.")),
@@ -282,6 +283,7 @@ fn checked(p: &program::Program) -> String {
         (count(&mut p.steps.iter().map(|n| &n.0)), "action property", "action properties"),
         (count(&mut p.temporal.iter().map(|n| &n.0)), "temporal property", "temporal properties"),
         (count(&mut p.first.iter().map(|n| &n.0)), "property of the initial state", "properties of the initial state"),
+        (count(&mut p.postconditions.iter().map(|n| &n.0)), "postcondition", "postconditions"),
     ];
     let said: Vec<_> = kinds.iter().filter(|k| k.0 > 0).map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
     if said.is_empty() { "Checked no invariant and no property.".to_owned() } else { format!("Checked {}.", said.join(", ")) }

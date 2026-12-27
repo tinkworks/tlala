@@ -282,6 +282,8 @@ pub(crate) struct Program {
     pub(crate) steps: Vec<Named>,
     pub(crate) constraints: Vec<Named>,
     pub(crate) action_constraints: Vec<Named>,
+    /// What must hold once every state is found and nothing is wrong: it reads what `TLCGet` says of the whole check.
+    pub(crate) postconditions: Vec<Named>,
     /// Each model value and what it becomes, for each way to rename them that keeps the spec the same.
     pub(crate) symmetry: Vec<Vec<(Val, Val)>>,
     pub(crate) view: Option<Named>,

@@ -26,6 +26,8 @@ pub(crate) enum Wrong {
     Temporal(String),
     /// An assumption, by its place in the list of them.
     Assumption(usize),
+    /// What the config's `POSTCONDITION` names.
+    Postcondition(String),
 }
 
 /// How a behavior that breaks a temporal property goes on for ever after its last state.
@@ -179,6 +181,7 @@ pub(crate) fn check(p: &Program, options: &Options) -> Report {
 }
 
 fn run(p: &Program, options: &Options) -> Report {
+    let started = std::time::Instant::now();
     let mut workers: Vec<Worker> = (0..options.workers.max(1)).map(|_| Worker::new(p)).collect();
     let order = Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len());
     let mut s = Search {
@@ -193,6 +196,7 @@ fn run(p: &Program, options: &Options) -> Report {
         merged: Mutex::default(),
     };
     let mut initial = 0;
+    let mut first_generated = 0;
     let mut depth = 0;
     let first = &mut workers[0];
     if let Err(stop) = live::can_fail(p, first)
@@ -203,6 +207,7 @@ fn run(p: &Program, options: &Options) -> Report {
         s.stopped(stop, NONE, Some(first.state.clone()));
     } else {
         initial = s.states.len();
+        first_generated = s.generated.load(Ordering::Relaxed);
         depth = s.levels(&mut workers);
     }
     let found = s.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -246,6 +251,13 @@ fn run(p: &Program, options: &Options) -> Report {
             Err(fault) => report.fault = Some(fault),
         }
     }
+    if report.wrong.is_none() && report.fault.is_none() && !p.postconditions.is_empty() {
+        let seconds = started.elapsed().as_secs();
+        match s.postconditions(&mut workers[0], &report, first_generated, seconds) {
+            Ok(wrong) => report.wrong = wrong,
+            Err(fault) => report.fault = Some(fault),
+        }
+    }
     report
 }
 
@@ -265,6 +277,28 @@ impl Search<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The first postcondition that doesn't hold. `TLCGet` has what TLC says of a check that is done, and the registers are
+    /// those of the first thread, as in TLC.
+    fn postconditions(&self, w: &mut Worker, report: &Report, initial: u64, seconds: u64) -> Out<Option<Wrong>> {
+        let vals = &self.p.values;
+        let int = |n: u64| vals.int(i32::try_from(n).unwrap_or(i32::MAX));
+        let mut stats = vec![
+            (vals.str("queue"), int(0)),
+            (vals.str("distinct"), int(report.distinct.into())),
+            (vals.str("generated"), int(report.generated)),
+            (vals.str("diameter"), int(report.depth.into())),
+            (vals.str("duration"), int(seconds)),
+        ];
+        w.registers.extend_from_slice(&stats);
+        stats.extend([(vals.str("initial"), int(initial)), (vals.str("worker"), int(0))]);
+        w.registers.push((vals.str("stats"), vals.fun_of(stats)?));
+        w.level = Some(0);
+        w.state.clear();
+        w.state.resize(self.p.vars.len(), UNSET);
+        w.next.clone_from(&w.state);
+        Ok(self.broken(w, &self.p.postconditions)?.map(|name| Wrong::Postcondition(name.to_owned())))
     }
 
     /// Notes why the check stops after this level, unless what another thread found goes before it.
@@ -289,7 +323,8 @@ impl Search<'_> {
             Ok(Wrong::Deadlock) => (2, 0),
             Ok(Wrong::Invariant(name)) => (3, place(&self.p.invariants, name)),
             Ok(Wrong::Step(name)) => (4, place(&self.p.steps, name)),
-            Ok(Wrong::Temporal(_)) => (5, 0),
+            // These come after the search.
+            Ok(Wrong::Temporal(_) | Wrong::Postcondition(_)) => (5, 0),
             Err(fault) => {
                 let (at, msg) = fault.rank();
                 return (6, usize::from(next), at, msg);

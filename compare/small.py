@@ -113,6 +113,8 @@ def answer(jar, cfg, more=()):
         r["verdict"] = "action property" if "Error: Action property " in text else "error"
     if re.search(r"Property .* is violated by the initial state", text):
         r["verdict"] = "property at once"
+    if re.search(r"Postcondition .* is false", text) and code == 10:
+        r["verdict"] = "postcondition"
     # TLC doesn't number a state that is initial.
     if "is violated by the initial state" in text:
         r["trace"] = 1

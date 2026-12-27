@@ -1,4 +1,15 @@
 config	exit	verdict	distinct	trace
+After.alone.cfg	0	pass	0	0
+After.cfg	0	pass	7	0
+After.counted.cfg	0	pass	7	0
+After.deadlock.cfg	11	deadlock		3
+After.falls.cfg	13	temporal property		4
+After.invariant.cfg	12	invariant Below		2
+After.never.cfg	10	postcondition		0
+After.odd.cfg	10	error		0
+After.reads.cfg	10	error		0
+After.rises.cfg	0	pass	7	0
+After.second.cfg	10	postcondition		0
 Compose.all.cfg	0	pass	16	0
 Compose.can.cfg	0	pass	4	0
 Compose.cfg	12	invariant NotEight		3

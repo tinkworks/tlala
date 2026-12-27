@@ -344,8 +344,9 @@ fn all_have_tlcs_answers(folder: &Path) {
             "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
             "property at once" => said.contains("is violated by the initial state") && trace(&said).to_string() == length,
             "temporal property" => said.contains("Error: Temporal property") && shown(&said) <= length.parse().expect("a length"),
+            "postcondition" => said.contains("Error: Postcondition"),
             // TLC has other codes for an error in evaluating, and for a config that names nothing.
-            "error" if exit == "10" => said.contains("Error: assumption"),
+            "error" if exit == "10" && !config.starts_with("After.") => said.contains("Error: assumption"),
             "error" => {
                 assert_eq!(code, "5", "{config}: {said}");
                 seen += 1;
@@ -466,7 +467,7 @@ const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
 #[test]
 fn a_pass_says_what_was_checked() {
     let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
-                OK == x < 2\nToo == x >= 0\nStep == [][x' # x]_x\nLive == []<>(x = 1)\nAll == x = 0 /\\ []OK /\\ []Too /\\ Step /\\ Live\n====\n";
+                OK == x < 2\nToo == x >= 0\nStep == [][x' # x]_x\nLive == []<>(x = 1)\nAll == x = 0 /\\ []OK /\\ []Too /\\ Step /\\ Live\nTrue == 1 = 1\n====\n";
     for (test, config, said) in [
         ("none", "", "no invariant and no property"),
         ("comment", "(* (* nested *) INVARIANT OK *)\n\\* PROPERTY Live\n", "no invariant and no property"),
@@ -474,6 +475,7 @@ fn a_pass_says_what_was_checked() {
         ("one", "INVARIANT OK\n", "1 invariant"),
         ("two", "INVARIANTS OK Too\nPROPERTY Live\n", "2 invariants, 1 temporal property"),
         ("first", "PROPERTY Init\n", "1 property of the initial state"),
+        ("post", "INVARIANT OK\nPOSTCONDITION True\n", "1 invariant, 1 postcondition"),
         ("all", "PROPERTIES All Step\n", "1 invariant, 2 action properties, 1 temporal property, 1 property of the initial state"),
     ] {
         let out = check_text(&format!("checked-{test}"), spec, &format!("SPECIFICATION Spec\n{config}"));
@@ -514,7 +516,10 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             "an instance in a LET of a module within this one",
         ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
-        ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
+        ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
+        ("post-reads", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "T.tla:6:7: "),
+        ("early", SPEC.replace("x < 2", "TLCGet(\"distinct\") < x").replace("Naturals", "Naturals, TLC"), CONFIG, 5, "only be checked in a `POSTCONDITION`"),
+        ("exit", SPEC.replace("x < 2", "x < 1 \\/ TLCSet(\"exit\", TRUE)").replace("Naturals", "Naturals, TLC"), CONFIG, 5, "TLCSet(\"exit\", ..) can't"),
     ] {
         let out = check_text(test, &spec, config);
         let all = text(&out);

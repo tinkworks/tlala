@@ -18,8 +18,8 @@ It looks at every state the spec can reach, on all cores, and prints `No error h
 number of distinct states, or a shortest way to a state that is wrong. After a pass it says how much it checked, as
 `Checked 2 invariants, 1 temporal property.`, or `Checked no invariant and no property.` It checks `ASSUME`s, invariants,
 deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties (`[][A]_v`), and temporal
-properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
-but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
+properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included, and then what `POSTCONDITION` names,
+where `TLCGet("stats")` has the numbers of the check. It reads all of TLC's config: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
 Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
@@ -38,13 +38,13 @@ missed by chance.
 | 3 | a file that can't be read |
 | 4 | a module tlala doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
-| 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
+| 10, 11, 12, 13 | an assumption or a postcondition, deadlock, an invariant, an action or temporal property: TLC's codes |
 
-TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
+TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: a `VIEW` with
 `SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
 no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; `TLCGet` of a name other than
-`"level"` and of `"config"` other than `.mode`, `.worker` and `.deadlock`, and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
+`"level"`, of `"config"` other than `.mode`, `.worker` and `.deadlock`, and before a `POSTCONDITION` of how much was checked; `TLCSet` of `"exit"`; and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.

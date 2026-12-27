@@ -349,6 +349,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         steps: Vec::new(),
         constraints: Vec::new(),
         action_constraints: Vec::new(),
+        postconditions: Vec::new(),
         symmetry: Vec::new(),
         view: None,
         alias: None,
@@ -518,8 +519,9 @@ impl<'t> Compiler<'t> {
         if self.p.view.is_some() && !self.p.symmetry.is_empty() {
             return fault("a `VIEW` with a `SYMMETRY` can't be checked: what it hides depends on the order that TLC has the variables in");
         }
-        if let Some((name, line)) = &config.postcondition {
-            return fault(format!("the config's line {line} has the `POSTCONDITION` `{name}`: that can't be checked yet"));
+        for (name, line) in &config.postconditions {
+            let root = self.checked(name, *line, &scope)?;
+            self.p.postconditions.push((name.clone(), root));
         }
         Ok(())
     }
