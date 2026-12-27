@@ -56,6 +56,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 
 - A set that can't be listed equals itself (`(Nat \cup {1}) = (Nat \cup {1})`), where TLC fails. `[{} -> {}]` and
   `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
+- A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
+  states and the depth are the same, but `TLCGet("stats").generated` may be lower.
+- `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
 - A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
   and refuses some that always hold.
 - The empty function is `<<>>`, so changing it at what isn't a number (`[f EXCEPT !["a"] = 1]`) is an error, as TLC has it for
