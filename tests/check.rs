@@ -652,7 +652,7 @@ fn registers_do_not_depend_on_the_threads() {
          Spec == Init /\\ [][Next]_x\nMark == TLCSet(1, TLCGet(1) + 1) /\\ IF x = 1999 THEN TLCSet(2, TRUE) ELSE TRUE\n\
          Seen == TLCGet(2) /\\ TLCGet(1) = 2000\nNotSeen == ~TLCGet(2)\n\
          Steps == x < 1000 /\\ x' = x + 1000 /\\ TLCSet(1, TLCGet(1) + 1)\nTimes == Init /\\ [][Steps]_x\nStepped == TLCGet(1) = 1000\n\
-         Stays == <>[](x >= 0)\nShown == x\nReads == <>[](x < TLCGet(1))\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
+         Stays == <>[](x >= 0)\nShown == x\nFair == Times /\\ WF_x(Steps)\nReads == <>[](x < TLCGet(1))\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
     );
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("registers");
     std::fs::create_dir_all(&dir).expect("make the test directory");
@@ -663,6 +663,7 @@ fn registers_do_not_depend_on_the_threads() {
         ("SPECIFICATION Times\nPOSTCONDITION Stepped\n", 0, "No error"),
         // The view has the steps worked out once more for the property.
         ("SPECIFICATION Times\nVIEW Shown\nPROPERTY Stays\nPOSTCONDITION Stepped\n", 0, "No error"),
+        ("SPECIFICATION Fair\nPROPERTY Stays\n", 5, "`TLCGet` or `TLCSet` in a temporal property or the fairness"),
         ("SPECIFICATION Spec\nPROPERTY Sets\nPOSTCONDITION Seen\n", 5, "`TLCGet` or `TLCSet` in a temporal property"),
         ("SPECIFICATION Spec\nINVARIANT Mark\nPROPERTY Reads\n", 5, "`TLCGet` or `TLCSet` in a temporal property"),
     ] {

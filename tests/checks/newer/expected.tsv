@@ -21,6 +21,8 @@ Compose.up.cfg	13	action property Up		3
 Compose.ways.cfg	0	pass	56	0
 Counted.action.cfg	0	pass	4	0
 Counted.constraint.cfg	0	pass	3	0
+Counted.fair.cfg	0	pass	4	0
+Counted.fairsteps.cfg	0	pass	4	0
 Counted.some.cfg	0	pass	3	0
 Counted.step.cfg	13	action property Steps		3
 Counted.tree.cfg	0	pass	10	0

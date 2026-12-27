@@ -540,7 +540,8 @@ impl<'t> Compiler<'t> {
             self.p.postconditions.push((name.clone(), root));
         }
         let live = self.p.fairness.iter().chain(self.p.temporal.iter().map(|t| &t.1));
-        if self.p.sets_registers() && live.into_iter().any(|t| uses_registers(&self.p, t)) {
+        // Without a temporal property nothing asks the fairness.
+        if !self.p.temporal.is_empty() && self.p.sets_registers() && live.into_iter().any(|t| uses_registers(&self.p, t)) {
             return fault(
                 "`TLCGet` or `TLCSet` in a temporal property or the fairness, in a spec that sets registers, can't be checked: what it says depends on when TLC asks",
             );
