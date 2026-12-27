@@ -17,4 +17,9 @@ UnderThree == TLCGet(1) < 3
 Trip == x = 0 \/ TLCGet(2) \/ ~TLCSet(2, TRUE)
 Steps == [][Trip]_x
 Four == TLCGet(1) = 4
+Counts == x < 3 /\ x' = x + 1 /\ Count
+Fair == Init /\ [][Counts]_x /\ WF_x(Counts)
+Small == x < 4
+Rises == [][x' > x]_x
+Three == TLCGet(1) = 3
 ====
