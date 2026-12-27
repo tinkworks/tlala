@@ -192,6 +192,9 @@ const TEMPORAL: u8 = 4;
 const ENABLED_PRIMES: u8 = 8;
 /// It reads a register (`TLCGet`), which a step may change: not the same each time, though it reads no variable.
 const REGISTERS: u8 = 16;
+/// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
+/// What reads nothing else is still a constant, which TLC works out once.
+const UNSTEADY: u8 = 32;
 
 /// The most levels an operator is copied into another before it becomes a function.
 const COPIES: usize = 5;
@@ -270,6 +273,12 @@ struct Compiler<'t> {
     given: Option<u128>,
     /// Those that it may give one: all, in the body of a step that uses itself.
     may: u128,
+    /// Of each node, whether it may say something else, or do something, each time that it is worked out in one state.
+    unsteady: Vec<bool>,
+    /// How many definitions of a `LET` around an action had no value kept: as a condition the same may say something else.
+    again: usize,
+    /// The kept values that are unsteady and were used so far.
+    valued: Vec<NodeId>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -364,6 +373,9 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         enabled: None,
         given: None,
         may: 0,
+        unsteady: Vec::new(),
+        again: 0,
+        valued: Vec::new(),
         leveling: false,
         next: None,
         recursive: HashMap::new(),
@@ -441,7 +453,7 @@ impl<'t> Compiler<'t> {
             return fault("the specification has two `[][Next]_v`: tlala reads one");
         }
         for (e, s) in &init {
-            if self.config.init.is_some() && self.level(*e, s)? == 0 {
+            if self.config.init.is_some() && self.level(*e, s)? & !UNSTEADY == 0 {
                 return fault("the first state follows from an `INIT` that has no variable in it: TLC refuses that");
             }
             self.holds_or_varies("the specification, whose first state", *e, s)?;
@@ -483,7 +495,7 @@ impl<'t> Compiler<'t> {
         if let Some((name, line)) = &config.view {
             let (view, at) = self.asked(name, *line, &scope)?;
             let literal = matches!(self.tree(at.tree)[view], Expr::Num(_) | Expr::Str(_));
-            if !literal && self.level(view, &at)? == 0 {
+            if !literal && self.level(view, &at)? & !UNSTEADY == 0 {
                 return fault(format!("the `VIEW` `{name}` has no variable in it: TLC refuses that"));
             }
         }
@@ -503,7 +515,7 @@ impl<'t> Compiler<'t> {
     /// Fails where `e` has no variable in it and isn't true, as TLC does: a constraint that no state is within leaves
     /// nothing to check.
     fn holds_or_varies(&mut self, what: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
-        if self.level(e, scope)? == 0 {
+        if self.level(e, scope)? & !UNSTEADY == 0 {
             let root = self.root(|c| c.expr(e, scope))?;
             let mut w = Worker::new(&self.p);
             // One that has no value fails when a state asks for it, if there is one.
@@ -1563,7 +1575,8 @@ impl<'t> Compiler<'t> {
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
             Bind::Def(g) => return self.global_level(g),
-            Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS,
+            Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS | UNSTEADY,
+            Bind::Builtin(Builtin::Lib(l)) if !l.is_steady() => UNSTEADY,
             _ => 0,
         })
     }
@@ -1624,6 +1637,13 @@ impl<'t> Compiler<'t> {
         let first = crate::lexer::small(self.p.kids.len());
         self.p.kids.extend(kids);
         self.p.nodes.push(Node { op, first, len: crate::lexer::small(kids.len()) });
+        let itself = match op {
+            Op::Lib(l) => !l.is_steady(),
+            // One that is being made has no body yet.
+            Op::Call(f) => self.unsteady.get(self.p.funcs[f as usize].body as usize).is_some_and(|&u| u),
+            _ => false,
+        };
+        self.unsteady.push(itself || kids.iter().any(|&k| self.unsteady[k as usize]));
         self.p.places.push(self.at);
         crate::lexer::small(self.p.nodes.len() - 1)
     }
@@ -1812,7 +1832,7 @@ impl<'t> Compiler<'t> {
                 self.node(Op::Case(other.is_some()), &parts)
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope, false)?;
+                let (inside, lets) = self.let_scope(defs, scope, false, false)?;
                 let body = self.expr(body, &inside)?;
                 self.let_node(&lets, body)
             }
@@ -1916,9 +1936,13 @@ impl<'t> Compiler<'t> {
             Tok::Enabled if scope.primed => return fault("`ENABLED` in the next state, as in `(ENABLED A)'`, can't be checked yet"),
             Tok::Enabled => {
                 let before = self.enabled.replace(self.instance_of(scope.ctx));
+                let first = self.unsteady.len();
                 let act = self.act(a, scope, false, false);
                 self.enabled = before;
-                return Ok(self.node(Op::Enabled(act?), &[]));
+                let unsteady = self.unsteady[first..].contains(&true);
+                let node = self.node(Op::Enabled(act?), &[]);
+                self.unsteady[node as usize] = unsteady;
+                return Ok(node);
             }
             Tok::Minus => {
                 let bind = self.symbol(Tok::NegDot, scope)?;
@@ -2100,10 +2124,13 @@ impl<'t> Compiler<'t> {
             }
             Bind::Lazy(frame, node, c) => {
                 alone("a value")?;
-                if scope.primed && !c.scope.primed {
-                    let inside = c.scope.primed(true);
+                // TLC keeps no value where an `ENABLED` or a prime uses it, which shows where a register is read.
+                let again = self.unsteady[*node as usize] && (self.enabled.is_some() || scope.primed);
+                if again || scope.primed && !c.scope.primed {
+                    let inside = c.scope.primed(scope.primed || c.scope.primed);
                     return self.body(c.body, &inside);
                 }
+                self.has_value(*node);
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
@@ -2214,7 +2241,10 @@ impl<'t> Compiler<'t> {
                 Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() }))
             } else {
                 let of = Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() });
+                // To pass a value on isn't to use it.
+                let valued = self.valued.len();
                 let node = self.expr(e, scope)?;
+                self.valued.truncate(valued);
                 self.kept(node, of, init, &mut lets)
             };
             inside = inside.with(name, bind);
@@ -2235,6 +2265,20 @@ impl<'t> Compiler<'t> {
             }
         };
         Bind::Lazy(self.frame(), node, of)
+    }
+
+    /// Notes that the value of `node` is used, and with it those that it is made of.
+    fn has_value(&mut self, node: NodeId) {
+        let (mut todo, mut seen) = (vec![node], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !self.unsteady[n as usize] || self.valued.contains(&n) || !seen.insert(n) {
+                continue;
+            }
+            if matches!(self.p.nodes[n as usize].op, Op::Lazy(_)) {
+                self.valued.push(n);
+            }
+            todo.extend(self.p.kids(n));
+        }
     }
 
     /// Whether the value of `node` may depend on the variables. It looks at what was compiled, for
@@ -2310,8 +2354,9 @@ impl<'t> Compiler<'t> {
     }
 
     /// The scope inside a `LET`, and the slots that keep the values of its definitions. `init` is whether its
-    /// body is a part of an `Init` (see [`Compiler::kept`]).
-    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
+    /// body is a part of an `Init` (see [`Compiler::kept`]), and `act` whether it is that or an action: around one TLC
+    /// keeps no value, so a register, or what is random, is asked for again at each use.
+    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, act: bool, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
         let mut inside = self.declared(defs, scope);
         let mut lets = Vec::new();
@@ -2330,8 +2375,15 @@ impl<'t> Compiler<'t> {
             let bind = if !def.params.is_empty() || self.def_level(def, &inside, &inside)? & (PRIMES | TEMPORAL) != 0 {
                 Bind::Op(of)
             } else {
+                let valued = self.valued.len();
                 let node = self.body(body, &inside)?;
-                self.kept(node, of, init, &mut lets)
+                self.valued.truncate(valued);
+                if act && self.unsteady[node as usize] {
+                    self.again += 1;
+                    Bind::Lazy(self.frame(), node, of)
+                } else {
+                    self.kept(node, of, init, &mut lets)
+                }
             };
             inside = after.with(name, bind);
         }
@@ -2677,7 +2729,7 @@ impl<'t> Compiler<'t> {
                 let call = self.node(Op::Call(func), &[]);
                 return Ok(self.node(Op::Once(once), &[call]));
             }
-            if self.bind_level(&Bind::Def(g.clone()))? == 0 {
+            if self.bind_level(&Bind::Def(g.clone()))? & !UNSTEADY == 0 {
                 let func = self.new_func(name, 0);
                 self.p.once.push(OnceLock::new());
                 let once = crate::lexer::small(self.p.once.len() - 1);
@@ -2703,7 +2755,9 @@ impl<'t> Compiler<'t> {
         // A function has its arguments' values, not their next ones: where one may be primed, only a copy will do.
         let primes = self.primes_argument(g, args, scope)?;
         let small = self.copying.len() < COPIES && t.at_most(def.body, SMALL);
-        let copy = takes_operators || (!using_itself && !mentions(t, def.body, name) && (inner || primes || small));
+        // Nor is an argument's value kept in an `ENABLED` or a prime.
+        let again = (self.enabled.is_some() || scope.primed) && self.any_unsteady(args, scope)?;
+        let copy = takes_operators || (!using_itself && !mentions(t, def.body, name) && (inner || primes || again || small));
         if copy {
             if takes_operators && mentions(t, def.body, name) {
                 let r = self.recursive(g.def, &inside, self.is_its_name(g))?;
@@ -2752,6 +2806,15 @@ impl<'t> Compiler<'t> {
         };
         let args = self.exprs(args.iter().copied(), scope)?;
         Ok(self.node(Op::Call(func), &args))
+    }
+
+    fn any_unsteady(&mut self, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        for &a in args {
+            if self.level(a, scope)? & UNSTEADY != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the definition `g` may prime a parameter that stands for something with variables in it.
@@ -2956,14 +3019,16 @@ impl<'t> Compiler<'t> {
     }
 
     /// The action of `e`, for where each variable may have its value before it: see [`Act::Late`].
-    fn late(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId) -> ActId {
+    /// `again` is whether a condition would keep values that the action doesn't.
+    fn late(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId, again: bool) -> ActId {
         let all = u128::MAX.checked_shr(128 - crate::lexer::small(self.p.vars.len().min(128))).unwrap_or(0);
-        if self.enabled.is_some() || self.given.is_none() || self.may & all != all || self.one_way(act) {
+        if self.enabled.is_some() || self.given.is_none() || self.may & all != all || !again && self.one_way(act) {
             return act;
         }
         let (funcs, frames, making) = (self.p.funcs.len(), self.frames.len(), self.making.len());
         let (at, depth, copying) = (self.at, self.depth, self.copying.clone());
         let around = (self.enabled, self.given, self.may);
+        let valued = self.valued.len();
         let node = match self.expr(e, scope) {
             Ok(node) => node,
             // It may never be asked for. What was begun is forgotten, as it is only half there.
@@ -2977,6 +3042,7 @@ impl<'t> Compiler<'t> {
                 self.failing(err.msg)
             }
         };
+        self.valued.truncate(valued);
         self.add_act(Act::Late(node, act))
     }
 
@@ -2985,9 +3051,10 @@ impl<'t> Compiler<'t> {
         let before = (self.given, self.may);
         let mut acts = Vec::with_capacity(all.len());
         for (i, (e, scope)) in all.iter().enumerate() {
+            let count = self.again;
             let mut act = self.act(*e, scope, init, false)?;
             if i > 0 {
-                act = self.late(*e, scope, act);
+                act = self.late(*e, scope, act, self.again > count);
             }
             self.given = self.given.map(|g| g | self.gives(act));
             self.may |= self.may_give(act);
@@ -3044,16 +3111,19 @@ impl<'t> Compiler<'t> {
             }
             Expr::Forall(bounds, body) => {
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
-                if self.level(body, scope)? & if init { LEVEL_VARS } else { PRIMES } == 0 {
+                if self.level(body, scope)? & (UNSTEADY | if init { LEVEL_VARS } else { PRIMES }) == 0 {
                     return self.guard(e, scope);
                 }
                 let Some((first, sets, inside)) = self.bounds(&bounds, scope)? else { return self.guard(e, scope) };
+                // As in TLC, it is gone through as an action where that shows: nothing that a `LET` in it defines is kept.
                 // Each is done after the one before, which may give all variables their values.
                 let (given, may) = (self.given, std::mem::replace(&mut self.may, u128::MAX));
+                let before = self.again;
                 let act = self.act(body, &inside, init, false)?;
-                let body = self.late(body, &inside, act);
+                let again = self.again > before;
+                let body = self.late(body, &inside, act, again);
                 (self.given, self.may) = (given, may);
-                if self.only_guards(body) {
+                if !again && self.only_guards(body) {
                     return self.guard(e, scope);
                 }
                 let body = self.guarded(&bounds, first, scope, body);
@@ -3074,7 +3144,7 @@ impl<'t> Compiler<'t> {
                 Ok(self.add_act(Act::Case(all, other)))
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope, init)?;
+                let (inside, lets) = self.let_scope(defs, scope, true, init)?;
                 let body = self.act(body, &inside, init, spine)?;
                 Ok(self.let_act(&lets, body))
             }
@@ -3082,8 +3152,9 @@ impl<'t> Compiler<'t> {
             // As TLC: where `a` is false there is one way, which says nothing, and else the ways of `b`.
             Expr::Infix(Tok::Implies, a, b) => {
                 let c = self.expr(a, scope)?;
+                let before = self.again;
                 let then = self.act(b, scope, init, false)?;
-                if self.only_guards(then) {
+                if self.again == before && self.only_guards(then) {
                     return self.guard(e, scope);
                 }
                 let holds = self.all_of(Vec::new());
@@ -3299,6 +3370,12 @@ impl<'t> Compiler<'t> {
             }
             Bind::Recursive(r) if self.tree(r.scope.tree)[r.def].fn_bounds.is_empty() && self.is_step(e, scope, init)? => {
                 self.act_recursive(&r, args, scope, init)
+            }
+            // TLC goes through an argument as a part of the action, and keeps no value of it, unless it has one already.
+            Bind::Lazy(_, node, c) if self.unsteady[node as usize] && !self.valued.contains(&node) => {
+                let Body::Expr(inner) = c.body else { return self.guard(e, scope) };
+                self.again += 1;
+                self.act(inner, &c.scope, init, false)
             }
             _ => self.guard(e, scope),
         }

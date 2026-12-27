@@ -72,6 +72,13 @@ pub(crate) enum Lib {
     Atoi,
 }
 
+impl Lib {
+    /// Whether it says the same each time for the same arguments, and does nothing else.
+    pub(crate) fn is_steady(self) -> bool {
+        !matches!(self, Self::Print | Self::PrintT | Self::TlcGet | Self::TlcSet | Self::RandomElement | Self::RandomPick | Self::JavaTime)
+    }
+}
+
 /// What a node does with its parts. A slot is a place for a value in the frame of the function being
 /// evaluated; `u32` in the loops is the first of a slot for each set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
