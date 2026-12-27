@@ -26,12 +26,15 @@ Spec == Init /\ [][Next]_vars
 
 \* The same with a test before the choice.
 Before == ~(\A p \in Procs : wait[p] = Most) /\ Way /\ Soon
+\* The same with a definition before it, and with a check of the current state after it.
+Defined == LET low == \E p \in Procs : wait[p] < Most IN (Tick \/ \E p \in Procs : (low /\ Send(p)) \/ Take(p) \/ Rest(p)) /\ Soon
+Now == Way /\ Soon /\ ~(\A p \in Procs : wait[p] = Most)
 \* The check fails, for the steps of one way only.
 CheckFails == Way /\ Soon /\ ((\E p \in Procs : at'[p] = 2) => at'[0] = 0)
 \* With no way at all, the check, which would fail, isn't asked.
 Nobody == (\E p \in Procs : Send(p)) /\ at'[0] = 0
 
-\* Many ways that each read all there is.
+\* Many ways.
 Many == /\ \E i \in 1..10, j \in 1..10 : /\ turn + at[1] + wait[2] + i + j = 12 /\ sent = {}
                                          /\ turn' = (turn + i) % 10 /\ at' = [at EXCEPT ![1] = (@ + j) % 10]
                                          /\ wait' = [wait EXCEPT ![2] = (@ + i * 3) % 10] /\ UNCHANGED sent

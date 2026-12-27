@@ -502,7 +502,7 @@ pub(crate) struct Memory {
 
 /// The most pieces `Next` or the invariants are split into.
 const PIECES: usize = 4096;
-/// The most ways that a choice before checks is split into if most of them read all that the whole does.
+/// The most pieces of `Next` with which a choice that checks follow is split.
 const WAYS: usize = 16;
 /// One in how many answers for several actions together may be missing for that to be worth it.
 const TOGETHER: u32 = 32;
@@ -603,20 +603,10 @@ impl Memory {
         let mut found = Vec::new();
         if let Some(next) = next {
             m.split(p, w, vec![next.id], &mut Vec::new(), true, &mut found);
-            // Many ways that all read what the whole does are seldom known either, and each is looked up.
+            // Each way is looked up in every state, which many ways don't make up for.
             if found.len() > WAYS {
-                let reads = |acts: &[ActId]| {
-                    let mut reach = Reach::new(p);
-                    for &a in acts {
-                        reach.act(a);
-                    }
-                    reach.reads()
-                };
-                let whole = reads(&[next.id]);
-                if found.iter().filter(|f| reads(&f.1) == whole).count() > found.len() / 2 {
-                    found.clear();
-                    m.split(p, w, vec![next.id], &mut Vec::new(), false, &mut found);
-                }
+                found.clear();
+                m.split(p, w, vec![next.id], &mut Vec::new(), false, &mut found);
             }
         }
         m.actions = found.into_iter().map(|(slots, acts)| m.piece(p, slots, What::Act(acts))).collect();
@@ -723,12 +713,19 @@ impl Memory {
             let way = |new: &[ActId]| [&acts[..at], new, &acts[at + 1..]].concat();
             // What a `LET` defines is worked out where it is first read, for all that follows.
             let same = || steady(p, &acts[..at]) && (lets.is_empty() || defines_steady(p, &acts, &lets));
-            // Checks of the step alone are done once per way in any case. Not with a test before the choice: that is
-            // asked once now, and would be for each way.
+            // What the ways share of the current state is worked out once now, and would be for each way: so not with a
+            // test or a `LET` before the choice, nor with a check that reads no next value. Such a part inside a check
+            // is still worked out for each.
+            let of_step = |&a: &ActId| {
+                let mut reach = Reach::new(p);
+                reach.act(a);
+                tests(p, a) && reach.nexts != 0
+            };
             let checked = checks
+                && lets.is_empty()
                 && !matches!(p.acts[acts[at] as usize], Act::If(..))
                 && !acts[..at].iter().any(|&a| tests(p, a))
-                && acts[at + 1..].iter().all(|&a| tests(p, a));
+                && acts[at + 1..].iter().all(of_step);
             let apart = last && (end || checked || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
                 Act::Named(_, _, a) => acts[at] = *a,
@@ -2036,11 +2033,18 @@ mod tests {
     }
 
     /// Choices that only checks follow are remembered way by way: a tick, and three things that each process does. Not
-    /// after a test, nor into very many ways that each read as much as all of them.
+    /// after a test or a `LET`, nor before a check of the current state, nor into many ways.
     #[test]
     fn choices_that_only_checks_follow_are_split() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
-        for (config, pieces) in [("Checked.cfg", 7), ("Checked.fails.cfg", 7), ("Checked.before.cfg", 1), ("Checked.many.cfg", 1)] {
+        for (config, pieces) in [
+            ("Checked.cfg", 7),
+            ("Checked.fails.cfg", 7),
+            ("Checked.before.cfg", 1),
+            ("Checked.let.cfg", 1),
+            ("Checked.now.cfg", 1),
+            ("Checked.many.cfg", 1),
+        ] {
             let p = load(&dir.join("Checked.tla"), &dir.join(config));
             let memory = Memory::new(&p, &mut Worker::new(&p), p.next, &vec![0; p.vars.len()]);
             assert_eq!(memory.actions.len(), pieces, "{config}");
