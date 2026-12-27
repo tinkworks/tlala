@@ -34,6 +34,8 @@ pub(crate) struct Config {
     pub(crate) alias: Option<(String, usize)>,
     pub(crate) postcondition: Option<(String, usize)>,
     pub(crate) check_deadlock: Option<bool>,
+    /// How many threads the check has and whether it looks for deadlocks, which the command line says too.
+    pub(crate) run: Option<(usize, bool)>,
 }
 
 #[derive(Debug, PartialEq)]
