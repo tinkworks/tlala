@@ -1031,6 +1031,16 @@ impl<'t> Compiler<'t> {
         }
     }
 
+    /// What the definition `def` stands for, which tlala may have code or a definition of its own for.
+    fn defined(&mut self, ctx: usize, tree: usize, def: DefId) -> Out<Bind<'t>> {
+        let of = match coded(self.sources, tree, &self.tree(tree)[def]) {
+            Some((code, def)) => Global { ctx: self.module_ctx(code, self.tree(code).main_module())?, tree: code, def },
+            None => Global { ctx, tree, def },
+        };
+        let t = self.tree(of.tree);
+        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name)).map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
+    }
+
     /// The context of a standard module.
     fn standard_ctx(&mut self, name: &'t str) -> Option<usize> {
         let lists = standard(name)?;
@@ -1118,11 +1128,8 @@ impl<'t> Compiler<'t> {
                         let scope = Scope { names: None, ctx, tree, primed: false };
                         self.outside.insert((tree, i.number().get()));
                         Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
-                    } else if let Some((code, def)) = coded(self.sources, tree, def) {
-                        let ctx = self.module_ctx(code, self.tree(code).main_module())?;
-                        Bind::Def(Rc::new(Global { ctx, tree: code, def }))
                     } else {
-                        in_code(&self.sources[tree], name).map_or_else(|| Bind::Def(Rc::new(Global { ctx, tree, def: *d })), Bind::Builtin)
+                        self.defined(ctx, tree, *d)?
                     };
                     let of = if def.local { Of::Local } else { Of::Defined };
                     let named = self.define(Which::Def(tree, d.number().get()), bind, of);

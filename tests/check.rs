@@ -65,7 +65,7 @@ fn newer_specs_have_a_newer_tlcs_answers() {
     all_have_tlcs_answers(&checks().join("newer"));
 }
 
-/// tlala's definitions are only for the text that the CommunityModules have: another module of the name says what it says.
+/// tlala's definitions are only for the text that the `CommunityModules` have: another module of the name says what it says.
 #[test]
 fn a_graphs_module_with_another_text_is_what_it_says() {
     let graphs = std::fs::read_to_string(checks().join("newer/Graphs.tla")).expect("read the module");

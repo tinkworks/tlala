@@ -111,7 +111,7 @@ pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
     (source.own && name == "RandomPick").then_some(Builtin::Lib(Lib::RandomPick))
 }
 
-/// tlala's module for one of the CommunityModules that TLC has code for: it says in definitions of its own what those of
+/// tlala's module for one of the `CommunityModules` that TLC has code for: it says in definitions of its own what those of
 /// the file say of a set without end.
 fn code_for(name: &str) -> Option<&'static str> {
     match name {
