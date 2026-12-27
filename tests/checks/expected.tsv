@@ -148,9 +148,12 @@ KeptLarge.failseach.cfg	75	error		0
 KeptLarge.first.cfg	0	pass	32	0
 KeptLarge.firstfails.cfg	75	error		0
 KeptLarge.model.cfg	75	error		0
+KeptLarge.never.cfg	0	pass	32	0
 KeptLarge.number.cfg	75	error		0
 KeptLarge.texts.cfg	75	error		0
 KeptLarge.twice.cfg	75	error		0
+KeptLarge.unneeded.cfg	0	pass	32	0
+KeptLarge.unread.cfg	0	pass	32	0
 Layers.argument.cfg	12	invariant Argument		4
 Layers.arguments.cfg	12	invariant Arguments		5
 Layers.bounds.cfg	75	error		0

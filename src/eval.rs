@@ -86,6 +86,8 @@ pub(crate) struct Worker {
     depth: u32,
     /// How many definitions of a filter it is going through, one inside the other.
     through: u32,
+    /// Whether what it works out may not be needed: see [`Worker::early`].
+    ahead: bool,
     /// Why arguments that are in use failed.
     failed: Vec<Arc<Fault>>,
     /// Why the constant definitions that can't be written out have no value, by their number.
@@ -155,6 +157,7 @@ impl Worker {
             asked: vec![(0, 0); 2 * p.memos.len()],
             depth: 0,
             through: 0,
+            ahead: false,
             failed: Vec::new(),
             constants: HashMap::new(),
             named: ActId::MAX,
@@ -203,6 +206,15 @@ impl Worker {
         self.failed.get(i).map_or_else(|| Fault::new("an argument failed"), |e| Box::new((**e).clone()))
     }
 
+    /// Does what may not be needed, and whose failure is no error unless it is. No filter of too many subsets to list is
+    /// gone through there: that could take forever, for nothing.
+    fn early<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.ahead, true);
+        let done = f(self);
+        self.ahead = before;
+        done
+    }
+
     /// Where the stack and the noted changes end, to go [`back`](Self::back) to when an error is caught.
     fn mark(&self) -> (usize, usize) {
         (self.stack.len(), self.notes.changes.len())
@@ -219,6 +231,7 @@ impl Worker {
         self.stack.clear();
         self.depth = 0;
         self.through = 0;
+        self.ahead = false;
         self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
@@ -282,7 +295,7 @@ impl Program {
     /// The arguments that a named action has now, for a counterexample.
     pub(crate) fn arguments(&self, w: &mut Worker, args: &[(String, NodeId)]) -> Vec<(String, Val)> {
         let mark = w.mark();
-        let mut value = |n| self.eval(w, n).inspect_err(|_| w.back(mark)).ok();
+        let mut value = |n| w.early(|w| self.eval(w, n)).inspect_err(|_| w.back(mark)).ok();
         args.iter().filter_map(|(name, n)| Some((name.clone(), value(*n)?))).collect()
     }
 
@@ -947,7 +960,7 @@ impl Program {
     /// The elements of a set that doesn't depend on the state.
     pub(crate) fn constant_set(&self, w: &mut Worker, frame: u32, slots: &[(u32, Val)], set: NodeId) -> Option<Vec<Val>> {
         Self::ready(w, frame, slots, false);
-        let set = self.eval(w, set).ok()?;
+        let set = w.early(|w| self.eval(w, set)).ok()?;
         self.values.elems(set).ok().map(<[Val]>::to_vec)
     }
 
@@ -1424,6 +1437,7 @@ impl Program {
                 }
                 if let Op::Between(_) = self.nodes[kids[1] as usize].op
                     && !write
+                    && !w.ahead
                     && self.is_large(of)
                     && let Ok(within) = self.bounds(w, of, kids[1])
                 {
@@ -1463,7 +1477,7 @@ impl Program {
             let mark = w.mark();
             match (self.eval(w, set), self.nodes[set as usize].op) {
                 (Ok(v), _) => v,
-                (Err(e), op) if !write && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
+                (Err(e), op) if !write && !w.ahead && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
                     w.back(mark);
                     return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
                 }
@@ -1498,7 +1512,7 @@ impl Program {
     fn bounds(&self, w: &mut Worker, set: Val, n: NodeId) -> Out<Option<(Vec<Val>, Vec<Val>)>> {
         let Op::Between(above) = self.nodes[n as usize].op else { return fault("no bounds") };
         let mark = w.mark();
-        let within = self.between(w, set, &self.kids(n)[1..], above as usize);
+        let within = w.early(|w| self.between(w, set, &self.kids(n)[1..], above as usize));
         if within.is_err() {
             w.back(mark);
         }
@@ -1663,7 +1677,7 @@ impl Program {
                 continue;
             }
             let mark = w.mark();
-            let v = match self.eval(w, a).and_then(|v| self.values.full(v).or(Ok(v))) {
+            let v = match w.early(|w| self.eval(w, a)).and_then(|v| self.values.full(v).or(Ok(v))) {
                 Ok(v) => v,
                 Err(e) => {
                     w.back(mark);
@@ -1760,7 +1774,7 @@ impl Program {
                     let mark = w.mark();
                     match self.eval(w, kids[0]) {
                         Ok(v) => return Ok(vals.int(i32::try_from(vals.elems(v)?.len()).unwrap_or(i32::MAX))),
-                        Err(e) if self.is_too_large(&e) => w.back(mark),
+                        Err(e) if !w.ahead && self.is_too_large(&e) => w.back(mark),
                         Err(e) => return Err(e),
                     }
                     true

@@ -58,6 +58,13 @@ Costly(y) == \A a, b, c, d \in 1..y : a + b + c + d > 0
 First == x = x /\ \E F \in {E \in SUBSET {1, 2, 1000} : \A y \in E : Costly(y)} : TRUE
 \* `{}` fails first.
 FirstFails == x = x /\ \E F \in {E \in SUBSET {1, 2, 1000} : (\A y \in E : Costly(y)) /\ 2 \div Cardinality(E) = 1} : TRUE
+\* What is tried early may fail, and isn't needed: going through `Big` twice there would take forever.
+Unneeded == \E s \in SUBSET (1..3) : \A y \in s : \A E, F \in Big : E \cup F # {y} \cup x
+RECURSIVE Pick(_, _)
+Pick(n, a) == IF n = 0 THEN TRUE ELSE Pick(n - 1, a)
+Unread == Pick(IF x = {} THEN 0 ELSE 1, \A E, F \in Big : E \cup F # {99} \cup x)
+Never == \/ Next
+         \/ x = {100} /\ \E i \in {n \in 1..3 : \A E, F \in Big : E \cup F # {n, 99}} : x' = {i} /\ got' = got
 Twice == 5 \notin All
 Fails == Deep(40)
 FailsBound == DeepBound(40)
