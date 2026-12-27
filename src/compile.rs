@@ -274,7 +274,7 @@ struct Compiler<'t> {
     /// In an action of a `\cdot`: how many nodes there were before it, and whether it is the second.
     composing: Option<(usize, bool)>,
     /// The contexts of instances.
-    instanced: HashSet<usize>,
+    in_instance: HashSet<usize>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -370,7 +370,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         given: None,
         may: 0,
         composing: None,
-        instanced: HashSet::new(),
+        in_instance: HashSet::new(),
         leveling: false,
         next: None,
         recursive: HashMap::new(),
@@ -1067,7 +1067,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let m = &t[module];
         self.ours.extend(self.sources[tree].own.then_some(ctx));
-        self.instanced.extend(with.map(|_| ctx));
+        self.in_instance.extend(with.map(|_| ctx));
         // A nested module sees what is around it.
         if module != t.main_module() {
             let outer = match with {
@@ -3023,7 +3023,7 @@ impl<'t> Compiler<'t> {
             return fault("`\\cdot` in an `ENABLED` or in the fairness can't be checked yet");
         }
         // What an instance has for a variable goes in before the primes do: the two actions share no names then.
-        if self.instanced.contains(&scope.ctx) {
+        if self.in_instance.contains(&scope.ctx) {
             return fault("`\\cdot` in a module that is instantiated can't be checked yet");
         }
         let around = (self.given, self.may, self.composing);
