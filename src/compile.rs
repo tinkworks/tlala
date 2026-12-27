@@ -1784,6 +1784,9 @@ impl<'t> Compiler<'t> {
                 self.node(Op::Apply, &[f, x])
             }
             Expr::Field(r, name) => {
+                if let Some(v) = self.of_run(r, t.word(name), scope)? {
+                    return Ok(self.constant(v));
+                }
                 let r = self.expr(r, scope)?;
                 let name = self.p.values.str(t.word(name));
                 self.node(Op::Field(name), &[r])
@@ -3100,6 +3103,23 @@ impl<'t> Compiler<'t> {
             Act::Let(_, a) | Act::Named(_, _, a) => self.only_guards(*a),
             _ => false,
         }
+    }
+
+    /// The field `name` of `r`, if that is `TLCGet("config")`: what TLC says there of the run. Those that say how TLC picks
+    /// its hash or where its files are have no answer here.
+    fn of_run(&mut self, r: ExprId, name: &str, scope: &Scope<'t>) -> Out<Option<Val>> {
+        let t = self.tree(scope.tree);
+        let Expr::Call(head, args) = t[r] else { return Ok(None) };
+        let config = t.list(args).next().is_some_and(|a| matches!(t[a], Expr::Str(s) if t.string(s) == "config"));
+        if !config || !matches!(self.resolve(head, scope)?, Bind::Builtin(Builtin::Lib(Lib::TlcGet))) {
+            return Ok(None);
+        }
+        Ok(match (name, self.config.run) {
+            ("mode", _) => Some(self.p.values.str("bfs")),
+            ("deadlock", Some((_, deadlock))) => Some(Val::bool(deadlock)),
+            ("worker", Some((workers, _))) => Some(self.p.values.int(i32::try_from(workers).unwrap_or(i32::MAX))),
+            _ => return fault(format!("TLCGet(\"config\").{name} can't be checked yet")),
+        })
     }
 
     /// `A \cdot B`.

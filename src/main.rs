@@ -177,13 +177,15 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
         }
     };
     let config_file = config;
-    let config = match config::parse(&text) {
+    let mut config = match config::parse(&text) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{}:{}: {}", config.display(), e.line, e.msg);
             return SYNTAX;
         }
     };
+    let deadlock = !no_deadlock && config.check_deadlock.unwrap_or(true);
+    config.run = Some((workers, deadlock));
     let (sources, by_name) = match modules::load(spec, module_name(spec).as_deref(), library) {
         Ok(s) => s,
         Err(modules::LoadError::Unreadable(path, e)) => {
@@ -241,7 +243,6 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     {
         eprintln!("{}:{line}: note: `{name}` isn't used, as there is a temporal property", config_file.display());
     }
-    let deadlock = !no_deadlock && config.check_deadlock.unwrap_or(true);
     let report = check::check(&p, &check::Options { workers, deadlock });
     let code = if let Some(fault) = &report.fault {
         println!("Error: {}", show(fault));

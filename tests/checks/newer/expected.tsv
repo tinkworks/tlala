@@ -24,3 +24,6 @@ Paths.missing.cfg	255	error		2
 Paths.missingparts.cfg	255	error		2
 Paths.missingpath.cfg	255	error		2
 Paths.primed.cfg	13	action property Primed		3
+Run.looks.cfg	11	deadlock		4
+Run.not.cfg	12	invariant Not		3
+Run.off.cfg	0	pass	4	0
