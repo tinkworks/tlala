@@ -2,6 +2,7 @@ config	exit	verdict	distinct	trace
 Environment.blank.cfg	76	error		3
 Environment.cfg	0	pass	4	0
 Environment.inside.cfg	0	pass	4	0
+Environment.insideall.cfg	75	error		0
 Environment.large.cfg	76	error		3
 Environment.number.cfg	76	error		3
 Environment.word.cfg	76	error		3
