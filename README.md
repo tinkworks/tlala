@@ -47,7 +47,8 @@ step of `Next`, after its conditions and with nothing after it; decimal numbers;
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
-PlusCal is read as a comment: translate it first.
+PlusCal is read as a comment: translate it first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
+here; TLC takes the steps of `A` for the state's own, and finds none.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
 
