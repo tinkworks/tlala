@@ -1450,16 +1450,11 @@ pub(crate) fn is_constant(p: &Program, n: NodeId) -> bool {
     reach.constant()
 }
 
-/// Whether what `n` uses has a definition in it that uses itself, or an action that does.
-pub(crate) fn uses_itself(p: &Program, n: NodeId) -> bool {
+/// Whether working out `n` may come to the node `to`, in it or in what it uses.
+pub(crate) fn comes_to(p: &Program, n: NodeId, to: NodeId) -> bool {
     let mut reach = Reach::new(p);
     reach.node(n);
-    reach.unsteady
-        || reach.funcs.iter().any(|&f| {
-            let mut own = Reach::new(p);
-            own.node(p.funcs[f as usize].body);
-            own.funcs.contains(&f)
-        })
+    reach.nodes.contains(&to)
 }
 
 /// Finds which variables a part of a program can read, and whether it is the same each time.

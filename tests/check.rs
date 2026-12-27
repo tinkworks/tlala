@@ -271,6 +271,20 @@ fn a_filter_of_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
     assert_eq!((out.status.code(), distinct(&text(&out)).as_deref()), (Some(0), Some("1024")), "{}", text(&out));
 }
 
+/// A bound that uses a recursive definition is one like any other, if it doesn't come to the same filter again.
+#[test]
+fn a_recursive_definition_is_a_bound() {
+    let spec = format!(
+        "{HEAD}VARIABLE x\nInit == x = 2\n\
+        RECURSIVE Down(_)\nDown(n) == IF n = 0 THEN {{}} ELSE Down(n - 1) \\cup {{n}}\nNext == \\E s \\in SUBSET (1..60) : s \\subseteq Down(x) /\\ x \\in s /\\ x' = 5 - x\n\
+        Loop == \\E E \\in SUBSET (1..30) : E \\subseteq Down(x) /\\ x \\notin E\n\
+        Of == \\E E \\in SUBSET Down(30) : {{x}} \\subseteq E /\\ E \\subseteq {{x}}\n\
+        Filter == Cardinality({{E \\in SUBSET (1..30) : E \\subseteq Down(x)}}) = 2 ^ x\n====\n"
+    );
+    let out = check_text("recursive-bound", &spec, "INIT Init\nNEXT Next\nINVARIANTS Loop Of Filter\n");
+    assert!(out.status.success() && text(&out).contains("2 distinct states"), "{}", text(&out));
+}
+
 /// TLC doesn't get through these in time. What the loop's body works out first, and is asked again after it, is still
 /// its own. And a definition that goes through itself is an error, not the end of the stack.
 #[test]
