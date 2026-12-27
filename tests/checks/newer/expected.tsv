@@ -34,6 +34,13 @@ Environment.insideall.cfg	75	error		0
 Environment.large.cfg	76	error		3
 Environment.number.cfg	76	error		3
 Environment.word.cfg	76	error		3
+Files.below.cfg	12	invariant Below		3
+Files.cfg	0	pass	4	0
+Files.lines.cfg	76	error		2
+Files.missing.cfg	76	error		2
+Files.named.cfg	76	error		3
+Files.null.cfg	76	error		2
+Files.number.cfg	76	error		2
 Later.below.cfg	12	invariant Below		3
 Later.cfg	0	pass	3	0
 Later.odd.cfg	12	invariant Other		4

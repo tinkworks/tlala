@@ -1934,6 +1934,10 @@ impl Program {
                 Some(n) => vals.int(n),
                 None => return fault(format!("atoi of {}, which isn't a string that is a number", vals.show(a))),
             },
+            Lib::JsonFile | Lib::JsonLines => match vals.as_str(a) {
+                Some(path) => crate::json::file(vals, path, l == Lib::JsonLines)?,
+                None => return fault(format!("{} isn't a string that names a file", vals.show(a))),
+            },
             Lib::JavaTime => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 vals.int(i32::try_from(now & 0x7FFF_FFFF).unwrap_or(0))

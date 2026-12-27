@@ -24,8 +24,8 @@ where `TLCGet("stats")` has the numbers of the check. It reads all of TLC's conf
 Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
-reads it. Of what those read, write or run, only the environment (`IOEnv`) is there: the rest is an error where a check comes
-to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
+reads it. Of what those read, write or run, only the environment (`IOEnv`) and files of JSON
+(`JsonDeserialize` and `ndJsonDeserialize`) are there: the rest is an error where a check comes to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.
@@ -57,6 +57,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 
 - A set that can't be listed equals itself (`(Nat \cup {1}) = (Nat \cup {1})`), where TLC fails. `[{} -> {}]` and
   `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
+- A file of JSON is looked for from the folder that the check runs in, as in TLC. It must be JSON in UTF-8, at most 1000 levels deep, with integers of 32 bits
+  and no half of a surrogate pair: TLC 1.8 takes `[a, 'b']` too, and reads `1.5` as 1 and `2147483648` as
+  a negative number.
 - A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
   states and the depth are the same, but `TLCGet("stats").generated` may be lower.
 - `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.

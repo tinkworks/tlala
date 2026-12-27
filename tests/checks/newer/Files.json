@@ -1,0 +1,6 @@
+{
+  "empty": {}, "none": [],
+  "nested": {"0": 0, "1": [true, false, [-1]]},
+  "twice": 1, "twice": 2,
+  "name": "\u0041é"
+}

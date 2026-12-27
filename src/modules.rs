@@ -115,6 +115,8 @@ pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
         "RandomPick" => Some(Builtin::Lib(Lib::RandomPick)),
         "IOEnvCode" => Some(Builtin::Env),
         "atoiCode" => Some(Builtin::Lib(Lib::Atoi)),
+        "JsonDeserializeCode" => Some(Builtin::Lib(Lib::JsonFile)),
+        "ndJsonDeserializeCode" => Some(Builtin::Lib(Lib::JsonLines)),
         _ => None,
     }
 }

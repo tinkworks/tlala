@@ -70,6 +70,9 @@ pub(crate) enum Lib {
     JavaTime,
     /// `atoi(str)` of the community's `IOUtils`.
     Atoi,
+    /// `JsonDeserialize(path)` and `ndJsonDeserialize(path)` of the community's `Json`: a file is taken to stay as it is.
+    JsonFile,
+    JsonLines,
 }
 
 impl Lib {

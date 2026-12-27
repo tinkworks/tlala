@@ -9,6 +9,10 @@ fn checks() -> PathBuf {
 
 fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
     let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    // A spec that reads a file names it from the folder that the check runs in.
+    if let Some(folder) = spec.parent().filter(|f| f.is_absolute()) {
+        run.current_dir(folder);
+    }
     run.arg("check").arg(spec).arg("--config").arg(config).args(["--workers", "2"]).args(more).output().expect("run tlala")
 }
 
@@ -650,6 +654,17 @@ fn what_tlc_reads_otherwise_is_refused() {
         assert_eq!(out.status.code(), Some(5), "{test}: {all}");
         assert!(all.contains(said), "{test}: {all}");
     }
+}
+
+#[test]
+fn a_file_that_is_not_utf_8_is_an_error() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-utf-8.json");
+    std::fs::write(&file, b"[\"\xff\"]").expect("write the file");
+    let json = std::fs::read_to_string(checks().join("newer/Json.tla")).expect("read the module");
+    let spec = format!("{HEAD}INSTANCE Json\nASSUME JsonDeserialize({:?}) = <<>>\n====\n", file.display().to_string());
+    let out = check_texts("not-utf-8", &spec, "", &[("Json", &json)]);
+    let said = text(&out);
+    assert!(out.status.code() == Some(5) && said.contains("isn't UTF-8"), "{said}");
 }
 
 /// Where README.md says that tlala's answer isn't TLC's.

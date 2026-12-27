@@ -49,6 +49,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,
   operators written out where they are used, and each action is split from what it tests.
   `src/inputs.rs` finds what each part reads, so that `src/eval.rs` works a part out once for the same inputs.
+- `src/json.rs`: files of JSON as values, for the CommunityModules' `Json`.
 - `src/value.rs`, `src/table.rs`: values. Equal values have one number, so comparing them is comparing
   numbers, and sets are sorted in TLC's order. Large sets (`SUBSET S`, `Nat`) stay unwritten until listed.
 - `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A state is kept
