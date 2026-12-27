@@ -265,8 +265,33 @@ fn wanted(tree: &Tree) -> Vec<&str> {
     names
 }
 
-fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
-    let src = std::fs::read(path).map_err(|e| LoadError::Unreadable(path.to_owned(), e))?;
+/// The lines of the module `name` in a file of several, or nothing: as TLC 1.8 finds one, by a line that starts it and
+/// has nothing else, up to a line that starts with `====`. The lines before it are empty, so that each keeps its number.
+fn later(file: &[u8], name: &str) -> Option<Vec<u8>> {
+    let lines: Vec<&[u8]> = file.split_inclusive(|&b| b == b'\n').collect();
+    let from = lines.iter().position(|l| starts(l, name))?;
+    let to = lines[from..].iter().position(|l| l.starts_with(b"====")).map_or(lines.len(), |n| from + n + 1);
+    Some([vec![b'\n'; from], lines[from..to].concat()].concat())
+}
+
+/// Whether the line is `---- MODULE name ----` and no more.
+fn starts(line: &[u8], name: &str) -> bool {
+    let Ok(line) = std::str::from_utf8(line) else { return false };
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let space = |c: char| matches!(c, ' ' | '\t' | '\x0b' | '\x0c');
+    let inside = line.trim_start_matches('-');
+    let Some(named) = inside.trim_start_matches(space).strip_prefix("MODULE") else { return false };
+    let Some(after) = named.trim_start_matches(space).strip_prefix(name) else { return false };
+    let end = after.trim_start_matches(space);
+    line.len() - inside.len() >= 4 && named.starts_with(space) && end.len() >= 3 && end.bytes().all(|b| b == b'-')
+}
+
+fn bytes(path: &Path) -> Result<Vec<u8>, LoadError> {
+    std::fs::read(path).map_err(|e| LoadError::Unreadable(path.to_owned(), e))
+}
+
+fn read(path: &Path, name: Option<&str>, src: Vec<u8>) -> Result<Tree, LoadError> {
     let tree = parser::parse(src, name).map_err(|e| LoadError::Wrong(path.to_owned(), e))?;
     // One is looked for by its name alone.
     let all = tree.modules();
@@ -279,9 +304,10 @@ fn read(path: &Path, name: Option<&str>) -> Result<Tree, LoadError> {
 }
 
 /// The spec in `path`, first, and every module it needs, by name: from the same folder, or else from the first
-/// of the folders of `library` that has it.
+/// of the folders of `library` that has it, or else from further down in `path` itself.
 pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
-    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name)?, own: false }];
+    let main = bytes(path)?;
+    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name, main.clone())?, own: false }];
     let mut by_name = HashMap::new();
     by_name.insert(sources[0].tree.text(sources[0].tree.module().name).to_owned(), 0);
     let mut at = 0;
@@ -294,12 +320,14 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
             let file = format!("{name}.tla");
             let mut files = std::iter::once(path.with_file_name(&file)).chain(library.iter().map(|dir| dir.join(&file)));
             let source = if let Some(file) = files.find(|f| f.exists()) {
-                let tree = read(&file, Some(&name))?;
+                let tree = read(&file, Some(&name), bytes(&file)?)?;
                 Source { path: file, tree, own: false }
             } else if let Some(text) = bundled(&name) {
                 let path = PathBuf::from(format!("tlala's {name}.tla"));
                 let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
                 Source { path, tree, own: true }
+            } else if let Some(text) = later(&main, &name) {
+                Source { path: path.to_owned(), tree: read(path, Some(&name), text)?, own: false }
             } else {
                 return Err(LoadError::Missing(name, sources[at].path.clone()));
             };

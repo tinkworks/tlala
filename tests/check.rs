@@ -59,6 +59,43 @@ fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
 }
 
+/// What TLC 1.7.4 can't check: the answers are those of a newer TLC, which `compare/small.py --newer` records.
+#[test]
+fn newer_specs_have_a_newer_tlcs_answers() {
+    all_have_tlcs_answers(&checks().join("newer"));
+}
+
+/// Of the modules in one file, a later one is found where no file has its name, and its errors have their own line.
+#[test]
+fn a_later_module_of_the_file_is_the_last_that_is_looked_for() {
+    let spec = |second: &str| {
+        format!(
+            "---- MODULE T ----\nEXTENDS Second\nVARIABLE x\nInit == x = second\nNext == x' = x\nIs == x = 1\n====\n\n\
+             -----  MODULE Second ----\n{second}\n====\nnot TLA+\n"
+        )
+    };
+    let config = "INIT Init\nNEXT Next\nINVARIANT Is\n";
+    for (second, more, exit, says) in [
+        ("second == 1", None, 0, "1 distinct states found"),
+        ("second == 1", Some("---- MODULE Second ----\nsecond == 2\n====\n"), 12, "Is is violated"),
+        ("second == == 1", None, 1, "T.tla:10:"),
+        ("second == third", None, 1, "T.tla:10:"),
+    ] {
+        let more: Vec<_> = more.into_iter().map(|m| ("Second", m)).collect();
+        let out = check_texts("later", &spec(second), config, &more);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{second}: {said}");
+        assert!(said.contains(says), "{second}: {said}");
+    }
+    for (line, exit) in
+        [("---- MODULE Second --", 4), ("--- MODULE Second ----", 4), ("  ---- MODULE Second ----", 4), ("----MODULE\tSecond----\r", 0)]
+    {
+        let spec = spec("second == 1").replace("-----  MODULE Second ----", line);
+        let out = check_text("later-line", &spec, config);
+        assert_eq!(out.status.code(), Some(exit), "{line}: {}", text(&out));
+    }
+}
+
 /// The same for the specs that tlala is for, in tests/specs. Not here, as it takes seconds: reseetz's
 /// `ReceiptProtocol`, and mek's `Provenance.deep.cfg` (compare/README.md).
 #[test]
