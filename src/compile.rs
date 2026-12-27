@@ -1067,7 +1067,6 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let m = &t[module];
         self.ours.extend(self.sources[tree].own.then_some(ctx));
-        self.in_instance.extend(with.map(|_| ctx));
         // A nested module sees what is around it.
         if module != t.main_module() {
             let outer = match with {
@@ -1212,6 +1211,7 @@ impl<'t> Compiler<'t> {
         if self.inner.contains(&of) {
             self.inner.insert(ctx);
         }
+        self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(with))?;
         Ok(ctx)
     }
@@ -1261,6 +1261,7 @@ impl<'t> Compiler<'t> {
         if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
             return fault("an instance in a LET of a module within this one: SANY fails for that");
         }
+        self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(&with))?;
         self.note_moved(ctx, &with);
         Ok(ctx)
@@ -3028,7 +3029,7 @@ impl<'t> Compiler<'t> {
         }
         let around = (self.given, self.may, self.composing);
         (self.given, self.may) = (around.0.map(|_| 0), 0);
-        let mut one = |c: &mut Self, e, second| {
+        let one = |c: &mut Self, e, second| {
             c.composing = Some((c.p.nodes.len(), second));
             c.act(e, scope, false, false)
         };
