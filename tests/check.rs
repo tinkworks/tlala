@@ -521,6 +521,7 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
+        ("set-pause", format!("{HEAD}ASSUME TLCSet(\"pause\", TRUE)\n====\n"), "", 5, "TLCSet(\"pause\", ..) can't be checked yet"),
         ("post-alone", SPEC.to_owned(), "POSTCONDITION OK\n", 5, "no behavior to check it after"),
         ("post-reads", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "T.tla:6:7: "),
         (
@@ -597,6 +598,17 @@ fn what_tlc_reads_otherwise_is_refused() {
     }
 }
 
+#[test]
+fn a_file_that_is_not_utf_8_is_an_error() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-utf-8.json");
+    std::fs::write(&file, b"[\"\xff\"]").expect("write the file");
+    let json = "---- MODULE Json ----\nJsonDeserialize(path) == path\n====\n";
+    let spec = format!("{HEAD}INSTANCE Json\nASSUME JsonDeserialize({:?}) = <<>>\n====\n", file.display().to_string());
+    let out = check_texts("not-utf-8", &spec, "", &[("Json", json)]);
+    let said = text(&out);
+    assert!(out.status.code() == Some(5) && said.contains("isn't UTF-8"), "{said}");
+}
+
 /// Where README.md says that tlala's answer isn't TLC's.
 #[test]
 fn what_differs_from_tlc_is_as_the_readme_says() {
@@ -652,6 +664,40 @@ fn a_set_that_cannot_be_listed_leaves_nothing_behind() {
 fn an_error_in_comparing_a_subscript_has_its_place() {
     let out = check(&checks().join("Unlike.tla"), &checks().join("Unlike.turned.cfg"), &[]);
     assert!(text(&out).contains("Unlike.tla:9:47: can't compare"), "{}", text(&out));
+}
+
+/// Registers are the same whatever `--workers` says, on levels large enough for several threads.
+#[test]
+fn registers_do_not_depend_on_the_threads() {
+    let spec = format!(
+        "{HEAD}VARIABLE x\nASSUME TLCSet(1, 0) /\\ TLCSet(2, FALSE)\nInit == x \\in 0..999\nNext == x < 1000 /\\ x' = x + 1000\n\
+         Spec == Init /\\ [][Next]_x\nMark == TLCSet(1, TLCGet(1) + 1) /\\ IF x = 1999 THEN TLCSet(2, TRUE) ELSE TRUE\n\
+         Seen == TLCGet(2) /\\ TLCGet(1) = 2000\nNotSeen == ~TLCGet(2)\n\
+         Steps == x < 1000 /\\ x' = x + 1000 /\\ TLCSet(1, TLCGet(1) + 1)\nTimes == Init /\\ [][Steps]_x\nStepped == TLCGet(1) = 1000\n\
+         Stays == <>[](x >= 0)\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
+    );
+    for (config, code, says) in [
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPOSTCONDITION Seen\n", 0, "No error"),
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPOSTCONDITION NotSeen\n", 10, "Postcondition NotSeen is false"),
+        ("SPECIFICATION Times\nPOSTCONDITION Stepped\n", 0, "No error"),
+        // The view has the steps worked out once more for the property.
+        ("SPECIFICATION Times\nVIEW x\nPROPERTY Stays\nPOSTCONDITION Stepped\n", 0, "No error"),
+        ("SPECIFICATION Spec\nPROPERTY Sets\nPOSTCONDITION Seen\n", 5, "`TLCSet` in a temporal property"),
+    ] {
+        for workers in ["1", "4"] {
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-registers");
+            check_text("registers", &spec, &format!("{config}CHECK_DEADLOCK FALSE\n"));
+            let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+                .arg("check")
+                .arg(dir.join("T.tla"))
+                .args(["--workers", workers])
+                .output()
+                .expect("run tlala");
+            let said = text(&out);
+            assert_eq!(out.status.code(), Some(code), "{config} {workers}: {said}");
+            assert!(said.contains(says), "{config} {workers}: {said}");
+        }
+    }
 }
 
 /// How many threads look makes no difference to the answer, nor to how much there is.

@@ -41,7 +41,7 @@ fn read(vals: &Values, text: &str, lines: bool) -> Out<Result<Val, (usize, Strin
     }
     let mut all = Vec::new();
     for (i, line) in text.split('\n').enumerate() {
-        if line.trim().is_empty() {
+        if line.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r')) {
             continue;
         }
         match parse(line) {
@@ -304,6 +304,8 @@ mod tests {
             assert!(said.starts_with(&format!("{line}: ")) && said.contains(msg), "{text:?}: {said}");
         }
         assert!(shown("1\n\n[", true).starts_with("3: "), "{}", shown("1\n\n[", true));
+        // Only what Java's `trim` cuts makes a line empty.
+        assert!(shown("1\n\u{a0}\n2", true).starts_with("2: "), "{}", shown("1\n\u{a0}\n2", true));
         let deep = |n: usize| "[".repeat(n) + &"]".repeat(n);
         assert!(shown(&deep(1000), false).starts_with("<<<<"));
         assert!(shown(&deep(1002), false).contains("inside each other"));
