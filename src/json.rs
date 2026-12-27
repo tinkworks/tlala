@@ -1,4 +1,4 @@
-//! Reads JSON as the `Json` module of the CommunityModules does: an array is a sequence, an object a record.
+//! Reads JSON as the `Json` module of the `CommunityModules` does: an array is a sequence, an object a record.
 //! TLC also reads what isn't JSON, like `[a, 'b']`, and cuts `1.5` to `1`: both are errors here.
 
 use crate::value::{Out, Val, Values, fault};
@@ -142,12 +142,11 @@ impl Parser<'_> {
                     return self.fail("`:`");
                 }
                 let is = self.value(depth + 1)?;
-                match places.get(&name) {
-                    Some(&at) => all[at].1 = is,
-                    None => {
-                        places.insert(name.clone(), all.len());
-                        all.push((name, is));
-                    }
+                if let Some(&at) = places.get(&name) {
+                    all[at].1 = is;
+                } else {
+                    places.insert(name.clone(), all.len());
+                    all.push((name, is));
                 }
                 if self.take("}") {
                     return Ok(Json::Object(all));
