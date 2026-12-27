@@ -4,7 +4,7 @@
 //! spec asks about it was asked before.
 
 use crate::lexer::small;
-use crate::program::{Act, ActId, INPUTS, Input, Lib, Node, NodeId, Op, Program, VARS};
+use crate::program::{Act, ActId, INPUTS, Input, Node, NodeId, Op, Program, VARS};
 use crate::value::{Out, fault};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -102,10 +102,8 @@ impl Finder<'_> {
                 let func = &self.p.funcs[f as usize];
                 all.add(&Needs { slots: (func.params..func.params + func.captured).collect(), cost: WORTH, ..Needs::default() });
             }
-            Op::Lib(Lib::Print | Lib::PrintT | Lib::TlcGet | Lib::TlcSet | Lib::RandomElement | Lib::RandomPick | Lib::JavaTime)
-            | Op::Fail(_) => {
-                all.impure = true;
-            }
+            Op::Lib(l) if !l.is_steady() => all.impure = true,
+            Op::Fail(_) => all.impure = true,
             Op::Subsets | Op::Functions | Op::Records(_) | Op::Product | Op::Union | Op::Range => all.cost = all.cost.saturating_add(8),
             Op::Enabled(a) => {
                 let mut act = self.act(a);

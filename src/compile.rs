@@ -270,6 +270,8 @@ struct Compiler<'t> {
     given: Option<u128>,
     /// Those that it may give one: all, in the body of a step that uses itself.
     may: u128,
+    /// Whether what is compiled is of an `Init`.
+    starting: bool,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -363,6 +365,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         enabled: None,
         given: None,
         may: 0,
+        starting: false,
         leveling: false,
         next: None,
         recursive: HashMap::new(),
@@ -445,8 +448,9 @@ impl<'t> Compiler<'t> {
             }
             self.holds_or_varies("the specification, whose first state", *e, s)?;
         }
-        self.given = Some(0);
+        (self.given, self.starting) = (Some(0), true);
         self.p.init = self.root(|c| c.one_by_one(&init, true))?;
+        self.starting = false;
         if let Some((e, s)) = next.first() {
             self.next = Some(self.behind(*e, s)?);
             self.p.next = Some(self.root(|c| c.act(*e, s, false, true))?);
@@ -1801,7 +1805,7 @@ impl<'t> Compiler<'t> {
                 self.node(Op::Case(other.is_some()), &parts)
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope, false)?;
+                let (inside, lets) = self.let_scope(defs, scope, false, false)?;
                 let body = self.expr(body, &inside)?;
                 self.let_node(&lets, body)
             }
@@ -2212,10 +2216,12 @@ impl<'t> Compiler<'t> {
     }
 
     /// Binds a name to `node`, whose value is kept in a slot unless it is there already. An `Init` gives its
-    /// variables one value after another, so there what reads them is worked out at each use.
+    /// variables one value after another, so there what reads them is worked out at each use. In an `ENABLED` TLC
+    /// keeps nothing, nor what reads variables in a condition of an `Init`, which shows where it isn't the same each time.
     fn kept(&mut self, node: NodeId, of: Rc<Closure<'t>>, init: bool, lets: &mut Vec<u32>) -> Bind<'t> {
         let node = match self.p.nodes[node as usize].op {
             _ if init && self.reads_variables(node) => node,
+            _ if !self.is_steady(node) && (self.enabled.is_some() || self.in_init() && self.reads_variables(node)) => node,
             Op::Const(_) | Op::Slot(_) | Op::Lazy(_) | Op::Var(_) | Op::Prime(_) => node,
             _ => {
                 let slot = self.slots(1);
@@ -2226,16 +2232,31 @@ impl<'t> Compiler<'t> {
         Bind::Lazy(self.frame(), node, of)
     }
 
+    /// Whether what is compiled is a part of `Init` itself: a function that it calls is also for what isn't.
+    fn in_init(&self) -> bool {
+        self.starting && self.frames.len() == 1
+    }
+
     /// Whether the value of `node` may depend on the variables. It looks at what was compiled, for
     /// [`Compiler::level`] doesn't say what a value bound to a node reads.
     fn reads_variables(&self, node: NodeId) -> bool {
+        self.has(node, |op| matches!(op, Op::Var(_) | Op::Enabled(_)))
+    }
+
+    /// Whether `node` says the same each time that it is worked out in one state, and does nothing else.
+    fn is_steady(&self, node: NodeId) -> bool {
+        !self.has(node, |op| matches!(op, Op::Lib(l) if !l.is_steady()))
+    }
+
+    /// Whether `node`, or a function that it calls, has a part that is `what`.
+    fn has(&self, node: NodeId, what: impl Fn(Op) -> bool) -> bool {
         let (mut todo, mut seen) = (vec![node], HashSet::new());
         while let Some(n) = todo.pop() {
             if !seen.insert(n) {
                 continue;
             }
             match self.p.nodes[n as usize].op {
-                Op::Var(_) | Op::Enabled(_) => return true,
+                op if what(op) => return true,
                 Op::Call(f) | Op::CallSelf(f) => todo.push(self.p.funcs[f as usize].body),
                 _ => {}
             }
@@ -2300,7 +2321,7 @@ impl<'t> Compiler<'t> {
 
     /// The scope inside a `LET`, and the slots that keep the values of its definitions. `init` is whether its
     /// body is a part of an `Init` (see [`Compiler::kept`]).
-    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
+    fn let_scope(&mut self, defs: List<LetPartId>, scope: &Scope<'t>, act: bool, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
         let t = self.tree(scope.tree);
         let mut inside = self.declared(defs, scope);
         let mut lets = Vec::new();
@@ -2320,7 +2341,9 @@ impl<'t> Compiler<'t> {
                 Bind::Op(of)
             } else {
                 let node = self.body(body, &inside)?;
-                self.kept(node, of, init, &mut lets)
+                // Around an action or a part of an `Init` TLC doesn't keep it: a register, or what is random, is asked
+                // for again at each use.
+                if act && !self.is_steady(node) { Bind::Lazy(self.frame(), node, of) } else { self.kept(node, of, init, &mut lets) }
             };
             inside = after.with(name, bind);
         }
@@ -3058,7 +3081,7 @@ impl<'t> Compiler<'t> {
                 Ok(self.add_act(Act::Case(all, other)))
             }
             Expr::Let(defs, body) => {
-                let (inside, lets) = self.let_scope(defs, scope, init)?;
+                let (inside, lets) = self.let_scope(defs, scope, true, init)?;
                 let body = self.act(body, &inside, init, spine)?;
                 Ok(self.let_act(&lets, body))
             }
