@@ -13,5 +13,6 @@ Below == x < Size
 Word == x < 2 \/ atoi("a") = 1
 Blank == x < 2 \/ atoi(" 1") = 1
 Large == x < 2 \/ atoi("2147483648") = 1
+Inside == LET IO == INSTANCE IOUtils IN IO!atoi(ToString(x)) = x /\ "PATH" \in DOMAIN IO!IOEnv
 Number == x < 2 \/ atoi(1) = 1
 ====

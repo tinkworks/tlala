@@ -128,6 +128,9 @@ fn code_for(name: &str) -> Option<&'static str> {
         "IOUtils" => Some(include_str!("modules/IOUtils.tla")),
         "CSV" => Some(include_str!("modules/CSV.tla")),
         "Json" => Some(include_str!("modules/Json.tla")),
+        "Statistics" => Some(include_str!("modules/Statistics.tla")),
+        "GraphViz" => Some(include_str!("modules/GraphViz.tla")),
+        "SVG" => Some(include_str!("modules/SVG.tla")),
         _ => None,
     }
 }
@@ -295,7 +298,9 @@ fn used(tree: &Tree) -> Vec<&str> {
 
 /// Whether a spec's modules use the standard module `name`, or one of those that they use does.
 pub(crate) fn uses(sources: &[Source], name: &str) -> bool {
-    let mut all: Vec<&str> = sources.iter().flat_map(|s| used(&s.tree)).collect();
+    // What tlala has in place of a module's definitions isn't the spec's.
+    let ours = |at| sources.iter().any(|s| s.code == Some(at));
+    let mut all: Vec<&str> = sources.iter().enumerate().filter(|&(at, _)| !ours(at)).flat_map(|(_, s)| used(&s.tree)).collect();
     let mut at = 0;
     while at < all.len() {
         let more = standard_names(all[at]).1.iter().filter(|m| !all.contains(m)).copied().collect::<Vec<_>>();
