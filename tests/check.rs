@@ -266,23 +266,24 @@ fn a_set_with_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
 fn a_filter_of_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
     let spec = "---- MODULE T ----\nEXTENDS FiniteSets, Integers\nVARIABLE x\nNodes == 1..5\n\
         Pairs == {E \\in SUBSET (SUBSET Nodes) : \\A e \\in E : Cardinality(e) = 2}\n\
-        Init == x \\in Pairs\nNext == UNCHANGED x\nKept == Cardinality(Pairs) = 1024 /\\ x \\in Pairs\n====\n";
+        Init == x \\in Pairs /\\ Cardinality(Pairs) = 1024\nNext == UNCHANGED x\nKept == x \\in Pairs\n====\n";
     let out = check_text("filter-between", spec, "INIT Init\nNEXT Next\nINVARIANT Kept\n");
     assert_eq!((out.status.code(), distinct(&text(&out)).as_deref()), (Some(0), Some("1024")), "{}", text(&out));
 }
 
-/// A bound that uses a recursive definition is one like any other, if it doesn't come to the same filter again.
+/// TLC doesn't get through these in time. A bound may read what is bound around the filter, and use a recursive
+/// definition.
 #[test]
-fn a_recursive_definition_is_a_bound() {
+fn a_large_filter_in_init_has_bounds_of_any_kind() {
     let spec = format!(
-        "{HEAD}VARIABLE x\nInit == x = 2\n\
-        RECURSIVE Down(_)\nDown(n) == IF n = 0 THEN {{}} ELSE Down(n - 1) \\cup {{n}}\nNext == \\E s \\in SUBSET (1..60) : s \\subseteq Down(x) /\\ x \\in s /\\ x' = 5 - x\n\
-        Loop == \\E E \\in SUBSET (1..30) : E \\subseteq Down(x) /\\ x \\notin E\n\
-        Of == \\E E \\in SUBSET Down(30) : {{x}} \\subseteq E /\\ E \\subseteq {{x}}\n\
-        Filter == Cardinality({{E \\in SUBSET (1..30) : E \\subseteq Down(x)}}) = 2 ^ x\n====\n"
+        "{HEAD}VARIABLES x, n\nRECURSIVE Down(_)\nDown(i) == IF i = 0 THEN {{}} ELSE Down(i - 1) \\cup {{i}}\n\
+        Upto(i) == Cardinality({{E \\in SUBSET (1..30) : E \\subseteq Down(i)}})\n\
+        Init == \\E i \\in 1..3 : /\\ x \\in {{E \\in SUBSET (1..30) : E \\subseteq Down(i) /\\ i \\in E}}\n\
+        \x20                       /\\ n = Upto(i)\n\
+        Next == UNCHANGED <<x, n>>\nInv == n = 2 ^ (CHOOSE i \\in x : \\A j \\in x : j <= i)\n====\n"
     );
-    let out = check_text("recursive-bound", &spec, "INIT Init\nNEXT Next\nINVARIANTS Loop Of Filter\n");
-    assert!(out.status.success() && text(&out).contains("2 distinct states"), "{}", text(&out));
+    let out = check_text("filter-any-bound", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+    assert!(out.status.success() && text(&out).contains("7 distinct states"), "{}", text(&out));
 }
 
 /// TLC doesn't get through these in time. What the loop's body works out first, and is asked again after it, is still
@@ -290,16 +291,17 @@ fn a_recursive_definition_is_a_bound() {
 #[test]
 fn a_definition_of_a_large_filter_is_gone_through_where_it_is_used() {
     let spec = format!(
-        "{HEAD}VARIABLE x\nInit == x = 0\nNext == UNCHANGED x\nPairs == {{E \\in SUBSET (1..30) : E \\subseteq 1..2}}\n\
+        "{HEAD}VARIABLE x\nNext == UNCHANGED x\nPairs == {{E \\in SUBSET (1..30) : E \\subseteq 1..2}}\n\
         Kept == LET D == {{n \\in Nat : n > x}}\n            G == {{n \\in Nat : n > x + 5}}\n\
         \x20       IN (\\A E \\in Pairs : x + 1 \\in D) /\\ x + 1 \\notin G /\\ x + 1 \\in D\n\
         Nested == Cardinality({{<<E, F>> : E \\in Pairs, F \\in Pairs}}) = 16 /\\ Cardinality(Pairs) = 4 + x\n\
-        RECURSIVE Own\nOwn == {{E \\in SUBSET (1..30) : E \\subseteq 1..2 /\\ \\E F \\in Own : F = E}}\nItself == \\E E \\in Own : x = 0\n\
-        ====\n"
+        Init == x = 0 /\\ Kept /\\ Nested\n\
+        RECURSIVE Own\nOwn == {{E \\in SUBSET (1..30) : E \\subseteq 1..2 /\\ \\E F \\in Own : F = E}}\n\
+        Itself == x = 0 /\\ \\E E \\in Own : x = 0\n====\n"
     );
-    let out = check_text("kept-in-place", &spec, "INIT Init\nNEXT Next\nINVARIANT Kept\nINVARIANT Nested\n");
-    assert!(out.status.success(), "{}", text(&out));
-    let out = check_text("kept-itself", &spec, "INIT Init\nNEXT Next\nINVARIANT Itself\n");
+    let out = check_text("kept-in-place", &spec, "INIT Init\nNEXT Next\n");
+    assert!(out.status.success() && text(&out).contains("1 distinct state"), "{}", text(&out));
+    let out = check_text("kept-itself", &spec, "INIT Itself\nNEXT Next\n");
     assert!(text(&out).contains("Error: ") && out.status.code().is_some_and(|c| c > 0), "{}", text(&out));
 }
 

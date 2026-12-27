@@ -1450,13 +1450,6 @@ pub(crate) fn is_constant(p: &Program, n: NodeId) -> bool {
     reach.constant()
 }
 
-/// Whether working out `n` may come to the node `to`, in it or in what it uses.
-pub(crate) fn comes_to(p: &Program, n: NodeId, to: NodeId) -> bool {
-    let mut reach = Reach::new(p);
-    reach.node(n);
-    reach.nodes.contains(&to)
-}
-
 /// Finds which variables a part of a program can read, and whether it is the same each time.
 struct Reach<'p> {
     p: &'p Program,

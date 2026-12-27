@@ -139,6 +139,7 @@ Kept.wrong.cfg	75	error		0
 KeptLarge.cfg	0	pass	32	0
 KeptLarge.changing.cfg	75	error		0
 KeptLarge.cheap.cfg	0	pass	32	0
+KeptLarge.early.cfg	0	pass	32	0
 KeptLarge.ends.cfg	0	pass	32	0
 KeptLarge.endsset.cfg	0	pass	32	0
 KeptLarge.fails.cfg	75	error		0
@@ -150,6 +151,7 @@ KeptLarge.firstfails.cfg	75	error		0
 KeptLarge.model.cfg	75	error		0
 KeptLarge.never.cfg	0	pass	32	0
 KeptLarge.number.cfg	75	error		0
+KeptLarge.rare.cfg	12	invariant Safe		2
 KeptLarge.texts.cfg	75	error		0
 KeptLarge.twice.cfg	75	error		0
 KeptLarge.unneeded.cfg	0	pass	32	0

@@ -86,8 +86,10 @@ pub(crate) struct Worker {
     depth: u32,
     /// How many definitions of a filter it is going through, one inside the other.
     through: u32,
-    /// Whether what it works out may not be needed: see [`Worker::early`].
-    ahead: bool,
+    /// Whether a loop over a filter of too many subsets to list goes through those between its bounds. Only in `Init`:
+    /// anywhere else, what fails for being too large may be passed over for something else that is found, and going
+    /// through it could take forever. And not [`early`](Worker::early).
+    narrows: bool,
     /// Why arguments that are in use failed.
     failed: Vec<Arc<Fault>>,
     /// Why the constant definitions that can't be written out have no value, by their number.
@@ -157,7 +159,7 @@ impl Worker {
             asked: vec![(0, 0); 2 * p.memos.len()],
             depth: 0,
             through: 0,
-            ahead: false,
+            narrows: false,
             failed: Vec::new(),
             constants: HashMap::new(),
             named: ActId::MAX,
@@ -206,12 +208,11 @@ impl Worker {
         self.failed.get(i).map_or_else(|| Fault::new("an argument failed"), |e| Box::new((**e).clone()))
     }
 
-    /// Does what may not be needed, and whose failure is no error unless it is. No filter of too many subsets to list is
-    /// gone through there: that could take forever, for nothing.
+    /// Does what may not be needed, and whose failure is no error unless it is.
     fn early<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let before = std::mem::replace(&mut self.ahead, true);
+        let before = std::mem::replace(&mut self.narrows, false);
         let done = f(self);
-        self.ahead = before;
+        self.narrows = before;
         done
     }
 
@@ -231,7 +232,7 @@ impl Worker {
         self.stack.clear();
         self.depth = 0;
         self.through = 0;
-        self.ahead = false;
+        self.narrows = false;
         self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
@@ -259,6 +260,7 @@ impl Program {
     pub(crate) fn initial(&self, w: &mut Worker, root: Root, found: &mut Found) -> Out<()> {
         w.enter(root.frame);
         w.state.fill(UNSET);
+        w.narrows = true;
         self.act::<true>(w, root.id, None, &mut |w| {
             self.whole(&w.state, "Init")?;
             found(w)
@@ -295,7 +297,7 @@ impl Program {
     /// The arguments that a named action has now, for a counterexample.
     pub(crate) fn arguments(&self, w: &mut Worker, args: &[(String, NodeId)]) -> Vec<(String, Val)> {
         let mark = w.mark();
-        let mut value = |n| w.early(|w| self.eval(w, n)).inspect_err(|_| w.back(mark)).ok();
+        let mut value = |n| self.eval(w, n).inspect_err(|_| w.back(mark)).ok();
         args.iter().filter_map(|(name, n)| Some((name.clone(), value(*n)?))).collect()
     }
 
@@ -960,7 +962,7 @@ impl Program {
     /// The elements of a set that doesn't depend on the state.
     pub(crate) fn constant_set(&self, w: &mut Worker, frame: u32, slots: &[(u32, Val)], set: NodeId) -> Option<Vec<Val>> {
         Self::ready(w, frame, slots, false);
-        let set = w.early(|w| self.eval(w, set)).ok()?;
+        let set = self.eval(w, set).ok()?;
         self.values.elems(set).ok().map(<[Val]>::to_vec)
     }
 
@@ -1405,8 +1407,8 @@ impl Program {
     /// The same, or to write out a filter of `set`: then all of `SUBSET S` is gone through, and it fails if there are too
     /// many to list. The filter is then asked about a value, as in TLC, where `SUBSET S` may fail for it.
     ///
-    /// A loop over a filter goes between the filter's bounds only if there are too many subsets to list, which is an error
-    /// otherwise. Where there are fewer, a bound could ask what the loop never comes to.
+    /// A loop over a filter goes between the filter's bounds only in `Init`, and only if there are too many subsets to
+    /// list, which is an error otherwise. Where there are fewer, a bound could ask what the loop never comes to.
     fn each_to(&self, w: &mut Worker, set: NodeId, write: bool, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let kids = self.kids(set);
         let range = match self.nodes[set as usize].op {
@@ -1437,7 +1439,7 @@ impl Program {
                 }
                 if let Op::Between(_) = self.nodes[kids[1] as usize].op
                     && !write
-                    && !w.ahead
+                    && w.narrows
                     && self.is_large(of)
                     && let Ok(within) = self.bounds(w, of, kids[1])
                 {
@@ -1477,7 +1479,7 @@ impl Program {
             let mark = w.mark();
             match (self.eval(w, set), self.nodes[set as usize].op) {
                 (Ok(v), _) => v,
-                (Err(e), op) if !write && !w.ahead && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
+                (Err(e), op) if !write && w.narrows && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
                     w.back(mark);
                     return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
                 }
@@ -1770,11 +1772,11 @@ impl Program {
         let through = l == Lib::Cardinality
             && match self.nodes[kids[0] as usize].op {
                 Op::Filter(_) => true,
-                _ if self.is_narrowed(kids[0]) => {
+                _ if w.narrows && self.is_narrowed(kids[0]) => {
                     let mark = w.mark();
                     match self.eval(w, kids[0]) {
                         Ok(v) => return Ok(vals.int(i32::try_from(vals.elems(v)?.len()).unwrap_or(i32::MAX))),
-                        Err(e) if !w.ahead && self.is_too_large(&e) => w.back(mark),
+                        Err(e) if self.is_too_large(&e) => w.back(mark),
                         Err(e) => return Err(e),
                     }
                     true

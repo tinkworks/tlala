@@ -65,6 +65,11 @@ Pick(n, a) == IF n = 0 THEN TRUE ELSE Pick(n - 1, a)
 Unread == Pick(IF x = {} THEN 0 ELSE 1, \A E, F \in Big : E \cup F # {99} \cup x)
 Never == \/ Next
          \/ x = {100} /\ \E i \in {n \in 1..3 : \A E, F \in Big : E \cup F # {n, 99}} : x' = {i} /\ got' = got
+\* In `Init` such filters are gone through, but not where it isn't needed.
+Early == Init /\ Unneeded /\ Unread
+\* The state with `{1}` breaks the first, and another of its level can't be asked the second in time.
+Safe == x # {1}
+Rare == x = {3} => \A E, F \in Big : E \cup F # {99} \cup x
 Twice == 5 \notin All
 Fails == Deep(40)
 FailsBound == DeepBound(40)
