@@ -101,7 +101,11 @@ fn what_works_with_files_and_programs_is_an_error() {
     let modules = [
         ("IOUtils", "LOCAL INSTANCE Integers\nIOSerialize(val, absoluteFilename, compress) == TRUE\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE"),
         ("CSV", "LOCAL INSTANCE Integers\nCSVRecords(file) ==\n  CHOOSE n : n \\in Nat\n\nCSVWrite(template, val, file) ==\n  TRUE"),
-        ("Json", "JsonSerialize(absoluteFilename, value) ==\n  TRUE\n\nLOCAL IsAny(x) == x"),
+        ("Json", "JsonSerialize(absoluteFilename, value) ==\n  TRUE\n\nLOCAL IsAny(x) == x\nToJsonArrayString(F, D) == \"\"\n\
+             ToJsonArray(value) ==\n  IF DOMAIN value = {} THEN\n    \"[]\"\n  ELSE\n    ToJsonArrayString(value, DOMAIN value)"),
+        ("Statistics", "ChiSquare(expected, actual, alpha) ==\n    TRUE"),
+        ("GraphViz", "DotDiGraph(G, VL(_), EL(_)) ==\n\tTRUE"),
+        ("SVG", "SVGElemToString(elem) == \n    TRUE    \nNodeOfRingNetwork(cx, cy, r, n, m) ==\n    [ x |-> 0, y |-> 0 ]"),
     ]
     .map(|(name, text)| (name, format!("---- MODULE {name} ----\n{text}\n====\n")));
     let modules: Vec<_> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -112,10 +116,15 @@ fn what_works_with_files_and_programs_is_an_error() {
         ("CSVRecords(\"f\") >= 0", 5, "CSVRecords reads or writes a file"),
         ("JsonSerialize(\"f\", <<>>)", 5, "JsonSerialize reads or writes a file"),
         ("IOSerialize(1, \"f\", FALSE)", 5, "IOSerialize reads or writes a file"),
+        ("ToJsonArray(<<1, 2>>) # \"[1,2]\"", 5, "ToJsonArray is worked out by code of TLC's own"),
+        ("ChiSquare(<<1>>, <<2>>, <<1, 2>>)", 5, "ChiSquare is worked out"),
+        ("DotDiGraph(x, LAMBDA v : v, LAMBDA e : e) = TRUE", 5, "DotDiGraph is worked out"),
+        ("SVGElemToString(<<>>) = TRUE", 5, "SVGElemToString is worked out"),
+        ("NodeOfRingNetwork(1, 1, 1, 1, 1).x = 0", 5, "NodeOfRingNetwork is worked out"),
         ("IOEnv.CARGO_PKG_NAME = \"tlala\"", 0, "1 distinct states found"),
     ] {
         let spec = format!(
-            "---- MODULE T ----\nEXTENDS Integers, IOUtils, CSV, Json\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n"
+            "---- MODULE T ----\nEXTENDS Integers, IOUtils, CSV, Json, Statistics, GraphViz, SVG\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n"
         );
         let out = check_texts("files", &spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &modules);
         let said = text(&out);

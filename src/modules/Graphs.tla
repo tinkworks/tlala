@@ -14,14 +14,17 @@ AreConnectedIn(m, n, G) ==
 SimplePath(G) ==
     { p \in Path(G) : \A i,j \in 1..Len(p) : p[i] = p[j] => i = j }
 -----------------------------------------------------------------------------
-\* The nodes with a path from `n`, which is a node: `G.node` and `G.edge` must be finite, as for TLC.
+\* TLC asks this first of each graph.
+IsFinite(G) == IsFiniteSet(G.node) /\ IsFiniteSet(G.edge)
+
+\* The nodes with a path from `n`, which is a node.
 From(n, G) ==
     LET More[found \in SUBSET G.node] ==
             LET new == {m \in G.node \ found : \E f \in found : <<f, m>> \in G.edge}
             IN  IF new = {} THEN found ELSE More[found \cup new]
-    IN  CASE IsFiniteSet(G.node) /\ IsFiniteSet(G.edge) -> More[{n}]
+    IN  More[{n}]
 
-AreConnectedInCode(m, n, G) == m \in G.node /\ n \in G.node /\ n \in From(m, G)
+AreConnectedInCode(m, n, G) == CASE IsFinite(G) -> m \in G.node /\ n \in G.node /\ n \in From(m, G)
 
 \* Those of each length, one node longer than those before.
 SimplePathCode(G) ==
@@ -29,5 +32,5 @@ SimplePathCode(G) ==
             IF k = 1 THEN {<<n>> : n \in G.node}
             ELSE UNION {{Append(p, m) : m \in {m \in G.node : /\ <<p[Len(p)], m>> \in G.edge
                                                              /\ \A i \in 1..Len(p) : p[i] # m}} : p \in Of[k - 1]}
-    IN  UNION {Of[k] : k \in 1..Cardinality(G.node)}
+    IN  CASE IsFinite(G) -> UNION {Of[k] : k \in 1..Cardinality(G.node)}
 ====
