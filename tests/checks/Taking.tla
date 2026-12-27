@@ -49,4 +49,7 @@ Kept == \A p \in Procs : got[p] \subseteq sent
 FirstFails == Next \/ (at[0] > 0 /\ \E m \in sent : m.n > 5 /\ UNCHANGED vars)
 \* The test fails for an element of one process: all of the filter is worked out first.
 TestFails == Next \/ \E m \in {o \in sent : IF o.n = 2 THEN o.none ELSE TRUE} : m.n > 5 /\ UNCHANGED vars
+\* What is tested first fails only later, when it went well before, and with nothing to go through too.
+LaterFails == Next \/ (/\ (turn = 1 /\ at[1] = 2 => at[0] > 0)
+                       /\ \E m \in sent : m.n > 5 /\ UNCHANGED vars)
 ====
