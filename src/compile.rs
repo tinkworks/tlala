@@ -277,7 +277,7 @@ struct Compiler<'t> {
     unsteady: Vec<bool>,
     /// How many definitions of a `LET` around an action had no value kept: as a condition the same may say something else.
     again: usize,
-    /// The arguments that are unsteady and were used as a value so far: TLC has kept those.
+    /// The kept values that are unsteady and were used so far.
     valued: Vec<NodeId>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
@@ -2119,9 +2119,7 @@ impl<'t> Compiler<'t> {
                     let inside = c.scope.primed(scope.primed || c.scope.primed);
                     return self.body(c.body, &inside);
                 }
-                if self.unsteady[*node as usize] {
-                    self.valued.push(*node);
-                }
+                self.has_value(*node);
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
@@ -2232,7 +2230,10 @@ impl<'t> Compiler<'t> {
                 Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() }))
             } else {
                 let of = Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope: scope.clone() });
+                // To pass a value on isn't to use it.
+                let valued = self.valued.len();
                 let node = self.expr(e, scope)?;
+                self.valued.truncate(valued);
                 self.kept(node, of, init, &mut lets)
             };
             inside = inside.with(name, bind);
@@ -2253,6 +2254,20 @@ impl<'t> Compiler<'t> {
             }
         };
         Bind::Lazy(self.frame(), node, of)
+    }
+
+    /// Notes that the value of `node` is used, and with it those that it is made of.
+    fn has_value(&mut self, node: NodeId) {
+        let (mut todo, mut seen) = (vec![node], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !self.unsteady[n as usize] || self.valued.contains(&n) || !seen.insert(n) {
+                continue;
+            }
+            if matches!(self.p.nodes[n as usize].op, Op::Lazy(_)) {
+                self.valued.push(n);
+            }
+            todo.extend(self.p.kids(n));
+        }
     }
 
     /// Whether the value of `node` may depend on the variables. It looks at what was compiled, for
@@ -2349,7 +2364,9 @@ impl<'t> Compiler<'t> {
             let bind = if !def.params.is_empty() || self.def_level(def, &inside, &inside)? & (PRIMES | TEMPORAL) != 0 {
                 Bind::Op(of)
             } else {
+                let valued = self.valued.len();
                 let node = self.body(body, &inside)?;
+                self.valued.truncate(valued);
                 if act && self.unsteady[node as usize] {
                     self.again += 1;
                     Bind::Lazy(self.frame(), node, of)

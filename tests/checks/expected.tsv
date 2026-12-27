@@ -301,6 +301,7 @@ RegistersLet.asked.cfg	0	pass	1	0
 RegistersLet.before.cfg	0	pass	1	0
 RegistersLet.conjunct.cfg	0	pass	1	0
 RegistersLet.defined.cfg	0	pass	1	0
+RegistersLet.definedknown.cfg	0	pass	2	0
 RegistersLet.enabled.cfg	0	pass	1	0
 RegistersLet.given.cfg	0	pass	1	0
 RegistersLet.implied.cfg	0	pass	1	0
@@ -311,6 +312,8 @@ RegistersLet.longprimed.cfg	0	pass	1	0
 RegistersLet.next.cfg	0	pass	2	0
 RegistersLet.outside.cfg	0	pass	2	0
 RegistersLet.parts.cfg	0	pass	3	0
+RegistersLet.passing.cfg	0	pass	1	0
+RegistersLet.passingknown.cfg	0	pass	2	0
 RegistersLet.picked.cfg	0	pass	1	0
 RegistersLet.primed.cfg	0	pass	1	0
 RegistersLet.start.cfg	0	pass	4	0

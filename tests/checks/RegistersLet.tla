@@ -40,8 +40,14 @@ Primed == n = 0 /\ n' = 1 /\ UNCHANGED s /\ (LET c == TLCGet(1) IN c = 0 /\ TLCS
 \* An argument that is a part of the action itself isn't kept, unless it was used as a value before.
 Twice(c) == c /\ TLCSet(1, 7) /\ c
 Conjunct == n = 0 /\ Twice(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
+Outer(c) == Twice(c)
+Passing == n = 0 /\ Outer(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
 Valued(c) == c = TRUE /\ TLCSet(1, 7) /\ c
 Known == n = 0 /\ Valued(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
+OuterValued(c) == Valued(c)
+PassingKnown == n = 0 /\ OuterValued(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
+Within(c) == LET d == ~c IN d = FALSE /\ TLCSet(1, 7) /\ c
+DefinedKnown == n = 0 /\ Within(TLCGet(1) = 0) /\ n' = 1 /\ UNCHANGED s
 \* What is random is picked at each use too: the same eight times is one in 10^8.
 Picked == /\ n = 0
           /\ \A i \in {1} : LET r == RandomElement(1..100) IN r = r /\ r = r /\ r = r /\ r = r
