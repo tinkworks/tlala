@@ -502,6 +502,8 @@ pub(crate) struct Memory {
 
 /// The most pieces `Next` or the invariants are split into.
 const PIECES: usize = 4096;
+/// The most pieces of `Next` with which a choice that checks follow is split.
+const WAYS: usize = 16;
 /// One in how many answers for several actions together may be missing for that to be worth it.
 const TOGETHER: u32 = 32;
 
@@ -600,7 +602,12 @@ impl Memory {
         };
         let mut found = Vec::new();
         if let Some(next) = next {
-            m.split(p, w, vec![next.id], &mut Vec::new(), &mut found);
+            m.split(p, w, vec![next.id], &mut Vec::new(), true, &mut found);
+            // Each way is looked up in every state, which many ways don't make up for.
+            if found.len() > WAYS {
+                found.clear();
+                m.split(p, w, vec![next.id], &mut Vec::new(), false, &mut found);
+            }
         }
         m.actions = found.into_iter().map(|(slots, acts)| m.piece(p, slots, What::Act(acts))).collect();
         m.wholes = Whole::all(&m.actions);
@@ -683,10 +690,19 @@ impl Memory {
         Some(all)
     }
 
-    /// Splits the action that does all of `acts` into its ways, as far as they are the same in every state.
-    fn split(&self, p: &Program, w: &mut Worker, mut acts: Vec<ActId>, slots: &mut Vec<(u32, Val)>, out: &mut Vec<(Slots, Vec<ActId>)>) {
+    /// Splits the action that does all of `acts` into its ways, as far as they are the same in every state. `checks` says
+    /// whether to split a choice that checks follow.
+    fn split(
+        &self,
+        p: &Program,
+        w: &mut Worker,
+        mut acts: Vec<ActId>,
+        slots: &mut Vec<(u32, Val)>,
+        checks: bool,
+        out: &mut Vec<(Slots, Vec<ActId>)>,
+    ) {
         // What only tests, before the part that branches, goes to each of its ways, and so does what follows.
-        // An `IF`, or a part that something follows, is split only if one of its ways goes through a variable's
+        // An `IF`, or a part that more than tests follow, is split only if one of its ways goes through a variable's
         // elements: ways that aren't remembered better on their own only do what they share more often. No part is
         // split if what its ways share may not say the same each time: `TLCSet` may be done only once.
         let mut lets = Vec::new();
@@ -697,7 +713,20 @@ impl Memory {
             let way = |new: &[ActId]| [&acts[..at], new, &acts[at + 1..]].concat();
             // What a `LET` defines is worked out where it is first read, for all that follows.
             let same = || steady(p, &acts[..at]) && (lets.is_empty() || defines_steady(p, &acts, &lets));
-            let apart = last && (end || goes_through(p, acts[at])) && same();
+            // What the ways share of the current state is worked out once now, and would be for each way: so not with a
+            // test or a `LET` before the choice, nor with a check that reads no next value. Such a part inside a check
+            // is still worked out for each.
+            let of_step = |&a: &ActId| {
+                let mut reach = Reach::new(p);
+                reach.act(a);
+                tests(p, a) && reach.nexts != 0
+            };
+            let checked = checks
+                && lets.is_empty()
+                && !matches!(p.acts[acts[at] as usize], Act::If(..))
+                && !acts[..at].iter().any(|&a| tests(p, a))
+                && acts[at + 1..].iter().all(of_step);
+            let apart = last && (end || checked || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
                 Act::Named(_, _, a) => acts[at] = *a,
                 Act::Let(slot, a) => {
@@ -709,7 +738,7 @@ impl Memory {
                 Act::Any(any) if any.is_empty() && at > 0 => break,
                 Act::Any(any) if apart && out.len() + any.len() <= PIECES => {
                     for &a in any {
-                        self.split(p, w, way(&[a]), slots, out);
+                        self.split(p, w, way(&[a]), slots, checks, out);
                     }
                     return;
                 }
@@ -719,8 +748,8 @@ impl Memory {
                     if !steady(p, &[yes]) {
                         break;
                     }
-                    self.split(p, w, way(&[yes, a]), slots, out);
-                    self.split(p, w, way(&[no, b]), slots, out);
+                    self.split(p, w, way(&[yes, a]), slots, checks, out);
+                    self.split(p, w, way(&[no, b]), slots, checks, out);
                     return;
                 }
                 Act::Exists(first, sets, body) if apart => {
@@ -731,7 +760,7 @@ impl Memory {
                     let n = slots.len();
                     for choice in all {
                         slots.extend(choice);
-                        self.split(p, w, way(&[*body]), slots, out);
+                        self.split(p, w, way(&[*body]), slots, checks, out);
                         slots.truncate(n);
                     }
                     return;
@@ -2003,6 +2032,25 @@ mod tests {
         assert_eq!(notes.reads.len(), 1);
     }
 
+    /// Choices that only checks follow are remembered way by way: a tick, and three things that each process does. Not
+    /// after a test or a `LET`, nor before a check of the current state, nor into many ways.
+    #[test]
+    fn choices_that_only_checks_follow_are_split() {
+        let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+        for (config, pieces) in [
+            ("Checked.cfg", 7),
+            ("Checked.fails.cfg", 7),
+            ("Checked.before.cfg", 1),
+            ("Checked.let.cfg", 1),
+            ("Checked.now.cfg", 1),
+            ("Checked.many.cfg", 1),
+        ] {
+            let p = load(&dir.join("Checked.tla"), &dir.join(config));
+            let memory = Memory::new(&p, &mut Worker::new(&p), p.next, &vec![0; p.vars.len()]);
+            assert_eq!(memory.actions.len(), pieces, "{config}");
+        }
+    }
+
     #[test]
     fn remembering_finds_the_steps_that_evaluating_does() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -2025,7 +2073,8 @@ mod tests {
         assert!(reached.forgotten > 0 && all.iter().all(|&n| n > 0), "{reached:?}");
     }
 
-    /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` that have one.
+    /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` and
+    /// `Checked` that have one.
     /// Not those with registers, which hold what was evaluated before.
     #[test]
     fn remembering_finds_the_steps_of_the_small_specs() {
@@ -2035,7 +2084,7 @@ mod tests {
         for line in table.lines().skip(1) {
             let row: Vec<&str> = line.split('\t').collect();
             let (config, name) = (row[0], row[0].split('.').next().expect("a name"));
-            if name.starts_with("Registers") || (name != "Taking" && !["0", "11", "12", "13"].contains(&row[1])) {
+            if name.starts_with("Registers") || (!["Taking", "Checked"].contains(&name) && !["0", "11", "12", "13"].contains(&row[1])) {
                 continue;
             }
             specs += 1;
