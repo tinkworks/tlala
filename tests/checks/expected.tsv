@@ -294,6 +294,32 @@ Registers.named.cfg	12	invariant Named		4
 Registers.quantified.cfg	12	invariant Quantified		4
 Registers.setting.cfg	12	invariant Named		2
 Registers.twice.cfg	12	invariant Twice		4
+RegistersLet.after.cfg	0	pass	2	0
+RegistersLet.all.cfg	0	pass	1	0
+RegistersLet.argument.cfg	0	pass	2	0
+RegistersLet.asked.cfg	0	pass	1	0
+RegistersLet.before.cfg	0	pass	1	0
+RegistersLet.conjunct.cfg	0	pass	1	0
+RegistersLet.defined.cfg	0	pass	1	0
+RegistersLet.definedknown.cfg	0	pass	2	0
+RegistersLet.enabled.cfg	0	pass	1	0
+RegistersLet.given.cfg	0	pass	1	0
+RegistersLet.implied.cfg	0	pass	1	0
+RegistersLet.known.cfg	0	pass	2	0
+RegistersLet.later.cfg	0	pass	2	0
+RegistersLet.longenabled.cfg	0	pass	1	0
+RegistersLet.longprimed.cfg	0	pass	1	0
+RegistersLet.next.cfg	0	pass	2	0
+RegistersLet.outside.cfg	0	pass	2	0
+RegistersLet.parts.cfg	0	pass	3	0
+RegistersLet.passing.cfg	0	pass	1	0
+RegistersLet.passingknown.cfg	0	pass	2	0
+RegistersLet.picked.cfg	0	pass	1	0
+RegistersLet.primed.cfg	0	pass	1	0
+RegistersLet.start.cfg	0	pass	4	0
+RegistersLet.tested.cfg	0	pass	1	0
+RegistersLet.value.cfg	0	pass	1	0
+RegistersLet.ways.cfg	0	pass	3	0
 RegistersOnce.endif.cfg	0	pass	2	0
 RegistersOnce.endor.cfg	0	pass	3	0
 RegistersOnce.if.cfg	0	pass	2	0
@@ -369,8 +395,8 @@ Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
 Unlike.stays.cfg	255	error		0
-Unlike.turned.cfg	255	error		0
-Unlike.turns.cfg	255	error		0
+Unlike.turned.cfg	75	error		0
+Unlike.turns.cfg	75	error		0
 Unused.always.cfg	13	temporal property		3
 Unused.can.cfg	0	pass	2	0
 Unused.let.cfg	13	temporal property		3
