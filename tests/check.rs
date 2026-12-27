@@ -65,6 +65,35 @@ fn newer_specs_have_a_newer_tlcs_answers() {
     all_have_tlcs_answers(&checks().join("newer"));
 }
 
+/// What `TLCGet("config")` says is of this run, and the rest of it is an error.
+#[test]
+fn the_config_of_the_run_is_what_the_command_line_says() {
+    let spec = "---- MODULE T ----\nEXTENDS TLC\nVARIABLE x\nInit == x = 0\nNext == x' = x\n\
+                One == x = 0 /\\ TLCGet(\"config\").worker = 1\nWhere == x = 0 /\\ TLCGet(\"config\").install = \"\"\n====\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-run");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    for (is, workers, exit, says) in [
+        ("One", "1", 0, "1 distinct states found"),
+        ("One", "2", 12, "One is violated"),
+        ("Where", "1", 5, "TLCGet(\"config\").install can't be checked yet"),
+    ] {
+        let cfg = dir.join("T.cfg");
+        std::fs::write(&cfg, format!("INIT Init\nNEXT Next\nINVARIANT {is}\n")).expect("write the config");
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+            .arg("check")
+            .arg(dir.join("T.tla"))
+            .arg("--config")
+            .arg(&cfg)
+            .args(["--workers", workers])
+            .output()
+            .expect("run tlala");
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{is}: {said}");
+        assert!(said.contains(says), "{is}: {said}");
+    }
+}
+
 /// Where `\cdot` isn't checked, or where TLC's answer isn't what the spec says, it is an error and not an answer.
 #[test]
 fn a_composition_that_is_not_checked_is_an_error() {
