@@ -3062,16 +3062,11 @@ impl<'t> Compiler<'t> {
     /// Refuses, in an action of a `\cdot`, a value from around it that is kept: TLC has the one of the state where it
     /// was first worked out, and the spec says the one of the state where it is used.
     fn not_from_around(&self, node: NodeId) -> Out<()> {
-        match self.composing {
-            Some((before, second)) if (node as usize) < before => {
-                let other = if second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) };
-                if other {
-                    return fault("a definition or an argument from around a `\\cdot` that reads variables can't be used in it yet");
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+        let other = |&(before, second): &(usize, bool)| {
+            let read = if second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) };
+            (node as usize) < before && read
+        };
+        if self.composing.iter().any(other) { fault(AROUND) } else { Ok(()) }
     }
 
     /// The steps `e` describes, or with `init` its states. On the `spine`, from `Next` through what it
