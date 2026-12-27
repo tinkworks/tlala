@@ -7,6 +7,7 @@ mod compile;
 mod config;
 mod eval;
 mod inputs;
+mod json;
 mod levels;
 mod lexer;
 mod live;

@@ -9,6 +9,10 @@ fn checks() -> PathBuf {
 
 fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
     let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    // A spec that reads a file names it from the folder that the check runs in.
+    if let Some(folder) = spec.parent().filter(|f| f.is_absolute()) {
+        run.current_dir(folder);
+    }
     run.arg("check").arg(spec).arg("--config").arg(config).args(["--workers", "2"]).args(more).output().expect("run tlala")
 }
 
