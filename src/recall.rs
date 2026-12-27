@@ -549,6 +549,8 @@ mod limit {
     thread_local!(pub(super) static NOW: Cell<super::Limits> = const { Cell::new(super::LIMITS) });
     // How often the memory was emptied.
     thread_local!(pub(super) static FORGOTTEN: Cell<u32> = const { Cell::new(0) });
+    // How often an action was done for each element.
+    thread_local!(pub(super) static BY_ELEMENT: Cell<u32> = const { Cell::new(0) });
     pub(super) fn live() -> u32 {
         NOW.get().live
     }
@@ -685,16 +687,20 @@ impl Memory {
     fn split(&self, p: &Program, w: &mut Worker, mut acts: Vec<ActId>, slots: &mut Vec<(u32, Val)>, out: &mut Vec<(Slots, Vec<ActId>)>) {
         // What only tests, before the part that branches, goes to each of its ways, and so does what follows.
         // An `IF`, or a part that something follows, is split only if one of its ways goes through a variable's
-        // elements: ways that aren't remembered better on their own only do what they share more often. And only if
-        // what they share says the same each time: `TLCSet` may be done only once.
+        // elements: ways that aren't remembered better on their own only do what they share more often. No part is
+        // split if what its ways share may not say the same each time: `TLCSet` may be done only once.
+        let mut lets = false;
         while let Some(at) = acts.iter().position(|&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_))) {
             // Not where more branches follow: there would be a piece for each way through all of them.
             let last = !acts[at + 1..].iter().any(|&a| branches(p, a));
             let end = at + 1 == acts.len() && acts[..at].iter().all(|&a| matches!(p.acts[a as usize], Act::Guard(_)));
             let way = |new: &[ActId]| [&acts[..at], new, &acts[at + 1..]].concat();
-            let apart = last && (end || goes_through(p, acts[at]) && steady(p, &acts[..at]));
+            // What a `LET` defines is worked out where it is first read, for all that follows.
+            let same = || steady(p, if lets { &acts } else { &acts[..at] });
+            let apart = last && (end || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
-                Act::Named(_, _, a) | Act::Let(_, a) => acts[at] = *a,
+                Act::Named(_, _, a) => acts[at] = *a,
+                Act::Let(_, a) => (acts[at], lets) = (*a, true),
                 Act::All(all) => acts = way(all),
                 Act::Any(any) if apart && out.len() + any.len() <= PIECES => {
                     for &a in any {
@@ -1205,11 +1211,13 @@ impl Memory {
     fn go_by(&mut self, p: &Program, w: &mut Worker, here: &mut Here, i: u32, found: &mut Take) -> Out<()> {
         let piece = &self.actions[i as usize];
         let (What::Act(acts), Some(&By { var, root, .. })) = (&piece.what, piece.by.as_ref()) else { return Ok(()) };
-        let all = p.values.elems(w.state[var as usize])?;
+        // What is tested before it may still fail, or say that this isn't a set.
+        let all = p.values.elems(w.state[var as usize]).unwrap_or_default();
         if all.is_empty() {
-            // What is tested before it may still fail.
             return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
         }
+        #[cfg(test)]
+        limit::BY_ELEMENT.set(limit::BY_ELEMENT.get() + 1);
         let mut missed = 0;
         for &x in all {
             let node = self.child(root, x);
@@ -1753,7 +1761,7 @@ mod tests {
         plain: usize,
         apart: usize,
         off: usize,
-        by_element: usize,
+        by_element: u32,
         /// States whose steps can't be worked out, asked when an action was remembered by element.
         failed: usize,
         /// Pieces and wholes that were looked up again after a rest.
@@ -1800,6 +1808,7 @@ mod tests {
         }
         let Some(next) = p.next else { return };
         limit::FORGOTTEN.set(0);
+        limit::BY_ELEMENT.set(0);
         let memory = &mut Memory::new(p, w, p.next, states.places());
         if by_element {
             if memory.actions.iter().all(|a| a.by.is_none()) {
@@ -1908,7 +1917,7 @@ mod tests {
         reached.forgotten += limit::FORGOTTEN.get();
         reached.plain += memory.actions.iter().filter(|a| a.plain).count();
         reached.apart += memory.live.iter().filter(|l| l.apart && l.pieces.len() > 1).count();
-        reached.by_element += memory.actions.iter().filter(|a| a.by_element).count();
+        reached.by_element += limit::BY_ELEMENT.get();
         reached.off += memory.wholes.iter().filter(|w| w.off).count();
         reached.again += memory.actions.iter().filter(|a| a.rests > u32::from(a.plain)).count();
         let tests = || memory.tests.iter();
@@ -1969,7 +1978,7 @@ mod tests {
     fn remembering_finds_the_steps_of_the_small_specs() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
         let table = std::fs::read_to_string(dir.join("expected.tsv")).expect("the answers");
-        let (mut specs, mut reached) = (0, Reached::default());
+        let (mut specs, mut reached, mut forced) = (0, Reached::default(), Reached::default());
         for line in table.lines().skip(1) {
             let row: Vec<&str> = line.split('\t').collect();
             let (config, name) = (row[0], row[0].split('.').next().expect("a name"));
@@ -1984,11 +1993,12 @@ mod tests {
             }
             // Those that are looked up together are soon looked up apart: only then is one done by element.
             limit::NOW.set(Limits { live: 1, ..LIMITS });
-            compare(&p, 300, &format!("{config} by element"), true, &mut reached);
+            compare(&p, 300, &format!("{config} by element"), true, &mut forced);
         }
         limit::NOW.set(LIMITS);
         assert!(specs > 80, "{specs}");
-        assert!(reached.by_element > 0 && reached.failed > 0, "{reached:?}");
+        assert!(reached.by_element > 0, "{reached:?}");
+        assert!(forced.by_element > reached.by_element && forced.failed > 0, "{forced:?}");
     }
 
     /// The same on other specs: `TLALA_DIFF` names a file of `spec config` lines, `TLALA_DIFF_STATES` how

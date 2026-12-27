@@ -294,6 +294,8 @@ Registers.named.cfg	12	invariant Named		4
 Registers.quantified.cfg	12	invariant Quantified		4
 Registers.setting.cfg	12	invariant Named		2
 Registers.twice.cfg	12	invariant Twice		4
+RegistersOnce.endif.cfg	0	pass	2	0
+RegistersOnce.endor.cfg	0	pass	3	0
 RegistersOnce.if.cfg	0	pass	2	0
 RegistersOnce.or.cfg	0	pass	3	0
 Rounds.bound.cfg	12	invariant BoundAll		3
