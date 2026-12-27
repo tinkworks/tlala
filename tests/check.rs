@@ -602,9 +602,9 @@ fn what_tlc_reads_otherwise_is_refused() {
 fn a_file_that_is_not_utf_8_is_an_error() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-utf-8.json");
     std::fs::write(&file, b"[\"\xff\"]").expect("write the file");
-    let json = "---- MODULE Json ----\nJsonDeserialize(path) == path\n====\n";
+    let json = std::fs::read_to_string(checks().join("newer/Json.tla")).expect("read the module");
     let spec = format!("{HEAD}INSTANCE Json\nASSUME JsonDeserialize({:?}) = <<>>\n====\n", file.display().to_string());
-    let out = check_texts("not-utf-8", &spec, "", &[("Json", json)]);
+    let out = check_texts("not-utf-8", &spec, "", &[("Json", &json)]);
     let said = text(&out);
     assert!(out.status.code() == Some(5) && said.contains("isn't UTF-8"), "{said}");
 }
