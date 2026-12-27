@@ -32,7 +32,7 @@ pub(crate) struct Config {
     pub(crate) symmetry: Option<(String, usize)>,
     pub(crate) view: Option<(String, usize)>,
     pub(crate) alias: Option<(String, usize)>,
-    pub(crate) postcondition: Option<(String, usize)>,
+    pub(crate) postconditions: Vec<(String, usize)>,
     pub(crate) check_deadlock: Option<bool>,
     /// How many threads the check has and whether it looks for deadlocks, which the command line says too.
     pub(crate) run: Option<(usize, bool)>,
@@ -60,6 +60,7 @@ const KEYS: &[&str] = &[
     "INVARIANTS",
     "NEXT",
     "POSTCONDITION",
+    "POSTCONDITIONS",
     "PROPERTIES",
     "PROPERTY",
     "SPECIFICATION",
@@ -293,10 +294,10 @@ pub(crate) fn parse(src: &str) -> Result<Config> {
             "SYMMETRY" => p.one(&key, &mut c.symmetry)?,
             "VIEW" => p.one(&key, &mut c.view)?,
             "ALIAS" => p.one(&key, &mut c.alias)?,
-            "POSTCONDITION" => p.one(&key, &mut c.postcondition)?,
             "INVARIANT" | "INVARIANTS" => p.many(&mut c.invariants),
             "PROPERTY" | "PROPERTIES" => p.many(&mut c.properties),
             "CONSTRAINT" | "CONSTRAINTS" => p.many(&mut c.constraints),
+            "POSTCONDITION" | "POSTCONDITIONS" => p.many(&mut c.postconditions),
             "ACTION_CONSTRAINT" | "ACTION_CONSTRAINTS" => p.many(&mut c.action_constraints),
             "CONSTANT" | "CONSTANTS" => p.constants(&mut c.constants)?,
             "CHECK_DEADLOCK" => match p.next() {

@@ -16,7 +16,7 @@
 
 use crate::eval::Worker;
 use crate::lexer::small;
-use crate::program::{Act, ActId, NodeId, Op, Program, Root};
+use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root};
 use crate::states::{Key, Lately, Path, ROWS, States};
 use crate::table::hash;
 use crate::value::{Data, FALSE, Out, TRUE, UNSET, Val, Values};
@@ -1484,6 +1484,13 @@ fn goes_through(p: &Program, a: ActId) -> bool {
         Act::Exists(_, _, body) => By::of(p, &[a], 0).is_some() || goes_through(p, *body),
         _ => false,
     }
+}
+
+/// Whether working out `root` can read or set a register.
+pub(crate) fn uses_registers(p: &Program, root: Root) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(root.id);
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet | Lib::TlcSet)))
 }
 
 /// Whether actions do the same each time they are done in one state.

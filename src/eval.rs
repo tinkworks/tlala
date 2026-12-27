@@ -1890,7 +1890,14 @@ impl Program {
                     if name == "-Dtlc2.tool.impl.Tool.cdot" {
                         return Ok(vals.str("true"));
                     }
-                    return fault(format!("TLCGet(\"{name}\") can't be checked yet"));
+                    // Before the check is done, what TLC says of it depends on when it is asked.
+                    return match w.registers.iter().find(|r| r.0 == a) {
+                        Some(r) => Ok(r.1),
+                        None if matches!(name, "stats" | "diameter" | "generated" | "distinct" | "queue" | "duration") => {
+                            fault(format!("TLCGet(\"{name}\") can only be checked in a `POSTCONDITION`, and up to 2147483647"))
+                        }
+                        None => fault(format!("TLCGet(\"{name}\") can't be checked yet")),
+                    };
                 }
                 match w.registers.iter().find(|r| r.0 == a) {
                     Some(r) => r.1,
@@ -1898,6 +1905,13 @@ impl Program {
                 }
             }
             Lib::TlcSet => {
+                // `"exit"` stops TLC, and `"pause"` waits for a key.
+                if let Some(name) = vals.as_str(a) {
+                    if matches!(name, "exit" | "pause") && b == FALSE {
+                        return Ok(TRUE);
+                    }
+                    return fault(format!("TLCSet(\"{name}\", ..) can't be checked yet"));
+                }
                 let b = vals.full(b)?;
                 match w.registers.iter_mut().find(|r| r.0 == a) {
                     Some(r) => r.1 = b,

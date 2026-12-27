@@ -344,8 +344,9 @@ fn all_have_tlcs_answers(folder: &Path) {
             "action property" => said.contains("Error: Action property") && trace(&said).to_string() == length,
             "property at once" => said.contains("is violated by the initial state") && trace(&said).to_string() == length,
             "temporal property" => said.contains("Error: Temporal property") && shown(&said) <= length.parse().expect("a length"),
+            "postcondition" => said.contains("Error: Postcondition"),
             // TLC has other codes for an error in evaluating, and for a config that names nothing.
-            "error" if exit == "10" => said.contains("Error: assumption"),
+            "error" if exit == "10" && !config.starts_with("After.") => said.contains("Error: assumption"),
             "error" => {
                 assert_eq!(code, "5", "{config}: {said}");
                 seen += 1;
@@ -524,7 +525,7 @@ const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT OK\n";
 #[test]
 fn a_pass_says_what_was_checked() {
     let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
-                OK == x < 2\nToo == x >= 0\nStep == [][x' # x]_x\nLive == []<>(x = 1)\nAll == x = 0 /\\ []OK /\\ []Too /\\ Step /\\ Live\n====\n";
+                OK == x < 2\nToo == x >= 0\nStep == [][x' # x]_x\nLive == []<>(x = 1)\nAll == x = 0 /\\ []OK /\\ []Too /\\ Step /\\ Live\nTrue == 1 = 1\n====\n";
     for (test, config, said) in [
         ("none", "", "no invariant and no property"),
         ("comment", "(* (* nested *) INVARIANT OK *)\n\\* PROPERTY Live\n", "no invariant and no property"),
@@ -532,6 +533,7 @@ fn a_pass_says_what_was_checked() {
         ("one", "INVARIANT OK\n", "1 invariant"),
         ("two", "INVARIANTS OK Too\nPROPERTY Live\n", "2 invariants, 1 temporal property"),
         ("first", "PROPERTY Init\n", "1 property of the initial state"),
+        ("post", "INVARIANT OK\nPOSTCONDITION True\n", "1 invariant, 1 postcondition"),
         ("all", "PROPERTIES All Step\n", "1 invariant, 2 action properties, 1 temporal property, 1 property of the initial state"),
     ] {
         let out = check_text(&format!("checked-{test}"), spec, &format!("SPECIFICATION Spec\n{config}"));
@@ -572,7 +574,24 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             "an instance in a LET of a module within this one",
         ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
-        ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "POSTCONDITION"),
+        ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
+        ("set-pause", format!("{HEAD}ASSUME TLCSet(\"pause\", TRUE)\n====\n"), "", 5, "TLCSet(\"pause\", ..) can't be checked yet"),
+        ("post-alone", SPEC.to_owned(), "POSTCONDITION OK\n", 5, "no behavior to check it after"),
+        ("post-reads", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "T.tla:6:7: "),
+        (
+            "early",
+            SPEC.replace("x < 2", "TLCGet(\"distinct\") < x").replace("Naturals", "Naturals, TLC"),
+            CONFIG,
+            5,
+            "only be checked in a `POSTCONDITION`",
+        ),
+        (
+            "exit",
+            SPEC.replace("x < 2", "x < 1 \\/ TLCSet(\"exit\", TRUE)").replace("Naturals", "Naturals, TLC"),
+            CONFIG,
+            5,
+            "TLCSet(\"exit\", ..) can't",
+        ),
     ] {
         let out = check_text(test, &spec, config);
         let all = text(&out);
@@ -651,6 +670,12 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("bag-union", "INSTANCE Bags\nASSUME BagUnion({3}) = 3\n", "", 5),
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
+        (
+            "generated",
+            "VARIABLE x\nInit == x = 0\nNext == LET a == x < 5 \\/ x < 4 IN a /\\ x' = x + 1\nP == TLCGet(\"stats\").generated = 6\n",
+            "INIT Init\nNEXT Next\nPOSTCONDITION P\nCHECK_DEADLOCK FALSE\n",
+            0,
+        ),
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
@@ -675,6 +700,44 @@ fn a_set_that_cannot_be_listed_leaves_nothing_behind() {
 fn an_error_in_comparing_a_subscript_has_its_place() {
     let out = check(&checks().join("Unlike.tla"), &checks().join("Unlike.turned.cfg"), &[]);
     assert!(text(&out).contains("Unlike.tla:9:47: can't compare"), "{}", text(&out));
+}
+
+/// Registers are the same whatever `--workers` says, on levels large enough for several threads.
+#[test]
+fn registers_do_not_depend_on_the_threads() {
+    let spec = format!(
+        "{HEAD}VARIABLE x\nASSUME TLCSet(1, 0) /\\ TLCSet(2, FALSE)\nInit == x \\in 0..999\nNext == x < 1000 /\\ x' = x + 1000\n\
+         Spec == Init /\\ [][Next]_x\nMark == TLCSet(1, TLCGet(1) + 1) /\\ IF x = 1999 THEN TLCSet(2, TRUE) ELSE TRUE\n\
+         Seen == TLCGet(2) /\\ TLCGet(1) = 2000\nNotSeen == ~TLCGet(2)\n\
+         Steps == x < 1000 /\\ x' = x + 1000 /\\ TLCSet(1, TLCGet(1) + 1)\nTimes == Init /\\ [][Steps]_x\nStepped == TLCGet(1) = 1000\n\
+         Stays == <>[](x >= 0)\nShown == x\nFair == Times /\\ WF_x(Steps)\nReads == <>[](x < TLCGet(1))\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("registers");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    for (config, code, says) in [
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPOSTCONDITION Seen\n", 0, "No error"),
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPOSTCONDITION NotSeen\n", 10, "Postcondition NotSeen is false"),
+        ("SPECIFICATION Times\nPOSTCONDITION Stepped\n", 0, "No error"),
+        // The view has the steps worked out once more for the property.
+        ("SPECIFICATION Times\nVIEW Shown\nPROPERTY Stays\nPOSTCONDITION Stepped\n", 0, "No error"),
+        ("SPECIFICATION Fair\nPROPERTY Stays\n", 5, "`TLCGet` or `TLCSet` in a temporal property or the fairness"),
+        ("SPECIFICATION Spec\nPROPERTY Sets\nPOSTCONDITION Seen\n", 5, "`TLCGet` or `TLCSet` in a temporal property"),
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPROPERTY Reads\n", 5, "`TLCGet` or `TLCSet` in a temporal property"),
+    ] {
+        std::fs::write(dir.join("T.cfg"), format!("{config}CHECK_DEADLOCK FALSE\n")).expect("write the config");
+        for workers in ["1", "4"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+                .arg("check")
+                .arg(dir.join("T.tla"))
+                .args(["--workers", workers])
+                .output()
+                .expect("run tlala");
+            let said = text(&out);
+            assert_eq!(out.status.code(), Some(code), "{config} {workers}: {said}");
+            assert!(said.contains(says), "{config} {workers}: {said}");
+        }
+    }
 }
 
 /// How many threads look makes no difference to the answer, nor to how much there is.
@@ -975,7 +1038,7 @@ fn the_level_is_refused_where_it_is_not_one_number() {
         ("INIT Init\nNEXT Next\nPROPERTY Steps\n", 0, "No error has been found"),
         ("INIT Init\nNEXT Next\nVIEW Seen\nPROPERTY Ends\n", 5, "`TLCGet(\"level\")` in a temporal property"),
         ("INIT Init\nNEXT Next\nVIEW Seen\n", 0, "No error has been found"),
-        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 5, "TLCGet(\"distinct\") can't be checked yet"),
+        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 5, "TLCGet(\"distinct\") can only be checked in a `POSTCONDITION`"),
     ] {
         let out = check_text("level", spec, &format!("{config}CHECK_DEADLOCK FALSE\n"));
         let said = text(&out);

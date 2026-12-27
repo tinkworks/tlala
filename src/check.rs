@@ -26,6 +26,8 @@ pub(crate) enum Wrong {
     Temporal(String),
     /// An assumption, by its place in the list of them.
     Assumption(usize),
+    /// What the config's `POSTCONDITION` names.
+    Postcondition(String),
 }
 
 /// How a behavior that breaks a temporal property goes on for ever after its last state.
@@ -179,7 +181,11 @@ pub(crate) fn check(p: &Program, options: &Options) -> Report {
 }
 
 fn run(p: &Program, options: &Options) -> Report {
-    let mut workers: Vec<Worker> = (0..options.workers.max(1)).map(|_| Worker::new(p)).collect();
+    let started = std::time::Instant::now();
+    // Each thread has registers of its own, and what they hold depends on the order in which all is worked out.
+    let mut in_order = p.sets_registers().then(|| Worker::new(p));
+    let threads = if in_order.is_some() { 1 } else { options.workers.max(1) };
+    let mut workers: Vec<Worker> = (0..threads).map(|_| Worker::new(p)).collect();
     let order = Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len());
     let mut s = Search {
         p,
@@ -193,17 +199,22 @@ fn run(p: &Program, options: &Options) -> Report {
         merged: Mutex::default(),
     };
     let mut initial = 0;
+    let mut first_generated = 0;
     let mut depth = 0;
     let first = &mut workers[0];
     if let Err(stop) = live::can_fail(p, first)
         .map_err(Err)
         .and_then(|()| s.assumptions(first))
-        .and_then(|()| if p.no_behavior { Ok(()) } else { s.initial(first) })
+        .and_then(|()| if p.no_behavior { Ok(()) } else { s.initial(first, in_order.as_mut()) })
     {
         s.stopped(stop, NONE, Some(first.state.clone()));
     } else {
         initial = s.states.len();
-        depth = s.levels(&mut workers);
+        first_generated = s.generated.load(Ordering::Relaxed);
+        depth = match &mut in_order {
+            Some(other) => s.levels_in_order(&mut workers[0], other),
+            None => s.levels(&mut workers),
+        };
     }
     let found = s.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let mut report = Report {
@@ -234,7 +245,11 @@ fn run(p: &Program, options: &Options) -> Report {
         for w in &mut workers {
             w.level = None;
         }
-        match live::check(p, &s.states, (initial, merged), &steps, &mut workers) {
+        // With a `VIEW` the steps are worked out once more, which sets the registers again.
+        let registers = workers[0].registers.clone();
+        let live = live::check(p, &s.states, (initial, merged), &steps, &mut workers);
+        workers[0].registers = registers;
+        match live {
             Ok(None) => {}
             Ok(Some((name, states, lasso))) => {
                 report.wrong = Some(Wrong::Temporal(name));
@@ -246,7 +261,19 @@ fn run(p: &Program, options: &Options) -> Report {
             Err(fault) => report.fault = Some(fault),
         }
     }
+    if report.wrong.is_none() && report.fault.is_none() && !p.postconditions.is_empty() {
+        let seconds = started.elapsed().as_secs();
+        match s.postconditions(&mut workers[0], &report, first_generated, seconds) {
+            Ok(wrong) => report.wrong = wrong,
+            Err(fault) => report.fault = Some(fault),
+        }
+    }
     report
+}
+
+fn put(place: &mut Vec<Val>, state: &[Val]) {
+    place.clear();
+    place.extend_from_slice(state);
 }
 
 impl Search<'_> {
@@ -265,6 +292,30 @@ impl Search<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The first postcondition that doesn't hold. `TLCGet` has what TLC says of a check that is done, and the registers are
+    /// those of the first thread, as in TLC.
+    fn postconditions(&self, w: &mut Worker, report: &Report, initial: u64, seconds: u64) -> Out<Option<Wrong>> {
+        let vals = &self.p.values;
+        let int = |n: u64| vals.int(i32::try_from(n).unwrap_or(i32::MAX));
+        let mut stats = vec![
+            (vals.str("queue"), int(0)),
+            (vals.str("distinct"), int(report.distinct.into())),
+            (vals.str("generated"), int(report.generated)),
+            (vals.str("diameter"), int(report.depth.into())),
+            (vals.str("duration"), int(seconds)),
+        ];
+        // TLC cuts a number that is too large in `stats`, and fails where one is asked for by its name.
+        let counts = [0, report.distinct.into(), report.generated, report.depth.into(), seconds];
+        w.registers.extend(stats.iter().zip(counts).filter(|(_, n)| i32::try_from(*n).is_ok()).map(|(s, _)| *s));
+        stats.extend([(vals.str("initial"), int(initial)), (vals.str("worker"), int(0))]);
+        w.registers.push((vals.str("stats"), vals.fun_of(stats)?));
+        w.level = Some(0);
+        w.state.clear();
+        w.state.resize(self.p.vars.len(), UNSET);
+        w.next.clone_from(&w.state);
+        Ok(self.broken(w, &self.p.postconditions)?.map(|name| Wrong::Postcondition(name.to_owned())))
     }
 
     /// Notes why the check stops after this level, unless what another thread found goes before it.
@@ -289,7 +340,8 @@ impl Search<'_> {
             Ok(Wrong::Deadlock) => (2, 0),
             Ok(Wrong::Invariant(name)) => (3, place(&self.p.invariants, name)),
             Ok(Wrong::Step(name)) => (4, place(&self.p.steps, name)),
-            Ok(Wrong::Temporal(_)) => (5, 0),
+            // These come after the search.
+            Ok(Wrong::Temporal(_) | Wrong::Postcondition(_)) => (5, 0),
             Err(fault) => {
                 let (at, msg) = fault.rank();
                 return (6, usize::from(next), at, msg);
@@ -323,50 +375,144 @@ impl Search<'_> {
     }
 
     /// Adds one state: its number, and whether it is new.
-    fn add_one(&self, w: &mut Worker, state: &[Val]) -> Out<(u32, bool)> {
+    fn add_one(&self, w: &mut Worker, state: &[Val], from: u32) -> Out<(u32, bool)> {
         let mut lately = w.lately.take().unwrap_or_else(|| Box::new(Lately::new()));
         let key = self.key(w, &mut lately, state);
         w.lately = Some(lately);
         let (key, view) = key?;
-        let (at, new) = self.states.add(&self.states.room(1), key, NONE, view, None);
+        let (at, new) = self.states.add(&self.states.room(1), key, from, view, None);
         self.states.done(usize::from(!new));
         Ok((at, new))
     }
 
-    fn initial(&self, w: &mut Worker) -> Result<(), Stop> {
-        let mut wrong = None;
+    /// Finds the initial states. With another worker each is checked by that one before the next is made.
+    fn initial(&self, w: &mut Worker, mut other: Option<&mut Worker>) -> Result<(), Stop> {
         // The states are checked once all are there: checking one starts its own evaluation.
         let mut all = Vec::new();
+        let mut wrong = None;
         self.p
             .initial(w, self.p.init, &mut |w| {
-                all.push(w.state.clone());
-                Ok(false)
+                let Some(other) = &mut other else {
+                    all.push(w.state.clone());
+                    return Ok(false);
+                };
+                self.generated.fetch_add(1, Ordering::Relaxed);
+                std::mem::swap(&mut w.registers, &mut other.registers);
+                let checked = self.first(other, &w.state);
+                std::mem::swap(&mut w.registers, &mut other.registers);
+                wrong = checked.err().map(|stop| (stop, w.state.clone()));
+                Ok(wrong.is_some())
             })
             .map_err(Err)?;
+        if let Some((stop, state)) = wrong {
+            w.state = state;
+            return Err(stop);
+        }
         self.generated.fetch_add(all.len() as u64, Ordering::Relaxed);
-        for state in all {
-            w.state.clone_from(&state);
-            let in_model = self.broken(w, &self.p.constraints).map_err(Err)?.is_none();
-            if in_model {
-                let (at, new) = self.add_one(w, &state).map_err(Err)?;
-                if !new {
-                    if self.steps.is_some() && self.p.view.is_some() {
-                        self.merged.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((at, state));
-                    }
-                    continue;
+        all.iter().try_for_each(|state| self.first(w, state))
+    }
+
+    /// Adds an initial state and checks it.
+    fn first(&self, w: &mut Worker, state: &[Val]) -> Result<(), Stop> {
+        put(&mut w.state, state);
+        let in_model = self.broken(w, &self.p.constraints).map_err(Err)?.is_none();
+        if in_model {
+            let (at, new) = self.add_one(w, state, NONE).map_err(Err)?;
+            if !new {
+                if self.steps.is_some() && self.p.view.is_some() {
+                    self.merged.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((at, state.to_vec()));
                 }
-            }
-            w.state.clone_from(&state);
-            if let Some(name) = self.broken(w, &self.p.invariants).map_err(Err)? {
-                wrong = Some(Wrong::Invariant(name.to_owned()));
-            } else if let Some(name) = self.broken(w, &self.p.first).map_err(Err)? {
-                wrong = Some(Wrong::First(name.to_owned()));
-            }
-            if let Some(wrong) = wrong {
-                return Err(Ok(wrong));
+                return Ok(());
             }
         }
+        put(&mut w.state, state);
+        if let Some(name) = self.broken(w, &self.p.invariants).map_err(Err)? {
+            return Err(Ok(Wrong::Invariant(name.to_owned())));
+        }
+        if let Some(name) = self.broken(w, &self.p.first).map_err(Err)? {
+            return Err(Ok(Wrong::First(name.to_owned())));
+        }
         Ok(())
+    }
+
+    /// The same as [`Search::levels`] in the order of TLC with one worker, for a spec that sets registers: each step is
+    /// checked, by the other worker, before the next is made, everything is worked out once, and the first that is wrong is
+    /// the last.
+    fn levels_in_order(&self, w: &mut Worker, other: &mut Worker) -> u32 {
+        let (mut from, mut depth) = (0, 0);
+        let mut steps = Steps::default();
+        while from < self.states.len() && !self.stop.load(Ordering::Relaxed) {
+            let to = self.states.len();
+            depth += 1;
+            (w.level, other.level) = (Some(depth), Some(depth));
+            for n in from..to {
+                self.expand_in_order(w, other, n, &mut steps);
+                if self.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            from = to;
+        }
+        if let Some(all) = &self.steps {
+            all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(steps);
+        }
+        depth
+    }
+
+    fn expand_in_order(&self, w: &mut Worker, other: &mut Worker, n: u32, steps: &mut Steps) {
+        let state = self.states.state(n);
+        let mut to = Vec::new();
+        if let Some(next) = self.next {
+            let mut any = false;
+            put(&mut w.state, &state);
+            let done = self.p.steps(w, next, &mut |w| {
+                any = true;
+                self.generated.fetch_add(1, Ordering::Relaxed);
+                std::mem::swap(&mut w.registers, &mut other.registers);
+                let checked = self.step(other, n, &state, &w.next, &mut to);
+                std::mem::swap(&mut w.registers, &mut other.registers);
+                let Err(stop) = checked else { return Ok(false) };
+                self.stopped(stop, n, Some(w.next.clone()));
+                Ok(true)
+            });
+            if let Err(e) = done {
+                self.stopped(Err(e), n, None);
+            } else if !any && self.deadlock {
+                self.stopped(Ok(Wrong::Deadlock), n, None);
+            }
+        }
+        to.sort_unstable();
+        to.dedup();
+        steps.from.push((n, small(to.len())));
+        steps.to.append(&mut to);
+    }
+
+    /// Adds the state that a step leads to, and checks it and the step, in TLC's order.
+    fn step(&self, w: &mut Worker, n: u32, state: &[Val], next: &[Val], to: &mut Vec<u32>) -> Result<(), Stop> {
+        let p = self.p;
+        put(&mut w.state, next);
+        let mut in_model = self.broken(w, &p.constraints).map_err(Err)?.is_none();
+        put(&mut w.state, state);
+        put(&mut w.next, next);
+        in_model = in_model && self.broken(w, &p.action_constraints).map_err(Err)?.is_none();
+        let mut new = true;
+        if in_model {
+            let at;
+            (at, new) = self.add_one(w, next, n).map_err(Err)?;
+            to.push(at);
+        }
+        if new {
+            put(&mut w.state, next);
+            if let Some(name) = self.broken(w, &p.invariants).map_err(Err)? {
+                return Err(Ok(Wrong::Invariant(name.to_owned())));
+            }
+        }
+        put(&mut w.state, state);
+        put(&mut w.next, next);
+        match self.broken(w, &p.steps).map_err(Err)? {
+            Some(name) => Err(Ok(Wrong::Step(name.to_owned()))),
+            None => Ok(()),
+        }
     }
 
     /// Goes through the levels; how many there were.

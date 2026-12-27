@@ -96,7 +96,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    at its line and column. Targets: mek's `JobLease.tla` and `Provenance.tla`, reseetz's
    `ReceiptProtocol.tla`, tot's `ModelSwap.tla`.
 2. **Check.** Done: TLC's config, its standard modules, breadth-first search in parallel, symmetry, temporal
-   properties, and `cargo t` holding the target specs to TLC's answers. What is left: `POSTCONDITION`,
+   properties, and `cargo t` holding the target specs to TLC's answers. What is left:
    `VIEW` with symmetry, and checking `\AA`/`\EE` (they are only read).
 3. **Trace validation**: a `tlala-trace` crate a Rust program uses to write its state after each
    step as JSON lines; `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a

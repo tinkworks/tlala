@@ -18,8 +18,8 @@ It looks at every state the spec can reach, on all cores, and prints `No error h
 number of distinct states, or a shortest way to a state that is wrong. After a pass it says how much it checked, as
 `Checked 2 invariants, 1 temporal property.`, or `Checked no invariant and no property.` It checks `ASSUME`s, invariants,
 deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties (`[][A]_v`), and temporal
-properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included. It reads all of TLC's config
-but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
+properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included, and then what `POSTCONDITION` names,
+where `TLCGet("stats")` has the numbers of the check. It reads all of TLC's config: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
 Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
@@ -38,24 +38,28 @@ missed by chance.
 | 3 | a file that can't be read |
 | 4 | a module tlala doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
-| 10, 11, 12, 13 | an assumption, deadlock, an invariant, an action or temporal property: TLC's codes |
+| 10, 11, 12, 13 | an assumption or a postcondition, deadlock, an invariant, an action or temporal property: TLC's codes |
 
-TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5. What tlala refuses, by name: `POSTCONDITION`; a `VIEW` with
+TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
+with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` with
 `SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
 no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; `TLCGet` of a name other than
-`"level"` and of `"config"` other than `.mode`, `.worker` and `.deadlock`, and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
+`"level"`, of `"config"` other than `.mode`, `.worker` and `.deadlock`, and before a `POSTCONDITION` of how much was checked; `TLCSet` of a name (`"exit"`, `"pause"`); in a spec that uses `TLCSet` and with a temporal property, `TLCGet` and `TLCSet` in one or in the fairness; and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
-here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is the number of
-threads: one for each core unless `--workers` says, where TLC has one.
+here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is what `--workers`
+says: one for each core unless `--workers` says, where TLC has one.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
 
 - A set that can't be listed equals itself (`(Nat \cup {1}) = (Nat \cup {1})`), where TLC fails. `[{} -> {}]` and
   `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
+- A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
+  states and the depth are the same, but `TLCGet("stats").generated` may be lower.
+- `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
 - A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
   and refuses some that always hold.
 - The empty function is `<<>>`, so changing it at what isn't a number (`[f EXCEPT !["a"] = 1]`) is an error, as TLC has it for
@@ -284,7 +288,10 @@ is violated its counterexample may be shorter than TLC's: it takes the fair loop
 things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
-thread, and of the states with one view it keeps the one that TLC with one worker comes to first.
+thread, and of the states with one view it keeps the one that TLC with one worker comes to first. It works on one thread too
+if the spec uses `TLCSet`, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
+name another action for a step that two of them make; with a `SYMMETRY`, a register that keeps a state or a model value may have another of those that
+are the same but for the names.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
 `LET` or an argument like `x + TLCGet(1)` in a condition of `Init`, an argument of a recursive operator in an `ENABLED` or a
 prime, and an argument that is itself a part of an action after another way of an `IF`, `\/` or `\E` used its value.
