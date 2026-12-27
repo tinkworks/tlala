@@ -283,6 +283,10 @@ fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
         let (Op::Forall(first) | Op::Exists(first) | Op::Choose(first) | Op::Filter(first)) = node.op else { continue };
+        // A filter behind a definition is worked out more than once: a random one would be another set each time.
+        if matches!(node.op, Op::Filter(_)) && needs[n].impure {
+            continue;
+        }
         let mut parts = Vec::new();
         let body = p.kids(small(n))[0];
         if let Op::Forall(_) = node.op {

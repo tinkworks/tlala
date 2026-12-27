@@ -449,6 +449,20 @@ fn a_definition_of_a_large_filter_is_gone_through_where_it_is_used() {
     assert!(text(&out).contains("Error: ") && out.status.code().is_some_and(|c| c > 0), "{}", text(&out));
 }
 
+/// A definition has one value in the whole check, so a random one that would be drawn again for each use is refused.
+#[test]
+fn a_large_filter_that_is_random_is_refused() {
+    for of in ["(1..30) \\cup {RandomElement(31..1000000)}", "RandomSubset(30, 1..1000000)"] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Integers, TLC, Randomization\nVARIABLE x\n\
+            P == {{E \\in SUBSET ({of}) : E \\subseteq 31..1000000 /\\ \\A e \\in E : e > 30}}\n\
+            Init == x \\in P\nNext == UNCHANGED x\nInv == x \\in P\n====\n"
+        );
+        let out = check_text("random-filter", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+        assert!(out.status.code() == Some(5) && text(&out).contains("too many elements"), "{of}: {}", text(&out));
+    }
+}
+
 /// Each expression has TLC's value, and is an error where it is one in TLC.
 #[test]
 fn expressions_have_tlcs_values() {
