@@ -1389,8 +1389,11 @@ impl Program {
         self.each_to(w, set, false, f)
     }
 
-    /// The same, or to write out a filter of `set`: that fails if there are too many subsets to list, however few are between
-    /// the bounds. The filter is then asked about a value, as in TLC, where `SUBSET S` may fail for it.
+    /// The same, or to write out a filter of `set`: then all of `SUBSET S` is gone through, and it fails if there are too
+    /// many to list. The filter is then asked about a value, as in TLC, where `SUBSET S` may fail for it.
+    ///
+    /// A loop over a filter goes between the filter's bounds only if there are too many subsets to list, which is an error
+    /// otherwise. Where there are fewer, a bound could ask what the loop never comes to.
     fn each_to(&self, w: &mut Worker, set: NodeId, write: bool, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let kids = self.kids(set);
         let range = match self.nodes[set as usize].op {
@@ -1420,7 +1423,8 @@ impl Program {
                     return Ok(false);
                 }
                 if let Op::Between(_) = self.nodes[kids[1] as usize].op
-                    && !(write && self.is_large(of))
+                    && !write
+                    && self.is_large(of)
                     && let Ok(within) = self.bounds(w, of, kids[1])
                 {
                     return within.map_or(Ok(false), |(least, free)| {
@@ -1441,7 +1445,7 @@ impl Program {
             }
             Op::Between(_) => {
                 let of = self.eval(w, kids[0])?;
-                if write && self.is_large(of) {
+                if write {
                     return self.each_of(w, of, f);
                 }
                 return match self.bounds(w, of, set) {

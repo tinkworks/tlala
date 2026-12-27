@@ -53,6 +53,11 @@ Texts == {"a"} \notin Pairs
 Number == 5 \notin Nothing
 \* What is asked about each element is only asked about those of the first two: 1000 would take too long.
 Cheap == Cardinality({E \in SUBSET {1, 2, 1000} : E \subseteq {1, 2} /\ \A y \in E : \A a, b, c, d \in 1..y : a + b + c + d > 0}) = 4
+Costly(y) == \A a, b, c, d \in 1..y : a + b + c + d > 0
+\* These read `x` so that TLC doesn't work them out for every config. `{}` passes, and nothing else is looked at.
+First == x = x /\ \E F \in {E \in SUBSET {1, 2, 1000} : \A y \in E : Costly(y)} : TRUE
+\* `{}` fails first.
+FirstFails == x = x /\ \E F \in {E \in SUBSET {1, 2, 1000} : (\A y \in E : Costly(y)) /\ 2 \div Cardinality(E) = 1} : TRUE
 Twice == 5 \notin All
 Fails == Deep(40)
 FailsBound == DeepBound(40)

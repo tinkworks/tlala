@@ -145,6 +145,8 @@ KeptLarge.fails.cfg	75	error		0
 KeptLarge.failsbound.cfg	75	error		0
 KeptLarge.failschain.cfg	75	error		0
 KeptLarge.failseach.cfg	75	error		0
+KeptLarge.first.cfg	0	pass	32	0
+KeptLarge.firstfails.cfg	75	error		0
 KeptLarge.model.cfg	75	error		0
 KeptLarge.number.cfg	75	error		0
 KeptLarge.texts.cfg	75	error		0
