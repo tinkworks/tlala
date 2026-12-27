@@ -51,6 +51,8 @@ Inside == /\ {1, 2} \in Halves
 Model == m \notin Pairs
 Texts == {"a"} \notin Pairs
 Number == 5 \notin Nothing
+\* What is asked about each element is only asked about those of the first two: 1000 would take too long.
+Cheap == Cardinality({E \in SUBSET {1, 2, 1000} : E \subseteq {1, 2} /\ \A y \in E : \A a, b, c, d \in 1..y : a + b + c + d > 0}) = 4
 Twice == 5 \notin All
 Fails == Deep(40)
 FailsBound == DeepBound(40)

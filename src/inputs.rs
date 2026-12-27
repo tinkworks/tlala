@@ -323,6 +323,10 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
         if let (Op::Forall(each), &[test, of]) = (p.nodes[n as usize].op, p.kids(n))
             && p.nodes[of as usize].op == Op::Slot(slot)
         {
+            // It would be asked about elements that no set has that passes what a filter asks before it.
+            if filter.is_some() && !(above.is_empty() && below.is_empty()) {
+                break;
+            }
             let all = p.kids(set)[0];
             let mut of = needs[test as usize].clone();
             // `S` is worked out for the bound too: a random one would be another set there.
@@ -353,7 +357,7 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
     for &k in &kids {
         all.add(&needs[k as usize]);
     }
-    if kids.len() == 1 || again(p, set, &needs[set as usize], None) {
+    if kids.len() == 1 || (filter.is_none() && all.is_constant()) || again(p, set, &needs[set as usize], None) {
         return None;
     }
     needs.push(all);
