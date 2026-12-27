@@ -198,11 +198,11 @@ const ENABLED_PRIMES: u8 = 8;
 /// It reads a register (`TLCGet`), which a step may change: not the same each time, though it reads no variable.
 const REGISTERS: u8 = 16;
 
-fn sets_registers(p: &Program, t: &Temporal) -> bool {
+fn uses_registers(p: &Program, t: &Temporal) -> bool {
     match t {
-        Temporal::Holds(root, _) => crate::recall::sets_registers(p, *root),
-        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => sets_registers(p, a),
-        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| sets_registers(p, a)),
+        Temporal::Holds(root, _) => crate::recall::uses_registers(p, *root),
+        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => uses_registers(p, a),
+        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| uses_registers(p, a)),
     }
 }
 /// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
@@ -540,9 +540,9 @@ impl<'t> Compiler<'t> {
             self.p.postconditions.push((name.clone(), root));
         }
         let live = self.p.fairness.iter().chain(self.p.temporal.iter().map(|t| &t.1));
-        if !self.p.postconditions.is_empty() && live.into_iter().any(|t| sets_registers(&self.p, t)) {
+        if self.p.sets_registers() && live.into_iter().any(|t| uses_registers(&self.p, t)) {
             return fault(
-                "`TLCSet` in a temporal property or the fairness can't be checked with a `POSTCONDITION`: how often TLC does it depends on its graph",
+                "`TLCGet` or `TLCSet` in a temporal property or the fairness, in a spec that sets registers, can't be checked: what it says depends on when TLC asks",
             );
         }
         Ok(())

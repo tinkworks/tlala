@@ -297,6 +297,11 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// Whether anything in it sets a register.
+    pub(crate) fn sets_registers(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(n.op, Op::Lib(Lib::TlcSet)))
+    }
+
     /// The filter that the set `n` is, if it is one of a variable: the variable, the slot and the test.
     pub(crate) fn picked(&self, mut n: NodeId) -> Option<(u32, u32, NodeId)> {
         while let Op::Memo(_) | Op::Let(_) = self.nodes[n as usize].op {
