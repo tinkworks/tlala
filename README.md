@@ -23,7 +23,8 @@ but `POSTCONDITION`: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `S
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
 Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
-[CommunityModules](https://github.com/tlaplus/CommunityModules) too.
+[CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
+reads it.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.

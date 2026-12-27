@@ -16,7 +16,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
-- Same answer as TLC 1.7.4, or a named, tested reason why not. A spec tlala can't read yet is an
+- Same answer as TLC 1.7.4, or a named, tested reason why not. What 1.7.4 can't check has a newer TLC's answer, and
+  `tests/checks/newer/tlc.txt` names that one. A spec tlala can't read yet is an
   error naming the construct, never a silent pass.
 
 ## Map
@@ -58,7 +59,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   initial state.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
-  difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there.
+  difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there; what only a newer TLC
+  can check, a config in `tests/checks/newer/`.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.

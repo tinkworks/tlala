@@ -3,6 +3,10 @@
 
     python3 -I compare/small.py <tla2tools.jar>            write them
     python3 -I compare/small.py <tla2tools.jar> --check    say whether they are still what TLC says
+    python3 -I compare/small.py <a newer jar> --newer      write those of tests/checks/newer/
+
+tests/checks/newer/ has what TLC 1.7.4 can't check. Its answers are of the TLC that its tlc.txt names: upstream replaces
+the file of its 1.8.0 release with each change. More jars go with it after a `:`, like that of the CommunityModules.
 
 tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
 TLA+ too, or `error`. `m1` and `m2` are model values.
@@ -113,8 +117,24 @@ def answer(jar, cfg):
     return [cfg.name, code, r["verdict"], r.get("distinct", "") if r["verdict"] == "pass" else "", r["trace"]]
 
 
+def table(rows):
+    rows = [["config", "exit", "verdict", "distinct", "trace"], *rows]
+    return "".join("\t".join(map(str, r)) + "\n" for r in rows)
+
+
+def newer(jar):
+    folder = CHECKS / "newer"
+    with ThreadPoolExecutor(4) as pool:
+        rows = list(pool.map(lambda c: answer(jar, c), sorted(folder.glob("*.cfg"))))
+    (folder / "expected.tsv").write_text(table(rows))
+    said, _ = tlc(jar, "none.tla", "none.cfg", folder)
+    (folder / "tlc.txt").write_text(re.search(r"TLC2 Version .*", said)[0] + "\n")
+
+
 def main():
-    jar = str(Path(sys.argv[1]).resolve())
+    jar = ":".join(str(Path(j).resolve()) for j in sys.argv[1].split(":"))
+    if "--newer" in sys.argv:
+        return newer(jar)
     old = (CHECKS / "values.tsv").read_text()
     exprs = [ln.split("\t")[0] for ln in old.splitlines() if ln and not ln.startswith("# ")]
     comments = [ln for ln in old.splitlines() if ln.startswith("# ")]
@@ -140,8 +160,7 @@ def main():
     rows = [f"{u}\t{a}" for u, a in zip(units, refused.result())]
     files[CHECKS / "levels.tsv"] = "\n".join(about_levels + rows) + "\n"
     for folder in (CHECKS, SPECS):
-        rows = [["config", "exit", "verdict", "distinct", "trace"], *(a for c, a in answers if c.parent == folder)]
-        files[folder / "expected.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in rows)
+        files[folder / "expected.tsv"] = table(a for c, a in answers if c.parent == folder)
     if "--check" in sys.argv:
         wrong = [str(f) for f, now in files.items() if f.read_text() != now]
         print("small: TLC's answers are" + (" not the recorded ones: " + ", ".join(wrong) if wrong else " the recorded ones"))
