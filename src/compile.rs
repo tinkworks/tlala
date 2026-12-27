@@ -64,6 +64,8 @@ struct Global {
     def: DefId,
 }
 
+const AROUND: &str = "a definition or an argument from around a `\\cdot` that reads variables can't be used in it yet";
+
 /// A `LET`'s operator or function that uses itself, or one of an instance that is in a `LET` or has arguments.
 /// It becomes a function where it is used: another one for the next state, and for an `ENABLED` if it has primes.
 struct Recursive<'t> {
@@ -75,6 +77,8 @@ struct Recursive<'t> {
     own: bool,
     /// Its parameters that are operators, by their places: `scope` has what they are.
     operators: Vec<(usize, &'t str)>,
+    /// How many nodes there were before it.
+    at: usize,
     made: RefCell<Vec<Rc<Made>>>,
 }
 
@@ -271,8 +275,9 @@ struct Compiler<'t> {
     given: Option<u128>,
     /// Those that it may give one: all, in the body of a step that uses itself.
     may: u128,
-    /// In an action of a `\cdot`: how many nodes there were before it, and whether it is the second.
-    composing: Option<(usize, bool)>,
+    /// For each action of a `\cdot` that what is compiled is in: how many nodes there were before it, and whether it is
+    /// the second.
+    composing: Vec<(usize, bool)>,
     /// The contexts of instances.
     in_instance: HashSet<usize>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
@@ -369,7 +374,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         enabled: None,
         given: None,
         may: 0,
-        composing: None,
+        composing: Vec::new(),
         in_instance: HashSet::new(),
         leveling: false,
         next: None,
@@ -1672,6 +1677,7 @@ impl<'t> Compiler<'t> {
     /// The node `node` of the frame `frame` as the function being compiled reads it: one of a frame
     /// around it is captured.
     fn reach(&mut self, frame: u32, node: NodeId) -> Out<NodeId> {
+        self.not_from_around(node)?;
         self.reach_from(self.frames.len() - 1, frame, node)
     }
 
@@ -2113,7 +2119,6 @@ impl<'t> Compiler<'t> {
                     let inside = c.scope.primed(true);
                     return self.body(c.body, &inside);
                 }
-                self.not_from_around(*node)?;
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
@@ -2386,7 +2391,7 @@ impl<'t> Compiler<'t> {
         let inside = self.opaque(scope, def);
         let inside = if own { inside.with(name, Bind::Const(FALSE)) } else { inside };
         let level = self.level(def.body, &inside)? | self.bounds_level(def, scope)?;
-        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), made: RefCell::default() })
+        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), at: self.p.nodes.len(), made: RefCell::default() })
     }
 
     /// The function made of what uses itself, for where `scope` is.
@@ -2398,6 +2403,11 @@ impl<'t> Compiler<'t> {
             }
             _ => return fault("a prime or an `ENABLED` of a recursive definition of a LET in itself can't be checked yet"),
         };
+        // TLC keeps a function of a LET as it was in the first state that asked.
+        let function = !self.tree(r.scope.tree)[r.def].fn_bounds.is_empty();
+        if function && r.level != 0 && self.composing.iter().any(|&(before, second)| second && r.at < before) {
+            return fault(AROUND);
+        }
         let primed = scope.primed || r.scope.primed;
         let enabled = if primed || r.level & PRIMES != 0 { self.enabled } else { None };
         let fits = |m: &&Rc<Made>| m.primed == primed && m.enabled == enabled && self.frames.iter().any(|f| f.id == m.around);
@@ -2461,8 +2471,15 @@ impl<'t> Compiler<'t> {
         if self.making.iter().filter(|&&k| k == key).count() > WITHIN_ITSELF {
             return fault(format!("the recursive `{name}` takes an operator, and others that it uses use it: that can't be checked yet"));
         }
-        let mut given =
-            Recursive { def: r.def, scope: r.scope.clone(), level: r.level, own: r.own, operators: Vec::new(), made: RefCell::default() };
+        let mut given = Recursive {
+            def: r.def,
+            scope: r.scope.clone(),
+            level: r.level,
+            own: r.own,
+            operators: Vec::new(),
+            at: r.at,
+            made: RefCell::default(),
+        };
         let mut values = Vec::new();
         for (i, (&(p, arity), &e)) in params.iter().zip(args).enumerate() {
             if arity == 0 {
@@ -3027,14 +3044,20 @@ impl<'t> Compiler<'t> {
         if self.in_instance.contains(&scope.ctx) {
             return fault("`\\cdot` in a module that is instantiated can't be checked yet");
         }
-        let around = (self.given, self.may, self.composing);
+        // Its parameters hold what they were given in the first state.
+        if self.frames.len() > 1 {
+            return fault("`\\cdot` in a step that uses itself can't be checked yet");
+        }
+        let around = (self.given, self.may);
         (self.given, self.may) = (around.0.map(|_| 0), 0);
         let one = |c: &mut Self, e, second| {
-            c.composing = Some((c.p.nodes.len(), second));
-            c.act(e, scope, false, false)
+            c.composing.push((c.p.nodes.len(), second));
+            let act = c.act(e, scope, false, false);
+            c.composing.pop();
+            act
         };
         let both = one(self, a, false).and_then(|a| Ok((a, one(self, b, true)?)));
-        (self.given, self.may, self.composing) = around;
+        (self.given, self.may) = around;
         let (a, b) = both?;
         Ok(self.add_act(Act::Compose(a, b)))
     }
