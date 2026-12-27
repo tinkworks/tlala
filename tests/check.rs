@@ -671,6 +671,7 @@ fn a_file_that_is_not_utf_8_is_an_error() {
 #[test]
 fn what_differs_from_tlc_is_as_the_readme_says() {
     let clocks = std::fs::read_to_string(checks().join("newer/VectorClocks.tla")).expect("read the module");
+    let svg = std::fs::read_to_string(checks().join("newer/SVG.tla")).expect("read the module");
     for (test, spec, config, code) in [
         ("itself", "ASSUME (Nat \\cup {1}) = (Nat \\cup {1}) /\\ [{} -> {}] = [{} -> {1}]\n", "", 0),
         ("always", "VARIABLE x\nS == x = 0 /\\ [][x' = 1 - x]_x\nP == <>TRUE\n", "SPECIFICATION S\nPROPERTY P\n", 0),
@@ -686,6 +687,19 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("bag-union", "INSTANCE Bags\nASSUME BagUnion({3}) = 3\n", "", 5),
         ("stays", "VARIABLE x\nS == x = 0 /\\ [][UNCHANGED x]_x\nP == [][Head(<<>>) = 1]_x\n", "SPECIFICATION S\nPROPERTY P\n", 0),
         ("no-action", "VARIABLE x\nInit == x = 0\nNext == \\E i \\in {} : x' = i\n", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", 0),
+        (
+            "point-exact",
+            "INSTANCE SVG\nASSUME PointOnLine([x |-> -2000000000, y |-> 0], [x |-> -1999999999, y |-> 0], 2000000000).x = -1999999999\n",
+            "",
+            0,
+        ),
+        (
+            "point-function",
+            "INSTANCE SVG\nASSUME PointOnLine([i \\in {\"x\", \"y\"} |-> 0], [x |-> -5, y |-> 4], 2) = [x |-> -2, y |-> 2]\n",
+            "",
+            0,
+        ),
+        ("point-too-far", "INSTANCE SVG\nASSUME PointOnLine([x |-> -2000000000, y |-> 0], [x |-> 2000000000, y |-> 0], 2).x = 0\n", "", 5),
         (
             "concurrent-by-sums",
             "INSTANCE VectorClocks\nASSUME CausalOrder(<<[a |-> 2], [b |-> 1], [c |-> 1]>>, LAMBDA l : l, LAMBDA l : \"a\", LAMBDA c : {}) = <<[b |-> 1], [c |-> 1], [a |-> 2]>>\n",
@@ -727,7 +741,8 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
-        let out = check_texts(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config, &[("VectorClocks", &clocks)]);
+        let out =
+            check_texts(&format!("differs-{test}"), &format!("{HEAD}{spec}====\n"), config, &[("VectorClocks", &clocks), ("SVG", &svg)]);
         assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
     }
 }

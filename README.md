@@ -64,6 +64,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,
   or with a gap. Two equal clocks are in no order, so they are an error, where TLC keeps both or leaves out events. So is a clock whose sum
   is over 2147483647.
+- `PointOnLine` is exact, and an error where a difference or a sum is over 32 bits. TLC goes by Java's numbers: the difference wraps around,
+  and over 8 million a sum may be rounded to a whole number before it is cut. TLC takes only records for points, tlala functions too.
 - A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
   states and the depth are the same, but `TLCGet("stats").generated` may be lower.
 - `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
