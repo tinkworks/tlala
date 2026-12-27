@@ -630,6 +630,17 @@ fn what_would_be_read_wrong_is_refused() {
     }
 }
 
+/// Named in the README: in a condition of an `Init`, TLC 1.7.4 reads the register again at the second `c`, and finds no
+/// initial state.
+#[test]
+fn a_register_read_with_a_variable_in_an_init_is_read_once() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\n\
+                Init == TLCSet(1, 0) /\\ x = 1 /\\ LET c == x + TLCGet(1) IN c = 1 /\\ TLCSet(1, 3) /\\ c = 1\nNext == UNCHANGED x\n====\n";
+    let out = check_text("register", spec, "INIT Init\nNEXT Next\n");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("1 distinct states found"), "{}", text(&out));
+}
+
 /// tlala knows the modules for proofs only by name, so it can't say that one of them doesn't have a name: not in an
 /// instance with a name of its own either, nor in one of a module that has it from there. `compare/small.py` can't
 /// record these, as TLC doesn't come with those modules.
