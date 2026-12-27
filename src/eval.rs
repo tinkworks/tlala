@@ -84,6 +84,12 @@ pub(crate) struct Worker {
     /// For each memo, how often it was asked and how often it knew; then the same for when notes are taken.
     asked: Vec<(u32, u32)>,
     depth: u32,
+    /// How many definitions of a filter it is going through, one inside the other.
+    through: u32,
+    /// Whether a loop over a filter of too many subsets to list goes through those between its bounds. Only in `Init`:
+    /// anywhere else, what fails for being too large may be passed over for something else that is found, and going
+    /// through it could take forever. And not [`early`](Worker::early).
+    narrows: bool,
     /// Why arguments that are in use failed.
     failed: Vec<Arc<Fault>>,
     /// Why the constant definitions that can't be written out have no value, by their number.
@@ -118,6 +124,8 @@ struct Remembered {
 const REMEMBERED: usize = 1 << 15;
 /// The most calls inside each other; each takes some of the thread's stack.
 const DEEPEST: u32 = 60_000;
+/// The most definitions of a filter that are gone through inside each other: one may go through itself.
+const THROUGH: u32 = 64;
 
 /// What is left to do of an action once a part of it is done.
 struct Rest<'a> {
@@ -150,6 +158,8 @@ impl Worker {
             part: UNSET,
             asked: vec![(0, 0); 2 * p.memos.len()],
             depth: 0,
+            through: 0,
+            narrows: false,
             failed: Vec::new(),
             constants: HashMap::new(),
             named: ActId::MAX,
@@ -198,6 +208,14 @@ impl Worker {
         self.failed.get(i).map_or_else(|| Fault::new("an argument failed"), |e| Box::new((**e).clone()))
     }
 
+    /// Does what may not be needed, and whose failure is no error unless it is.
+    fn early<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.narrows, false);
+        let done = f(self);
+        self.narrows = before;
+        done
+    }
+
     /// Where the stack and the noted changes end, to go [`back`](Self::back) to when an error is caught.
     fn mark(&self) -> (usize, usize) {
         (self.stack.len(), self.notes.changes.len())
@@ -213,6 +231,8 @@ impl Worker {
         self.base = 0;
         self.stack.clear();
         self.depth = 0;
+        self.through = 0;
+        self.narrows = false;
         self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
@@ -240,6 +260,7 @@ impl Program {
     pub(crate) fn initial(&self, w: &mut Worker, root: Root, found: &mut Found) -> Out<()> {
         w.enter(root.frame);
         w.state.fill(UNSET);
+        w.narrows = true;
         self.act::<true>(w, root.id, None, &mut |w| {
             self.whole(&w.state, "Init")?;
             found(w)
@@ -452,7 +473,7 @@ impl Program {
             Op::Filter(s) => {
                 let from = w.stack.len();
                 let mut asked = false;
-                let done = self.each(w, kids[1], &mut |p, w, v| {
+                let done = self.each_to(w, kids[1], true, &mut |p, w, v| {
                     asked = true;
                     w.put(s, v);
                     if p.test(w, kids[0])? {
@@ -1330,8 +1351,65 @@ impl Program {
         if self.values.as_set(v).is_none() && self.values.as_sym(v).is_none() { self.values.elems(v).map(drop) } else { Ok(()) }
     }
 
+    /// Whether `set` is a `SUBSET S` with too many sets in it to list.
+    fn is_large(&self, set: Val) -> bool {
+        let vals = &self.values;
+        matches!(vals.as_sym(set), Some(&Sym::Subsets(of)) if !vals.elems(of).is_ok_and(|all| all.len() <= SUBSETS_OF))
+    }
+
+    /// Whether a filter couldn't be written out because it is of [too many](Self::is_large) subsets: its test wasn't asked.
+    fn is_too_large(&self, e: &Fault) -> bool {
+        matches!(e.held.as_deref(), Some(Held::Filter(of, ..)) if matches!(**of, Held::Val(of) if self.is_large(of)))
+    }
+
+    /// Whether `n` is a filter that goes only through the subsets between some bounds, or a definition of one: that is a
+    /// function without parameters, which is called once.
+    fn is_narrowed(&self, n: NodeId) -> bool {
+        let op = |n: NodeId| self.nodes[n as usize].op;
+        let inside = |mut n: NodeId| {
+            while let Op::Once(_) | Op::Memo(_) = op(n) {
+                n = self.kids(n)[0];
+            }
+            n
+        };
+        let mut n = inside(n);
+        if let (Op::Call(f), []) = (op(n), self.kids(n)) {
+            n = inside(self.funcs[f as usize].body);
+        }
+        matches!(op(n), Op::Filter(_)) && matches!(op(self.kids(n)[1]), Op::Between(_))
+    }
+
+    /// [`Program::each`] of what the function `func`, which has no parameters, gives.
+    fn each_called(&self, w: &mut Worker, func: u32, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        let func = &self.funcs[func as usize];
+        let from = w.slots.len();
+        w.slots.resize(from + func.frame as usize, UNSET);
+        let base = std::mem::replace(&mut w.base, from);
+        w.through += 1;
+        let done = self.each(w, func.body, &mut |p, w, v| {
+            let inside = std::mem::replace(&mut w.base, base);
+            let stop = f(p, w, v);
+            w.base = inside;
+            stop
+        });
+        w.through -= 1;
+        w.base = base;
+        w.slots.truncate(from);
+        // What failed is kept: `f` ran in the caller's frame, whose slots may say so.
+        done
+    }
+
     /// Calls `f` with each value of the set `set` gives, in order, until it says to stop; whether it did.
     fn each(&self, w: &mut Worker, set: NodeId, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        self.each_to(w, set, false, f)
+    }
+
+    /// The same, or to write out a filter of `set`: then all of `SUBSET S` is gone through, and it fails if there are too
+    /// many to list. The filter is then asked about a value, as in TLC, where `SUBSET S` may fail for it.
+    ///
+    /// A loop over a filter goes between the filter's bounds only in `Init`, and only if there are too many subsets to
+    /// list, which is an error otherwise. Where there are fewer, a bound could ask what the loop never comes to.
+    fn each_to(&self, w: &mut Worker, set: NodeId, write: bool, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let kids = self.kids(set);
         let range = match self.nodes[set as usize].op {
             Op::Range => Some((self.int(w, kids[0])?, self.int(w, kids[1])?)),
@@ -1359,6 +1437,19 @@ impl Program {
                     }
                     return Ok(false);
                 }
+                if let Op::Between(_) = self.nodes[kids[1] as usize].op
+                    && !write
+                    && w.narrows
+                    && self.is_large(of)
+                    && let Ok(within) = self.bounds(w, of, kids[1])
+                {
+                    return within.map_or(Ok(false), |(least, free)| {
+                        self.each_between(w, of, &least, &free, &mut |p, w, v| {
+                            w.put(s, v);
+                            Ok(p.test(w, kids[0])? && f(p, w, v)?)
+                        })
+                    });
+                }
                 if let Err(e) = self.values.elems(of) {
                     let held = Self::filtered(w, Held::Val(of), s, kids[0]);
                     return if self.is_set(of).is_ok() { held.fault(e.msg) } else { Err(e) };
@@ -1368,22 +1459,33 @@ impl Program {
                     Ok(p.test(w, kids[0])? && f(p, w, v)?)
                 });
             }
-            Op::Between(above) => {
-                let set = self.eval(w, kids[0])?;
-                let mark = w.mark();
-                return match self.between(w, set, &kids[1..], above as usize) {
-                    Ok(Some((least, free))) => self.each_between(w, set, &least, &free, f),
+            Op::Between(_) => {
+                let of = self.eval(w, kids[0])?;
+                if write {
+                    return self.each_of(w, of, f);
+                }
+                return match self.bounds(w, of, set) {
+                    Ok(Some((least, free))) => self.each_between(w, of, &least, &free, f),
                     Ok(None) => Ok(false),
                     // What is wrong with a bound may never come up, or first in another way.
-                    Err(_) => {
-                        w.back(mark);
-                        self.each_of(w, set, f)
-                    }
+                    Err(_) => self.each_of(w, of, f),
                 };
             }
             _ => None,
         };
-        let set = if range.is_none() { self.eval(w, set)? } else { UNSET };
+        let set = if range.is_some() {
+            UNSET
+        } else {
+            let mark = w.mark();
+            match (self.eval(w, set), self.nodes[set as usize].op) {
+                (Ok(v), _) => v,
+                (Err(e), op) if !write && w.narrows && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
+                    w.back(mark);
+                    return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
+                }
+                (Err(e), _) => return Err(e),
+            }
+        };
         match range {
             Some((a, b)) => self.each_in(w, a..=b, f),
             None => self.each_of(w, set, f),
@@ -1406,6 +1508,17 @@ impl Program {
             }
         }
         Ok(false)
+    }
+
+    /// [`Program::between`] for `n`, an [`Op::Between`] of `set`. If it fails, `set` can still be gone through.
+    fn bounds(&self, w: &mut Worker, set: Val, n: NodeId) -> Out<Option<(Vec<Val>, Vec<Val>)>> {
+        let Op::Between(above) = self.nodes[n as usize].op else { return fault("no bounds") };
+        let mark = w.mark();
+        let within = w.early(|w| self.between(w, set, &self.kids(n)[1..], above as usize));
+        if within.is_err() {
+            w.back(mark);
+        }
+        within
     }
 
     /// What every set in `set`, a `SUBSET S`, has in it that is in each of the first `above` sets of `bounds` and has
@@ -1566,7 +1679,7 @@ impl Program {
                 continue;
             }
             let mark = w.mark();
-            let v = match self.eval(w, a).and_then(|v| self.values.full(v).or(Ok(v))) {
+            let v = match w.early(|w| self.eval(w, a)).and_then(|v| self.values.full(v).or(Ok(v))) {
                 Ok(v) => v,
                 Err(e) => {
                     w.back(mark);
@@ -1656,9 +1769,21 @@ impl Program {
             let said = self.eval(w, kids[1])?;
             return fault(format!("Assert failed: {}", vals.show(said)));
         }
-        if l == Lib::Cardinality
-            && let Op::Filter(_) = self.nodes[kids[0] as usize].op
-        {
+        let through = l == Lib::Cardinality
+            && match self.nodes[kids[0] as usize].op {
+                Op::Filter(_) => true,
+                _ if w.narrows && self.is_narrowed(kids[0]) => {
+                    let mark = w.mark();
+                    match self.eval(w, kids[0]) {
+                        Ok(v) => return Ok(vals.int(i32::try_from(vals.elems(v)?.len()).unwrap_or(i32::MAX))),
+                        Err(e) if self.is_too_large(&e) => w.back(mark),
+                        Err(e) => return Err(e),
+                    }
+                    true
+                }
+                _ => false,
+            };
+        if through {
             let mut n = 0;
             self.each(w, kids[0], &mut |_, _, _| {
                 n += 1;
