@@ -6,7 +6,7 @@
 use crate::eval::Worker;
 use crate::lexer::small;
 use crate::live::{self, Steps};
-use crate::program::{Act, Named, Program, Root};
+use crate::program::{Act, Lib, Named, Op, Program, Root};
 use crate::recall::{Here, Kind, Memory, Next};
 use crate::states::{Key, Lately, NONE, Path, States};
 use crate::value::{Data, Fault, Out, UNSET, Val};
@@ -182,7 +182,9 @@ pub(crate) fn check(p: &Program, options: &Options) -> Report {
 
 fn run(p: &Program, options: &Options) -> Report {
     let started = std::time::Instant::now();
-    let mut workers: Vec<Worker> = (0..options.workers.max(1)).map(|_| Worker::new(p)).collect();
+    // Each thread has registers of its own. With one thread there is one of each, as in TLC with one worker.
+    let one = p.nodes.iter().any(|n| matches!(n.op, Op::Lib(Lib::TlcSet)));
+    let mut workers: Vec<Worker> = (0..if one { 1 } else { options.workers.max(1) }).map(|_| Worker::new(p)).collect();
     let order = Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len());
     let mut s = Search {
         p,
@@ -239,7 +241,11 @@ fn run(p: &Program, options: &Options) -> Report {
         for w in &mut workers {
             w.level = None;
         }
-        match live::check(p, &s.states, (initial, merged), &steps, &mut workers) {
+        // With a `VIEW` the steps are worked out once more, which sets the registers again.
+        let registers = workers[0].registers.clone();
+        let live = live::check(p, &s.states, (initial, merged), &steps, &mut workers);
+        workers[0].registers = registers;
+        match live {
             Ok(None) => {}
             Ok(Some((name, states, lasso))) => {
                 report.wrong = Some(Wrong::Temporal(name));
@@ -291,7 +297,9 @@ impl Search<'_> {
             (vals.str("diameter"), int(report.depth.into())),
             (vals.str("duration"), int(seconds)),
         ];
-        w.registers.extend_from_slice(&stats);
+        // TLC cuts a number that is too large in `stats`, and fails where one is asked for by its name.
+        let counts = [0, report.distinct.into(), report.generated, report.depth.into(), seconds];
+        w.registers.extend(stats.iter().zip(counts).filter(|(_, n)| i32::try_from(*n).is_ok()).map(|(s, _)| *s));
         stats.extend([(vals.str("initial"), int(initial)), (vals.str("worker"), int(0))]);
         w.registers.push((vals.str("stats"), vals.fun_of(stats)?));
         w.level = Some(0);
