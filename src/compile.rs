@@ -321,6 +321,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         kids: Vec::new(),
         funcs: Vec::new(),
         step_funcs: Vec::new(),
+        tests: HashMap::new(),
         acts: Vec::new(),
         memos: Vec::new(),
         once: Vec::new(),

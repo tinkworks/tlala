@@ -320,6 +320,10 @@ RegistersLet.start.cfg	0	pass	4	0
 RegistersLet.tested.cfg	0	pass	1	0
 RegistersLet.value.cfg	0	pass	1	0
 RegistersLet.ways.cfg	0	pass	3	0
+RegistersOnce.endif.cfg	0	pass	2	0
+RegistersOnce.endor.cfg	0	pass	3	0
+RegistersOnce.if.cfg	0	pass	2	0
+RegistersOnce.or.cfg	0	pass	3	0
 Rounds.bound.cfg	12	invariant BoundAll		3
 Rounds.inside.cfg	0	pass	4	0
 Rounds.insidefew.cfg	12	invariant CountedFewAll		3
@@ -378,6 +382,15 @@ Taken.each.cfg	75	error		0
 Taken.init.cfg	75	error		0
 Taken.next.cfg	75	error		1
 Taken.two.cfg	0	pass	2	0
+Taking.cfg	0	pass	2491	0
+Taking.few.cfg	0	pass	2491	0
+Taking.firstfails.cfg	75	error		1
+Taking.kept.cfg	12	invariant Kept		5
+Taking.laterfails.cfg	75	error		4
+Taking.nobody.cfg	75	error		1
+Taking.nobodylast.cfg	75	error		1
+Taking.none.cfg	0	pass	6	0
+Taking.testfails.cfg	75	error		2
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0
