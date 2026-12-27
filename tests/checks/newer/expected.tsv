@@ -1,4 +1,13 @@
 config	exit	verdict	distinct	trace
+Compose.all.cfg	0	pass	16	0
+Compose.can.cfg	0	pass	4	0
+Compose.cfg	12	invariant NotEight		3
+Compose.chain.cfg	0	pass	126	0
+Compose.named.cfg	0	pass	15	0
+Compose.never.cfg	0	pass	5	0
+Compose.part.cfg	0	pass	4	0
+Compose.up.cfg	13	action property Up		3
+Compose.ways.cfg	0	pass	56	0
 Environment.blank.cfg	76	error		3
 Environment.cfg	0	pass	4	0
 Environment.inside.cfg	0	pass	4	0

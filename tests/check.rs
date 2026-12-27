@@ -65,6 +65,54 @@ fn newer_specs_have_a_newer_tlcs_answers() {
     all_have_tlcs_answers(&checks().join("newer"));
 }
 
+/// TLC 1.8 counts the steps of A as steps of `A \cdot B`, so it says that this has no deadlock.
+#[test]
+fn a_composition_whose_second_action_never_applies_is_a_deadlock() {
+    let spec = "---- MODULE T ----\nVARIABLE x\nInit == x = 0\nNext == (x' = 1) \\cdot (x = 2 /\\ x' = 3)\n====\n";
+    let out = check_texts("compose-deadlock", spec, "INIT Init\nNEXT Next\n", &[]);
+    assert_eq!(out.status.code(), Some(11), "{}", text(&out));
+}
+
+/// Where `\cdot` isn't checked, or where TLC's answer isn't what the spec says, it is an error and not an answer.
+#[test]
+fn a_composition_that_is_not_checked_is_an_error() {
+    for (next, more, says) in [
+        ("A \\cdot B", "", ""),
+        ("x < 5 /\\ (A \\cdot B)", "", ""),
+        ("(A \\cdot B) /\\ x' < 5", "", "with more after it in a conjunction"),
+        ("y' = 0 /\\ (A \\cdot B)", "", "after a part of the step that gives a variable its value"),
+        ("(x' = 1) \\cdot B", "", "the first action of a `\\cdot` says nothing about the variable `y`"),
+        ("LET d == x + 1 IN A \\cdot (x' = d /\\ y' = 0)", "", "from around a `\\cdot`"),
+        ("F(x + 1)", "", "from around a `\\cdot`"),
+        ("F(x)", "", "from around a `\\cdot`"),
+        ("x < 20 /\\ R(1, 0)", "", "in a step that uses itself"),
+        ("LET e == x + 1 IN e < 50 /\\ (C \\cdot ((x' = e /\\ y' = y) \\cdot A))", "", "from around a `\\cdot`"),
+        ("LET e == x + 1 IN C \\cdot ((x' = e /\\ y' = y) \\cdot A)", "", "from around a `\\cdot`"),
+        ("LET d == x + 1 G IN f[0] < 50 /\\ (C \\cdot (x' = f[1] /\\ y' = y))", "", "from around a `\\cdot`"),
+        ("LET d == x G IN C \\cdot (x' = f[1] /\\ y' = y)", "", "from around a `\\cdot`"),
+        ("LET d == 1 G IN C \\cdot (x' = f[1] /\\ y' = y)", "", ""),
+        ("C \\cdot (LET d == x G IN x' = f[1] % 3 /\\ y' = y)", "", ""),
+        ("\\E n \\in {1, 2} : C \\cdot (A \\cdot (x' = n /\\ y' = y))", "", ""),
+        ("LET t == TLCGet(1) IN C \\cdot (x' = t /\\ y' = y)", "", "from around a `\\cdot`"),
+        ("F(3)", "", ""),
+        ("A \\cdot (TLCGet(\"level\") < 9 /\\ B)", "", "second action of a `\\cdot`"),
+        ("B", "INVARIANT Can\n", "in an `ENABLED`"),
+        ("B", "PROPERTY Is\n", "only as a step of `Next`"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Integers, TLC\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nA == x' = x + 1 /\\ y' = y\n\
+             B == x' = x % 3 /\\ y' = y\nF(n) == A \\cdot (x' = n % 3 /\\ y' = y)\nC == x' = 10 /\\ y' = y\n\
+             RECURSIVE R(_, _)\nR(k, n) == IF k > 0 THEN R(k - 1, x + 1) ELSE C \\cdot (x' = n /\\ y' = y)\nCan == ENABLED (A \\cdot B)\nIs == [][A \\cdot B]_x\n\
+             Next == {next}\n====\n"
+        );
+        let spec = spec.replace(" G IN ", " f[i \\in 0..3] == IF i = 0 THEN d ELSE f[i - 1] + 1 IN ");
+        let out = check_texts("compose", &spec, &format!("INIT Init\nNEXT Next\n{more}"), &[]);
+        let said = text(&out);
+        assert_eq!(out.status.success(), says.is_empty(), "{next}: {said}");
+        assert!(said.contains(says), "{next}: {said}");
+    }
+}
+
 /// The `CommunityModules` define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
 /// a check comes to one that is an error. What the environment has is there.
 #[test]

@@ -1641,6 +1641,13 @@ pub(crate) fn is_constant(p: &Program, n: NodeId) -> bool {
     reach.constant()
 }
 
+/// Whether `n` reads a next value, or isn't the same each time.
+pub(crate) fn is_of_step(p: &Program, n: NodeId) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(n);
+    reach.nexts != 0 || reach.unsteady
+}
+
 /// Whether `body` keeps a value in `slot` that isn't the same each time that it is worked out.
 fn shares_unsteady(p: &Program, body: NodeId, slot: u32) -> bool {
     let mut reach = Reach::new(p);
@@ -1764,6 +1771,12 @@ impl<'p> Reach<'p> {
                 self.node(*n);
             }
             Act::Same(v) => self.same |= 1 << v,
+            // What the second reads is of another state: it isn't noted.
+            Act::Compose(a, b) => {
+                (self.twice, self.unsteady) = (true, true);
+                self.act(*a);
+                self.act(*b);
+            }
             // It may be done more than once, with other arguments: what it reads isn't noted.
             Act::Call(f, args, _) => {
                 (self.twice, self.unsteady) = (true, true);

@@ -209,6 +209,8 @@ pub(crate) enum Act {
     /// The body of an operator that uses itself, in a frame of its own: which of [`Program::step_funcs`], and its
     /// arguments. `true` in that body itself: what it captured is passed on.
     Call(u32, Vec<NodeId>, bool),
+    /// `A \cdot B`: a step of `A`, then one of `B` from the state that it leads to, as one step.
+    Compose(ActId, ActId),
 }
 
 /// An operator that uses itself and is a step, or a state of an `Init`.

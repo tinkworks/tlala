@@ -14,6 +14,7 @@ use crate::eval::Worker;
 use crate::lexer::Tok;
 use crate::modules::{Builtin, Source, coded, in_code, standard};
 use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, StepFunc, Temporal, VARS};
+use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -63,6 +64,8 @@ struct Global {
     def: DefId,
 }
 
+const AROUND: &str = "a definition or an argument from around a `\\cdot` that reads variables can't be used in it yet";
+
 /// A `LET`'s operator or function that uses itself, or one of an instance that is in a `LET` or has arguments.
 /// It becomes a function where it is used: another one for the next state, and for an `ENABLED` if it has primes.
 struct Recursive<'t> {
@@ -74,6 +77,8 @@ struct Recursive<'t> {
     own: bool,
     /// Its parameters that are operators, by their places: `scope` has what they are.
     operators: Vec<(usize, &'t str)>,
+    /// How many nodes there were before it.
+    at: usize,
     made: RefCell<Vec<Rc<Made>>>,
 }
 
@@ -273,6 +278,11 @@ struct Compiler<'t> {
     given: Option<u128>,
     /// Those that it may give one: all, in the body of a step that uses itself.
     may: u128,
+    /// For each action of a `\cdot` that what is compiled is in: how many nodes there were before it, and whether it is
+    /// the second.
+    composing: Vec<(usize, bool)>,
+    /// The contexts of instances.
+    in_instance: HashSet<usize>,
     /// Of each node, whether it may say something else, or do something, each time that it is worked out in one state.
     unsteady: Vec<bool>,
     /// How many definitions of a `LET` around an action had no value kept: as a condition the same may say something else.
@@ -373,6 +383,8 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         enabled: None,
         given: None,
         may: 0,
+        composing: Vec::new(),
+        in_instance: HashSet::new(),
         unsteady: Vec::new(),
         again: 0,
         valued: Vec::new(),
@@ -1216,6 +1228,7 @@ impl<'t> Compiler<'t> {
         if self.inner.contains(&of) {
             self.inner.insert(ctx);
         }
+        self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(with))?;
         Ok(ctx)
     }
@@ -1265,6 +1278,7 @@ impl<'t> Compiler<'t> {
         if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
             return fault("an instance in a LET of a module within this one: SANY fails for that");
         }
+        self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(&with))?;
         self.note_moved(ctx, &with);
         Ok(ctx)
@@ -1683,6 +1697,7 @@ impl<'t> Compiler<'t> {
     /// The node `node` of the frame `frame` as the function being compiled reads it: one of a frame
     /// around it is captured.
     fn reach(&mut self, frame: u32, node: NodeId) -> Out<NodeId> {
+        self.not_from_around(node)?;
         self.reach_from(self.frames.len() - 1, frame, node)
     }
 
@@ -1994,7 +2009,7 @@ impl<'t> Compiler<'t> {
                 return Ok(self.node(Op::Not, &[is]));
             }
             Tok::LeadsTo | Tok::PlusArrow => return fault(format!("`{}` can't be part of a state or a step", op.text())),
-            Tok::Cdot => return fault("`\\cdot` can't be checked"),
+            Tok::Cdot => return fault("`\\cdot` can be checked only as a step of `Next`, not in a property or a constraint yet"),
             _ => {
                 let bind = self.symbol(op, scope)?;
                 return self.used(&bind, &[a, b], scope);
@@ -2428,7 +2443,7 @@ impl<'t> Compiler<'t> {
         let inside = self.opaque(scope, def);
         let inside = if own { inside.with(name, Bind::Const(FALSE)) } else { inside };
         let level = self.level(def.body, &inside)? | self.bounds_level(def, scope)?;
-        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), made: RefCell::default() })
+        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), at: self.p.nodes.len(), made: RefCell::default() })
     }
 
     /// The function made of what uses itself, for where `scope` is.
@@ -2440,6 +2455,11 @@ impl<'t> Compiler<'t> {
             }
             _ => return fault("a prime or an `ENABLED` of a recursive definition of a LET in itself can't be checked yet"),
         };
+        // TLC keeps a function of a LET as it was in the first state that asked.
+        let function = !self.tree(r.scope.tree)[r.def].fn_bounds.is_empty();
+        if function && r.level != 0 && self.composing.iter().any(|&(before, second)| second && r.at < before) {
+            return fault(AROUND);
+        }
         let primed = scope.primed || r.scope.primed;
         let enabled = if primed || r.level & PRIMES != 0 { self.enabled } else { None };
         let fits = |m: &&Rc<Made>| m.primed == primed && m.enabled == enabled && self.frames.iter().any(|f| f.id == m.around);
@@ -2503,8 +2523,15 @@ impl<'t> Compiler<'t> {
         if self.making.iter().filter(|&&k| k == key).count() > WITHIN_ITSELF {
             return fault(format!("the recursive `{name}` takes an operator, and others that it uses use it: that can't be checked yet"));
         }
-        let mut given =
-            Recursive { def: r.def, scope: r.scope.clone(), level: r.level, own: r.own, operators: Vec::new(), made: RefCell::default() };
+        let mut given = Recursive {
+            def: r.def,
+            scope: r.scope.clone(),
+            level: r.level,
+            own: r.own,
+            operators: Vec::new(),
+            at: r.at,
+            made: RefCell::default(),
+        };
         let mut values = Vec::new();
         for (i, (&(p, arity), &e)) in params.iter().zip(args).enumerate() {
             if arity == 0 {
@@ -2986,7 +3013,7 @@ impl<'t> Compiler<'t> {
             Act::Any(any) => each(any),
             Act::If(_, a, b) => self.gives(*a) & self.gives(*b),
             Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.gives(*a),
+            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => self.gives(*a),
             // What a call gives isn't known before its body is there.
             Act::Forall(..) | Act::Guard(_) | Act::Call(..) => 0,
         }
@@ -3000,7 +3027,9 @@ impl<'t> Compiler<'t> {
             Act::All(all) | Act::Any(all) => any(all),
             Act::If(_, a, b) => self.may_give(*a) | self.may_give(*b),
             Act::Case(arms, other) => any(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.may_give(*a),
+            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => {
+                self.may_give(*a)
+            }
             Act::Guard(_) => 0,
             Act::Call(..) => u128::MAX,
         }
@@ -3014,7 +3043,7 @@ impl<'t> Compiler<'t> {
             Act::If(_, a, b) => self.one_way(*a) && self.one_way(*b),
             Act::Case(arms, other) => arms.iter().map(|a| a.1).chain(*other).all(|a| self.one_way(a)),
             Act::Let(_, a) | Act::Named(_, _, a) => self.one_way(*a),
-            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) => false,
+            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) | Act::Compose(..) => false,
         }
     }
 
@@ -3071,6 +3100,43 @@ impl<'t> Compiler<'t> {
             Act::Let(_, a) | Act::Named(_, _, a) => self.only_guards(*a),
             _ => false,
         }
+    }
+
+    /// `A \cdot B`.
+    fn composed(&mut self, a: ExprId, b: ExprId, scope: &Scope<'t>) -> Out<ActId> {
+        if self.enabled.is_some() {
+            return fault("`\\cdot` in an `ENABLED` or in the fairness can't be checked yet");
+        }
+        // What an instance has for a variable goes in before the primes do: the two actions share no names then.
+        if self.in_instance.contains(&scope.ctx) {
+            return fault("`\\cdot` in a module that is instantiated can't be checked yet");
+        }
+        // Its parameters hold what they were given in the first state.
+        if self.frames.len() > 1 {
+            return fault("`\\cdot` in a step that uses itself can't be checked yet");
+        }
+        let around = (self.given, self.may);
+        (self.given, self.may) = (around.0.map(|_| 0), 0);
+        let one = |c: &mut Self, e, second| {
+            c.composing.push((c.p.nodes.len(), second));
+            let act = c.act(e, scope, false, false);
+            c.composing.pop();
+            act
+        };
+        let both = one(self, a, false).and_then(|a| Ok((a, one(self, b, true)?)));
+        (self.given, self.may) = around;
+        let (a, b) = both?;
+        Ok(self.add_act(Act::Compose(a, b)))
+    }
+
+    /// Refuses, in an action of a `\cdot`, a value from around it that is kept: TLC has the one of the state where it
+    /// was first worked out, and the spec says the one of the state where it is used.
+    fn not_from_around(&self, node: NodeId) -> Out<()> {
+        let other = |&(before, second): &(usize, bool)| {
+            let read = if second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) };
+            (node as usize) < before && read
+        };
+        if self.composing.iter().any(other) { fault(AROUND) } else { Ok(()) }
     }
 
     /// The steps `e` describes, or with `init` its states. On the `spine`, from `Next` through what it
@@ -3181,6 +3247,7 @@ impl<'t> Compiler<'t> {
                 self.same(v, scope, &mut all)?;
                 Ok(self.all_of(all))
             }
+            Expr::Infix(Tok::Cdot, a, b) if !init => self.composed(a, b, scope),
             Expr::BoxAction(a, v) => {
                 let a = self.act(a, scope, init, spine)?;
                 let mut all = Vec::new();

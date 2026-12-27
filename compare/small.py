@@ -49,7 +49,9 @@ NAMES_CONFIG = "INIT Init\nNEXT Next\n"
 def tlc(jar, spec, cfg, cwd, more=()):
     with tempfile.TemporaryDirectory() as meta:
         # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
-        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}", "-cp", jar]
+        cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}"]
+        # A newer TLC checks `\cdot` only with this.
+        cmd += ["-Dtlc2.tool.impl.Tool.cdot=true", "-cp", jar]
         # TLC picks a hash at random for each run, and with it the loop it shows for a temporal property.
         cmd += ["tlc2.TLC", "-workers", "1", "-fp", "0"]
         r = subprocess.run(cmd + [*more, "-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
