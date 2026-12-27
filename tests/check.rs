@@ -435,6 +435,64 @@ fn a_set_with_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
     assert!(text(&out).contains("8 distinct states found"), "{}", text(&out));
 }
 
+/// TLC goes through all 2^32 sets of sets here, which takes it minutes: these are the 2^10 sets of pairs.
+#[test]
+fn a_filter_of_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
+    let spec = "---- MODULE T ----\nEXTENDS FiniteSets, Integers\nVARIABLE x\nNodes == 1..5\n\
+        Pairs == {E \\in SUBSET (SUBSET Nodes) : \\A e \\in E : Cardinality(e) = 2}\n\
+        Init == x \\in Pairs /\\ Cardinality(Pairs) = 1024\nNext == UNCHANGED x\nKept == x \\in Pairs\n====\n";
+    let out = check_text("filter-between", spec, "INIT Init\nNEXT Next\nINVARIANT Kept\n");
+    assert_eq!((out.status.code(), distinct(&text(&out)).as_deref()), (Some(0), Some("1024")), "{}", text(&out));
+}
+
+/// TLC doesn't get through these in time. A bound may read what is bound around the filter, and use a recursive
+/// definition.
+#[test]
+fn a_large_filter_in_init_has_bounds_of_any_kind() {
+    let spec = format!(
+        "{HEAD}VARIABLES x, n\nRECURSIVE Down(_)\nDown(i) == IF i = 0 THEN {{}} ELSE Down(i - 1) \\cup {{i}}\n\
+        Upto(i) == Cardinality({{E \\in SUBSET (1..30) : E \\subseteq Down(i)}})\n\
+        Init == \\E i \\in 1..3 : /\\ x \\in {{E \\in SUBSET (1..30) : E \\subseteq Down(i) /\\ i \\in E}}\n\
+        \x20                       /\\ n = Upto(i)\n\
+        Next == UNCHANGED <<x, n>>\nInv == n = 2 ^ (CHOOSE i \\in x : \\A j \\in x : j <= i)\n====\n"
+    );
+    let out = check_text("filter-any-bound", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+    assert!(out.status.success() && text(&out).contains("7 distinct states"), "{}", text(&out));
+}
+
+/// TLC doesn't get through these in time. What the loop's body works out first, and is asked again after it, is still
+/// its own. And a definition that goes through itself is an error, not the end of the stack.
+#[test]
+fn a_definition_of_a_large_filter_is_gone_through_where_it_is_used() {
+    let spec = format!(
+        "{HEAD}VARIABLE x\nNext == UNCHANGED x\nPairs == {{E \\in SUBSET (1..30) : E \\subseteq 1..2}}\n\
+        Kept == LET D == {{n \\in Nat : n > x}}\n            G == {{n \\in Nat : n > x + 5}}\n\
+        \x20       IN (\\A E \\in Pairs : x + 1 \\in D) /\\ x + 1 \\notin G /\\ x + 1 \\in D\n\
+        Nested == Cardinality({{<<E, F>> : E \\in Pairs, F \\in Pairs}}) = 16 /\\ Cardinality(Pairs) = 4 + x\n\
+        Init == x = 0 /\\ Kept /\\ Nested\n\
+        RECURSIVE Own\nOwn == {{E \\in SUBSET (1..30) : E \\subseteq 1..2 /\\ \\E F \\in Own : F = E}}\n\
+        Itself == x = 0 /\\ \\E E \\in Own : x = 0\n====\n"
+    );
+    let out = check_text("kept-in-place", &spec, "INIT Init\nNEXT Next\n");
+    assert!(out.status.success() && text(&out).contains("1 distinct state"), "{}", text(&out));
+    let out = check_text("kept-itself", &spec, "INIT Itself\nNEXT Next\n");
+    assert!(text(&out).contains("Error: ") && out.status.code().is_some_and(|c| c > 0), "{}", text(&out));
+}
+
+/// A definition has one value in the whole check, so a random one that would be drawn again for each use is refused.
+#[test]
+fn a_large_filter_that_is_random_is_refused() {
+    for of in ["(1..30) \\cup {RandomElement(31..1000000)}", "RandomSubset(30, 1..1000000)"] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Integers, TLC, Randomization\nVARIABLE x\n\
+            P == {{E \\in SUBSET ({of}) : E \\subseteq 31..1000000 /\\ \\A e \\in E : e > 30}}\n\
+            Init == x \\in P\nNext == UNCHANGED x\nInv == x \\in P\n====\n"
+        );
+        let out = check_text("random-filter", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+        assert!(out.status.code() == Some(5) && text(&out).contains("too many elements"), "{of}: {}", text(&out));
+    }
+}
+
 /// Each expression has TLC's value, and is an error where it is one in TLC.
 #[test]
 fn expressions_have_tlcs_values() {
