@@ -14,6 +14,7 @@ use crate::eval::Worker;
 use crate::lexer::Tok;
 use crate::modules::{Builtin, Source, coded, in_code, standard};
 use crate::program::{Act, ActId, Func, Lib, Named, Node, NodeId, Op, Program, Root, StepFunc, Temporal, VARS};
+use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -270,6 +271,10 @@ struct Compiler<'t> {
     given: Option<u128>,
     /// Those that it may give one: all, in the body of a step that uses itself.
     may: u128,
+    /// In an action of a `\cdot`: how many nodes there were before it, and whether it is the second.
+    composing: Option<(usize, bool)>,
+    /// The contexts of instances.
+    replaced: HashSet<usize>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
     /// The body of `Next`, to know it where a fairness condition is of it.
@@ -364,6 +369,8 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         enabled: None,
         given: None,
         may: 0,
+        composing: None,
+        replaced: HashSet::new(),
         leveling: false,
         next: None,
         recursive: HashMap::new(),
@@ -1060,6 +1067,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let m = &t[module];
         self.ours.extend(self.sources[tree].own.then_some(ctx));
+        self.replaced.extend(with.map(|_| ctx));
         // A nested module sees what is around it.
         if module != t.main_module() {
             let outer = match with {
@@ -1970,7 +1978,7 @@ impl<'t> Compiler<'t> {
                 return Ok(self.node(Op::Not, &[is]));
             }
             Tok::LeadsTo | Tok::PlusArrow => return fault(format!("`{}` can't be part of a state or a step", op.text())),
-            Tok::Cdot => return fault("`\\cdot` can't be checked"),
+            Tok::Cdot => return fault("`\\cdot` can be checked only as a step of `Next`, not in a property or a constraint yet"),
             _ => {
                 let bind = self.symbol(op, scope)?;
                 return self.used(&bind, &[a, b], scope);
@@ -2104,6 +2112,7 @@ impl<'t> Compiler<'t> {
                     let inside = c.scope.primed(true);
                     return self.body(c.body, &inside);
                 }
+                self.not_from_around(*node)?;
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
@@ -2923,7 +2932,7 @@ impl<'t> Compiler<'t> {
             Act::Any(any) => each(any),
             Act::If(_, a, b) => self.gives(*a) & self.gives(*b),
             Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.gives(*a),
+            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => self.gives(*a),
             // What a call gives isn't known before its body is there.
             Act::Forall(..) | Act::Guard(_) | Act::Call(..) => 0,
         }
@@ -2937,7 +2946,9 @@ impl<'t> Compiler<'t> {
             Act::All(all) | Act::Any(all) => any(all),
             Act::If(_, a, b) => self.may_give(*a) | self.may_give(*b),
             Act::Case(arms, other) => any(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) => self.may_give(*a),
+            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => {
+                self.may_give(*a)
+            }
             Act::Guard(_) => 0,
             Act::Call(..) => u128::MAX,
         }
@@ -2951,7 +2962,7 @@ impl<'t> Compiler<'t> {
             Act::If(_, a, b) => self.one_way(*a) && self.one_way(*b),
             Act::Case(arms, other) => arms.iter().map(|a| a.1).chain(*other).all(|a| self.one_way(a)),
             Act::Let(_, a) | Act::Named(_, _, a) => self.one_way(*a),
-            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) => false,
+            Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) | Act::Compose(..) => false,
         }
     }
 
@@ -3003,6 +3014,42 @@ impl<'t> Compiler<'t> {
             Act::All(all) => all.iter().all(|&a| self.only_guards(a)),
             Act::Let(_, a) | Act::Named(_, _, a) => self.only_guards(*a),
             _ => false,
+        }
+    }
+
+    /// `A \cdot B`.
+    fn composed(&mut self, a: ExprId, b: ExprId, scope: &Scope<'t>) -> Out<ActId> {
+        if self.enabled.is_some() {
+            return fault("`\\cdot` in an `ENABLED` or in the fairness can't be checked yet");
+        }
+        // What an instance has for a variable goes in before the primes do: the two actions share no names then.
+        if self.replaced.contains(&scope.ctx) {
+            return fault("`\\cdot` in a module that is instantiated can't be checked yet");
+        }
+        let around = (self.given, self.may, self.composing);
+        (self.given, self.may) = (around.0.map(|_| 0), 0);
+        let mut one = |c: &mut Self, e, second| {
+            c.composing = Some((c.p.nodes.len(), second));
+            c.act(e, scope, false, false)
+        };
+        let both = one(self, a, false).and_then(|a| Ok((a, one(self, b, true)?)));
+        (self.given, self.may, self.composing) = around;
+        let (a, b) = both?;
+        Ok(self.add_act(Act::Compose(a, b)))
+    }
+
+    /// Refuses, in an action of a `\cdot`, a value from around it that is kept: TLC has the one of the state where it
+    /// was first worked out, and the spec says the one of the state where it is used.
+    fn not_from_around(&self, node: NodeId) -> Out<()> {
+        match self.composing {
+            Some((before, second)) if (node as usize) < before => {
+                let other = if second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) };
+                if other {
+                    return fault("a definition or an argument from around a `\\cdot` that reads variables can't be used in it yet");
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -3110,6 +3157,7 @@ impl<'t> Compiler<'t> {
                 self.same(v, scope, &mut all)?;
                 Ok(self.all_of(all))
             }
+            Expr::Infix(Tok::Cdot, a, b) if !init => self.composed(a, b, scope),
             Expr::BoxAction(a, v) => {
                 let a = self.act(a, scope, init, spine)?;
                 let mut all = Vec::new();

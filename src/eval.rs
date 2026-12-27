@@ -1756,10 +1756,14 @@ impl Program {
                     if name == "level" {
                         let Some(level) = w.level else {
                             return fault(
-                                "`TLCGet(\"level\")` in a temporal property or the fairness, or with one and a `VIEW`, can't be checked",
+                                "`TLCGet(\"level\")` in a temporal property or the fairness, or with one and a `VIEW`, can't be checked, nor in the second action of a `\\cdot`",
                             );
                         };
                         return Ok(vals.int(i32::try_from(level).unwrap_or(i32::MAX)));
+                    }
+                    // With this property TLC checks `\cdot`, which is always done here.
+                    if name == "-Dtlc2.tool.impl.Tool.cdot" {
+                        return Ok(vals.str("true"));
                     }
                     return fault(format!("TLCGet(\"{name}\") can't be checked yet"));
                 }
@@ -1923,7 +1927,52 @@ impl Program {
                 self.act::<INIT>(w, *body, rest, found)
             }
             Act::Call(f, args, own) => self.step_of::<INIT>(w, *f, args, *own, rest, found),
+            Act::Compose(a, b) => {
+                // What is noted of a step is of one state.
+                let on = std::mem::replace(&mut w.notes.on, false);
+                let stop = self.compose(w, *a, *b, rest, found);
+                w.notes.on = on;
+                stop
+            }
         }
+    }
+
+    /// Each step of `b` from each state that a step of `a` leads to. As in TLC, all those of `a` come first.
+    fn compose(&self, w: &mut Worker, a: ActId, b: ActId, rest: Option<&Rest>, found: &mut Found) -> Out<bool> {
+        // TLC would ask what follows in a conjunction of the state between too, and that isn't what the spec says.
+        let mut after = rest;
+        while let Some(r) = after {
+            if !matches!(r.act, Todo::Return(_)) {
+                return fault("`A \\cdot B` with more after it in a conjunction can't be checked yet: put that before it, or in B");
+            }
+            after = r.then;
+        }
+        if w.next.iter().any(|&v| v != UNSET) {
+            return fault("`A \\cdot B` after a part of the step that gives a variable its value can't be checked yet: put that in B");
+        }
+        let mut between = Vec::new();
+        self.act::<false>(w, a, None, &mut |w| {
+            self.whole(&w.next, "the first action of a `\\cdot`")?;
+            between.push(w.next.clone());
+            Ok(false)
+        })?;
+        let (from, level) = (w.state.clone(), w.level);
+        for state in between {
+            (w.state, w.level) = (state, None);
+            let stop = self.act::<false>(w, b, None, &mut |w| {
+                let state = std::mem::replace(&mut w.state, from.clone());
+                w.level = level;
+                let stop = self.then::<false>(w, rest, found);
+                (w.state, w.level) = (state, None);
+                stop
+            });
+            w.state.clone_from(&from);
+            w.level = level;
+            if stop? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The step that a use of the operator `f`, which uses itself, makes; `own` is in its own body.

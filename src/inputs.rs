@@ -158,6 +158,12 @@ impl Finder<'_> {
                 all.add(&self.node(*n));
             }
             Act::Same(v) => all.vars |= 1 << v,
+            // The second reads another state than the one around it.
+            Act::Compose(a, b) => {
+                all = self.act(*a);
+                all.add(&self.act(*b));
+                all.impure = true;
+            }
             Act::Named(_, args, a) => {
                 all = self.act(*a);
                 for (_, n) in args {
@@ -238,7 +244,7 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
             Act::Exists(_, sets, _) | Act::Forall(_, sets, _) => sets.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::Named(_, args, _) => args.iter_mut().for_each(|(_, n)| *n = w.wrap(p, *n)),
             Act::Call(_, args, _) => args.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
-            Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Same(_) => {}
+            Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Same(_) | Act::Compose(..) => {}
         }
     }
     p.acts = acts;
