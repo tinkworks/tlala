@@ -654,6 +654,9 @@ fn registers_do_not_depend_on_the_threads() {
          Steps == x < 1000 /\\ x' = x + 1000 /\\ TLCSet(1, TLCGet(1) + 1)\nTimes == Init /\\ [][Steps]_x\nStepped == TLCGet(1) = 1000\n\
          Stays == <>[](x >= 0)\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
     );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("registers");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
     for (config, code, says) in [
         ("SPECIFICATION Spec\nINVARIANT Mark\nPOSTCONDITION Seen\n", 0, "No error"),
         ("SPECIFICATION Spec\nINVARIANT Mark\nPOSTCONDITION NotSeen\n", 10, "Postcondition NotSeen is false"),
@@ -662,9 +665,8 @@ fn registers_do_not_depend_on_the_threads() {
         ("SPECIFICATION Times\nVIEW x\nPROPERTY Stays\nPOSTCONDITION Stepped\n", 0, "No error"),
         ("SPECIFICATION Spec\nPROPERTY Sets\nPOSTCONDITION Seen\n", 5, "`TLCSet` in a temporal property"),
     ] {
+        std::fs::write(dir.join("T.cfg"), format!("{config}CHECK_DEADLOCK FALSE\n")).expect("write the config");
         for workers in ["1", "4"] {
-            let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-registers");
-            check_text("registers", &spec, &format!("{config}CHECK_DEADLOCK FALSE\n"));
             let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
                 .arg("check")
                 .arg(dir.join("T.tla"))
