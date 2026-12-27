@@ -276,12 +276,17 @@ fn take_apart(p: &mut Program) {
     }
 }
 
-/// Puts an [`Op::Between`] around each `SUBSET S` of a loop whose body begins with `x \subseteq T`, `T \subseteq x` or
-/// `\A y \in x : P`, which is `x \subseteq {y \in S : P}`.
+/// Puts an [`Op::Between`] around each `SUBSET S` of a loop or a filter whose body begins with `x \subseteq T`,
+/// `T \subseteq x` or `\A y \in x : P`, which is `x \subseteq {y \in S : P}`. A filter uses it only in `Init`: see
+/// `Worker::narrows`.
 fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
-        let (Op::Forall(first) | Op::Exists(first) | Op::Choose(first)) = node.op else { continue };
+        let (Op::Forall(first) | Op::Exists(first) | Op::Choose(first) | Op::Filter(first)) = node.op else { continue };
+        // A filter behind a definition is worked out more than once: a random one would be another set each time.
+        if matches!(node.op, Op::Filter(_)) && needs[n].impure {
+            continue;
+        }
         let mut parts = Vec::new();
         let body = p.kids(small(n))[0];
         if let Op::Forall(_) = node.op {
@@ -292,7 +297,7 @@ fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
             conditions(p, body, &mut parts);
         }
         let last = (node.first + node.len - 1) as usize;
-        if let Some(to) = between(p, needs, p.kids[last], first + node.len - 2, &parts) {
+        if let Some(to) = between(p, needs, p.kids[last], first + node.len - 2, &parts, matches!(node.op, Op::Filter(_))) {
             p.kids[last] = to;
         }
     }
@@ -301,7 +306,7 @@ fn narrow(p: &mut Program, needs: &mut Vec<Needs>) {
         let mut parts = Vec::new();
         guards(p, *body, &mut parts);
         let (set, slot) = (sets[sets.len() - 1], first + small(sets.len()) - 1);
-        if let Some(to) = between(p, needs, set, slot, &parts)
+        if let Some(to) = between(p, needs, set, slot, &parts, false)
             && let Act::Exists(_, sets, _) = &mut p.acts[a]
             && let Some(last) = sets.last_mut()
         {
@@ -329,8 +334,8 @@ fn guards(p: &Program, a: ActId, all: &mut Vec<NodeId>) -> bool {
 }
 
 /// The node for `set`, whose elements are put in `slot` and then asked `parts`, if the first of them say what a subset
-/// is between.
-fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, parts: &[NodeId]) -> Option<NodeId> {
+/// is between. A loop that is constant is worked out once anyway, which `constant` says to do it for too.
+fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, parts: &[NodeId], constant: bool) -> Option<NodeId> {
     if p.nodes[set as usize].op != Op::Subsets {
         return None;
     }
@@ -369,7 +374,7 @@ fn between(p: &mut Program, needs: &mut Vec<Needs>, set: NodeId, slot: u32, part
     for &k in &kids {
         all.add(&needs[k as usize]);
     }
-    if kids.len() == 1 || all.is_constant() {
+    if kids.len() == 1 || (all.is_constant() && !constant) {
         return None;
     }
     needs.push(all);
