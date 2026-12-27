@@ -46,13 +46,13 @@ Next == UNCHANGED <<x, y>>
 NAMES_CONFIG = "INIT Init\nNEXT Next\n"
 
 
-def tlc(jar, spec, cfg, cwd):
+def tlc(jar, spec, cfg, cwd, more=()):
     with tempfile.TemporaryDirectory() as meta:
         # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
         cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}", "-cp", jar]
         # TLC picks a hash at random for each run, and with it the loop it shows for a temporal property.
         cmd += ["tlc2.TLC", "-workers", "1", "-fp", "0"]
-        r = subprocess.run(cmd + ["-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(cmd + [*more, "-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
     return r.stdout + r.stderr, r.returncode
 
 
@@ -103,8 +103,8 @@ def levels(jar, rows):
     return ["ok" if stage == "ok" else "refused" for stage, _ in said]
 
 
-def answer(jar, cfg):
-    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent)
+def answer(jar, cfg, more=()):
+    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent, more)
     r = parse(text, code)
     if r["verdict"].startswith("error"):
         # TLC names an action property of an instance by its place in the text.
@@ -124,8 +124,9 @@ def table(rows):
 
 def newer(jar):
     folder = CHECKS / "newer"
+    more = ["-noGenerateSpecTE"]
     with ThreadPoolExecutor(4) as pool:
-        rows = list(pool.map(lambda c: answer(jar, c), sorted(folder.glob("*.cfg"))))
+        rows = list(pool.map(lambda c: answer(jar, c, more), sorted(folder.glob("*.cfg"))))
     (folder / "expected.tsv").write_text(table(rows))
     said, _ = tlc(jar, "none.tla", "none.cfg", folder)
     (folder / "tlc.txt").write_text(re.search(r"TLC2 Version .*", said)[0] + "\n")
