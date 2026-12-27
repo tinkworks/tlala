@@ -347,7 +347,7 @@ impl Values {
         for &(x, to) in pairs {
             // Values of different kinds can be in one set and not be comparable to each other: then it is looked for.
             let Some(at) = self.find(&dom, x).or_else(|| dom.iter().position(|&d| d == x)) else {
-                return fault(format!("{} is twice in the domain of a function", self.show(x)));
+                return fault(format!("{} isn't in the domain made of it", self.show(x)));
             };
             vals[at] = to;
         }
