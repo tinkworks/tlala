@@ -14,6 +14,9 @@ Big == {E \in SUBSET (1..30) : E \subseteq 1..24}
 Halves == {F \in Pairs2 : 2 \div Cardinality(F) = 1}
 Some == {F \in Big : F # {}}
 All == {F \in Nothing : TRUE}
+\* The test of a small one fails, in a loop in a loop: it is asked once.
+RECURSIVE Deep(_)
+Deep(n) == \E E \in {F \in SUBSET (1..3) : F \subseteq 1..n /\ (IF n = 0 THEN 1 \div n = 1 ELSE Deep(n - 1))} : E # {9}
 Init == x = {} /\ got = {}
 Next == \/ \E i \in 1..3 : i \notin x /\ x' = x \cup {i} /\ got' = got
         \/ \E i, j \in 1..2 : i # j /\ got' = got \cup {<<i, j>>} /\ x' = x
@@ -32,5 +35,6 @@ Model == m \notin Pairs
 Texts == {"a"} \notin Pairs
 Number == 5 \notin Nothing
 Twice == 5 \notin All
+Fails == Deep(40)
 Changing == 5 \notin {E \in SUBSET (1..30) : x \subseteq E /\ E \subseteq x}
 =============================================================================

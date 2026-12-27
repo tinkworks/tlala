@@ -280,7 +280,8 @@ fn a_definition_of_a_large_filter_is_gone_through_where_it_is_used() {
         Kept == LET D == {{n \\in Nat : n > x}}\n            G == {{n \\in Nat : n > x + 5}}\n\
         \x20       IN (\\A E \\in Pairs : x + 1 \\in D) /\\ x + 1 \\notin G /\\ x + 1 \\in D\n\
         Nested == Cardinality({{<<E, F>> : E \\in Pairs, F \\in Pairs}}) = 16 /\\ Cardinality(Pairs) = 4 + x\n\
-        RECURSIVE Own\nOwn == {{E \\in SUBSET (1..30) : E \\subseteq 1..2 /\\ \\E F \\in Own : F = E}}\nItself == \\E E \\in Own : x = 0\n====\n"
+        RECURSIVE Own\nOwn == {{E \\in SUBSET (1..30) : E \\subseteq 1..2 /\\ \\E F \\in Own : F = E}}\nItself == \\E E \\in Own : x = 0\n\
+        ====\n"
     );
     let out = check_text("kept-in-place", &spec, "INIT Init\nNEXT Next\nINVARIANT Kept\nINVARIANT Nested\n");
     assert!(out.status.success(), "{}", text(&out));

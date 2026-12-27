@@ -1342,6 +1342,11 @@ impl Program {
         matches!(vals.as_sym(set), Some(&Sym::Subsets(of)) if !vals.elems(of).is_ok_and(|all| all.len() <= SUBSETS_OF))
     }
 
+    /// Whether a filter couldn't be written out because it is of [too many](Self::is_large) subsets: its test wasn't asked.
+    fn is_too_large(&self, e: &Fault) -> bool {
+        matches!(e.held.as_deref(), Some(Held::Filter(of, ..)) if matches!(**of, Held::Val(of) if self.is_large(of)))
+    }
+
     /// Whether `n` is a filter that goes only through the subsets between some bounds, or a definition of one: that is a
     /// function without parameters, which is called once.
     fn is_narrowed(&self, n: NodeId) -> bool {
@@ -1454,7 +1459,7 @@ impl Program {
             let mark = w.mark();
             match (self.eval(w, set), self.nodes[set as usize].op) {
                 (Ok(v), _) => v,
-                (Err(e), op) if !write && e.held.is_some() && w.through < THROUGH && self.is_narrowed(set) => {
+                (Err(e), op) if !write && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
                     w.back(mark);
                     return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
                 }
@@ -1744,7 +1749,21 @@ impl Program {
             let said = self.eval(w, kids[1])?;
             return fault(format!("Assert failed: {}", vals.show(said)));
         }
-        if l == Lib::Cardinality && (matches!(self.nodes[kids[0] as usize].op, Op::Filter(_)) || self.is_narrowed(kids[0])) {
+        let through = l == Lib::Cardinality
+            && match self.nodes[kids[0] as usize].op {
+                Op::Filter(_) => true,
+                _ if self.is_narrowed(kids[0]) => {
+                    let mark = w.mark();
+                    match self.eval(w, kids[0]) {
+                        Ok(v) => return Ok(vals.int(i32::try_from(vals.elems(v)?.len()).unwrap_or(i32::MAX))),
+                        Err(e) if self.is_too_large(&e) => w.back(mark),
+                        Err(e) => return Err(e),
+                    }
+                    true
+                }
+                _ => false,
+            };
+        if through {
             let mut n = 0;
             self.each(w, kids[0], &mut |_, _, _| {
                 n += 1;
