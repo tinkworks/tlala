@@ -520,6 +520,10 @@ impl<'t> Compiler<'t> {
             return fault("a `VIEW` with a `SYMMETRY` can't be checked: what it hides depends on the order that TLC has the variables in");
         }
         for (name, line) in &config.postconditions {
+            // TLC says nothing of it then, and that it found no error.
+            if self.p.no_behavior {
+                return fault(format!("the config's line {line} has the `POSTCONDITION` `{name}`, and no behavior to check it after"));
+            }
             let root = self.checked(name, *line, &scope)?;
             self.p.postconditions.push((name.clone(), root));
         }

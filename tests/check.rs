@@ -517,6 +517,7 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
+        ("post-alone", SPEC.to_owned(), "POSTCONDITION OK\n", 5, "no behavior to check it after"),
         ("post-reads", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "T.tla:6:7: "),
         ("early", SPEC.replace("x < 2", "TLCGet(\"distinct\") < x").replace("Naturals", "Naturals, TLC"), CONFIG, 5, "only be checked in a `POSTCONDITION`"),
         ("exit", SPEC.replace("x < 2", "x < 1 \\/ TLCSet(\"exit\", TRUE)").replace("Naturals", "Naturals, TLC"), CONFIG, 5, "TLCSet(\"exit\", ..) can't"),
