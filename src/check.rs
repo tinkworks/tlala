@@ -471,12 +471,9 @@ impl Search<'_> {
                 std::mem::swap(&mut w.registers, &mut other.registers);
                 let checked = self.step(other, n, &state, &w.next, &mut to);
                 std::mem::swap(&mut w.registers, &mut other.registers);
-                let wrong = checked.err();
-                let stops = wrong.is_some();
-                if let Some(stop) = wrong {
-                    self.stopped(stop, n, Some(w.next.clone()));
-                }
-                Ok(stops)
+                let Err(stop) = checked else { return Ok(false) };
+                self.stopped(stop, n, Some(w.next.clone()));
+                Ok(true)
             });
             if let Err(e) = done {
                 self.stopped(Err(e), n, None);
