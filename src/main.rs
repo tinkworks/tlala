@@ -254,6 +254,7 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
         println!("{}", checked(&p));
     }
     print_rest(&report);
+    let workers = if p.sets_registers() { 1 } else { workers };
     println!("Finished in {:.2} s with {workers} workers.", started.elapsed().as_secs_f64());
     code
 }
