@@ -285,6 +285,9 @@ things are wrong at the same depth, it names a deadlock first, then the invarian
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
 thread, and of the states with one view it keeps the one that TLC with one worker comes to first.
+Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
+`LET` or an argument like `x + TLCGet(1)` in a condition of `Init`, an argument of a recursive operator in an `ENABLED` or a
+prime, and an argument that is itself a part of an action after another way of an `IF`, `\/` or `\E` used its value.
 
 | | tlala | tlx 0.3.2 (`-tlc`) |
 |---|---:|---:|
