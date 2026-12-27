@@ -45,13 +45,13 @@ with no behavior to check is an error, where TLC says nothing of it and exits 0.
 `SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
 no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; `TLCGet` of a name other than
-`"level"`, of `"config"` other than `.mode`, `.worker` and `.deadlock`, and before a `POSTCONDITION` of how much was checked; `TLCSet` of a name (`"exit"`, `"pause"`); `TLCSet` in a temporal property or the fairness with a `POSTCONDITION`; and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
+`"level"`, of `"config"` other than `.mode`, `.worker` and `.deadlock`, and before a `POSTCONDITION` of how much was checked; `TLCSet` of a name (`"exit"`, `"pause"`); `TLCGet` and `TLCSet` in a temporal property or the fairness of a spec that uses `TLCSet`; and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 PlusCal is read as a comment: translate it first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
-here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is the number of
-threads: one for each core unless `--workers` says, where TLC has one.
+here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is what `--workers`
+says: one for each core unless `--workers` says, where TLC has one.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
 
@@ -292,7 +292,7 @@ things are wrong at the same depth, it names a deadlock first, then the invarian
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
 thread, and of the states with one view it keeps the one that TLC with one worker comes to first. It works on one thread too
-if the spec uses `TLCSet`, as TLC has registers for each worker.
+if the spec uses `TLCSet`, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
 `LET` or an argument like `x + TLCGet(1)` in a condition of `Init`, an argument of a recursive operator in an `ENABLED` or a
 prime, and an argument that is itself a part of an action after another way of an `IF`, `\/` or `\E` used its value.

@@ -1486,11 +1486,11 @@ fn goes_through(p: &Program, a: ActId) -> bool {
     }
 }
 
-/// Whether working out `root` can set a register.
-pub(crate) fn sets_registers(p: &Program, root: Root) -> bool {
+/// Whether working out `root` can read or set a register.
+pub(crate) fn uses_registers(p: &Program, root: Root) -> bool {
     let mut reach = Reach::new(p);
     reach.node(root.id);
-    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcSet)))
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet | Lib::TlcSet)))
 }
 
 /// Whether actions do the same each time they are done in one state.
