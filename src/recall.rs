@@ -8,6 +8,9 @@
 //! up one value after the other. Which place comes next follows from the values before it, so the path
 //! holds just what mattered: a guard that fails ends it at once.
 //!
+//! An action that is `\E m \in msgs : A` for a variable `msgs` reads all of it, and so is known only where all of it was
+//! met before. If too few are, `A` is remembered for each `m` instead, which reads only what `A` asks of the rest.
+//!
 //! The parts of an invariant are remembered the same way. A step is found as the new rows of the next state
 //! ([`crate::states`]): its values are put together only where they are asked for.
 
@@ -48,6 +51,13 @@ pub(crate) struct Place {
     pub(crate) var: u32,
     pub(crate) next: bool,
     pub(crate) part: Part,
+}
+
+impl Place {
+    /// Whether it is all of the value that the variable `var` has now.
+    fn is_all_of(&self, var: u32) -> bool {
+        *self == Self { var, next: false, part: Part::Whole }
+    }
 }
 
 /// What an action does to a variable.
@@ -135,6 +145,19 @@ struct Piece {
     /// For `<<A>>_v` as it is asked of steps: the variables of `v`, in its order. The piece is `A`, and the
     /// whole holds only of a step that changes one of them.
     moves: Vec<(u32, NodeId)>,
+    /// For an action that is `\E x \in v : A` for a variable `v`: how it is remembered for each `x`.
+    by: Option<By>,
+    /// Whether it is: only once too few of its answers for whole values of `v` were known.
+    by_element: bool,
+}
+
+/// An action for one element of a variable's value.
+struct By {
+    var: u32,
+    /// The slots that the element is in: the one of `x`, and the one of the filter if `x` is of one.
+    slots: Vec<u32>,
+    acts: Vec<ActId>,
+    root: u32,
 }
 
 impl Piece {
@@ -526,6 +549,8 @@ mod limit {
     thread_local!(pub(super) static NOW: Cell<super::Limits> = const { Cell::new(super::LIMITS) });
     // How often the memory was emptied.
     thread_local!(pub(super) static FORGOTTEN: Cell<u32> = const { Cell::new(0) });
+    // How often an action was done for each element.
+    thread_local!(pub(super) static BY_ELEMENT: Cell<u32> = const { Cell::new(0) });
     pub(super) fn live() -> u32 {
         NOW.get().live
     }
@@ -610,6 +635,10 @@ impl Memory {
             What::Act(acts) => acts.iter().for_each(|&a| reach.act(a)),
             What::Test(n) | What::Each(n, ..) | What::Member(n, ..) => reach.node(*n),
         }
+        let by = match &what {
+            What::Act(acts) if !reach.unsteady => By::of(p, acts, self.bud()),
+            _ => None,
+        };
         self.twigs.push(Twig::Bud);
         let vars = reach.reads();
         Piece {
@@ -627,6 +656,8 @@ impl Memory {
             rest: 0,
             rests: 0,
             moves: Vec::new(),
+            by,
+            by_element: false,
         }
     }
 
@@ -654,33 +685,53 @@ impl Memory {
 
     /// Splits the action that does all of `acts` into its ways, as far as they are the same in every state.
     fn split(&self, p: &Program, w: &mut Worker, mut acts: Vec<ActId>, slots: &mut Vec<(u32, Val)>, out: &mut Vec<(Slots, Vec<ActId>)>) {
-        while let Some(&last) = acts.last() {
-            match &p.acts[last as usize] {
-                Act::Named(_, _, a) | Act::Let(_, a) => *acts.last_mut().unwrap_or(&mut 0) = *a,
-                // Guards before the part that branches go to each of its ways.
-                Act::All(all)
-                    if all.split_last().is_some_and(|(_, first)| first.iter().all(|&a| matches!(p.acts[a as usize], Act::Guard(_)))) =>
-                {
-                    acts.pop();
-                    acts.extend(all);
+        // What only tests, before the part that branches, goes to each of its ways, and so does what follows.
+        // An `IF`, or a part that something follows, is split only if one of its ways goes through a variable's
+        // elements: ways that aren't remembered better on their own only do what they share more often. No part is
+        // split if what its ways share may not say the same each time: `TLCSet` may be done only once.
+        let mut lets = Vec::new();
+        while let Some(at) = acts.iter().position(|&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_))) {
+            // Not where more branches follow: there would be a piece for each way through all of them.
+            let last = !acts[at + 1..].iter().any(|&a| branches(p, a));
+            let end = at + 1 == acts.len() && acts[..at].iter().all(|&a| matches!(p.acts[a as usize], Act::Guard(_)));
+            let way = |new: &[ActId]| [&acts[..at], new, &acts[at + 1..]].concat();
+            // What a `LET` defines is worked out where it is first read, for all that follows.
+            let same = || steady(p, &acts[..at]) && (lets.is_empty() || defines_steady(p, &acts, &lets));
+            let apart = last && (end || goes_through(p, acts[at])) && same();
+            match &p.acts[acts[at] as usize] {
+                Act::Named(_, _, a) => acts[at] = *a,
+                Act::Let(slot, a) => {
+                    lets.push(*slot);
+                    acts[at] = *a;
                 }
-                Act::Any(any) if out.len() + any.len() <= PIECES => {
-                    acts.pop();
+                Act::All(all) => acts = way(all),
+                // With no ways, what comes before would no longer be asked, and it may fail.
+                Act::Any(any) if any.is_empty() && at > 0 => break,
+                Act::Any(any) if apart && out.len() + any.len() <= PIECES => {
                     for &a in any {
-                        self.split(p, w, acts.iter().copied().chain([a]).collect(), slots, out);
+                        self.split(p, w, way(&[a]), slots, out);
                     }
                     return;
                 }
-                Act::Exists(first, sets, body) => {
+                &Act::If(_, a, b) if apart && goes_through(p, acts[at]) && out.len() + 2 <= PIECES => {
+                    let Some(&[yes, no]) = p.tests.get(&acts[at]) else { break };
+                    // The condition is asked in both ways.
+                    if !steady(p, &[yes]) {
+                        break;
+                    }
+                    self.split(p, w, way(&[yes, a]), slots, out);
+                    self.split(p, w, way(&[no, b]), slots, out);
+                    return;
+                }
+                Act::Exists(first, sets, body) if apart => {
                     let Some(all) = Self::choices(p, w, self.frame, slots, *first, sets) else { break };
-                    if out.len() + all.len() > PIECES {
+                    if out.len() + all.len() > PIECES || (all.is_empty() && at > 0) {
                         break;
                     }
                     let n = slots.len();
-                    *acts.last_mut().unwrap_or(&mut 0) = *body;
                     for choice in all {
                         slots.extend(choice);
-                        self.split(p, w, acts.clone(), slots, out);
+                        self.split(p, w, way(&[*body]), slots, out);
                         slots.truncate(n);
                     }
                     return;
@@ -887,6 +938,10 @@ impl Memory {
         for piece in self.actions.iter_mut().chain(self.tests.iter_mut().flat_map(|t| &mut t.pieces)).chain(&mut self.literals) {
             self.twigs.push(Twig::Bud);
             piece.root = small(self.twigs.len() - 1);
+            if let Some(by) = &mut piece.by {
+                self.twigs.push(Twig::Bud);
+                by.root = small(self.twigs.len() - 1);
+            }
         }
         self.groups.clear();
         self.always.clear();
@@ -896,12 +951,24 @@ impl Memory {
     /// Works out the action `i` for the worker's state and remembers it: where its steps are. What it read is
     /// put in [`Memory::way`], after what is there.
     fn work_out(&mut self, p: &Program, w: &mut Worker, i: u32) -> Out<(u32, u32)> {
+        self.work_out_for(p, w, i, None)
+    }
+
+    /// The same, or for one element of the variable that the action goes through, whose tree is at a node.
+    fn work_out_for(&mut self, p: &Program, w: &mut Worker, i: u32, one: Option<(Val, u32)>) -> Out<(u32, u32)> {
         let piece = &self.actions[i as usize];
-        let What::Act(acts) = &piece.what else { return Ok((0, 0)) };
+        let (acts, mut slots) = match (&piece.what, &piece.by) {
+            (_, Some(by)) if one.is_some() => (&by.acts, piece.slots.clone()),
+            (What::Act(acts), _) => (acts, piece.slots.clone()),
+            _ => return Ok((0, 0)),
+        };
+        if let (Some((x, _)), Some(by)) = (one, &piece.by) {
+            slots.extend(by.slots.iter().map(|&s| (s, x)));
+        }
         let first = small(self.steps.len());
         let vars = p.vars.len();
         let mut all: Vec<Change> = Vec::new();
-        p.note_steps(w, self.frame, &piece.slots, acts, &mut |w| {
+        p.note_steps(w, self.frame, &slots, acts, &mut |w| {
             all.clear();
             for var in 0..vars {
                 let to = w.next[var];
@@ -929,7 +996,7 @@ impl Memory {
         })?;
         debug_assert!(w.notes.reads.iter().all(|r| piece.vars >> r.0.var & 1 == 1), "reads what it was not known to");
         let leaf = (first, small(self.steps.len()));
-        let root = piece.root;
+        let root = one.map_or(piece.root, |o| o.1);
         let from = self.way.len();
         self.note_way(w);
         if !self.learn(from, root, leaf) {
@@ -954,6 +1021,13 @@ impl Memory {
                 self.work_out(p, w, i)?;
             }
             match self.twigs[self.actions[i as usize].root as usize] {
+                // What goes through a variable's elements is looked up on its own: by element, if whole values of it
+                // are seldom met again.
+                Twig::Read(place)
+                    if self.actions[i as usize].by.as_ref().is_some_and(|by| self.spots[place as usize].place.is_all_of(by.var)) =>
+                {
+                    self.always.push(i);
+                }
                 Twig::Read(place) => {
                     if let Some(g) = self.groups.iter_mut().find(|g| g.place == place) {
                         g.pieces.push(i);
@@ -1116,12 +1190,18 @@ impl Memory {
             let What::Act(acts) = &piece.what else { return Ok(()) };
             return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
         }
-        piece.asked += 1;
         if piece.asked >= limit::piece() {
-            piece.plain = piece.missed > piece.asked / 3;
+            let few = piece.missed > piece.asked / 3;
+            // First by element, if it goes through some, then not at all.
+            piece.plain = few && (piece.by_element || piece.by.is_none());
+            piece.by_element = !piece.plain && (piece.by_element || few);
             piece.sit_out();
             (piece.asked, piece.missed) = (0, 0);
         }
+        if piece.by_element {
+            return self.go_by(p, w, here, i, found);
+        }
+        piece.asked += 1;
         let leaf = if let Some(leaf) = self.walk(&p.values, w, node) {
             leaf
         } else {
@@ -1130,6 +1210,37 @@ impl Memory {
             self.work_out(p, w, i)?
         };
         self.take(p, w, here, leaf, found)
+    }
+
+    /// Does the action `i` for each element of the variable that it goes through.
+    fn go_by(&mut self, p: &Program, w: &mut Worker, here: &mut Here, i: u32, found: &mut Take) -> Out<()> {
+        let piece = &self.actions[i as usize];
+        let (What::Act(acts), Some(&By { var, root, .. })) = (&piece.what, piece.by.as_ref()) else { return Ok(()) };
+        // What is tested before it may still fail, or say that this isn't a set.
+        let all = p.values.elems(w.state[var as usize]).unwrap_or_default();
+        if all.is_empty() {
+            return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
+        }
+        #[cfg(test)]
+        limit::BY_ELEMENT.set(limit::BY_ELEMENT.get() + 1);
+        let mut missed = 0;
+        for &x in all {
+            let node = self.child(root, x);
+            let leaf = if let Some(leaf) = self.walk(&p.values, w, node) {
+                leaf
+            } else {
+                missed += 1;
+                self.way.clear();
+                self.work_out_for(p, w, i, Some((x, node)))?
+            };
+            if leaf.0 != leaf.1 {
+                self.take(p, w, here, leaf, found)?;
+            }
+        }
+        let piece = &mut self.actions[i as usize];
+        piece.asked += small(all.len());
+        piece.missed += missed;
+        Ok(())
     }
 
     /// Gives `found` the steps in a range of [`Memory::steps`], from the worker's state.
@@ -1339,6 +1450,84 @@ impl Here<'_> {
         let rows = &rows[..count];
         let key = if rows.is_empty() { self.near.key } else { self.states.key_near(self.lately, self.near, rows) };
         found(w, &Next { key, rows, changed })
+    }
+}
+
+impl By {
+    /// How the action that does all of `acts` goes through a variable's elements, if it begins with that but for tests.
+    fn of(p: &Program, acts: &[ActId], root: u32) -> Option<Self> {
+        let at = acts.iter().position(|&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_)))?;
+        let Act::Exists(slot, sets, body) = &p.acts[acts[at] as usize] else { return None };
+        let &[set] = &sets[..] else { return None };
+        let (var, slots, test) = match (p.nodes[set as usize].op, p.picked(set)) {
+            (Op::Var(v), _) => (v, vec![*slot], None),
+            (_, Some((v, inner, _))) => (v, vec![*slot, inner], Some(p.tests.get(&acts[at])?[0])),
+            _ => return None,
+        };
+        let acts = acts[..at].iter().copied().chain(test).chain([*body]).chain(acts[at + 1..].iter().copied()).collect();
+        Some(Self { var, slots, acts, root })
+    }
+}
+
+/// Whether one of the ways of an action begins with going through a variable's elements, but for tests.
+fn goes_through(p: &Program, a: ActId) -> bool {
+    match &p.acts[a as usize] {
+        Act::Named(_, _, a) | Act::Let(_, a) => goes_through(p, *a),
+        Act::All(all) => {
+            let first = all.iter().find(|&&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_)));
+            first.is_some_and(|&a| goes_through(p, a))
+        }
+        Act::Any(any) => any.iter().any(|&a| goes_through(p, a)),
+        Act::If(_, a, b) => goes_through(p, *a) || goes_through(p, *b),
+        Act::Exists(_, _, body) => By::of(p, &[a], 0).is_some() || goes_through(p, *body),
+        _ => false,
+    }
+}
+
+/// Whether actions do the same each time they are done in one state.
+fn steady(p: &Program, acts: &[ActId]) -> bool {
+    let mut reach = Reach::new(p);
+    for &a in acts {
+        reach.act(a);
+    }
+    !reach.unsteady
+}
+
+/// Whether what is defined in these slots, where actions read it, is the same each time in one state.
+fn defines_steady(p: &Program, acts: &[ActId], slots: &[u32]) -> bool {
+    let mut reach = Reach::new(p);
+    for &a in acts {
+        reach.act(a);
+    }
+    !reach.unsteady
+        || reach.nodes.iter().all(|&n| {
+            let mut of = Reach::new(p);
+            if matches!(p.nodes[n as usize].op, Op::Lazy(slot) if slots.contains(&slot)) {
+                of.node(n);
+            }
+            !of.unsteady
+        })
+}
+
+/// Whether an action only tests, in one way.
+fn tests(p: &Program, a: ActId) -> bool {
+    match &p.acts[a as usize] {
+        Act::Guard(_) => true,
+        // One of [`Program::tests`].
+        Act::If(_, a, b) => {
+            matches!((&p.acts[*a as usize], &p.acts[*b as usize]), (Act::Any(a), Act::All(b)) if a.is_empty() && b.is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// Whether an action may have more than one way.
+fn branches(p: &Program, a: ActId) -> bool {
+    match &p.acts[a as usize] {
+        Act::Guard(_) | Act::Set(..) | Act::Same(_) => false,
+        Act::All(all) => all.iter().any(|&a| branches(p, a)),
+        Act::Let(_, a) | Act::Named(_, _, a) => branches(p, *a),
+        _ => !tests(p, a),
     }
 }
 
@@ -1593,6 +1782,9 @@ mod tests {
         plain: usize,
         apart: usize,
         off: usize,
+        by_element: u32,
+        /// States whose steps can't be worked out, asked when an action was remembered by element.
+        failed: usize,
         /// Pieces and wholes that were looked up again after a rest.
         again: usize,
     }
@@ -1615,9 +1807,10 @@ mod tests {
 
     /// Explores up to `most` states breadth first, and asks both ways for the steps of each, and whether
     /// the conditions hold. What is wrong with the spec is left to the search: a state that breaks a
-    /// condition, and one whose evaluation fails, goes no further.
+    /// condition, and one whose evaluation fails, goes no further. `by_element` has every action that can be remembered
+    /// by element done so from the start, and not only once few of its answers are known.
     #[expect(clippy::too_many_lines, reason = "one state after the other, each asked both ways")]
-    fn compare(p: &Program, most: u32, at: &str, reached: &mut Reached) {
+    fn compare(p: &Program, most: u32, at: &str, by_element: bool, reached: &mut Reached) {
         let w = &mut Worker::new(p);
         let order = Memory::new(p, w, p.next, &vec![0; p.vars.len()]).order(p.vars.len());
         let states = States::new(&order, false);
@@ -1636,7 +1829,15 @@ mod tests {
         }
         let Some(next) = p.next else { return };
         limit::FORGOTTEN.set(0);
+        limit::BY_ELEMENT.set(0);
         let memory = &mut Memory::new(p, w, p.next, states.places());
+        if by_element {
+            if memory.actions.iter().all(|a| a.by.is_none()) {
+                return;
+            }
+            memory.actions.iter_mut().for_each(|a| a.by_element = a.by.is_some());
+            memory.wholes.iter_mut().for_each(|w| w.off = true);
+        }
         let (mut state, mut near) = (Vec::new(), Path::default());
         let mut n = 0;
         // The search stops at a state that breaks an invariant: what holds after one is never asked.
@@ -1680,6 +1881,8 @@ mod tests {
                 Ok(false)
             });
             if plainly.is_err() {
+                assert!(done.is_err(), "{at}: state {n}: only plain evaluation fails: {:?}", plainly.err());
+                reached.failed += usize::from(memory.actions.iter().any(|a| a.by_element && !a.plain));
                 n += 1;
                 continue;
             }
@@ -1735,6 +1938,7 @@ mod tests {
         reached.forgotten += limit::FORGOTTEN.get();
         reached.plain += memory.actions.iter().filter(|a| a.plain).count();
         reached.apart += memory.live.iter().filter(|l| l.apart && l.pieces.len() > 1).count();
+        reached.by_element += limit::BY_ELEMENT.get();
         reached.off += memory.wholes.iter().filter(|w| w.off).count();
         reached.again += memory.actions.iter().filter(|a| a.rests > u32::from(a.plain)).count();
         let tests = || memory.tests.iter();
@@ -1781,7 +1985,7 @@ mod tests {
                 ("Provenance", "Provenance", 4_000),
             ] {
                 let (spec, cfg) = (dir.join(format!("specs/{spec}.tla")), dir.join(format!("specs/{cfg}.cfg")));
-                compare(&load(&spec, &cfg), most, &format!("{} live {}", cfg.display(), limits.live), &mut reached);
+                compare(&load(&spec, &cfg), most, &format!("{} live {}", cfg.display(), limits.live), false, &mut reached);
             }
         }
         limit::NOW.set(LIMITS);
@@ -1789,28 +1993,33 @@ mod tests {
         assert!(reached.forgotten > 0 && all.iter().all(|&n| n > 0), "{reached:?}");
     }
 
-    /// The same on every small spec that TLC finds no error of evaluation in. Not those with registers, which hold
-    /// what was evaluated before.
+    /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` that have one.
+    /// Not those with registers, which hold what was evaluated before.
     #[test]
     fn remembering_finds_the_steps_of_the_small_specs() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
         let table = std::fs::read_to_string(dir.join("expected.tsv")).expect("the answers");
-        let mut specs = 0;
+        let (mut specs, mut reached, mut forced) = (0, Reached::default(), Reached::default());
         for line in table.lines().skip(1) {
             let row: Vec<&str> = line.split('\t').collect();
             let (config, name) = (row[0], row[0].split('.').next().expect("a name"));
-            if name == "Registers" || !["0", "11", "12", "13"].contains(&row[1]) {
+            if name.starts_with("Registers") || (name != "Taking" && !["0", "11", "12", "13"].contains(&row[1])) {
                 continue;
             }
             specs += 1;
             let p = load(&dir.join(format!("{name}.tla")), &dir.join(config));
             for limits in TRIED {
                 limit::NOW.set(limits);
-                compare(&p, 300, &format!("{config} live {}", limits.live), &mut Reached::default());
+                compare(&p, 300, &format!("{config} live {}", limits.live), false, &mut reached);
             }
+            // Those that are looked up together are soon looked up apart: only then is one done by element.
+            limit::NOW.set(Limits { live: 1, ..LIMITS });
+            compare(&p, 300, &format!("{config} by element"), true, &mut forced);
         }
         limit::NOW.set(LIMITS);
         assert!(specs > 80, "{specs}");
+        assert!(reached.by_element > 0, "{reached:?}");
+        assert!(forced.by_element > reached.by_element && forced.failed > 0, "{forced:?}");
     }
 
     /// The same on other specs: `TLALA_DIFF` names a file of `spec config` lines, `TLALA_DIFF_STATES` how
@@ -1828,7 +2037,7 @@ mod tests {
                 limit::NOW.set(limits);
                 let one = std::panic::catch_unwind(move || {
                     let mut reached = Reached::default();
-                    compare(&load(File::new(spec), File::new(cfg)), most, &format!("{cfg} live {}", limits.live), &mut reached);
+                    compare(&load(File::new(spec), File::new(cfg)), most, &format!("{cfg} live {}", limits.live), false, &mut reached);
                     reached
                 });
                 let Ok(one) = one else {

@@ -242,12 +242,34 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
         }
     }
     p.acts = acts;
+    take_apart(p);
     let mut roots = std::mem::take(&mut p.invariants);
     for (_, root) in &mut roots {
         root.id = w.wrap(p, root.id);
     }
     p.invariants = roots;
     Ok(())
+}
+
+/// Adds the actions of [`Program::tests`].
+fn take_apart(p: &mut Program) {
+    let count = p.acts.len();
+    let add = |p: &mut Program, act| {
+        p.acts.push(act);
+        small(p.acts.len() - 1)
+    };
+    let (never, always) = (add(p, Act::Any(Vec::new())), add(p, Act::All(Vec::new())));
+    for a in 0..count {
+        let tests = match &p.acts[a] {
+            &Act::If(c, ..) => [add(p, Act::Guard(c)), add(p, Act::If(c, never, always))],
+            Act::Exists(_, sets, _) if let [set] = sets[..] => {
+                let Some((.., test)) = p.picked(set) else { continue };
+                [add(p, Act::Guard(test)); 2]
+            }
+            _ => continue,
+        };
+        p.tests.insert(small(a), tests);
+    }
 }
 
 /// Puts an [`Op::Between`] around each `SUBSET S` of a loop or a filter whose body begins with `x \subseteq T`,
