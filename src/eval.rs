@@ -84,6 +84,8 @@ pub(crate) struct Worker {
     /// For each memo, how often it was asked and how often it knew; then the same for when notes are taken.
     asked: Vec<(u32, u32)>,
     depth: u32,
+    /// How many definitions of a filter it is going through, one inside the other.
+    through: u32,
     /// Why arguments that are in use failed.
     failed: Vec<Arc<Fault>>,
     /// Why the constant definitions that can't be written out have no value, by their number.
@@ -118,6 +120,8 @@ struct Remembered {
 const REMEMBERED: usize = 1 << 15;
 /// The most calls inside each other; each takes some of the thread's stack.
 const DEEPEST: u32 = 60_000;
+/// The most definitions of a filter that are gone through inside each other: one may go through itself.
+const THROUGH: u32 = 64;
 
 /// What is left to do of an action once a part of it is done.
 struct Rest<'a> {
@@ -150,6 +154,7 @@ impl Worker {
             part: UNSET,
             asked: vec![(0, 0); 2 * p.memos.len()],
             depth: 0,
+            through: 0,
             failed: Vec::new(),
             constants: HashMap::new(),
             named: ActId::MAX,
@@ -213,6 +218,7 @@ impl Worker {
         self.base = 0;
         self.stack.clear();
         self.depth = 0;
+        self.through = 0;
         self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
@@ -450,20 +456,9 @@ impl Program {
                 .ok_or_else(|| Fault::new("no value in the set of this CHOOSE satisfies it"))?
             }
             Op::Filter(s) => {
-                // One of too many subsets to list is asked about a value and not listed, however few pass: TLC asks
-                // `SUBSET S` about it, which may be an error. [`Program::each`] can still go through it.
-                if self.is_narrowed(n) {
-                    let of = self.eval(w, kids[1])?;
-                    if let Some(&Sym::Subsets(all)) = vals.as_sym(of)
-                        && !vals.elems(all).is_ok_and(|all| all.len() <= SUBSETS_OF)
-                        && let Err(e) = vals.elems(of)
-                    {
-                        return Self::filtered(w, Held::Val(of), s, kids[0]).fault(e.msg);
-                    }
-                }
                 let from = w.stack.len();
                 let mut asked = false;
-                let done = self.each(w, kids[1], &mut |p, w, v| {
+                let done = self.each_to(w, kids[1], true, &mut |p, w, v| {
                     asked = true;
                     w.put(s, v);
                     if p.test(w, kids[0])? {
@@ -1341,39 +1336,57 @@ impl Program {
         if self.values.as_set(v).is_none() && self.values.as_sym(v).is_none() { self.values.elems(v).map(drop) } else { Ok(()) }
     }
 
-    /// Whether `n` is a filter that goes only through the subsets between some bounds, or what remembers the value of one:
-    /// a definition without parameters is a function that is called once.
-    fn is_narrowed(&self, n: NodeId) -> bool {
-        let kids = self.kids(n);
-        match self.nodes[n as usize].op {
-            Op::Filter(_) => matches!(self.nodes[kids[1] as usize].op, Op::Between(_)),
-            Op::Once(_) | Op::Memo(_) => self.is_narrowed(kids[0]),
-            Op::Call(f) => kids.is_empty() && self.is_narrowed(self.funcs[f as usize].body),
-            _ => false,
-        }
+    /// Whether `set` is a `SUBSET S` with too many sets in it to list.
+    fn is_large(&self, set: Val) -> bool {
+        let vals = &self.values;
+        matches!(vals.as_sym(set), Some(&Sym::Subsets(of)) if !vals.elems(of).is_ok_and(|all| all.len() <= SUBSETS_OF))
     }
 
-    /// [`Program::each`] of what the function `func`, which has no parameters, gives: `f` is called in the caller's frame.
+    /// Whether `n` is a filter that goes only through the subsets between some bounds, or a definition of one: that is a
+    /// function without parameters, which is called once.
+    fn is_narrowed(&self, n: NodeId) -> bool {
+        let op = |n: NodeId| self.nodes[n as usize].op;
+        let inside = |mut n: NodeId| {
+            while let Op::Once(_) | Op::Memo(_) = op(n) {
+                n = self.kids(n)[0];
+            }
+            n
+        };
+        let mut n = inside(n);
+        if let (Op::Call(f), []) = (op(n), self.kids(n)) {
+            n = inside(self.funcs[f as usize].body);
+        }
+        matches!(op(n), Op::Filter(_)) && matches!(op(self.kids(n)[1]), Op::Between(_))
+    }
+
+    /// [`Program::each`] of what the function `func`, which has no parameters, gives.
     fn each_called(&self, w: &mut Worker, func: u32, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let func = &self.funcs[func as usize];
         let from = w.slots.len();
         w.slots.resize(from + func.frame as usize, UNSET);
-        let failures = w.failed.len();
         let base = std::mem::replace(&mut w.base, from);
+        w.through += 1;
         let done = self.each(w, func.body, &mut |p, w, v| {
             let inside = std::mem::replace(&mut w.base, base);
             let stop = f(p, w, v);
             w.base = inside;
             stop
         });
+        w.through -= 1;
         w.base = base;
         w.slots.truncate(from);
-        w.failed.truncate(failures);
+        // What failed is kept: `f` ran in the caller's frame, whose slots may say so.
         done
     }
 
     /// Calls `f` with each value of the set `set` gives, in order, until it says to stop; whether it did.
     fn each(&self, w: &mut Worker, set: NodeId, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        self.each_to(w, set, false, f)
+    }
+
+    /// The same, or to write out a filter of `set`: that fails if there are too many subsets to list, however few are between
+    /// the bounds. The filter is then asked about a value, as in TLC, where `SUBSET S` may fail for it.
+    fn each_to(&self, w: &mut Worker, set: NodeId, write: bool, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let kids = self.kids(set);
         let range = match self.nodes[set as usize].op {
             Op::Range => Some((self.int(w, kids[0])?, self.int(w, kids[1])?)),
@@ -1402,6 +1415,7 @@ impl Program {
                     return Ok(false);
                 }
                 if let Op::Between(_) = self.nodes[kids[1] as usize].op
+                    && !(write && self.is_large(of))
                     && let Ok(within) = self.bounds(w, of, kids[1])
                 {
                     return within.map_or(Ok(false), |(least, free)| {
@@ -1422,6 +1436,9 @@ impl Program {
             }
             Op::Between(_) => {
                 let of = self.eval(w, kids[0])?;
+                if write && self.is_large(of) {
+                    return self.each_of(w, of, f);
+                }
                 return match self.bounds(w, of, set) {
                     Ok(Some((least, free))) => self.each_between(w, of, &least, &free, f),
                     Ok(None) => Ok(false),
@@ -1437,7 +1454,7 @@ impl Program {
             let mark = w.mark();
             match (self.eval(w, set), self.nodes[set as usize].op) {
                 (Ok(v), _) => v,
-                (Err(e), op) if e.held.is_some() && self.is_narrowed(set) => {
+                (Err(e), op) if !write && e.held.is_some() && w.through < THROUGH && self.is_narrowed(set) => {
                     w.back(mark);
                     return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
                 }

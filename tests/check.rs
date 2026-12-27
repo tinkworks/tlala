@@ -271,6 +271,23 @@ fn a_filter_of_too_many_subsets_to_list_is_gone_through_between_its_bounds() {
     assert_eq!((out.status.code(), distinct(&text(&out)).as_deref()), (Some(0), Some("1024")), "{}", text(&out));
 }
 
+/// TLC doesn't get through these in time. What the loop's body works out first, and is asked again after it, is still
+/// its own. And a definition that goes through itself is an error, not the end of the stack.
+#[test]
+fn a_definition_of_a_large_filter_is_gone_through_where_it_is_used() {
+    let spec = format!(
+        "{HEAD}VARIABLE x\nInit == x = 0\nNext == UNCHANGED x\nPairs == {{E \\in SUBSET (1..30) : E \\subseteq 1..2}}\n\
+        Kept == LET D == {{n \\in Nat : n > x}}\n            G == {{n \\in Nat : n > x + 5}}\n\
+        \x20       IN (\\A E \\in Pairs : x + 1 \\in D) /\\ x + 1 \\notin G /\\ x + 1 \\in D\n\
+        Nested == Cardinality({{<<E, F>> : E \\in Pairs, F \\in Pairs}}) = 16 /\\ Cardinality(Pairs) = 4 + x\n\
+        RECURSIVE Own\nOwn == {{E \\in SUBSET (1..30) : E \\subseteq 1..2 /\\ \\E F \\in Own : F = E}}\nItself == \\E E \\in Own : x = 0\n====\n"
+    );
+    let out = check_text("kept-in-place", &spec, "INIT Init\nNEXT Next\nINVARIANT Kept\nINVARIANT Nested\n");
+    assert!(out.status.success(), "{}", text(&out));
+    let out = check_text("kept-itself", &spec, "INIT Init\nNEXT Next\nINVARIANT Itself\n");
+    assert!(text(&out).contains("Error: ") && out.status.code().is_some_and(|c| c > 0), "{}", text(&out));
+}
+
 /// Each expression has TLC's value, and is an error where it is one in TLC.
 #[test]
 fn expressions_have_tlcs_values() {

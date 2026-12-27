@@ -6,8 +6,14 @@ VARIABLES x, got
 
 Pairs == {E \in SUBSET (1..30) : E \subseteq 1..2 /\ Cardinality(E) = 2}
 Nothing == {E \in SUBSET (1..30) : {31} \subseteq E}
+Pairs2 == {E \in SUBSET (1..30) : E \subseteq 1..2}
 \* 2^20 pass, and none is made.
 Many == {E \in SUBSET ((1..5) \X (1..5)) : \A e \in E : e[1] # e[2]}
+Big == {E \in SUBSET (1..30) : E \subseteq 1..24}
+\* Filters of these: each asks the one that it is of. The test fails for `{}`, which isn't asked about.
+Halves == {F \in Pairs2 : 2 \div Cardinality(F) = 1}
+Some == {F \in Big : F # {}}
+All == {F \in Nothing : TRUE}
 Init == x = {} /\ got = {}
 Next == \/ \E i \in 1..3 : i \notin x /\ x' = x \cup {i} /\ got' = got
         \/ \E i, j \in 1..2 : i # j /\ got' = got \cup {<<i, j>>} /\ x' = x
@@ -17,9 +23,14 @@ Asked == /\ (x \in Pairs) = (x = {1, 2})
          /\ got \in Many
          /\ {<<1, 1>>} \notin Many
          /\ got \in {E \in SUBSET ((1..5) \X (1..5)) : got \subseteq E /\ \A e \in E : e[1] # e[2]}
+Inside == /\ {1, 2} \in Halves
+          /\ {1} \in Some
+          /\ {1} \in {E \in SUBSET {n \in Nat : n > 0} : E \subseteq 1..3}
+          /\ x \in {{}} \cup {E \in SUBSET {n \in Nat : n > 0} : E \subseteq 1..3}
 \* `SUBSET (1..30)` can't be asked about these.
 Model == m \notin Pairs
 Texts == {"a"} \notin Pairs
 Number == 5 \notin Nothing
+Twice == 5 \notin All
 Changing == 5 \notin {E \in SUBSET (1..30) : x \subseteq E /\ E \subseteq x}
 =============================================================================
