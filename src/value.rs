@@ -336,7 +336,7 @@ impl Values {
     fn sort(&self, vals: &mut Vec<Val>) -> Out<()> {
         if vals.iter().all(|v| v.small().is_some()) {
             vals.sort_unstable_by_key(|v| v.0.cast_signed());
-        } else if vals.len() > 16 && (self.all_fit(vals) || self.records_fit(vals)) {
+        } else if vals.len() > 16 && (self.all_fit(vals) || self.functions_fit(vals)) {
             vals.sort_by(|&a, &b| self.cmp(a, b).unwrap_or(Ordering::Equal));
         } else {
             // Whether two values can be compared may depend on which is asked, and says nothing of a third. So only the
@@ -356,18 +356,19 @@ impl Values {
         })
     }
 
-    /// Whether `vals` are records of no more than 16 sorts, any two of which can be compared: by their number of fields,
-    /// then the names, which are strings, then field by field, and the values of each field fit.
-    fn records_fit(&self, vals: &[Val]) -> bool {
+    /// Whether `vals` are functions, any two of which can be compared: by size, then by domain, then value by value.
+    /// They all have one domain, or are records of no more than 16 sorts, with sets of strings as domains; and all that
+    /// is at one place of one domain fits.
+    fn functions_fit(&self, vals: &[Val]) -> bool {
         SHAPES.with(|lately| {
             let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
-            let names = Shape::STR.of(Shape::SET);
+            let names = |dom: Val| shape(dom).is_some_and(|dom| Some(dom) == Shape::STR.of(Shape::SET));
             let mut sorts: Vec<(Val, Vec<Shape>)> = Vec::new();
             vals.iter().all(|&v| {
                 let Some(Data::Fun(dom, fields)) = self.data(v) else { return false };
                 let at = sorts.iter().position(|sort| sort.0 == *dom).unwrap_or(sorts.len());
                 if at == sorts.len() {
-                    if at == 16 || shape(*dom) != names {
+                    if at == 16 || at > 0 && !(names(sorts[0].0) && names(*dom)) {
                         return false;
                     }
                     sorts.push((*dom, vec![Shape::ANY; fields.len()]));
@@ -1470,9 +1471,9 @@ mod tests {
         assert!(fine > 300 && failed > 300, "{fine} {failed}");
     }
 
-    /// Records whose fields fit can all be compared, and those that aren't sure to be are sorted as TLC does it.
+    /// Functions whose values fit can all be compared, and those that aren't sure to be are sorted as TLC does it.
     #[test]
-    fn records_that_fit_can_be_compared() {
+    fn functions_that_fit_can_be_compared() {
         let vals = Values::new();
         let [a, b, c] = ["a", "b", "c"].map(|name| vals.str(name));
         let (one, model) = (vals.int(1), vals.model("m"));
@@ -1480,20 +1481,20 @@ mod tests {
             let small = vals.int(i32::try_from(n * 37 % 11).unwrap_or(0));
             [small, model, vals.seq(&[small]), vals.seq(&[a]), a, vals.sorted_set(&[small]), vals.sorted_set(&[model])][n % 7]
         };
-        let doms: [&[Val]; 6] = [&[a], &[b], &[a, b], &[a, c], &[model], &[one, vals.int(3)]];
+        let doms: [&[Val]; 8] = [&[a], &[b], &[a, b], &[a, c], &[model], &[one, vals.int(3)], &[model, vals.model("n")], &[vals.int(0)]];
         let (mut fit, mut failed) = (0, 0);
         for seed in 0..20_000_usize {
             // Few kinds of fields and of names in each, or hardly any would fit.
             let pick = |n: usize, of: usize| (seed / 7 + n * (seed % 13 + 1)) * 31 % 101 % of;
-            let (kinds, names) = (seed % 3 + 1, seed / 3 % 6 + 1);
+            let (kinds, names, first) = (seed % 3 + 1, seed / 3 % 6 + 1, seed / 18 % 8);
             let all: Vec<Val> = (0..17 + seed % 20)
                 .map(|n| {
-                    let dom = doms[pick(n, names)];
+                    let dom = doms[(first + pick(n, names)) % 8];
                     let values = |at: usize| field(seed % 7 + 7 * (n + at) + pick(n + at, kinds));
                     vals.fun(vals.set(&mut dom.to_vec()).unwrap_or(EMPTY_SET), &(0..dom.len()).map(values).collect::<Vec<_>>())
                 })
                 .collect();
-            if vals.records_fit(&all) {
+            if vals.functions_fit(&all) {
                 fit += 1;
                 for (&x, &y) in all.iter().zip(all.iter().rev()).chain(all.iter().zip(&all[1..])) {
                     assert!(vals.cmp(x, y).is_ok() && vals.cmp(y, x).is_ok(), "{} {}", vals.show(x), vals.show(y));
