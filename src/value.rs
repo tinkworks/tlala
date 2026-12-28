@@ -336,24 +336,54 @@ impl Values {
     fn sort(&self, vals: &mut Vec<Val>) -> Out<()> {
         if vals.iter().all(|v| v.small().is_some()) {
             vals.sort_unstable_by_key(|v| v.0.cast_signed());
-        } else if vals.len() <= 16 {
-            return self.insert_each(vals);
+        } else if vals.len() > 16 && (self.all_fit(vals) || self.functions_fit(vals)) {
+            vals.sort_by(|&a, &b| self.cmp(a, b).unwrap_or(Ordering::Equal));
         } else {
-            let mut wrong = false;
-            let mut sorted = vals.clone();
-            sorted.sort_by(|&a, &b| {
-                self.cmp(a, b).unwrap_or_else(|_| {
-                    wrong = true;
-                    Ordering::Equal
-                })
-            });
-            if wrong {
-                return self.insert_each(vals);
-            }
-            *vals = sorted;
+            // Whether two values can be compared may depend on which is asked, and says nothing of a third. So only the
+            // questions that TLC asks say whether this is an error; and the standard library's sorts may panic when
+            // two values can't be compared, as no order fits what they are told.
+            return self.insert_each(vals);
         }
         vals.dedup();
         Ok(())
+    }
+
+    /// Whether any two of `vals` can be compared, as far as their shapes say.
+    fn all_fit(&self, vals: &[Val]) -> bool {
+        SHAPES.with(|lately| {
+            let with = |all: Shape, &v: &Val| all.or(self.shape(lately, v, &mut { Shape::PARTS })?);
+            vals.iter().try_fold(Shape::ANY, with).is_some()
+        })
+    }
+
+    /// Whether `vals` are functions, any two of which can be compared: by size, then by domain, then value by value.
+    /// They all have one domain, or are records of no more than 16 sorts, with sets of strings as domains; and all that
+    /// is at one place of one domain fits.
+    fn functions_fit(&self, vals: &[Val]) -> bool {
+        SHAPES.with(|lately| {
+            let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
+            // Each is a string: with a model value first, TLC takes it for no record, and fails.
+            let names =
+                |dom: Val| self.is_record(dom) && self.elems(dom).is_ok_and(|all| all.iter().all(|&name| self.as_str(name).is_some()));
+            let mut sorts: Vec<(Val, Vec<Shape>)> = Vec::new();
+            vals.iter().all(|&v| {
+                let Some(Data::Fun(dom, fields)) = self.data(v) else { return false };
+                let at = sorts.iter().position(|sort| sort.0 == *dom).unwrap_or(sorts.len());
+                if at == sorts.len() {
+                    if at == 16 || at > 0 && !(names(sorts[0].0) && names(*dom)) {
+                        return false;
+                    }
+                    sorts.push((*dom, vec![Shape::ANY; fields.len()]));
+                }
+                sorts[at].1.iter_mut().zip(fields).all(|(all, &field)| {
+                    let both = shape(field).and_then(|one| all.or(one));
+                    both.is_some_and(|both| {
+                        *all = both;
+                        true
+                    })
+                })
+            })
+        })
     }
 
     /// Sorts `vals` as TLC does, one after the other: which two it compares says whether a set of values of
@@ -1369,6 +1399,143 @@ mod tests {
         let mut many = (0..300).map(|n| vals.seq(&[vals.int(n)])).collect();
         let many = vals.set(&mut many)?;
         assert!(!vals.fits(many, EMPTY_SEQ) && !vals.contains(many, EMPTY_SEQ)?);
+        Ok(())
+    }
+
+    /// A set is the same whatever order its values are given in, and one of mixed kinds is an error and no panic.
+    #[test]
+    fn sets_are_sorted_from_any_order() -> Out<()> {
+        let vals = Values::new();
+        for size in [17, 31, 32, 33, 100, 257] {
+            let in_order: Vec<Val> = (0..size).map(|n| vals.seq(&[vals.int(n / 7), vals.int(n)])).collect();
+            // None of these has a factor in common with a size, so each value comes up.
+            for step in [1, 7, 61, size - 1] {
+                let mut mixed: Vec<Val> = (0..size).map(|n| in_order[usize::try_from(n * step % size).unwrap_or(0)]).collect();
+                mixed.extend_from_within(..5);
+                assert_eq!(vals.set(&mut mixed)?, vals.sorted_set(&in_order), "{size} {step}");
+            }
+            for every in 2..9 {
+                let mut kinds: Vec<Val> =
+                    (0..size).map(|n| if n % every == 0 { vals.seq(&[vals.int(n)]) } else { vals.int(n * 37 % 61) }).collect();
+                assert!(vals.set(&mut kinds).is_err(), "{size} {every}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A set of many values is an error exactly when TLC's way to sort them fails, also where only one of two values
+    /// can be asked about the other.
+    #[test]
+    fn many_values_are_sorted_as_if_one_by_one() {
+        let vals = Values::new();
+        let function = |names: &[Val], v: Val| vals.fun(vals.sorted_set(names), &vec![v; names.len()]);
+        let (a, b, one, two) = (vals.str("a"), vals.str("b"), vals.int(1), vals.int(2));
+        let model = vals.model("m");
+        let odd = [
+            function(&[model], one),
+            function(&[vals.int(0)], one),
+            model,
+            function(&[a, b], one),
+            function(&[a], one),
+            function(&[two], one),
+            function(&[one, vals.int(5)], one),
+            vals.seq(&[one, two]),
+            vals.seq(&[]),
+            vals.seq(&[a]),
+            vals.sorted_set(&[one]),
+            one,
+        ];
+        let (mut fine, mut failed) = (0, 0);
+        for size in [17, 20, 30, 64] {
+            for place in 0..size {
+                for (at, &x) in odd.iter().enumerate() {
+                    for wrap in [false, true] {
+                        let other = odd[(at + place) % odd.len()];
+                        let value = |n: usize| match n {
+                            _ if n == place => x,
+                            _ if n == place + 9 && size == 64 => other,
+                            _ => vals.seq(&[vals.int(i32::try_from(n * 37 % 61).unwrap_or(0))]),
+                        };
+                        let all: Vec<Val> = (0..size).map(|n| if wrap { vals.sorted_set(&[value(n)]) } else { value(n) }).collect();
+                        let (mut sorted, mut inserted) = (all.clone(), all);
+                        let (one_way, other_way) = (vals.sort(&mut sorted), vals.insert_each(&mut inserted));
+                        assert_eq!(one_way.is_ok(), other_way.is_ok(), "{size} {place} {at} {wrap}");
+                        if one_way.is_ok() {
+                            assert_eq!(sorted, inserted, "{size} {place} {at} {wrap}");
+                            fine += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fine > 300 && failed > 300, "{fine} {failed}");
+    }
+
+    /// Functions whose values fit can all be compared, and those that aren't sure to be are sorted as TLC does it.
+    #[test]
+    fn functions_that_fit_can_be_compared() {
+        let vals = Values::new();
+        let [a, b, c] = ["a", "b", "c"].map(|name| vals.str(name));
+        let (one, model) = (vals.int(1), vals.model("m"));
+        let field = |n: usize| {
+            let small = vals.int(i32::try_from(n * 37 % 11).unwrap_or(0));
+            [small, model, vals.seq(&[small]), vals.seq(&[a]), a, vals.sorted_set(&[small]), vals.sorted_set(&[model])][n % 7]
+        };
+        let doms: [&[Val]; 10] = [
+            &[a],
+            &[b],
+            &[a, b],
+            &[a, c],
+            &[model, a],
+            &[model, vals.model("n")],
+            &[model],
+            &[one, vals.int(3)],
+            &[vals.int(0)],
+            &[model, a, b],
+        ];
+        let (mut fit, mut failed) = (0, 0);
+        for seed in 0..20_000_usize {
+            // Few kinds of fields and of names in each, or hardly any would fit.
+            let pick = |n: usize, of: usize| (seed / 7 + n * (seed % 13 + 1)) * 31 % 101 % of;
+            let (kinds, names, first) = (seed % 3 + 1, seed / 3 % 6 + 1, seed / 18 % 10);
+            let all: Vec<Val> = (0..17 + seed % 20)
+                .map(|n| {
+                    let dom = doms[(first + pick(n, names)) % 10];
+                    let values = |at: usize| field(seed % 7 + 7 * (n + at) + pick(n + at, kinds));
+                    vals.fun(vals.set(&mut dom.to_vec()).unwrap_or(EMPTY_SET), &(0..dom.len()).map(values).collect::<Vec<_>>())
+                })
+                .collect();
+            if vals.functions_fit(&all) {
+                fit += 1;
+                for (&x, &y) in all.iter().zip(all.iter().rev()).chain(all.iter().zip(&all[1..])) {
+                    assert!(vals.cmp(x, y).is_ok() && vals.cmp(y, x).is_ok(), "{} {}", vals.show(x), vals.show(y));
+                }
+            }
+            let (mut sorted, mut inserted) = (all.clone(), all);
+            let (one_way, other_way) = (vals.sort(&mut sorted), vals.insert_each(&mut inserted));
+            assert_eq!(one_way.is_ok(), other_way.is_ok(), "{seed}");
+            if one_way.is_ok() {
+                assert_eq!(sorted, inserted, "{seed}");
+            } else {
+                failed += 1;
+            }
+        }
+        assert!(fit > 1000 && failed > 1000, "{fit} {failed}");
+    }
+
+    /// A difference from TLC that the README names: it goes name, value, name, value, so the first two are the other way
+    /// round there, and the last two an error. Sets are put in order when they are made here, so going TLC's way would make
+    /// a union of two sorts of messages an error, which TLC lists without putting it in order.
+    #[test]
+    fn records_are_compared_by_all_names_first() -> Out<()> {
+        let vals = Values::new();
+        let [a, b, c, x] = ["a", "b", "c", "x"].map(|name| vals.str(name));
+        let record = |names: [Val; 2], of: [Val; 2]| vals.fun(vals.sorted_set(&names), &of);
+        let (one, two) = (vals.int(1), vals.int(2));
+        assert_eq!(vals.cmp(record([a, b], [two, one]), record([a, c], [one, one]))?, Ordering::Less);
+        assert!(!vals.eq(record([a, b], [one, one]), record([a, c], [x, one]))?);
         Ok(())
     }
 
