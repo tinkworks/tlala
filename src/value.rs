@@ -83,7 +83,14 @@ pub(crate) enum Data {
     Seq(Box<[Val]>),
     /// Its domain, which isn't `1..n`, and a value for each element in order.
     Fun(Val, Box<[Val]>),
-    Sym(Box<(Sym, OnceLock<Val>)>),
+    Sym(Box<(Sym, OnceLock<Result<Val, Unwritten>>)>),
+}
+
+/// Why a [`Sym`] can't be written out, and its elements where that is only because no order fits them all.
+#[derive(PartialEq, Eq, Debug)]
+pub(crate) struct Unwritten {
+    why: String,
+    list: Option<Box<[Val]>>,
 }
 
 /// A set that isn't written out.
@@ -507,30 +514,82 @@ impl Values {
     /// The same value with nothing in it left to write out: a [`Sym`] becomes the set it stands for.
     pub(crate) fn full(&self, v: Val) -> Out<Val> {
         let Some(Data::Sym(s)) = self.data(v) else { return Ok(v) };
-        if let Some(&full) = s.1.get() {
-            return Ok(full);
+        self.written(s).as_ref().map_or_else(|no| fault(no.why.clone()), |&full| Ok(full))
+    }
+
+    /// The elements of a set to go through where their order doesn't matter: also those of a union that can't be put in
+    /// order, part by part as TLC lists them, each once.
+    pub(crate) fn list(&self, v: Val) -> Out<&[Val]> {
+        if let Some(Data::Sym(s)) = self.data(v)
+            && let Err(Unwritten { list: Some(list), .. }) = self.written(s)
+        {
+            return Ok(list);
         }
-        let full = self.write_out(&s.0)?;
-        Ok(*s.1.get_or_init(|| full))
+        self.elems(v)
+    }
+
+    /// A `\cup`, `\cap` or `\` that can be listed, or a set made of a union that no order fits, written out: an error if it can't be.
+    /// Any other value as it is.
+    pub(crate) fn ordered(&self, v: Val) -> Out<Val> {
+        match self.as_sym(v) {
+            Some(&(Sym::Cup(a, b) | Sym::Cap(a, b) | Sym::Minus(a, b)))
+                if self.list(v).is_ok() || self.is_unordered(a) || self.is_unordered(b) =>
+            {
+                self.full(v)
+            }
+            Some(_) if self.is_unordered(v) => self.full(v),
+            _ => Ok(v),
+        }
+    }
+
+    /// Whether a set is a `\cup`, `\cap` or `\` that no order fits, or is made of one, as a `\X` is of its parts.
+    fn is_unordered(&self, v: Val) -> bool {
+        match self.as_sym(v) {
+            Some(&(Sym::Cup(a, b) | Sym::Cap(a, b) | Sym::Minus(a, b))) => {
+                self.list(v).is_ok() && self.full(v).is_err() || self.is_unordered(a) || self.is_unordered(b)
+            }
+            Some(Sym::Records(_, sets) | Sym::Product(sets)) => sets.iter().any(|&s| self.is_unordered(s)),
+            Some(&Sym::Functions(a, b)) => self.is_unordered(a) || self.is_unordered(b),
+            Some(&(Sym::Subsets(of) | Sym::Seqs(of))) => self.is_unordered(of),
+            _ => false,
+        }
+    }
+
+    fn written<'a>(&self, s: &'a (Sym, OnceLock<Result<Val, Unwritten>>)) -> &'a Result<Val, Unwritten> {
+        if let Some(full) = s.1.get() {
+            return full;
+        }
+        let full = match self.listing(&s.0) {
+            Ok((all, true)) => Ok(self.sorted_set(&all)),
+            // Listed again if it can't be sorted, as that leaves it half done.
+            Ok((mut all, false)) => {
+                self.set(&mut all).map_err(|e| Unwritten { why: e.msg, list: self.listing(&s.0).ok().map(|(all, _)| all.into()) })
+            }
+            Err(e) => Err(Unwritten { why: e.msg, list: None }),
+        };
+        s.1.get_or_init(|| full)
     }
 
     fn too_large<T>(&self, s: &Sym) -> Out<T> {
         fault(format!("the set {} has too many elements to write out", self.show_sym(s)))
     }
 
-    fn write_out(&self, s: &Sym) -> Out<Val> {
-        match s {
+    /// The elements of a set, and whether they are in order.
+    fn listing(&self, s: &Sym) -> Out<(Vec<Val>, bool)> {
+        Ok(match s {
             Sym::Range(a, b) => {
                 if i64::from(*b) - i64::from(*a) >= i64::try_from(LARGEST).unwrap_or(i64::MAX) {
                     return self.too_large(s);
                 }
-                Ok(self.sorted_set(&(*a..=*b).map(|n| self.int(n)).collect::<Vec<_>>()))
+                ((*a..=*b).map(|n| self.int(n)).collect(), true)
             }
-            Sym::Nat | Sym::Int | Sym::Strings => fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s))),
+            Sym::Nat | Sym::Int | Sym::Strings => {
+                return fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s)));
+            }
             // TLC doesn't list `Seq({})` either.
             Sym::Seqs(of) => {
                 let why = if self.elems(*of).is_ok_and(<[Val]>::is_empty) { "TLC can't either" } else { "it is infinite" };
-                fault(format!("the elements of {} can't be listed: {why}", self.show_sym(s)))
+                return fault(format!("the elements of {} can't be listed: {why}", self.show_sym(s)));
             }
             Sym::Subsets(of) => {
                 let of = self.elems(*of)?;
@@ -542,33 +601,35 @@ impl Values {
                     all.push(self.sorted_set(some));
                     Ok(false)
                 })?;
-                Ok(self.sorted_set(&all))
+                (all, true)
             }
             Sym::Functions(dom, to) => {
-                let (dom, to) = (self.full(*dom)?, self.elems(*to)?);
+                let (dom, to) = (self.full(*dom)?, self.list(*to)?);
                 let n = self.elems(dom)?.len();
-                self.each_choice(s, &vec![to; n], |vals| self.fun(dom, vals))
+                (self.each_choice(s, &vec![to; n], |vals| self.fun(dom, vals))?, false)
             }
-            Sym::Records(names, sets) => self.each_choice(s, &self.until_empty(sets)?, |vals| self.fun(*names, vals)),
-            Sym::Product(sets) => self.each_choice(s, &self.until_empty(sets)?, |vals| self.seq(vals)),
+            Sym::Records(names, sets) => (self.each_choice(s, &self.until_empty(sets)?, |vals| self.fun(*names, vals))?, false),
+            Sym::Product(sets) => (self.each_choice(s, &self.until_empty(sets)?, |vals| self.seq(vals))?, false),
             Sym::Cup(a, b) => {
-                let mut all = [self.elems(*a)?, self.elems(*b)?].concat();
-                self.set(&mut all)
+                let mut all = [self.list(*a)?, self.list(*b)?].concat();
+                let mut seen = HashSet::with_capacity(all.len());
+                all.retain(|&v| seen.insert(v));
+                (all, false)
             }
             Sym::Cap(a, b) => {
                 // The one that can be listed is, and the other is asked about each element.
-                let (list, ask) = if self.elems(*a).is_ok() { (*a, *b) } else { (*b, *a) };
-                self.pick(list, |v| self.contains(ask, v))
+                let (list, ask) = if self.list(*a).is_ok() { (*a, *b) } else { (*b, *a) };
+                self.pick(list, |v| self.contains(ask, v))?
             }
-            Sym::Minus(a, b) => self.pick(*a, |v| Ok(!self.contains(*b, v)?)),
-        }
+            Sym::Minus(a, b) => self.pick(*a, |v| Ok(!self.contains(*b, v)?))?,
+        })
     }
 
     /// The elements of each of `sets`, up to the first that has none: then those after it don't matter, as in TLC.
     fn until_empty(&self, sets: &[Val]) -> Out<Vec<&[Val]>> {
         let mut all = Vec::with_capacity(sets.len());
         for &s in sets {
-            let elems = self.elems(s)?;
+            let elems = self.list(s)?;
             all.push(elems);
             if elems.is_empty() {
                 break;
@@ -577,19 +638,19 @@ impl Values {
         Ok(all)
     }
 
-    /// The elements of `from` that `keep` holds of.
-    fn pick(&self, from: Val, keep: impl Fn(Val) -> Out<bool>) -> Out<Val> {
+    /// The elements of `from` that `keep` holds of, and whether they are in order.
+    fn pick(&self, from: Val, keep: impl Fn(Val) -> Out<bool>) -> Out<(Vec<Val>, bool)> {
         let mut out = Vec::new();
-        for &v in self.elems(from)? {
+        for &v in self.list(from)? {
             if keep(v)? {
                 out.push(v);
             }
         }
-        Ok(self.sorted_set(&out))
+        Ok((out, self.full(from).is_ok()))
     }
 
-    /// The set of what `make` gives for each way to take one value of each of `sets`.
-    fn each_choice(&self, s: &Sym, sets: &[&[Val]], make: impl Fn(&[Val]) -> Val) -> Out<Val> {
+    /// What `make` gives for each way to take one value of each of `sets`.
+    fn each_choice(&self, s: &Sym, sets: &[&[Val]], make: impl Fn(&[Val]) -> Val) -> Out<Vec<Val>> {
         let total = sets.iter().try_fold(1_usize, |n, s| n.checked_mul(s.len()).filter(|&n| n <= LARGEST));
         let Some(total) = total else { return self.too_large(s) };
         let mut all = Vec::with_capacity(total);
@@ -607,7 +668,7 @@ impl Values {
                 vals[i] = sets[i][0];
             }
         }
-        self.set(&mut all)
+        Ok(all)
     }
 
     // Choosing at random.
@@ -1079,7 +1140,7 @@ impl Values {
         // Both are in one order, so each element is looked for after the one before it.
         let of = self.as_set(b).filter(|of| of.len() <= 256).unwrap_or(&[]);
         let mut next = 0;
-        for &v in self.elems(a)? {
+        for &v in self.list(a)? {
             if let Some(at) = of[next..].iter().position(|&e| e == v) {
                 next += at + 1;
             } else if !self.contains(b, v)? {

@@ -524,3 +524,55 @@ LET Near(a, b) == \E i \in 1..3 : \E j \in 1..3 : a + i = b * j - 1 IN [p \in 0.
 [p \in 0..4 |-> <<\E i \in 1..3 : \E j \in 1..3 : i * p = j + 5, \E i \in 1..3 : \E j \in 1..3 : i * i = j + 5, \E i \in 1..3 : \E j \in 1..3 : j * p = i + 5, \E i \in 1..3 : \E j \in 1..3 : p * p = j + 5>>]	(0 :> <<FALSE, FALSE, FALSE, FALSE>> @@ 1 :> <<FALSE, FALSE, FALSE, FALSE>> @@ 2 :> <<TRUE, FALSE, TRUE, FALSE>> @@ 3 :> <<TRUE, FALSE, TRUE, FALSE>> @@ 4 :> <<TRUE, FALSE, TRUE, FALSE>>)
 [p \in 1..3 |-> [q \in 1..3 |-> <<{i \in 1..3 : \A j \in 1..p : i + j # q + 2}, {i \in 1..3 : \A j \in 1..q : i + j # p + 2}, {i \in 1..p : \A j \in 1..3 : i + j # q + 2}, {j \in 1..3 : \A i \in 1..p : i + j # q + 2}>>]]	<<<<<<{1, 3}, {1, 3}, {}, {1, 3}>>, <<{1, 2}, {3}, {}, {1, 2}>>, <<{1, 2, 3}, {3}, {1}, {1, 2, 3}>>>>, <<<<{3}, {1, 2}, {}, {3}>>, <<{1}, {1}, {}, {1}>>, <<{1, 2}, {}, {1}, {1, 2}>>>>, <<<<{3}, {1, 2, 3}, {3}, {3}>>, <<{}, {1, 2}, {}, {}>>, <<{1}, {1}, {1}, {1}>>>>>>
 LET Least(S, b) == CHOOSE x \in S : \A y \in S : x * b <= y * b IN [p \in 1..3 |-> [q \in 1..3 |-> <<Least(1..p, q), Least(1..q, p), Least(p..5, q - 2), Least(q..5, p - 2)>>]]	<<<<<<1, 1, 5, 5>>, <<1, 1, 1, 5>>, <<1, 1, 1, 5>>>>, <<<<1, 1, 5, 1>>, <<1, 1, 2, 2>>, <<1, 1, 2, 3>>>>, <<<<1, 1, 5, 1>>, <<1, 1, 3, 2>>, <<1, 1, 3, 3>>>>>>
+\A m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : m.typeC # "x"	TRUE
+{<<1, 2>>} \subseteq ({<<1, 2>>} \cup [t : {"ack"}, to : {1}])	TRUE
+\E m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : m.bodyC + 1 = 2	TRUE
+\E m \in [bodyC : {"none"}, typeC : {"ack"}] \cup [bodyC : {1, 2}, typeC : {"data"}] : m.bodyC + 1 = 2	error
+\E m \in [bodyC : {"none"}, typeC : {"ack"}] \cup {[bodyC |-> 7, typeC |-> "x"]} : m.bodyC + 1 = 8	TRUE
+{m.typeC : m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]}	{"data", "ack"}
+{m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : m.typeC = "data"}	{[bodyC |-> 1, typeC |-> "data"], [bodyC |-> 2, typeC |-> "data"]}
+{m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE}	error
+\A m \in {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : m.typeC # "x"	TRUE
+[bodyC |-> 1, typeC |-> "data"] \in {m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE}	TRUE
+CHOOSE m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE	error
+(CHOOSE m \in {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : n.typeC = "ack"} : TRUE).bodyC	"none"
+Cardinality([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])	error
+Cardinality({m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE})	error
+Cardinality({m \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : m.typeC = "data"})	2
+IsFiniteSet([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])	TRUE
+[bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]	error
+([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \cap [bodyC : {1}, typeC : {"data"}]	error
+([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) = ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])	error
+([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \cap {}	{}
+\A m \in ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \ {} : m.typeC # "x"	TRUE
+([bodyC : {1}, typeC : {"data"}] \cup [bodyC : {TRUE}, typeC : {"ack"}]) \subseteq [bodyC : {m1}, typeC : STRING]	FALSE
+\A f \in ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1} : f[1].typeC # "x"	TRUE
+\A f \in [{1, 2} -> [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]] : f[1].typeC # "x"	TRUE
+\A m \in ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {3}, typeC : {"ack"}]) \cup {[bodyC |-> "none", typeC |-> "x"]} : m.typeC # "y"	TRUE
+[bodyC |-> 1, typeC |-> "data"] \in ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {3}, typeC : {"ack"}]) \cup {[bodyC |-> "none", typeC |-> "x"]}	error
+\A m \in {[bodyC |-> 1, typeC |-> "data"]} \cup {[bodyC |-> "none", typeC |-> "ack"]} : m.typeC # "x"	error
+\A m \in 1..2 \cup SUBSET {1} : TRUE	TRUE
+\A m \in 1..2 \cup {"a"} : TRUE	error
+LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} IN \A m \in S : m.typeC # "x"	TRUE
+LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} IN S \subseteq {}	FALSE
+LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : n.bodyC < 3} IN \E m \in S : m.typeC = "data"	TRUE
+LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : n.bodyC < 3} IN \E m \in S : m.typeC = "ack"	error
+\A m \in {n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : TRUE} : m.typeC # "x"	TRUE
+{n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"}	{[bodyC |-> 1, typeC |-> "data"], [bodyC |-> 2, typeC |-> "data"]}
+{n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : TRUE}	error
+Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"})	2
+CHOOSE n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"	error
+(CHOOSE m \in {n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "ack"} : TRUE).bodyC	"none"
+{n \in {k \in {j \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : TRUE} : n.typeC = "data"}	{[bodyC |-> 1, typeC |-> "data"], [bodyC |-> 2, typeC |-> "data"]}
+LET S == {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} IN Cardinality({n \in S : n.typeC = "data"})	2
+\A m \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup {[bodyC |-> 7, typeC |-> "z"]} : m.typeC # "y"	TRUE
+\E m \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup {[bodyC |-> 7, typeC |-> "z"]} : m.bodyC + 1 = 8	TRUE
+\E m \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup [bodyC : {7}, typeC : {"z"}] : m.bodyC + 1 = 8	error
+Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"})	2
+(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1}) = (([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
+(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {}) = (([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {})	TRUE
+[a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]] = [a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]]	error
+[{1} -> [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]] = [{1} -> [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]]	error
+(SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])) = (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]))	error
+ToString(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
+ToString([a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]])	error
