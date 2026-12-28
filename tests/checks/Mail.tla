@@ -10,6 +10,8 @@ Ack == [body : {"none"}, sort : {"ack"}]
 Nack == [body : {<<1>>, <<2>>}, kind : {"nack"}]
 Message == Data \cup Ack \cup Nack
 Start == [body |-> 1, kind |-> "data"]
+Reply == [body |-> "none", sort |-> "ack"]
+Replies == {m \in Message : "sort" \in DOMAIN m}
 vars == <<last, sent, count>>
 
 TypeOK == last \in Message /\ sent \in SUBSET Message /\ count \in 0..2
@@ -32,4 +34,10 @@ Mix == Pick \/ Any
 Given == last \in Message /\ sent = {} /\ count = 0
 Step == last' \in Message /\ UNCHANGED <<sent, count>>
 Sent == [][\A m \in Message : DOMAIN m # DOMAIN last' \/ count' < 3]_vars
+(* TLC asks `Message` first, where the body of a reply can't be compared, and not only the filter. *)
+Replied == last = Start \/ last \in Replies
+Answer == last' = Reply /\ UNCHANGED <<sent, count>>
+Rest == \E m \in Message \ sent : last' = m /\ UNCHANGED <<sent, count>>
+Fresh == \A m \in Message \ sent : m \in Message \/ TRUE
+Never == [][count' = 5]_last
 ====

@@ -570,3 +570,29 @@ LET S == ([bodyQ21 : {1, 2}, typeQ21 : {"data"}] \cup [bodyQ21 : {"none"}, kindQ
 1 \in UNION {{1, "a"}}	error
 [bodyQ33 |-> "none", kindQ33 |-> 1] \in [bodyQ33 : {1}, typeQ33 : {2}]	error
 [bodyQ34 |-> 2, kindQ34 |-> 1] \in [bodyQ34 : {1}, typeQ34 : {2}]	FALSE
+[bodyR0 |-> "none", kindR0 |-> "ack"] \in {m \in ([bodyR0 : {1, 2}, typeR0 : {"data"}] \cup [bodyR0 : {"none"}, kindR0 : {"ack"}]) : m.bodyR0 = "none"}	error
+[bodyR1 |-> 1, typeR1 |-> "data"] \in {m \in ([bodyR1 : {1, 2}, typeR1 : {"data"}] \cup [bodyR1 : {"none"}, kindR1 : {"ack"}]) : m.bodyR1 = 1}	TRUE
+{[bodyR2 |-> "none", kindR2 |-> "ack"]} \subseteq {m \in ([bodyR2 : {1, 2}, typeR2 : {"data"}] \cup [bodyR2 : {"none"}, kindR2 : {"ack"}]) : "kindR2" \in DOMAIN m}	error
+{m \in ([bodyR3 : {1, 2}, typeR3 : {"data"}] \cup [bodyR3 : {"none"}, kindR3 : {"ack"}]) : "kindR3" \in DOMAIN m}	{[bodyR3 |-> "none", kindR3 |-> "ack"]}
+{m \in ([bodyR4 : {1, 2}, typeR4 : {"data"}] \cup [bodyR4 : {"none"}, kindR4 : {"ack"}]) : "kindR4" \in DOMAIN m} \cup {[bodyR4 |-> 1]}	{[bodyR4 |-> 1], [bodyR4 |-> "none", kindR4 |-> "ack"]}
+[bodyR5 |-> 1] \in [bodyR5 : {1}] \cup {m \in [bodyR5 : {"none"}] : TRUE}	TRUE
+[bodyR6 |-> "none"] \in [bodyR6 : {1}] \cup {m \in [bodyR6 : {"none"}] : TRUE}	error
+[bodyR7 |-> "none"] \in {m \in [bodyR7 : {1}] : TRUE}	error
+[bodyR8 |-> 2] \in {m \in [bodyR8 : {1}] : m.bodyR8 = "a"}	FALSE
+\A m \in ([bodyR9 : {1, 2}, typeR9 : {"data"}] \cup [bodyR9 : {"none"}, kindR9 : {"ack"}]) \ {} : TRUE	TRUE
+\E m \in ([bodyR10 : {1, 2}, typeR10 : {"data"}] \cup [bodyR10 : {"none"}, kindR10 : {"ack"}]) \ {[bodyR10 |-> 1, typeR10 |-> "data"]} : TRUE	error
+Cardinality(([bodyR11 : {1, 2}, typeR11 : {"data"}] \cup [bodyR11 : {"none"}, kindR11 : {"ack"}]) \ [bodyR11 : {"none"}, kindR11 : {"ack"}])	error
+([bodyR12 : {1, 2}, typeR12 : {"data"}] \cup [bodyR12 : {"none"}, kindR12 : {"ack"}]) \cap [bodyR12 : {1, 2}, typeR12 : {"data"}]	error
+IsFiniteSet(([bodyR13 : {1, 2}, typeR13 : {"data"}] \cup [bodyR13 : {"none"}, kindR13 : {"ack"}]) \ {})	TRUE
+\A f \in [{1} -> ([bodyR14 : {1, 2}, typeR14 : {"data"}] \cup [bodyR14 : {"none"}, kindR14 : {"ack"}])] : f[1] \in ([bodyR14 : {1, 2}, typeR14 : {"data"}] \cup [bodyR14 : {"none"}, kindR14 : {"ack"}])	error
+\A f \in [{1} -> {1, "a"}] : TRUE	error
+[{1} -> ([bodyR16 : {1, 2}, typeR16 : {"data"}] \cup [bodyR16 : {"none"}, kindR16 : {"ack"}])] = {}	error
+\A s \in SUBSET ([bodyR17 : {1, 2}, typeR17 : {"data"}] \cup [bodyR17 : {"none"}, kindR17 : {"ack"}]) : TRUE	error
+SUBSET {m \in ([bodyR18 : {1, 2}, typeR18 : {"data"}] \cup [bodyR18 : {"none"}, kindR18 : {"ack"}]) : "kindR18" \in DOMAIN m}	{{}, {[bodyR18 |-> "none", kindR18 |-> "ack"]}}
+[toR19 : 1..2, mR19 : {m \in ([bodyR19 : {1, 2}, typeR19 : {"data"}] \cup [bodyR19 : {"none"}, kindR19 : {"ack"}]) : "kindR19" \in DOMAIN m}]	{[toR19 |-> 1, mR19 |-> [bodyR19 |-> "none", kindR19 |-> "ack"]], [toR19 |-> 2, mR19 |-> [bodyR19 |-> "none", kindR19 |-> "ack"]]}
+[toR20 |-> 1, mR20 |-> [bodyR20 |-> "none", kindR20 |-> "ack"]] \in [toR20 : 1..2, mR20 : {m \in ([bodyR20 : {1, 2}, typeR20 : {"data"}] \cup [bodyR20 : {"none"}, kindR20 : {"ack"}]) : "kindR20" \in DOMAIN m}]	error
+[bodyR21 |-> 1, typeR21 |-> "data"] \in ([bodyR21 : {1, 2}, typeR21 : {"data"}] \cup [bodyR21 : {"none"}, kindR21 : {"ack"}]) \ {m \in ([bodyR21 : {1, 2}, typeR21 : {"data"}] \cup [bodyR21 : {"none"}, kindR21 : {"ack"}]) : "kindR21" \in DOMAIN m}	TRUE
+\E m \in {m \in ([bodyR22 : {1, 2}, typeR22 : {"data"}] \cup [bodyR22 : {"none"}, kindR22 : {"ack"}]) : m.bodyR22 = 1} : TRUE	error
+\E m \in {m \in ([bodyR23 : {1, 2}, typeR23 : {"data"}] \cup [bodyR23 : {"none"}, kindR23 : {"ack"}]) : "typeR23" \in DOMAIN m => m.bodyR23 = 1} : TRUE	TRUE
+CHOOSE m \in {m \in ([bodyR24 : {1, 2}, typeR24 : {"data"}] \cup [bodyR24 : {"none"}, kindR24 : {"ack"}]) : "kindR24" \in DOMAIN m} : TRUE	[bodyR24 |-> "none", kindR24 |-> "ack"]
+LET K == {m \in ([bodyR25 : {1, 2}, typeR25 : {"data"}] \cup [bodyR25 : {"none"}, kindR25 : {"ack"}]) : "kindR25" \in DOMAIN m} IN [bodyR25 |-> "none", kindR25 |-> "ack"] \in K	error
