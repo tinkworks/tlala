@@ -338,14 +338,28 @@ impl Values {
             vals.sort_unstable_by_key(|v| v.0.cast_signed());
         } else if vals.len() <= 16 {
             return self.insert_each(vals);
+        } else if self.all_fit(vals) {
+            vals.sort_by(|&a, &b| self.cmp(a, b).unwrap_or(Ordering::Equal));
         } else {
+            // Of two values it may be that only one can be asked about the other: a record fails with a longer
+            // sequence. Where each value in order can be compared with the next both ways, so can any two: all those
+            // between two values are the same up to where the two differ, and go from the one to the other there.
+            let both_ways = |two: &[Val]| self.cmp(two[0], two[1]).and(self.cmp(two[1], two[0])).is_ok();
             match self.merged(vals) {
-                Ok(sorted) => *vals = sorted,
-                Err(_) => return self.insert_each(vals),
+                Ok(sorted) if sorted.windows(2).all(both_ways) => *vals = sorted,
+                _ => return self.insert_each(vals),
             }
         }
         vals.dedup();
         Ok(())
+    }
+
+    /// Whether any two of `vals` can be compared, as far as their shapes say.
+    fn all_fit(&self, vals: &[Val]) -> bool {
+        SHAPES.with(|lately| {
+            let with = |all: Shape, &v: &Val| all.or(self.shape(lately, v, &mut { Shape::PARTS })?);
+            vals.iter().try_fold(Shape::ANY, with).is_some()
+        })
     }
 
     /// `vals` in order. It ends at the first two that can't be compared: the standard library's sorts go on, and may
@@ -1416,6 +1430,52 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// A set of many values is an error exactly when TLC's way to sort them fails, also where only one of two values
+    /// can be asked about the other.
+    #[test]
+    fn many_values_are_sorted_as_if_one_by_one() {
+        let vals = Values::new();
+        let function = |names: &[Val], v: Val| vals.fun(vals.sorted_set(names), &vec![v; names.len()]);
+        let (a, b, one, two) = (vals.str("a"), vals.str("b"), vals.int(1), vals.int(2));
+        let odd = [
+            function(&[a, b], one),
+            function(&[a], one),
+            function(&[two], one),
+            function(&[one, vals.int(5)], one),
+            vals.seq(&[one, two]),
+            vals.seq(&[]),
+            vals.seq(&[a]),
+            vals.sorted_set(&[one]),
+            one,
+        ];
+        let (mut fine, mut failed) = (0, 0);
+        for size in [17, 20, 30, 64] {
+            for place in 0..size {
+                for (at, &x) in odd.iter().enumerate() {
+                    for wrap in [false, true] {
+                        let other = odd[(at + place) % odd.len()];
+                        let value = |n: usize| match n {
+                            _ if n == place => x,
+                            _ if n == place + 9 && size == 64 => other,
+                            _ => vals.seq(&[vals.int(i32::try_from(n * 37 % 61).unwrap_or(0))]),
+                        };
+                        let all: Vec<Val> = (0..size).map(|n| if wrap { vals.sorted_set(&[value(n)]) } else { value(n) }).collect();
+                        let (mut sorted, mut inserted) = (all.clone(), all);
+                        let (one_way, other_way) = (vals.sort(&mut sorted), vals.insert_each(&mut inserted));
+                        assert_eq!(one_way.is_ok(), other_way.is_ok(), "{size} {place} {at} {wrap}");
+                        if one_way.is_ok() {
+                            assert_eq!(sorted, inserted, "{size} {place} {at} {wrap}");
+                            fine += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fine > 300 && failed > 300, "{fine} {failed}");
     }
 
     /// The shapes that a thread remembers are each of one value: with more values than it has room for, and with other

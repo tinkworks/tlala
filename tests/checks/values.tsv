@@ -507,3 +507,8 @@ Cardinality({[a |-> 1]} \cup {<<1, i>> : i \in 1..17})	error
 Cardinality({IF i % 7 = 0 THEN "a" ELSE (i * 37) % 61 : i \in 1..60})	error
 Cardinality({<<i % 3, IF i % 4 = 0 THEN {i} ELSE (i * 37) % 61>> : i \in 1..60})	error
 Cardinality({<<(i * 37) % 61, i % 2>> : i \in 1..60})	60
+Cardinality({IF i = 3 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..30})	error
+Cardinality({IF i = 2 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..30})	error
+Cardinality({IF i = 17 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..17})	error
+Cardinality({{IF i = 7 THEN [a |-> 1, b |-> 2] ELSE <<i>>} : i \in 1..30})	error
+<<99>> \in {IF i = 3 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..30}	error
