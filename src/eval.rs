@@ -2184,6 +2184,9 @@ impl Program {
             })?;
             return Ok(vals.int(n));
         }
+        if l == Lib::IsFiniteSet && self.kept(w, kids[0])?.is_some_and(|set| self.can_list(&set)) {
+            return Ok(TRUE);
+        }
         let mut args = [UNSET; 3];
         for (to, &k) in args.iter_mut().zip(kids) {
             *to = match self.eval(w, k) {

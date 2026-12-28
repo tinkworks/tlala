@@ -648,3 +648,5 @@ Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"non
 (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])) = (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]))	error
 ToString(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
 ToString([a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]])	error
+IsFiniteSet({m \in [bodyS0 : {1, 2}, typeS0 : {"data"}] \cup [bodyS0 : {"none"}, kindS0 : {"ack"}] : m.bodyS0 = 1})	TRUE
+[bodyS1 |-> 2] \in LET K == {m \in [bodyS1 : {1, 2}] \cup [bodyS1 : {"none"}] : m.bodyS1 # "none"} IN K	error
