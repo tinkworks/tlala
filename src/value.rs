@@ -362,7 +362,9 @@ impl Values {
     fn functions_fit(&self, vals: &[Val]) -> bool {
         SHAPES.with(|lately| {
             let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
-            let names = |dom: Val| shape(dom).is_some_and(|dom| Some(dom) == Shape::STR.of(Shape::SET));
+            // Each is a string: with a model value first, TLC takes it for no record, and fails.
+            let names =
+                |dom: Val| self.is_record(dom) && self.elems(dom).is_ok_and(|all| all.iter().all(|&name| self.as_str(name).is_some()));
             let mut sorts: Vec<(Val, Vec<Shape>)> = Vec::new();
             vals.iter().all(|&v| {
                 let Some(Data::Fun(dom, fields)) = self.data(v) else { return false };
@@ -1481,15 +1483,26 @@ mod tests {
             let small = vals.int(i32::try_from(n * 37 % 11).unwrap_or(0));
             [small, model, vals.seq(&[small]), vals.seq(&[a]), a, vals.sorted_set(&[small]), vals.sorted_set(&[model])][n % 7]
         };
-        let doms: [&[Val]; 8] = [&[a], &[b], &[a, b], &[a, c], &[model], &[one, vals.int(3)], &[model, vals.model("n")], &[vals.int(0)]];
+        let doms: [&[Val]; 10] = [
+            &[a],
+            &[b],
+            &[a, b],
+            &[a, c],
+            &[model, a],
+            &[model, vals.model("n")],
+            &[model],
+            &[one, vals.int(3)],
+            &[vals.int(0)],
+            &[model, a, b],
+        ];
         let (mut fit, mut failed) = (0, 0);
         for seed in 0..20_000_usize {
             // Few kinds of fields and of names in each, or hardly any would fit.
             let pick = |n: usize, of: usize| (seed / 7 + n * (seed % 13 + 1)) * 31 % 101 % of;
-            let (kinds, names, first) = (seed % 3 + 1, seed / 3 % 6 + 1, seed / 18 % 8);
+            let (kinds, names, first) = (seed % 3 + 1, seed / 3 % 6 + 1, seed / 18 % 10);
             let all: Vec<Val> = (0..17 + seed % 20)
                 .map(|n| {
-                    let dom = doms[(first + pick(n, names)) % 8];
+                    let dom = doms[(first + pick(n, names)) % 10];
                     let values = |at: usize| field(seed % 7 + 7 * (n + at) + pick(n + at, kinds));
                     vals.fun(vals.set(&mut dom.to_vec()).unwrap_or(EMPTY_SET), &(0..dom.len()).map(values).collect::<Vec<_>>())
                 })
