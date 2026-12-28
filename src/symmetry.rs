@@ -152,7 +152,7 @@ impl Renaming {
             Data::Seq(_) => vals.seq(&to),
             Data::Fun(dom, _) => {
                 let args = vals.elems(*dom)?.iter().map(|&x| self.renamed(vals, ways, way, x)).collect::<Out<Vec<_>>>()?;
-                vals.fun_of(args.into_iter().zip(to).collect())?
+                vals.fun_of(&args.into_iter().zip(to).collect::<Vec<_>>())?
             }
             _ => vals.set(&mut to)?,
         };
@@ -187,10 +187,10 @@ mod tests {
             .collect::<Out<_>>()?;
         let mut others = vec![vals.int(7), abc[0], pq[0], vals.seq(&[abc[1], pq[1], abc[1]])];
         for (x, y) in [(pq[0], pq[1]), (pq[1], pq[0]), (abc[0], abc[0])] {
-            others.push(vals.fun_of(vec![(abc[0], x), (abc[1], y), (abc[2], x)])?);
+            others.push(vals.fun_of(&[(abc[0], x), (abc[1], y), (abc[2], x)])?);
         }
         for i in [5, 9, 40] {
-            others.push(vals.fun_of(vec![(pq[0], sets[9]), (pq[1], sets[i])])?);
+            others.push(vals.fun_of(&[(pq[0], sets[9]), (pq[1], sets[i])])?);
         }
         let (mut renaming, mut plain) = (Renaming::new(ways.len()), Renaming::new(ways.len()));
         let mut groups: HashMap<Vec<Val>, HashSet<Vec<Val>>> = HashMap::new();

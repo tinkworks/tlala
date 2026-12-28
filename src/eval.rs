@@ -8,7 +8,7 @@ use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
 use crate::symmetry::Renaming;
 use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sym, TRUE, UNSET, Val, Values, each_subset, fault};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -1862,12 +1862,16 @@ impl Program {
             }
             Lib::Merge => {
                 let mut pairs = self.pairs(a)?;
+                let of_a = pairs.len();
+                // One pair, or a few, are quicker to look through than to put in a table.
+                let table: HashSet<Val> = if of_a > 32 { pairs.iter().map(|p| p.0).collect() } else { HashSet::new() };
                 for p in self.pairs(b)? {
-                    if !pairs.iter().any(|q| q.0 == p.0) {
+                    let had = if of_a > 32 { table.contains(&p.0) } else { pairs[..of_a].iter().any(|q| q.0 == p.0) };
+                    if !had {
                         pairs.push(p);
                     }
                 }
-                vals.fun_of(pairs)?
+                vals.fun_of(&pairs)?
             }
             Lib::Permutations => {
                 let dom = vals.full(a)?;

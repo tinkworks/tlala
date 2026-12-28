@@ -59,7 +59,7 @@ fn value(vals: &Values, j: &Json) -> Out<Val> {
         Json::Int(n) => vals.int(*n),
         Json::Str(s) => vals.str(s),
         Json::Array(all) => vals.seq(&all.iter().map(|j| value(vals, j)).collect::<Out<Vec<_>>>()?),
-        Json::Object(all) => vals.fun_of(all.iter().map(|(name, j)| Ok((vals.str(name), value(vals, j)?))).collect::<Out<_>>()?)?,
+        Json::Object(all) => vals.fun_of(&all.iter().map(|(name, j)| Ok((vals.str(name), value(vals, j)?))).collect::<Out<Vec<_>>>()?)?,
     })
 }
 
