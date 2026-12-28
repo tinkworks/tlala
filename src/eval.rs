@@ -1239,7 +1239,7 @@ impl Program {
                 }
                 self.is_in_value(w, v, set)
             }
-            Op::Once(_) | Op::Memo(_) if self.is_union(kids[0]) || self.is_test(kids[0]) => self.is_in(w, v, kids[0]),
+            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) if self.is_union(kids[0]) || self.is_test(kids[0]) => self.is_in(w, v, kids[0]),
             Op::Call(f) if self.is_test(set) => self.called(w, f, kids, false, |p, w, body| p.is_in(w, v, body)),
             _ => self.is_in_value(w, v, set),
         }
@@ -1531,6 +1531,8 @@ impl Program {
         Ok(match set {
             Held::Val(v) => *v,
             Held::List(_) => return fault(MIXED),
+            // As in TLC, what is in the others doesn't matter then.
+            Held::Records(_, sets) | Held::Product(sets) if sets.iter().any(|set| set.val() == Some(EMPTY_SET)) => EMPTY_SET,
             // This says which two can't be compared.
             Held::Both(op, a, b) if let (Some(a), Some(b)) = (a.val(), b.val()) => self.join(*op, a, b)?,
             Held::Subsets(of) => vals.sym(&Sym::Subsets(self.value_of(w, of)?)),
@@ -1603,7 +1605,7 @@ impl Program {
         let kids = self.kids(n);
         match self.nodes[n as usize].op {
             Op::Filter(_) => self.stays_apart(kids[1]),
-            Op::Once(_) | Op::Memo(_) => self.is_test(kids[0]),
+            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) => self.is_test(kids[0]),
             Op::Call(f) if kids.is_empty() => self.is_test(self.funcs[f as usize].body),
             _ => false,
         }
@@ -1634,7 +1636,7 @@ impl Program {
                 w.kept.insert(i, kept.clone());
                 kept
             }
-            Op::Memo(_) if self.is_test(kids[0]) => self.kept(w, kids[0])?,
+            Op::Memo(_) | Op::Lazy(_) if self.is_test(kids[0]) => self.kept(w, kids[0])?,
             Op::Call(f) if self.is_test(n) => self.called(w, f, kids, false, Self::kept)?,
             Op::Filter(s) if self.stays_apart(kids[1]) => match self.operand(w, kids[1])? {
                 of if of.val().is_some() || self.is_listed(&of) => None,
