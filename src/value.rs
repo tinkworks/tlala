@@ -1525,6 +1525,20 @@ mod tests {
         assert!(fit > 1000 && failed > 1000, "{fit} {failed}");
     }
 
+    /// A difference from TLC that the README names: it goes name, value, name, value, so the first two are the other way
+    /// round there, and the last two an error. Sets are put in order when they are made here, so going TLC's way would make
+    /// a union of two sorts of messages an error, which TLC lists without putting it in order.
+    #[test]
+    fn records_are_compared_by_all_names_first() -> Out<()> {
+        let vals = Values::new();
+        let [a, b, c, x] = ["a", "b", "c", "x"].map(|name| vals.str(name));
+        let record = |names: [Val; 2], of: [Val; 2]| vals.fun(vals.sorted_set(&names), &of);
+        let (one, two) = (vals.int(1), vals.int(2));
+        assert_eq!(vals.cmp(record([a, b], [two, one]), record([a, c], [one, one]))?, Ordering::Less);
+        assert!(!vals.eq(record([a, b], [one, one]), record([a, c], [x, one]))?);
+        Ok(())
+    }
+
     /// The shapes that a thread remembers are each of one value: with more values than it has room for, and with other
     /// [`Values`], whose numbers are the same.
     #[test]
