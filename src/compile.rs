@@ -342,6 +342,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         tests: HashMap::new(),
         acts: Vec::new(),
         memos: Vec::new(),
+        kept_as: Vec::new(),
         once: Vec::new(),
         texts: Vec::new(),
         vars: Vec::new(),
@@ -417,6 +418,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         e
     })?;
     crate::inputs::remember(&mut c.p)?;
+    c.p.note_kept();
     Ok(c.p)
 }
 

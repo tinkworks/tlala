@@ -47,6 +47,14 @@ pub(crate) enum Held {
 /// Why two lists that can't be put in one order make no `\cup`.
 const MIXED: &str = "the elements of this set can't be put in order: some can't be compared";
 
+/// TLC keeps the parts of the set, and has no list of its elements.
+const APART: u8 = 1;
+/// It is a filter of one that is [`APART`].
+const TEST: u8 = 2;
+/// One of its parts is a [`TEST`], or it is.
+const HAS_TEST: u8 = 4;
+const DEEPEST_SET: u32 = 24;
+
 /// What goes through a set: TLC asks more of some than of others.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Through {
@@ -1380,17 +1388,50 @@ impl Program {
 
     /// Whether TLC keeps the parts of the set `n`, here written out, and has no list of its elements.
     fn stays_apart(&self, n: NodeId) -> bool {
+        self.kept_as(n, DEEPEST_SET) & APART != 0
+    }
+
+    /// Whether `n` is a filter of a set that isn't a list in TLC, which is asked about a value and not written out.
+    fn is_test(&self, n: NodeId) -> bool {
+        self.kept_as(n, DEEPEST_SET) & TEST != 0
+    }
+
+    /// Whether a set that [`is_test`](Self::is_test) is a part of `n`.
+    fn has_test(&self, n: NodeId) -> bool {
+        self.kept_as(n, DEEPEST_SET) & HAS_TEST != 0
+    }
+
+    /// Notes how TLC keeps the set of each node: this is asked for each value that a set is asked about.
+    pub(crate) fn note_kept(&mut self) {
+        for n in 0..small(self.nodes.len()) {
+            let kept = self.kept_as(n, DEEPEST_SET);
+            self.kept_as.push(kept);
+        }
+    }
+
+    /// How TLC keeps the set `n`: [`APART`], [`TEST`] and [`HAS_TEST`]. A definition may go through itself, so this goes only so deep.
+    fn kept_as(&self, n: NodeId, deep: u32) -> u8 {
+        if let Some(&kept) = self.kept_as.get(n as usize) {
+            return kept;
+        }
+        if deep == 0 {
+            return 0;
+        }
         let kids = self.kids(n);
+        let of = |i: usize| self.kept_as(kids[i], deep - 1);
+        let tests = || kids.iter().fold(0, |all, &k| all | self.kept_as(k, deep - 1) & HAS_TEST);
         match self.nodes[n as usize].op {
-            Op::Records(_) | Op::Product | Op::Functions | Op::Subsets | Op::Seqs => true,
-            Op::Filter(_) => self.stays_apart(kids[1]),
-            Op::Union => self.is_union(n) && self.kids(kids[0]).iter().any(|&k| self.stays_apart(k)),
-            Op::Cup => self.stays_apart(kids[0]) || self.stays_apart(kids[1]),
-            Op::Cap => self.stays_apart(kids[0]) && self.stays_apart(kids[1]),
-            Op::Minus | Op::Once(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => self.stays_apart(kids[0]),
+            Op::Records(_) | Op::Product | Op::Functions | Op::Subsets | Op::Seqs => APART | tests(),
+            Op::Filter(_) if of(1) & APART != 0 => APART | TEST | HAS_TEST,
+            Op::Union if self.is_union(n) => self.kids(kids[0]).iter().fold(0, |all, &k| all | self.kept_as(k, deep - 1) & APART),
+            Op::Cup => (of(0) | of(1)) & APART | tests(),
+            Op::Cap => of(0) & of(1) & APART | tests(),
+            Op::Minus => of(0) & APART | tests(),
+            Op::Once(_) | Op::Lazy(_) | Op::Memo(_) => of(0),
+            Op::Let(_) | Op::Between(_) => of(0) & APART,
             // One with parameters may call itself.
-            Op::Call(f) if kids.is_empty() => self.stays_apart(self.funcs[f as usize].body),
-            _ => false,
+            Op::Call(f) if kids.is_empty() => self.kept_as(self.funcs[f as usize].body, deep - 1),
+            _ => 0,
         }
     }
 
@@ -1600,31 +1641,12 @@ impl Program {
         })
     }
 
-    /// Whether `n` is a filter of a set that isn't a list in TLC, which is asked about a value and not written out.
-    fn is_test(&self, n: NodeId) -> bool {
-        let kids = self.kids(n);
-        match self.nodes[n as usize].op {
-            Op::Filter(_) => self.stays_apart(kids[1]),
-            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) => self.is_test(kids[0]),
-            Op::Call(f) if kids.is_empty() => self.is_test(self.funcs[f as usize].body),
-            _ => false,
-        }
-    }
-
-    /// Whether a set that [`is_test`](Self::is_test) is a part of `n`.
-    fn has_test(&self, n: NodeId) -> bool {
-        let kids = self.kids(n);
-        match self.nodes[n as usize].op {
-            Op::Cup | Op::Cap | Op::Minus | Op::Subsets | Op::Seqs | Op::Functions | Op::Records(_) | Op::Product | Op::Once(_) => {
-                kids.iter().any(|&k| self.has_test(k))
-            }
-            _ => self.is_test(n),
-        }
-    }
-
     /// The set `n` as TLC keeps it, if there is more to it than its value: a filter of what isn't a list, or a set with
     /// one in it.
     fn kept(&self, w: &mut Worker, n: NodeId) -> Out<Option<Held>> {
+        if !self.has_test(n) {
+            return Ok(None);
+        }
         let kids = self.kids(n);
         let op = self.nodes[n as usize].op;
         Ok(match op {
@@ -1637,7 +1659,7 @@ impl Program {
                 kept
             }
             Op::Memo(_) | Op::Lazy(_) if self.is_test(kids[0]) => self.kept(w, kids[0])?,
-            Op::Call(f) if self.is_test(n) => self.called(w, f, kids, false, Self::kept)?,
+            Op::Call(f) if kids.is_empty() && self.is_test(n) => self.called(w, f, kids, false, Self::kept)?,
             Op::Filter(s) if self.stays_apart(kids[1]) => match self.operand(w, kids[1])? {
                 of if of.val().is_some() || self.is_listed(&of) => None,
                 of => Some(Self::filtered(w, of, s, kids[0])),

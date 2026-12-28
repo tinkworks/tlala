@@ -265,6 +265,8 @@ pub(crate) struct Program {
     /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
     pub(crate) tests: HashMap<ActId, [ActId; 2]>,
     pub(crate) memos: Vec<Vec<Input>>,
+    /// How TLC keeps the set that each node gives ([`Program::note_kept`]). Empty until all nodes are there.
+    pub(crate) kept_as: Vec<u8>,
     pub(crate) once: Vec<OnceLock<Val>>,
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
