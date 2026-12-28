@@ -198,6 +198,48 @@ thread_local! {
     /// The numbers of the values this thread made lately, by hash, each with the [`Values`] it is from:
     /// threads that make the same few values over and over would wait for each other at the index.
     static LATELY: [Cell<(u32, u32)>; NEAR] = const { [const { Cell::new((0, 0)) }; NEAR] };
+    /// The shapes of values that this thread asked for lately, by number, each with the [`Values`] it is from.
+    static SHAPES: [Cell<(u32, Val, Shape)>; NEAR] = const { [const { Cell::new((0, UNSET, Shape::ANY)) }; NEAR] };
+}
+
+/// What a value is made of, if all its parts at one depth are of one kind: a sequence of sets of integers. Two
+/// values whose shapes fit can always be compared, and so can their parts. From the lowest bits up, three for
+/// each depth.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Shape(u32);
+
+impl Shape {
+    /// A model value, which can be compared with all, or what an empty set has in it.
+    const ANY: Self = Self(0);
+    const INT: Self = Self(1);
+    const BOOL: Self = Self(2);
+    const STR: Self = Self(3);
+    const SET: u32 = 4;
+    const SEQ: u32 = 5;
+    /// Stands for the shape of a value that has none.
+    const NONE: Self = Self(u32::MAX);
+    /// The most parts that are looked at for one shape.
+    const PARTS: usize = 256;
+
+    /// A set or a sequence of values of this shape, unless it is too deep.
+    fn of(self, what: u32) -> Option<Self> {
+        (self.0 >> 26 == 0).then_some(Self(self.0 << 3 | what))
+    }
+
+    /// The shape of values that are of either, if they fit.
+    fn or(self, other: Self) -> Option<Self> {
+        if self == other || other == Self::ANY {
+            return Some(self);
+        }
+        if self == Self::ANY {
+            return Some(other);
+        }
+        let what = self.0 & 7;
+        if what != other.0 & 7 || what < Self::SET {
+            return None;
+        }
+        Self(self.0 >> 3).or(Self(other.0 >> 3))?.of(what)
+    }
 }
 
 impl Values {
@@ -835,7 +877,7 @@ impl Values {
                     return Ok(true);
                 }
                 // It isn't there; but as TLC, say so when it can't be compared with what is.
-                if self.kind(v).0 == 0 {
+                if self.fits(set, v) || self.kind(v).0 == 0 {
                     return Ok(false);
                 }
                 if let Some(&e) = s.iter().find(|&&e| self.kind(e).0 != 0) {
@@ -849,6 +891,44 @@ impl Values {
             Some(Data::Sym(s)) => self.sym_contains(&s.0, v),
             _ => fault(format!("expected a set after `\\in`, found {}", self.show(set))),
         }
+    }
+
+    /// Whether `v` can be compared with all that is in `set`, as far as their shapes say.
+    fn fits(&self, set: Val, v: Val) -> bool {
+        SHAPES.with(|lately| {
+            let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
+            let fit = || shape(v)?.of(Shape::SET)?.or(shape(set)?);
+            fit().is_some()
+        })
+    }
+
+    /// The shape of a value, if it has one and that takes looking at no more than `left` parts, of which those that
+    /// were asked for lately count as one.
+    fn shape(&self, lately: &[Cell<(u32, Val, Shape)>; NEAR], v: Val, left: &mut usize) -> Option<Shape> {
+        if v.small().is_some() {
+            return Some(Shape::INT);
+        }
+        let near = &lately[v.item() as usize % NEAR];
+        let (id, of, shape) = near.get();
+        if id == self.id && of == v {
+            return (shape != Shape::NONE).then_some(shape);
+        }
+        let shape = match self.data(v)? {
+            Data::Big(_) => Some(Shape::INT),
+            Data::Bool(_) => Some(Shape::BOOL),
+            Data::Str(_) => Some(Shape::STR),
+            Data::Model(_) => Some(Shape::ANY),
+            Data::Set(parts) => self.shape_of(lately, parts, Shape::SET, left),
+            Data::Seq(parts) => self.shape_of(lately, parts, Shape::SEQ, left),
+            Data::Fun(..) | Data::Sym(_) => None,
+        };
+        near.set((self.id, v, shape.unwrap_or(Shape::NONE)));
+        shape
+    }
+
+    fn shape_of(&self, lately: &[Cell<(u32, Val, Shape)>; NEAR], parts: &[Val], what: u32, left: &mut usize) -> Option<Shape> {
+        *left = left.checked_sub(parts.len())?;
+        parts.iter().try_fold(Shape::ANY, |all, &part| all.or(self.shape(lately, part, left)?))?.of(what)
     }
 
     /// Fails if [`Values::contains`] may fail when it looks for `v` in a set that has `e` in it, but not `v`.
@@ -1243,6 +1323,48 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Where shapes say that a value can be compared with all in a set, comparing it with each doesn't fail. They say so
+    /// of most that can, and never of what is too large.
+    #[test]
+    fn values_whose_shapes_fit_can_be_compared() -> Out<()> {
+        let vals = Values::new();
+        let mut all = vec![vals.int(1), vals.int(i32::MAX), TRUE, vals.str("a"), vals.model("m"), EMPTY_SET, EMPTY_SEQ];
+        all.push(vals.sym(&Sym::Range(1, 2)));
+        for _ in 0..2 {
+            let had = all.clone();
+            for (i, &x) in had.iter().enumerate() {
+                let y = had[(i * 7 + 3) % had.len()];
+                all.extend([vals.seq(&[x]), vals.seq(&[x, y]), vals.sorted_set(&[x]), vals.fun(vals.sorted_set(&[vals.str("f")]), &[x])]);
+            }
+        }
+        all.sort_unstable_by_key(|v| v.0);
+        all.dedup();
+        let (mut fit, mut fail) = (0, 0);
+        for &x in &all {
+            for &y in &all {
+                let set = vals.sorted_set(&[y]);
+                let fails = [(x, y), (y, x)].iter().any(|&(a, b)| vals.eq(a, b).is_err() || vals.cmp(a, b).is_err());
+                if vals.fits(set, x) {
+                    assert!(!fails, "{} in {}", vals.show(x), vals.show(set));
+                    fit += 1;
+                }
+                fail += usize::from(fails);
+            }
+        }
+        assert!(fit > all.len() * 2 && fail > all.len(), "{fit} fit and {fail} fail of {}", all.len());
+        // All parts of a set count, however they are ordered.
+        for (other, fits) in [(vals.int(9), true), (vals.model("k"), true), (vals.str("a"), false)] {
+            let mut some = vec![vals.seq(&[vals.int(1), vals.int(2), vals.int(3)]), vals.seq(&[other])];
+            let set = vals.set(&mut some)?;
+            assert_eq!(vals.fits(set, vals.seq(&[vals.int(5)])), fits);
+            assert_eq!(vals.contains(set, vals.seq(&[vals.int(5)])).is_ok(), fits);
+        }
+        let mut many = (0..300).map(|n| vals.seq(&[vals.int(n)])).collect();
+        let many = vals.set(&mut many)?;
+        assert!(!vals.fits(many, EMPTY_SEQ) && !vals.contains(many, EMPTY_SEQ)?);
         Ok(())
     }
 
