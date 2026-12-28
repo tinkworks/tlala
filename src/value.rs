@@ -339,21 +339,46 @@ impl Values {
         } else if vals.len() <= 16 {
             return self.insert_each(vals);
         } else {
-            let mut wrong = false;
-            let mut sorted = vals.clone();
-            sorted.sort_by(|&a, &b| {
-                self.cmp(a, b).unwrap_or_else(|_| {
-                    wrong = true;
-                    Ordering::Equal
-                })
-            });
-            if wrong {
-                return self.insert_each(vals);
+            match self.merged(vals) {
+                Ok(sorted) => *vals = sorted,
+                Err(_) => return self.insert_each(vals),
             }
-            *vals = sorted;
         }
         vals.dedup();
         Ok(())
+    }
+
+    /// `vals` in order. It ends at the first two that can't be compared: the standard library's sorts go on, and may
+    /// panic, as no order fits what they are told.
+    fn merged(&self, vals: &[Val]) -> Out<Vec<Val>> {
+        let (mut from, mut to) = (vals.to_vec(), Vec::with_capacity(vals.len()));
+        let mut sorted = 1;
+        while sorted < from.len() {
+            for both in from.chunks(sorted * 2) {
+                let (mut left, mut right) = both.split_at(sorted.min(both.len()));
+                if let (Some(&last), Some(&first)) = (left.last(), right.first())
+                    && self.cmp(first, last)? != Ordering::Less
+                {
+                    to.extend_from_slice(both);
+                    continue;
+                }
+                while let ([x, more_left @ ..], [y, more_right @ ..]) = (left, right) {
+                    if self.cmp(*y, *x)? == Ordering::Less {
+                        to.push(*y);
+                        right = more_right;
+                    } else {
+                        to.push(*x);
+                        left = more_left;
+                    }
+                }
+                to.extend_from_slice(left);
+                to.extend_from_slice(right);
+            }
+            std::mem::swap(&mut from, &mut to);
+            to.clear();
+            sorted *= 2;
+        }
+        Ok(from)
     }
 
     /// Sorts `vals` as TLC does, one after the other: which two it compares says whether a set of values of
@@ -1369,6 +1394,27 @@ mod tests {
         let mut many = (0..300).map(|n| vals.seq(&[vals.int(n)])).collect();
         let many = vals.set(&mut many)?;
         assert!(!vals.fits(many, EMPTY_SEQ) && !vals.contains(many, EMPTY_SEQ)?);
+        Ok(())
+    }
+
+    /// A set is the same whatever order its values are given in, and one of mixed kinds is an error and no panic.
+    #[test]
+    fn sets_are_sorted_from_any_order() -> Out<()> {
+        let vals = Values::new();
+        for size in [17, 31, 32, 33, 100, 257] {
+            let in_order: Vec<Val> = (0..size).map(|n| vals.seq(&[vals.int(n / 7), vals.int(n)])).collect();
+            // None of these has a factor in common with a size, so each value comes up.
+            for step in [1, 7, 61, size - 1] {
+                let mut mixed: Vec<Val> = (0..size).map(|n| in_order[usize::try_from(n * step % size).unwrap_or(0)]).collect();
+                mixed.extend_from_within(..5);
+                assert_eq!(vals.set(&mut mixed)?, vals.sorted_set(&in_order), "{size} {step}");
+            }
+            for every in 2..9 {
+                let mut kinds: Vec<Val> =
+                    (0..size).map(|n| if n % every == 0 { vals.seq(&[vals.int(n)]) } else { vals.int(n * 37 % 61) }).collect();
+                assert!(vals.set(&mut kinds).is_err(), "{size} {every}");
+            }
+        }
         Ok(())
     }
 
