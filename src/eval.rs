@@ -499,7 +499,7 @@ impl Program {
                     // It is of a set that can't be written out, and then neither can this be.
                     return match e.held.take() {
                         // A union that can only be listed: what is left of it may have an order.
-                        Some(of) if !asked && let Some(of) = of.val().filter(|&of| vals.list(of).is_ok()) => self.sift(w, of, s, kids[0]),
+                        Some(of) if !asked && self.is_unsorted(&of) => self.sift(w, *of, s, kids[0]),
                         Some(of) if !asked => Self::filtered(w, *of, s, kids[0]).fault(e.msg),
                         // The test failed for an element. Of a set that isn't listed, TLC tries it only for what it
                         // is asked about.
@@ -1138,11 +1138,15 @@ impl Program {
         is
     }
 
-    /// Whether this is a union that can be listed but not put in order, or what is left of one.
+    /// Whether this is a union that can be listed but not put in order, what is left of one, or a union with that.
     fn is_unsorted(&self, set: &Held) -> bool {
         match set {
             Held::Val(set) => self.values.elems(*set).is_err() && self.values.list(*set).is_ok(),
             Held::Filter(of, ..) => self.is_unsorted(of),
+            Held::Both(Op::Cup, a, b) => [a, b].iter().all(|side| match &***side {
+                Held::Val(side) => self.values.list(*side).is_ok(),
+                side => self.is_unsorted(side),
+            }),
             _ => false,
         }
     }
@@ -1154,6 +1158,11 @@ impl Program {
             Held::Val(set) => self.each_of(w, *set, Goal::Loop, f),
             Held::Filter(of, slot, test, frame) => {
                 self.each_held(w, of, &mut |p, w, v| Ok(p.passes(w, *slot, *test, frame, v)? && f(p, w, v)?))
+            }
+            Held::Both(Op::Cup, a, b) => {
+                let mut seen = HashSet::new();
+                let mut once = |p: &Self, w: &mut Worker, v| Ok(seen.insert(v) && f(p, w, v)?);
+                Ok(self.each_held(w, a, &mut once)? || self.each_held(w, b, &mut once)?)
             }
             _ => fault("the elements of this set can't be listed"),
         }
@@ -1216,6 +1225,8 @@ impl Program {
             Op::Records(_) | Op::Product | Op::Functions | Op::Subsets | Op::Seqs => true,
             Op::Cup => self.is_parted(kids[0]) || self.is_parted(kids[1]),
             Op::Once(_) | Op::Memo(_) => self.is_parted(kids[0]),
+            // A definition without parameters.
+            Op::Call(func) if kids.is_empty() => self.is_parted(self.funcs[func as usize].body),
             _ => false,
         }
     }
@@ -1496,6 +1507,7 @@ impl Program {
                             Ok(p.test(w, kids[0])? && f(p, w, v)?)
                         });
                     }
+                    of if self.is_unsorted(&of) => return self.each_sifted(w, of, s, kids[0], goal, f),
                     of => return Self::filtered(w, of, s, kids[0]).unlisted(),
                 };
                 if listed(&self.values, of) {
@@ -1529,11 +1541,7 @@ impl Program {
                     });
                 }
                 if goal != Goal::Loop && self.values.elems(of).is_err() && self.values.list(of).is_ok() {
-                    let kept = self.sift(w, of, s, kids[0])?;
-                    return self.each_of(w, kept, goal, &mut |p, w, v| {
-                        w.put(s, v);
-                        f(p, w, v)
-                    });
+                    return self.each_sifted(w, Held::Val(of), s, kids[0], goal, f);
                 }
                 if let Err(e) = self.values.list(of) {
                     let held = Self::filtered(w, Held::Val(of), s, kids[0]);
@@ -1605,22 +1613,40 @@ impl Program {
         Ok(false)
     }
 
-    /// The elements that pass a test, of a union that can be listed but not put in order. Its test goes with the failure if
+    /// [`Program::each`] of what [`Program::sift`] leaves.
+    fn each_sifted(
+        &self,
+        w: &mut Worker,
+        of: Held,
+        slot: u32,
+        test: NodeId,
+        goal: Goal,
+        f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>,
+    ) -> Out<bool> {
+        let kept = self.sift(w, of, slot, test)?;
+        self.each_of(w, kept, goal, &mut |p, w, v| {
+            w.put(slot, v);
+            f(p, w, v)
+        })
+    }
+
+    /// The elements that pass a test, of a set that [`is_unsorted`](Self::is_unsorted). Its test goes with the failure if
     /// they can't be either, as TLC only asks it about single elements then.
     #[cold]
-    fn sift(&self, w: &mut Worker, of: Val, slot: u32, test: NodeId) -> Out<Val> {
+    fn sift(&self, w: &mut Worker, of: Held, slot: u32, test: NodeId) -> Out<Val> {
         let from = w.stack.len();
         let mut all = || {
-            for &v in self.values.list(of)? {
+            self.each_held(w, &of, &mut |p, w, v| {
                 w.put(slot, v);
-                if self.test(w, test)? {
+                if p.test(w, test)? {
                     w.stack.push(v);
                 }
-            }
+                Ok(false)
+            })?;
             self.set_of(w, from)
         };
         all().map_err(|mut e| {
-            e.held = Some(Box::new(Self::filtered(w, Held::Val(of), slot, test)));
+            e.held = Some(Box::new(Self::filtered(w, of, slot, test)));
             e.fresh = true;
             e
         })

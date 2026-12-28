@@ -554,3 +554,21 @@ LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC
 LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : n.bodyC < 3} IN \E m \in S : m.typeC = "data"	TRUE
 LET S == {n \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : n.bodyC < 3} IN \E m \in S : m.typeC = "ack"	error
 \A m \in {n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : TRUE} : m.typeC # "x"	TRUE
+{n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"}	{[bodyC |-> 1, typeC |-> "data"], [bodyC |-> 2, typeC |-> "data"]}
+{n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : TRUE}	error
+Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"})	2
+CHOOSE n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"	error
+(CHOOSE m \in {n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "ack"} : TRUE).bodyC	"none"
+{n \in {k \in {j \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : TRUE} : n.typeC = "data"}	{[bodyC |-> 1, typeC |-> "data"], [bodyC |-> 2, typeC |-> "data"]}
+LET S == {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} IN Cardinality({n \in S : n.typeC = "data"})	2
+\A m \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup {[bodyC |-> 7, typeC |-> "z"]} : m.typeC # "y"	TRUE
+\E m \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup {[bodyC |-> 7, typeC |-> "z"]} : m.bodyC + 1 = 8	TRUE
+\E m \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup [bodyC : {7}, typeC : {"z"}] : m.bodyC + 1 = 8	error
+Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} \cup {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}] : TRUE} : n.typeC = "data"})	2
+(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1}) = (([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
+(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {}) = (([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {})	TRUE
+[a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]] = [a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]]	error
+[{1} -> [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]] = [{1} -> [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]]	error
+(SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])) = (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]))	error
+ToString(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
+ToString([a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]])	error

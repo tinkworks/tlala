@@ -78,7 +78,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
 - A union whose elements can't all be compared (`[t : {1}] \cup [t : {"x"}]`) is gone through part by part, as in TLC, and is an error only where
   its elements are put in order. More does so here than in TLC: such a union in a `UNION`, as an element of a set, tuple, record or
-  function, or as the domain of a function; and a `\cup` of a set written out with a union that a `LET` or an operator's argument names.
+  function, or as the domain of a function; a `\cup` of a set written out with a union that a `LET` or an operator's argument names; and
+  a loop over `F \ T`, where `F` is a filter of such a union that can't be put in order. TLC also fails for `[{} -> U] = [{} -> U]`
+  and for `ToString` of a `U \X {}` with such a union `U`; here they are written out, as `{<<>>}` and `{}`.
 - Records with as many fields but other names are compared by all the names first, and functions of one size by all the arguments. TLC goes
   name, value, name, value. So a set of both kinds may be in another order, which `CHOOSE` can show, and `[a |-> 1, b |-> 1] = [a |-> "x", c |-> 1]`
   is `FALSE` where TLC fails.
@@ -111,7 +113,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 555 expressions, 252 of them errors, 463 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 573 expressions, 261 of them errors, 465 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

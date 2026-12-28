@@ -228,6 +228,8 @@ Member.named.cfg	0	pass	4	0
 Member.value.cfg	12	invariant Plain		3
 Member.within.cfg	0	pass	4	0
 Member.wrapped.cfg	12	invariant Few		4
+MessageSets.cfg	0	pass	10	0
+MessageSets.fails.cfg	12	invariant Allowed		1
 Messages.cfg	0	pass	12	0
 Messages.fails.cfg	12	invariant Allowed		1
 Met.cfg	0	pass	1	0

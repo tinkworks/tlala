@@ -528,7 +528,7 @@ impl Values {
         self.elems(v)
     }
 
-    /// A `\cup`, `\cap` or `\` that can be listed or is made of one that no order fits, written out: an error if it can't be.
+    /// A `\cup`, `\cap` or `\` that can be listed, or a set made of a union that no order fits, written out: an error if it can't be.
     /// Any other value as it is.
     pub(crate) fn ordered(&self, v: Val) -> Out<Val> {
         match self.as_sym(v) {
@@ -537,16 +537,20 @@ impl Values {
             {
                 self.full(v)
             }
+            Some(_) if self.is_unordered(v) => self.full(v),
             _ => Ok(v),
         }
     }
 
-    /// Whether a set is a `\cup`, `\cap` or `\` that no order fits, or is made of one.
+    /// Whether a set is a `\cup`, `\cap` or `\` that no order fits, or is made of one, as a `\X` is of its parts.
     fn is_unordered(&self, v: Val) -> bool {
         match self.as_sym(v) {
             Some(&(Sym::Cup(a, b) | Sym::Cap(a, b) | Sym::Minus(a, b))) => {
                 self.list(v).is_ok() && self.full(v).is_err() || self.is_unordered(a) || self.is_unordered(b)
             }
+            Some(Sym::Records(_, sets) | Sym::Product(sets)) => sets.iter().any(|&s| self.is_unordered(s)),
+            Some(&Sym::Functions(a, b)) => self.is_unordered(a) || self.is_unordered(b),
+            Some(&(Sym::Subsets(of) | Sym::Seqs(of))) => self.is_unordered(of),
             _ => false,
         }
     }
