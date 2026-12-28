@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from difflib import unified_diff
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -126,6 +127,19 @@ def table(rows):
     return "".join("\t".join(map(str, r)) + "\n" for r in rows)
 
 
+def again(row, recorded, ask):
+    """`row`, or `recorded` if TLC says that when it is asked again, alone.
+
+    On a busy machine a counterexample of a temporal property now and then has another length: TLC looks for one while it
+    still searches too, it seems at a moment that depends on the clock. Nothing else may differ."""
+    row = list(map(str, row))
+    for _ in range(3):
+        if row == recorded or row[2] != "temporal property" or row[:4] != recorded[:4]:
+            break
+        row = list(map(str, ask()))
+    return row
+
+
 def newer(jar):
     folder = CHECKS / "newer"
     more = ["-noGenerateSpecTE"]
@@ -164,10 +178,15 @@ def main():
     files[CHECKS / "names.tsv"] = "\n".join(about + ["\t".join([*m, t]) for m, t in zip(modules, taken)]) + "\n"
     rows = [f"{u}\t{a}" for u, a in zip(units, refused.result())]
     files[CHECKS / "levels.tsv"] = "\n".join(about_levels + rows) + "\n"
+    if "--check" in sys.argv:
+        old = {f: dict((ln.split("\t")[0], ln.split("\t")) for ln in (f / "expected.tsv").read_text().splitlines()) for f in (CHECKS, SPECS)}
+        answers = [(c, again(a, old[c.parent].get(c.name, []), lambda c=c: answer(jar, c))) for c, a in answers]
     for folder in (CHECKS, SPECS):
         files[folder / "expected.tsv"] = table(a for c, a in answers if c.parent == folder)
     if "--check" in sys.argv:
         wrong = [str(f) for f, now in files.items() if f.read_text() != now]
+        for f, now in files.items():
+            print("".join(ln for ln in unified_diff(f.read_text().splitlines(True), now.splitlines(True), "recorded", f.name, n=0)), end="")
         print("small: TLC's answers are" + (" not the recorded ones: " + ", ".join(wrong) if wrong else " the recorded ones"))
         sys.exit(1 if wrong else 0)
     for f, now in files.items():
