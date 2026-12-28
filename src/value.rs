@@ -910,7 +910,6 @@ impl Values {
         if v.small().is_some() {
             return Some(Shape::INT);
         }
-        let all_left = *left == Shape::PARTS;
         let near = &lately[v.item() as usize % NEAR];
         let (id, of, shape) = near.get();
         if id == self.id && of == v {
@@ -925,19 +924,14 @@ impl Values {
             Data::Seq(parts) => self.shape_of(lately, parts, Shape::SEQ, left),
             Data::Fun(..) | Data::Sym(_) => None,
         };
-        // A part has none here if those before it took all the looks, but may have one when it is asked for alone.
-        if shape.is_some() || all_left || *left > 0 {
-            near.set((self.id, v, shape.unwrap_or(Shape::NONE)));
-        }
+        // Also when those before it took all the looks, though it may have one when it is asked for alone: else what has
+        // too many parts is looked at again in each value that holds it.
+        near.set((self.id, v, shape.unwrap_or(Shape::NONE)));
         shape
     }
 
     fn shape_of(&self, lately: &[Cell<(u32, Val, Shape)>; NEAR], parts: &[Val], what: u32, left: &mut usize) -> Option<Shape> {
-        let Some(rest) = left.checked_sub(parts.len()) else {
-            *left = 0;
-            return None;
-        };
-        *left = rest;
+        *left = left.checked_sub(parts.len())?;
         parts.iter().try_fold(Shape::ANY, |all, &part| all.or(self.shape(lately, part, left)?))?.of(what)
     }
 
@@ -1382,45 +1376,38 @@ mod tests {
     /// [`Values`], whose numbers are the same.
     #[test]
     fn shapes_are_of_the_value_they_are_asked_for() {
-        for swapped in [false, true] {
+        // Few values are still remembered when the next `Values` asks; many take each other's places.
+        for (many, swapped) in [(100, false), (100, true), (5000, false), (5000, true)] {
             let vals = Values::new();
             let of_one = |v: Val| vals.sorted_set(&[vals.seq(&[v])]);
             let (numbers, texts) = (of_one(vals.int(-1)), of_one(vals.str("-")));
             let (first, second) = if swapped { (texts, numbers) } else { (numbers, texts) };
-            let names: Vec<Val> = (0..5000).map(|n| vals.str(&n.to_string())).collect();
+            let names: Vec<Val> = (0..many).map(|n| vals.str(&n.to_string())).collect();
             let made = |numbers: bool| -> Vec<Val> {
-                (0..5000).zip(&names).map(|(n, &name)| vals.seq(&[if numbers { vals.int(n) } else { name }])).collect()
+                (0..many).zip(&names).map(|(n, &name)| vals.seq(&[if numbers { vals.int(n) } else { name }])).collect()
             };
-            let all = [(first, made(!swapped)), (second, made(swapped))];
+            let (like_first, like_second) = (made(!swapped), made(swapped));
             for _ in 0..2 {
-                for (n, (x, y)) in all[0].1.iter().zip(&all[1].1).enumerate() {
-                    assert!(vals.fits(first, *x) && vals.fits(second, *y), "{n}");
-                    assert!(!vals.fits(second, *x) && !vals.fits(first, *y), "{n}");
+                for (n, (x, y)) in like_first.iter().zip(&like_second).enumerate() {
+                    assert!(vals.fits(first, *x) && vals.fits(second, *y), "{many} {n}");
+                    assert!(!vals.fits(second, *x) && !vals.fits(first, *y), "{many} {n}");
                 }
             }
         }
     }
 
-    /// Values that differ in kind only far down don't fit, and a part that there were no looks left for gets its shape
-    /// when it is asked for alone.
+    /// Values that differ in kind only far down don't fit.
     #[test]
-    fn shapes_end_at_a_depth_and_a_size() -> Out<()> {
+    fn shapes_end_at_a_depth() {
         let vals = Values::new();
         let (mut number, mut text) = (vals.int(1), vals.str("a"));
         for depth in 1..24 {
             (number, text) = (vals.seq(&[number]), vals.seq(&[text]));
-            assert!(!vals.fits(vals.sorted_set(&[number]), text), "{depth}");
-            assert!(vals.contains(vals.sorted_set(&[number]), text).is_err(), "{depth}");
-            assert!(!vals.fits(vals.sorted_set(&[number]), vals.seq(&[number])), "{depth}");
-            assert_eq!(vals.fits(vals.sorted_set(&[number]), number), depth < 9, "{depth}");
+            let set = vals.sorted_set(&[number]);
+            assert!(!vals.fits(set, text) && vals.contains(set, text).is_err(), "{depth}");
+            assert!(!vals.fits(set, vals.seq(&[number])), "{depth}");
+            assert_eq!(vals.fits(set, number), depth < 9, "{depth}");
         }
-        let mut pairs: Vec<Val> = (0..100).map(|n| vals.seq(&[vals.int(n), vals.int(n)])).collect();
-        let set = vals.set(&mut pairs)?;
-        assert!(!vals.fits(set, EMPTY_SEQ));
-        for &pair in &pairs {
-            assert!(vals.fits(vals.sorted_set(&[pair]), EMPTY_SEQ), "{}", vals.show(pair));
-        }
-        Ok(())
     }
 
     #[test]
