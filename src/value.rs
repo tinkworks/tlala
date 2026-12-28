@@ -877,7 +877,7 @@ impl Values {
                     return Ok(true);
                 }
                 // It isn't there; but as TLC, say so when it can't be compared with what is.
-                if self.fits(set, v) || self.kind(v).0 == 0 {
+                if v.small().is_none() && self.fits(set, v) || self.kind(v).0 == 0 {
                     return Ok(false);
                 }
                 if let Some(&e) = s.iter().find(|&&e| self.kind(e).0 != 0) {
@@ -893,12 +893,14 @@ impl Values {
         }
     }
 
-    /// Whether `v` can be compared with all that is in `set`, as far as their shapes say.
+    /// Whether `v` can be compared with all that is in `set`, as far as their shapes say. Not asked of a value with no
+    /// parts, for which one comparison says it.
     fn fits(&self, set: Val, v: Val) -> bool {
         SHAPES.with(|lately| {
             let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
-            let fit = || shape(v)?.of(Shape::SET)?.or(shape(set)?);
-            fit().is_some()
+            shape(v).is_some_and(|one| {
+                one == Shape::ANY || one.0 >= Shape::SET && one.of(Shape::SET).zip(shape(set)).is_some_and(|(x, y)| x.or(y).is_some())
+            })
         })
     }
 
@@ -922,6 +924,8 @@ impl Values {
             Data::Seq(parts) => self.shape_of(lately, parts, Shape::SEQ, left),
             Data::Fun(..) | Data::Sym(_) => None,
         };
+        // Also when those before it took all the looks, though it may have one when it is asked for alone: else what has
+        // too many parts is looked at again in each value that holds it.
         near.set((self.id, v, shape.unwrap_or(Shape::NONE)));
         shape
     }
@@ -1366,6 +1370,44 @@ mod tests {
         let many = vals.set(&mut many)?;
         assert!(!vals.fits(many, EMPTY_SEQ) && !vals.contains(many, EMPTY_SEQ)?);
         Ok(())
+    }
+
+    /// The shapes that a thread remembers are each of one value: with more values than it has room for, and with other
+    /// [`Values`], whose numbers are the same.
+    #[test]
+    fn shapes_are_of_the_value_they_are_asked_for() {
+        // Few values are still remembered when the next `Values` asks; many take each other's places.
+        for (many, swapped) in [(100, false), (100, true), (5000, false), (5000, true)] {
+            let vals = Values::new();
+            let of_one = |v: Val| vals.sorted_set(&[vals.seq(&[v])]);
+            let (numbers, texts) = (of_one(vals.int(-1)), of_one(vals.str("-")));
+            let (first, second) = if swapped { (texts, numbers) } else { (numbers, texts) };
+            let names: Vec<Val> = (0..many).map(|n| vals.str(&n.to_string())).collect();
+            let made = |numbers: bool| -> Vec<Val> {
+                (0..many).zip(&names).map(|(n, &name)| vals.seq(&[if numbers { vals.int(n) } else { name }])).collect()
+            };
+            let (like_first, like_second) = (made(!swapped), made(swapped));
+            for _ in 0..2 {
+                for (n, (x, y)) in like_first.iter().zip(&like_second).enumerate() {
+                    assert!(vals.fits(first, *x) && vals.fits(second, *y), "{many} {n}");
+                    assert!(!vals.fits(second, *x) && !vals.fits(first, *y), "{many} {n}");
+                }
+            }
+        }
+    }
+
+    /// Values that differ in kind only far down don't fit.
+    #[test]
+    fn shapes_end_at_a_depth() {
+        let vals = Values::new();
+        let (mut number, mut text) = (vals.int(1), vals.str("a"));
+        for depth in 1..24 {
+            (number, text) = (vals.seq(&[number]), vals.seq(&[text]));
+            let set = vals.sorted_set(&[number]);
+            assert!(!vals.fits(set, text) && vals.contains(set, text).is_err(), "{depth}");
+            assert!(!vals.fits(set, vals.seq(&[number])), "{depth}");
+            assert_eq!(vals.fits(set, number), depth < 9, "{depth}");
+        }
     }
 
     #[test]
