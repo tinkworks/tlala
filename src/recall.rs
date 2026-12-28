@@ -158,6 +158,73 @@ struct By {
     slots: Vec<u32>,
     acts: Vec<ActId>,
     root: u32,
+    living: Option<Box<Living>>,
+}
+
+/// The elements for which an action may do something. For most it does nothing, which only a few places say:
+/// for the same set with the same values there, those are passed over without a look at each.
+struct Living {
+    /// What was read for the elements that it did nothing for, at most [`WIDE`] less one.
+    spots: Vec<u32>,
+    /// The number of a list, by the set and the values at the spots.
+    found: Tuples,
+    /// Ranges of `elems`.
+    lists: Vec<(u32, u32)>,
+    /// Elements, each with its node. An element may be there although the action does nothing for it.
+    elems: Vec<(Val, u32)>,
+    asked: u32,
+    missed: u32,
+    /// How many elements were passed over.
+    saved: u32,
+    /// How many more times it isn't asked, if it took longer than it saved, and how often that happened.
+    rest: u32,
+    rests: u32,
+}
+
+impl Living {
+    fn new() -> Self {
+        let (spots, found) = (Vec::new(), Tuples::new(1));
+        Self { spots, found, lists: Vec::new(), elems: Vec::new(), asked: 0, missed: 0, saved: 0, rest: 0, rests: 0 }
+    }
+
+    fn forget(&mut self) {
+        self.found = Tuples::new(self.spots.len() + 1);
+        self.lists.clear();
+        self.elems.clear();
+    }
+
+    /// Whether to ask it. A look-up takes about as long as looking at two elements, and one that finds nothing and
+    /// adds a list as long as many.
+    fn asks(&mut self) -> bool {
+        if self.rest > 0 {
+            self.rest -= 1;
+            return false;
+        }
+        if self.asked >= limit::piece() {
+            if u64::from(self.saved) < u64::from(self.asked) * 2 + u64::from(self.missed) * 8 {
+                self.forget();
+                self.rest = limit::rest() << self.rests.min(8);
+                self.rests += 1;
+            }
+            (self.asked, self.missed, self.saved) = (0, 0, 0);
+        }
+        self.rest == 0
+    }
+
+    /// Whether all of `spots` are among those that are asked, after adding them if there is room.
+    fn knows(&mut self, spots: &[(u32, Val)]) -> bool {
+        let had = self.spots.len();
+        for &(spot, _) in spots {
+            if !self.spots.contains(&spot) {
+                if self.spots.len() + 1 == WIDE {
+                    self.spots.truncate(had);
+                    return false;
+                }
+                self.spots.push(spot);
+            }
+        }
+        true
+    }
 }
 
 impl Piece {
@@ -553,6 +620,8 @@ mod limit {
     thread_local!(pub(super) static FORGOTTEN: Cell<u32> = const { Cell::new(0) });
     // How often an action was done for each element.
     thread_local!(pub(super) static BY_ELEMENT: Cell<u32> = const { Cell::new(0) });
+    // How often some were passed over, as it was known to do nothing for them.
+    thread_local!(pub(super) static PASSED_OVER: Cell<u32> = const { Cell::new(0) });
     pub(super) fn live() -> u32 {
         NOW.get().live
     }
@@ -972,6 +1041,9 @@ impl Memory {
             if let Some(by) = &mut piece.by {
                 self.twigs.push(Twig::Bud);
                 by.root = small(self.twigs.len() - 1);
+                if let Some(living) = &mut by.living {
+                    living.forget();
+                }
             }
         }
         self.groups.clear();
@@ -1245,33 +1317,95 @@ impl Memory {
 
     /// Does the action `i` for each element of the variable that it goes through.
     fn go_by(&mut self, p: &Program, w: &mut Worker, here: &mut Here, i: u32, found: &mut Take) -> Out<()> {
-        let piece = &self.actions[i as usize];
-        let (What::Act(acts), Some(&By { var, root, .. })) = (&piece.what, piece.by.as_ref()) else { return Ok(()) };
+        let piece = &mut self.actions[i as usize];
+        let (What::Act(acts), Some(By { var, root, living, .. })) = (&piece.what, piece.by.as_mut()) else { return Ok(()) };
         // What is tested before it may still fail, or say that this isn't a set.
-        let all = p.values.elems(w.state[var as usize]).unwrap_or_default();
+        let set = w.state[*var as usize];
+        let all = p.values.elems(set).unwrap_or_default();
         if all.is_empty() {
             return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
         }
         #[cfg(test)]
         limit::BY_ELEMENT.set(limit::BY_ELEMENT.get() + 1);
+        let root = *root;
+        let mut living = living.take().unwrap_or_else(|| Box::new(Living::new()));
         let mut missed = 0;
-        for &x in all {
-            let node = self.child(root, x);
-            let leaf = if let Some(leaf) = self.walk(&p.values, w, node) {
-                leaf
-            } else {
-                missed += 1;
-                self.way.clear();
-                self.work_out_for(p, w, i, Some((x, node)))?
-            };
-            if leaf.0 != leaf.1 {
-                self.take(p, w, here, leaf, found)?;
+        if !living.asks() {
+            for &x in all {
+                let node = self.child(root, x);
+                missed += self.go_for(p, w, here, i, (x, node), found)?;
             }
+        } else if let Ok(n) = living.found.get(&self.living_key(&p.values, w, set, &living.spots)[..=living.spots.len()]) {
+            #[cfg(test)]
+            limit::PASSED_OVER.set(limit::PASSED_OVER.get() + 1);
+            let (from, to) = living.lists[n as usize];
+            living.asked += 1;
+            living.saved += small(all.len()) - (to - from);
+            for &one in &living.elems[from as usize..to as usize] {
+                missed += self.go_for(p, w, here, i, one, found)?;
+            }
+        } else {
+            let had = living.spots.len();
+            let mut alive = Vec::new();
+            for &x in all {
+                let node = self.child(root, x);
+                self.way.clear();
+                let leaf = if let Some(leaf) = self.follow(&p.values, w, node) {
+                    leaf
+                } else {
+                    missed += 1;
+                    self.way.clear();
+                    self.work_out_for(p, w, i, Some((x, node)))?
+                };
+                if leaf.0 != leaf.1 {
+                    self.take(p, w, here, leaf, found)?;
+                    alive.push((x, node));
+                } else if !living.knows(&self.way) {
+                    alive.push((x, node));
+                }
+            }
+            if living.spots.len() > had || living.elems.len() + alive.len() + living.lists.len() > limit::most() >> 4 {
+                living.forget();
+            }
+            let from = small(living.elems.len());
+            living.elems.extend(alive);
+            living.lists.push((from, small(living.elems.len())));
+            let key = self.living_key(&p.values, w, set, &living.spots);
+            living.found.put(&key[..=living.spots.len()], small(living.lists.len() - 1));
+            living.asked += 1;
+            living.missed += 1;
         }
         let piece = &mut self.actions[i as usize];
         piece.asked += small(all.len());
         piece.missed += missed;
+        if let Some(by) = &mut piece.by {
+            by.living = Some(living);
+        }
         Ok(())
+    }
+
+    /// What says which elements an action may do something for: the set, and what is at the spots.
+    fn living_key(&mut self, vals: &Values, w: &Worker, set: Val, spots: &[u32]) -> [Val; WIDE] {
+        let mut key = [UNSET; WIDE];
+        key[0] = set;
+        for (to, &spot) in key[1..].iter_mut().zip(spots) {
+            *to = self.value(vals, w, spot);
+        }
+        key
+    }
+
+    /// Does the action `i` for an element, which is at a node of its tree; 1 if what it does wasn't known.
+    fn go_for(&mut self, p: &Program, w: &mut Worker, here: &mut Here, i: u32, one: (Val, u32), found: &mut Take) -> Out<u32> {
+        let (leaf, missed) = if let Some(leaf) = self.walk(&p.values, w, one.1) {
+            (leaf, 0)
+        } else {
+            self.way.clear();
+            (self.work_out_for(p, w, i, Some(one))?, 1)
+        };
+        if leaf.0 != leaf.1 {
+            self.take(p, w, here, leaf, found)?;
+        }
+        Ok(missed)
     }
 
     /// Gives `found` the steps in a range of [`Memory::steps`], from the worker's state.
@@ -1496,7 +1630,7 @@ impl By {
             _ => return None,
         };
         let acts = acts[..at].iter().copied().chain(test).chain([*body]).chain(acts[at + 1..].iter().copied()).collect();
-        Some(Self { var, slots, acts, root })
+        Some(Self { var, slots, acts, root, living: None })
     }
 }
 
@@ -1844,6 +1978,7 @@ mod tests {
         apart: usize,
         off: usize,
         by_element: u32,
+        passed_over: u32,
         /// States whose steps can't be worked out, asked when an action was remembered by element.
         failed: usize,
         /// Pieces and wholes that were looked up again after a rest.
@@ -1891,6 +2026,7 @@ mod tests {
         let Some(next) = p.next else { return };
         limit::FORGOTTEN.set(0);
         limit::BY_ELEMENT.set(0);
+        limit::PASSED_OVER.set(0);
         let memory = &mut Memory::new(p, w, p.next, states.places());
         if by_element {
             if memory.actions.iter().all(|a| a.by.is_none()) {
@@ -2000,6 +2136,7 @@ mod tests {
         reached.plain += memory.actions.iter().filter(|a| a.plain).count();
         reached.apart += memory.live.iter().filter(|l| l.apart && l.pieces.len() > 1).count();
         reached.by_element += limit::BY_ELEMENT.get();
+        reached.passed_over += limit::PASSED_OVER.get();
         reached.off += memory.wholes.iter().filter(|w| w.off).count();
         reached.again += memory.actions.iter().filter(|a| a.rests > u32::from(a.plain)).count();
         let tests = || memory.tests.iter();
@@ -2099,7 +2236,7 @@ mod tests {
         }
         limit::NOW.set(LIMITS);
         assert!(specs > 80, "{specs}");
-        assert!(reached.by_element > 0, "{reached:?}");
+        assert!(reached.by_element > 0 && reached.passed_over > 0, "{reached:?}");
         assert!(forced.by_element > reached.by_element && forced.failed > 0, "{forced:?}");
     }
 
