@@ -1730,7 +1730,8 @@ impl Program {
                 Input::Prime(v) => w.next[v as usize],
             };
         }
-        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { 0 };
+        // `Init` has answers that can't be worked out elsewhere: see `Worker::narrows`. What is noted is a larger number.
+        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { u64::from(w.narrows) };
         if w.memo.is_empty() {
             w.memo = vec![Remembered { memo: u32::MAX, noted: 0, inputs: [UNSET; INPUTS], value: UNSET }; REMEMBERED];
         }

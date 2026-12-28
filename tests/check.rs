@@ -483,6 +483,18 @@ fn a_definition_of_a_large_filter_is_gone_through_where_it_is_used() {
     assert!(text(&out).contains("Error: ") && out.status.code().is_some_and(|c| c > 0), "{}", text(&out));
 }
 
+/// `Init` goes through this set between its bounds, and nothing else can: an invariant doesn't take the answer of `Init`,
+/// or what comes out would depend on which thread asks.
+#[test]
+fn an_answer_that_only_init_can_work_out_stays_there() {
+    let spec = format!(
+        "{HEAD}VARIABLES x, y\nHas(n) == \\E T \\in {{U \\in SUBSET (1..40) : U \\subseteq 1..n}} : Cardinality(T) = n\n\
+        Init == x \\in 1..3 /\\ y = 0 /\\ Has(x)\nNext == x' = x /\\ y' = y + 1 /\\ y < 3\nInv == y = 3 => Has(x)\n====\n"
+    );
+    let out = check_text("answer-of-init", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
+    assert!(out.status.code() == Some(5) && text(&out).contains("too many elements"), "{}", text(&out));
+}
+
 /// A definition has one value in the whole check, so a random one that would be drawn again for each use is refused.
 #[test]
 fn a_large_filter_that_is_random_is_refused() {
