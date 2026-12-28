@@ -1881,8 +1881,9 @@ impl<'t> Compiler<'t> {
             }
             Expr::Lambda(..) => return fault("a LAMBDA can only be an argument"),
             Expr::BoxAction(a, v) => {
-                let (a, v) = (self.expr(a, scope)?, self.unchanged(v, scope)?);
-                self.node(Op::Or, &[v, a])
+                // TLC asks `A` first, and then whether `v` is the same, which can fail. Most often one look says that it is.
+                let (a, same, v) = (self.expr(a, scope)?, self.compared(v, scope, Op::Same)?, self.unchanged(v, scope)?);
+                self.node(Op::Or, &[same, a, v])
             }
             Expr::AngleAction(a, v) => {
                 let v = self.unchanged(v, scope)?;
@@ -1907,24 +1908,28 @@ impl<'t> Compiler<'t> {
 
     /// `v' = v`.
     fn unchanged(&mut self, v: ExprId, scope: &Scope<'t>) -> Out<NodeId> {
+        self.compared(v, scope, Op::Eq)
+    }
+
+    fn compared(&mut self, v: ExprId, scope: &Scope<'t>, by: Op) -> Out<NodeId> {
         if scope.primed {
             return fault("a prime inside a primed expression");
         }
         let (now, next) = (self.expr(v, scope)?, self.expr(v, &scope.primed(true))?);
-        Ok(self.equal(next, now))
+        Ok(self.equal(by, next, now))
     }
 
-    /// `a = b`, part by part for two tuples: what differs first is mostly enough.
-    fn equal(&mut self, a: NodeId, b: NodeId) -> NodeId {
+    /// `a = b`, or whether they are one value, part by part for two tuples: what differs first is mostly enough.
+    fn equal(&mut self, by: Op, a: NodeId, b: NodeId) -> NodeId {
         let (kids, others) = (self.p.kids(a).to_vec(), self.p.kids(b).to_vec());
         if let (Op::SeqOf, Op::SeqOf) = (self.p.nodes[a as usize].op, self.p.nodes[b as usize].op)
             && kids.len() == others.len()
             && !kids.is_empty()
         {
-            let parts: Vec<NodeId> = kids.into_iter().zip(others).map(|(a, b)| self.equal(a, b)).collect();
+            let parts: Vec<NodeId> = kids.into_iter().zip(others).map(|(a, b)| self.equal(by, a, b)).collect();
             return self.node(Op::And, &parts);
         }
-        self.node(Op::Eq, &[a, b])
+        self.node(by, &[a, b])
     }
 
     /// What is in brackets after a function: one value, or a tuple of several.

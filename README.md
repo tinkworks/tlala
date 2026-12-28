@@ -76,9 +76,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   `<<>>`. TLC leaves an empty function that isn't written as a sequence as it is.
 - A function is a record if its arguments are strings, however it is written, so comparing `[i \in {"a"} |-> 1]` with a
   sequence is an error where TLC may say `FALSE`. So are a few more of values of different kinds, as `{} \cup 1`.
-- Records with as many fields but other names are compared by all the names first, and functions of one size by all the arguments. TLC goes
-  name, value, name, value. So a set of both kinds may be in another order, which `CHOOSE` can show, and `[a |-> 1, b |-> 1] = [a |-> "x", c |-> 1]`
-  is `FALSE` where TLC fails.
+- A set whose values can't all be compared, as messages with a number and with a string in one field, is taken where TLC takes it: a
+  loop over a `\cup` of two sets of records, `\in`, `\subseteq`. It is an error inside another value (`Len(<<S>>)`, `{S}`) and as the domain of a
+  function, where TLC fails only once it needs the order. The `\cap` and `\` of sets of records with other names can differ too: TLC doesn't list them, and tlala does.
 - `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
 - `RandomSubset(k, S)` of a large set of subsets or tuples (`SUBSET (1..100)`, `(1..10000) \X (1..10000)`) has a value, where
@@ -108,7 +108,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 521 expressions, 240 of them errors, 461 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 571 expressions, 261 of them errors, 467 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

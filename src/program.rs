@@ -110,6 +110,8 @@ pub(crate) enum Op {
     Implies,
     Iff,
     Eq,
+    /// Whether both are one value, without a failure if they can't be compared.
+    Same,
     If,
     /// Pairs of a condition and a value; with `true`, a last part for `OTHER`.
     Case(bool),
