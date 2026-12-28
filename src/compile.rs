@@ -3767,7 +3767,7 @@ impl<'t> Compiler<'t> {
                     let root = self.root(|c| c.expr(set, scope))?;
                     let mut w = Worker::new(&self.p);
                     let set = self.p.value(&mut w, root)?;
-                    let vals = self.p.values.elems(set)?.to_vec();
+                    let vals = self.p.values.list(set)?.to_vec();
                     for v in t.list(t[b].vars) {
                         if matches!(t[v], Expr::Tuple(_)) {
                             return fault("a tuple bound in a temporal formula can't be checked yet");
