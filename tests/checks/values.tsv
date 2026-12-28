@@ -512,3 +512,6 @@ Cardinality({IF i = 2 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..30})	error
 Cardinality({IF i = 17 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..17})	error
 Cardinality({{IF i = 7 THEN [a |-> 1, b |-> 2] ELSE <<i>>} : i \in 1..30})	error
 <<99>> \in {IF i = 3 THEN [a |-> 1, b |-> 2] ELSE <<i>> : i \in 1..30}	error
+Cardinality({IF i <= 8 THEN [x \in {0} |-> i] ELSE IF i <= 15 THEN <<i>> ELSE IF i = 16 THEN <<i, i>> ELSE [x \in {m1} |-> i] : i \in 1..24})	error
+Cardinality({IF i <= 16 THEN [x \in {m1} |-> i] ELSE IF i <= 24 THEN [x \in {0} |-> i] ELSE <<i>> : i \in 1..32})	error
+Cardinality({{IF i <= 16 THEN [x \in {m1, 5} |-> i] ELSE IF i <= 24 THEN [x \in {0, 1} |-> i] ELSE <<i, i>>} : i \in 1..32})	error

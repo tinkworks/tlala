@@ -336,19 +336,13 @@ impl Values {
     fn sort(&self, vals: &mut Vec<Val>) -> Out<()> {
         if vals.iter().all(|v| v.small().is_some()) {
             vals.sort_unstable_by_key(|v| v.0.cast_signed());
-        } else if vals.len() <= 16 {
-            return self.insert_each(vals);
-        } else if self.all_fit(vals) {
+        } else if vals.len() > 16 && (self.all_fit(vals) || self.records_fit(vals)) {
             vals.sort_by(|&a, &b| self.cmp(a, b).unwrap_or(Ordering::Equal));
         } else {
-            // Of two values it may be that only one can be asked about the other: a record fails with a longer
-            // sequence. Where each value in order can be compared with the next both ways, so can any two: all those
-            // between two values are the same up to where the two differ, and go from the one to the other there.
-            let both_ways = |two: &[Val]| self.cmp(two[0], two[1]).and(self.cmp(two[1], two[0])).is_ok();
-            match self.merged(vals) {
-                Ok(sorted) if sorted.windows(2).all(both_ways) => *vals = sorted,
-                _ => return self.insert_each(vals),
-            }
+            // Whether two values can be compared may depend on which is asked, and says nothing of a third. So only the
+            // questions that TLC asks say whether this is an error; and the standard library's sorts may panic when
+            // two values can't be compared, as no order fits what they are told.
+            return self.insert_each(vals);
         }
         vals.dedup();
         Ok(())
@@ -362,37 +356,31 @@ impl Values {
         })
     }
 
-    /// `vals` in order. It ends at the first two that can't be compared: the standard library's sorts go on, and may
-    /// panic, as no order fits what they are told.
-    fn merged(&self, vals: &[Val]) -> Out<Vec<Val>> {
-        let (mut from, mut to) = (vals.to_vec(), Vec::with_capacity(vals.len()));
-        let mut sorted = 1;
-        while sorted < from.len() {
-            for both in from.chunks(sorted * 2) {
-                let (mut left, mut right) = both.split_at(sorted.min(both.len()));
-                if let (Some(&last), Some(&first)) = (left.last(), right.first())
-                    && self.cmp(first, last)? != Ordering::Less
-                {
-                    to.extend_from_slice(both);
-                    continue;
-                }
-                while let ([x, more_left @ ..], [y, more_right @ ..]) = (left, right) {
-                    if self.cmp(*y, *x)? == Ordering::Less {
-                        to.push(*y);
-                        right = more_right;
-                    } else {
-                        to.push(*x);
-                        left = more_left;
+    /// Whether `vals` are records of no more than 16 sorts, any two of which can be compared: by their number of fields,
+    /// then the names, which are strings, then field by field, and the values of each field fit.
+    fn records_fit(&self, vals: &[Val]) -> bool {
+        SHAPES.with(|lately| {
+            let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
+            let names = Shape::STR.of(Shape::SET);
+            let mut sorts: Vec<(Val, Vec<Shape>)> = Vec::new();
+            vals.iter().all(|&v| {
+                let Some(Data::Fun(dom, fields)) = self.data(v) else { return false };
+                let at = sorts.iter().position(|sort| sort.0 == *dom).unwrap_or(sorts.len());
+                if at == sorts.len() {
+                    if at == 16 || shape(*dom) != names {
+                        return false;
                     }
+                    sorts.push((*dom, vec![Shape::ANY; fields.len()]));
                 }
-                to.extend_from_slice(left);
-                to.extend_from_slice(right);
-            }
-            std::mem::swap(&mut from, &mut to);
-            to.clear();
-            sorted *= 2;
-        }
-        Ok(from)
+                sorts[at].1.iter_mut().zip(fields).all(|(all, &field)| {
+                    let both = shape(field).and_then(|one| all.or(one));
+                    both.is_some_and(|both| {
+                        *all = both;
+                        true
+                    })
+                })
+            })
+        })
     }
 
     /// Sorts `vals` as TLC does, one after the other: which two it compares says whether a set of values of
@@ -1439,7 +1427,11 @@ mod tests {
         let vals = Values::new();
         let function = |names: &[Val], v: Val| vals.fun(vals.sorted_set(names), &vec![v; names.len()]);
         let (a, b, one, two) = (vals.str("a"), vals.str("b"), vals.int(1), vals.int(2));
+        let model = vals.model("m");
         let odd = [
+            function(&[model], one),
+            function(&[vals.int(0)], one),
+            model,
             function(&[a, b], one),
             function(&[a], one),
             function(&[two], one),
@@ -1476,6 +1468,47 @@ mod tests {
             }
         }
         assert!(fine > 300 && failed > 300, "{fine} {failed}");
+    }
+
+    /// Records whose fields fit can all be compared, and those that aren't sure to be are sorted as TLC does it.
+    #[test]
+    fn records_that_fit_can_be_compared() {
+        let vals = Values::new();
+        let [a, b, c] = ["a", "b", "c"].map(|name| vals.str(name));
+        let (one, model) = (vals.int(1), vals.model("m"));
+        let field = |n: usize| {
+            let small = vals.int(i32::try_from(n * 37 % 11).unwrap_or(0));
+            [small, model, vals.seq(&[small]), vals.seq(&[a]), a, vals.sorted_set(&[small]), vals.sorted_set(&[model])][n % 7]
+        };
+        let doms: [&[Val]; 6] = [&[a], &[b], &[a, b], &[a, c], &[model], &[one, vals.int(3)]];
+        let (mut fit, mut failed) = (0, 0);
+        for seed in 0..20_000_usize {
+            // Few kinds of fields and of names in each, or hardly any would fit.
+            let pick = |n: usize, of: usize| (seed / 7 + n * (seed % 13 + 1)) * 31 % 101 % of;
+            let (kinds, names) = (seed % 3 + 1, seed / 3 % 6 + 1);
+            let all: Vec<Val> = (0..17 + seed % 20)
+                .map(|n| {
+                    let dom = doms[pick(n, names)];
+                    let values = |at: usize| field(seed % 7 + 7 * (n + at) + pick(n + at, kinds));
+                    vals.fun(vals.set(&mut dom.to_vec()).unwrap_or(EMPTY_SET), &(0..dom.len()).map(values).collect::<Vec<_>>())
+                })
+                .collect();
+            if vals.records_fit(&all) {
+                fit += 1;
+                for (&x, &y) in all.iter().zip(all.iter().rev()).chain(all.iter().zip(&all[1..])) {
+                    assert!(vals.cmp(x, y).is_ok() && vals.cmp(y, x).is_ok(), "{} {}", vals.show(x), vals.show(y));
+                }
+            }
+            let (mut sorted, mut inserted) = (all.clone(), all);
+            let (one_way, other_way) = (vals.sort(&mut sorted), vals.insert_each(&mut inserted));
+            assert_eq!(one_way.is_ok(), other_way.is_ok(), "{seed}");
+            if one_way.is_ok() {
+                assert_eq!(sorted, inserted, "{seed}");
+            } else {
+                failed += 1;
+            }
+        }
+        assert!(fit > 1000 && failed > 1000, "{fit} {failed}");
     }
 
     /// The shapes that a thread remembers are each of one value: with more values than it has room for, and with other
