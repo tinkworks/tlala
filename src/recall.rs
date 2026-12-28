@@ -175,7 +175,7 @@ struct Living {
     asked: u32,
     missed: u32,
     /// How many elements were passed over.
-    saved: u32,
+    saved: u64,
     /// How many more times it isn't asked, if it took longer than it saved, and how often that happened.
     rest: u32,
     rests: u32,
@@ -201,7 +201,7 @@ impl Living {
             return false;
         }
         if self.asked >= limit::piece() {
-            if u64::from(self.saved) < u64::from(self.asked) * 2 + u64::from(self.missed) * 8 {
+            if self.saved < u64::from(self.asked) * 2 + u64::from(self.missed) * 8 {
                 self.forget();
                 self.rest = limit::rest() << self.rests.min(8);
                 self.rests += 1;
@@ -1340,7 +1340,7 @@ impl Memory {
             limit::PASSED_OVER.set(limit::PASSED_OVER.get() + 1);
             let (from, to) = living.lists[n as usize];
             living.asked += 1;
-            living.saved += small(all.len()) - (to - from);
+            living.saved += all.len() as u64 - u64::from(to - from);
             for &one in &living.elems[from as usize..to as usize] {
                 missed += self.go_for(p, w, here, i, one, found)?;
             }
@@ -2231,13 +2231,15 @@ mod tests {
                 compare(&p, 300, &format!("{config} live {}", limits.live), false, &mut reached);
             }
             // Those that are looked up together are soon looked up apart: only then is one done by element.
-            limit::NOW.set(Limits { live: 1, ..LIMITS });
-            compare(&p, 300, &format!("{config} by element"), true, &mut forced);
+            for most in [LIMITS.most, 1 << 10, 1 << 8] {
+                limit::NOW.set(Limits { live: 1, most, ..LIMITS });
+                compare(&p, 300, &format!("{config} by element, at most {most}"), true, &mut forced);
+            }
         }
         limit::NOW.set(LIMITS);
         assert!(specs > 80, "{specs}");
         assert!(reached.by_element > 0 && reached.passed_over > 0, "{reached:?}");
-        assert!(forced.by_element > reached.by_element && forced.failed > 0, "{forced:?}");
+        assert!(forced.by_element > reached.by_element && forced.failed > 0 && forced.forgotten > 0, "{forced:?}");
     }
 
     /// The same on other specs: `TLALA_DIFF` names a file of `spec config` lines, `TLALA_DIFF_STATES` how
