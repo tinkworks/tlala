@@ -101,6 +101,8 @@ pub(crate) struct Worker {
     /// anywhere else, what fails for being too large may be passed over for something else that is found, and going
     /// through it could take forever. And not [`early`](Worker::early).
     narrows: bool,
+    /// Whether it works out `Init`, [`early`](Worker::early) or not. What is known there may come of what only it can work out.
+    initial: bool,
     /// Why arguments that are in use failed.
     failed: Vec<Arc<Fault>>,
     /// Why the constant definitions that can't be written out have no value, by their number.
@@ -171,6 +173,7 @@ impl Worker {
             depth: 0,
             through: 0,
             narrows: false,
+            initial: false,
             failed: Vec::new(),
             constants: HashMap::new(),
             named: ActId::MAX,
@@ -244,6 +247,7 @@ impl Worker {
         self.depth = 0;
         self.through = 0;
         self.narrows = false;
+        self.initial = false;
         self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
@@ -272,6 +276,7 @@ impl Program {
         w.enter(root.frame);
         w.state.fill(UNSET);
         w.narrows = true;
+        w.initial = true;
         self.act::<true>(w, root.id, None, &mut |w| {
             self.whole(&w.state, "Init")?;
             found(w)
@@ -1872,8 +1877,8 @@ impl Program {
                 Input::Prime(v) => w.next[v as usize],
             };
         }
-        // `Init` has answers that can't be worked out elsewhere: see `Worker::narrows`. What is noted is a larger number.
-        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { u64::from(w.narrows) };
+        // The answers of `Init` are its own. What is noted is a larger number.
+        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { u64::from(w.initial) };
         if w.memo.is_empty() {
             w.memo = vec![Remembered { memo: u32::MAX, noted: 0, inputs: [UNSET; INPUTS], value: UNSET }; REMEMBERED];
         }

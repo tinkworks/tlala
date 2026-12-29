@@ -13,7 +13,8 @@ fn check(spec: &Path, config: &Path, more: &[&str]) -> Output {
     if let Some(folder) = spec.parent().filter(|f| f.is_absolute()) {
         run.current_dir(folder);
     }
-    run.arg("check").arg(spec).arg("--config").arg(config).args(["--workers", "2"]).args(more).output().expect("run tlala")
+    let workers: &[_] = if more.contains(&"--workers") { &[] } else { &["--workers", "2"] };
+    run.arg("check").arg(spec).arg("--config").arg(config).args(workers).args(more).output().expect("run tlala")
 }
 
 /// Writes a module and its config to a folder of the test's own, and checks it.
@@ -492,6 +493,24 @@ fn an_answer_that_only_init_can_work_out_stays_there() {
         Init == x \\in 1..3 /\\ y = 0 /\\ Has(x)\nNext == x' = x /\\ y' = y + 1 /\\ y < 3\nInv == y = 3 => Has(x)\n====\n"
     );
     let out = check_text("answer-of-init", &spec, "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
+    assert!(out.status.code() == Some(5) && text(&out).contains("too many elements"), "{}", text(&out));
+}
+
+/// The same where `Init` works it out for an argument: that is done early, and reads what was there before.
+#[test]
+fn an_answer_that_init_works_out_early_stays_there() {
+    let spec = format!(
+        "{HEAD}VARIABLES x, y\nHas(n) == \\E T \\in {{U \\in SUBSET (1..40) : U \\subseteq 1..n}} : Cardinality(T) = n\n\
+        RECURSIVE G(_, _)\nG(b, n) == IF n = 0 THEN b ELSE G(b, n - 1)\n\
+        Init == x \\in 1..3 /\\ y = 0 /\\ LET S == Has(x) IN S /\\ G(\\E i, j \\in 1..3 : S /\\ i + j > 2, 1)\n\
+        Next == x' = x /\\ y' = y + 1 /\\ y < 2\nInv == y = 2 => \\E i, j \\in 1..3 : Has(x) /\\ i + j > 2\n====\n"
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-answer-of-init-early");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    std::fs::write(&tla, spec).expect("write the spec");
+    std::fs::write(&cfg, "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n").expect("write the config");
+    let out = check(&tla, &cfg, &["--workers", "1"]);
     assert!(out.status.code() == Some(5) && text(&out).contains("too many elements"), "{}", text(&out));
 }
 

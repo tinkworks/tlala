@@ -576,3 +576,4 @@ Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"non
 (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])) = (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]))	error
 ToString(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
 ToString([a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]])	error
+[p \in 1..3 |-> LET RECURSIVE A(_), B(_) A(n) == IF n = 0 THEN p = 1 ELSE \E i, j \in 1..2 : A(n - 1) /\ i + j > 2 B(n) == IF n = 0 THEN p = 2 ELSE \E i, j \in 1..2 : B(n - 1) /\ i + j > 2 IN <<A(2), B(2)>>]	<<<<TRUE, FALSE>>, <<FALSE, TRUE>>, <<FALSE, FALSE>>>>
