@@ -49,10 +49,10 @@ const DEEPEST: usize = 100;
 /// It also refuses a set with a record and a function that isn't one, unless one of them is empty, and a set with functions of one
 /// size where the arguments of one start with a model value and those of another with a number, as tlala can't always compare those.
 ///
-/// Some sets are written that `tlala trace` may not read: records or other functions with the same arguments, whose values for one
-/// of them are of kinds that can't be compared, such as a number and a string. Whether those can be put in order depends on which
-/// argument comes first, and so on the order of the names in the specification, or of the model values in the config. If they can't, it is an
-/// error that names the line, never a wrong answer.
+/// Some sets are written that `tlala trace` may not read: records or other functions of one size that share an argument, whose
+/// values for it are of kinds that can't be compared, such as a number and a string. Whether those can be put in order depends on
+/// which argument comes first, and so on the order of the names and model values: in the specification or the config, or, for a
+/// name that neither has, where the run first writes it. If they can't, it is an error that names the line, never a wrong answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
