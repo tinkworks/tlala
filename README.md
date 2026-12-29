@@ -376,6 +376,9 @@ are the same but for the names.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
 `LET` or an argument like `x + TLCGet(1)` in a condition of `Init`, an argument of a recursive operator in an `ENABLED` or a
 prime, and an argument that is itself a part of an action after another way of an `IF`, `\/` or `\E` used its value.
+What is random in `Next` is picked as often as in TLC: once for all steps in a constant argument or set that `Next` reaches through `\/`, `\E`, `LET` and
+definitions alone (`Next == Step(RandomElement(S))`), and in each step elsewhere. TLC works such arguments out before the first state, and tlala when a step first
+needs them, which shows only if one prints.
 
 | | tlala | tlx 0.3.2 (`-tlc`) |
 |---|---:|---:|

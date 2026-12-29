@@ -10,7 +10,7 @@ use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sy
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 /// An argument whose value couldn't be worked out, an error only if it is read, as in TLC: from here on, by its
 /// number in [`Worker::failed`].
@@ -468,6 +468,16 @@ impl Program {
                         return Err(e);
                     }
                 }
+            }
+            Op::OnceEach(i) => {
+                let by = kids[1..].iter().map(|&k| self.eval(w, k)).collect::<Out<Box<[Val]>>>()?;
+                let known = || self.once_each[i as usize].lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(&v) = known().get(&by) {
+                    return Ok(v);
+                }
+                // Another thread may have come first: its value is the one. The part may ask for this same node of others.
+                let v = self.eval(w, kids[0])?;
+                *known().entry(by).or_insert(v)
             }
             Op::Memo(m) => return self.remembered(w, m, kids[0]),
             Op::Let(s) => {

@@ -19,7 +19,7 @@ use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// What a name stands for.
 #[derive(Clone)]
@@ -195,7 +195,8 @@ const PRIMES: u8 = 2;
 const TEMPORAL: u8 = 4;
 /// A prime under an `ENABLED`: of a parameter, it is still of the argument.
 const ENABLED_PRIMES: u8 = 8;
-/// It reads a register (`TLCGet`), which a step may change: not the same each time, though it reads no variable.
+/// It reads or sets a register (`TLCGet`, `TLCSet`): not the same each time, though it reads no variable. TLC can do neither
+/// before the first state, so it is no constant.
 const REGISTERS: u8 = 16;
 
 fn uses_registers(p: &Program, t: &Temporal) -> bool {
@@ -251,7 +252,7 @@ struct Compiler<'t> {
     /// The same for operators that are steps, or with `true` states of an `Init`.
     step_funcs: HashMap<(Key, bool, Option<usize>), u32>,
     /// The constant definitions: each is worked out once.
-    constants: HashMap<Key, (u32, u32)>,
+    constants: HashMap<Key, (Op, u32)>,
     /// The context of each standard module.
     standard: HashMap<&'t str, usize>,
     /// The definitions that each module sees, by its tree and number.
@@ -344,6 +345,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         memos: Vec::new(),
         kept_as: Vec::new(),
         once: Vec::new(),
+        once_each: Vec::new(),
         texts: Vec::new(),
         vars: Vec::new(),
         mapped: 0,
@@ -485,7 +487,7 @@ impl<'t> Compiler<'t> {
         self.p.init = self.root(|c| c.one_by_one(&init, true))?;
         if let Some((e, s)) = next.first() {
             self.next = Some(self.behind(*e, s)?);
-            self.p.next = Some(self.root(|c| c.act(*e, s, false, true))?);
+            self.p.next = Some(self.root(|c| c.act_in(*e, s, false, true, Some(Vec::new())))?);
         }
 
         self.given = None;
@@ -1415,7 +1417,7 @@ impl<'t> Compiler<'t> {
         } else if self.leveling {
             c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)))
         } else {
-            let (inside, lets) = self.arguments(&c, &args, scope, false)?;
+            let (inside, lets) = self.arguments(&c, &args, scope, false, None)?;
             if lets.is_empty() {
                 inside
             } else if let Some(keep) = &mut keep {
@@ -1475,7 +1477,7 @@ impl<'t> Compiler<'t> {
         let inside = if self.leveling {
             of.params.iter().fold(of.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)))
         } else {
-            let (inside, lets) = self.arguments(&of, args, scope, false)?;
+            let (inside, lets) = self.arguments(&of, args, scope, false, None)?;
             if !lets.is_empty() {
                 return unread();
             }
@@ -1616,7 +1618,7 @@ impl<'t> Compiler<'t> {
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
             Bind::Def(g) => return self.global_level(g),
-            Bind::Builtin(Builtin::Lib(Lib::TlcGet)) => REGISTERS | UNSTEADY,
+            Bind::Builtin(Builtin::Lib(Lib::TlcGet | Lib::TlcSet)) => REGISTERS | UNSTEADY,
             Bind::Builtin(Builtin::Lib(l)) if !l.is_steady() => UNSTEADY,
             _ => 0,
         })
@@ -2184,7 +2186,7 @@ impl<'t> Compiler<'t> {
                 self.reach(*frame, *node)?
             }
             Bind::Op(c) => {
-                let (inside, lets) = self.arguments(c, args, scope, false)?;
+                let (inside, lets) = self.arguments(c, args, scope, false, None)?;
                 if self.copying.len() > 200 {
                     return fault("an operator that takes an operator uses itself: that can't be checked yet");
                 }
@@ -2278,7 +2280,14 @@ impl<'t> Compiler<'t> {
 
     /// The scope of an operator's body with these arguments, and the slots that keep their values. `init` is
     /// whether the body is a part of an `Init` (see [`Compiler::kept`]).
-    fn arguments(&mut self, c: &Closure<'t>, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<(Scope<'t>, Vec<u32>)> {
+    fn arguments(
+        &mut self,
+        c: &Closure<'t>,
+        args: &[ExprId],
+        scope: &Scope<'t>,
+        init: bool,
+        apart: Option<&[NodeId]>,
+    ) -> Out<(Scope<'t>, Vec<u32>)> {
         if args.len() != c.params.len() {
             return fault(format!("{} arguments for an operator that takes {}", args.len(), c.params.len()));
         }
@@ -2295,11 +2304,38 @@ impl<'t> Compiler<'t> {
                 let valued = self.valued.len();
                 let node = self.expr(e, scope)?;
                 self.valued.truncate(valued);
-                self.kept(node, of, init, &mut lets)
+                match apart {
+                    Some(around) if self.unsteady[node as usize] => Bind::Node(self.frame(), self.for_all_steps(node, around)),
+                    _ => self.kept(node, of, init, &mut lets),
+                }
             };
             inside = inside.with(name, bind);
         }
         Ok((inside, lets))
+    }
+
+    /// `apart` if each of `all` is a constant, which TLC then works out where it takes `Next` apart. Before the first state
+    /// there are no registers, so one that reads or sets one fails there and is worked out in each step.
+    fn constants_apart(&mut self, apart: Option<Vec<NodeId>>, all: &[ExprId], scope: &Scope<'t>) -> Out<Option<Vec<NodeId>>> {
+        if apart.is_some() {
+            for &e in all {
+                if self.level(e, scope)? & !UNSTEADY != 0 {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(apart)
+    }
+
+    /// `node`, which is a constant, with one value for all steps, or one for each choice of the `\E`s `around` it.
+    fn for_all_steps(&mut self, node: NodeId, around: &[NodeId]) -> NodeId {
+        if !self.unsteady[node as usize] {
+            return node;
+        }
+        self.p.once_each.push(Mutex::default());
+        let one = self.node(Op::OnceEach(crate::lexer::small(self.p.once_each.len() - 1)), &[&[node], around].concat());
+        self.unsteady[one as usize] = false;
+        one
     }
 
     /// Binds a name to `node`, whose value is kept in a slot unless it is there already. An `Init` gives its
@@ -2789,12 +2825,19 @@ impl<'t> Compiler<'t> {
         if args.is_empty() && !inner && !matches!(self.tree(g.tree)[def.body], Expr::Num(_) | Expr::Str(_) | Expr::Bool(_)) {
             if let Some(&(once, func)) = self.constants.get(&key(g)) {
                 let call = self.node(Op::Call(func), &[]);
-                return Ok(self.node(Op::Once(once), &[call]));
+                return Ok(self.node(once, &[call]));
             }
-            if self.bind_level(&Bind::Def(g.clone()))? & !UNSTEADY == 0 {
+            let level = self.bind_level(&Bind::Def(g.clone()))?;
+            if level & !UNSTEADY == 0 {
                 let func = self.new_func(name, 0);
-                self.p.once.push(OnceLock::new());
-                let once = crate::lexer::small(self.p.once.len() - 1);
+                // Whether something is in an [`Op::Once`] is asked of the set inside: a random one would be another each time.
+                let once = if level == UNSTEADY {
+                    self.p.once_each.push(Mutex::default());
+                    Op::OnceEach(crate::lexer::small(self.p.once_each.len() - 1))
+                } else {
+                    self.p.once.push(OnceLock::new());
+                    Op::Once(crate::lexer::small(self.p.once.len() - 1))
+                };
                 self.constants.insert(key(g), (once, func));
                 let copying = std::mem::take(&mut self.copying);
                 self.enter(0, 0);
@@ -2805,7 +2848,7 @@ impl<'t> Compiler<'t> {
                 let f = &mut self.p.funcs[func as usize];
                 (f.body, f.frame) = (body?, frame);
                 let call = self.node(Op::Call(func), &[]);
-                return Ok(self.node(Op::Once(once), &[call]));
+                return Ok(self.node(once, &[call]));
             }
         }
         if let Some(made) = self.recursive_function(g, scope)? {
@@ -2831,7 +2874,7 @@ impl<'t> Compiler<'t> {
             }
             let body = if def.fn_bounds.is_empty() { Body::Expr(def.body) } else { Body::Function(g.def) };
             let c = Closure { params: params(t, def), body, scope: inside };
-            let (inside, lets) = self.arguments(&c, args, scope, false)?;
+            let (inside, lets) = self.arguments(&c, args, scope, false, None)?;
             self.copying.push(key(g));
             let node = self.body(body, &inside);
             self.copying.pop();
@@ -3194,11 +3237,18 @@ impl<'t> Compiler<'t> {
     /// The steps `e` describes, or with `init` its states. On the `spine`, from `Next` through what it
     /// chooses between, the names of definitions are kept for counterexamples.
     fn act(&mut self, e: ExprId, scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
+        self.act_in(e, scope, init, spine, None)
+    }
+
+    /// The same, where TLC may take `Next` apart before the first state. If it does, `apart` has the slots of the `\E`s
+    /// around. There TLC works out the sets of an `\E`, and arguments, that are constants: what is random in one is picked
+    /// once for all steps.
+    fn act_in(&mut self, e: ExprId, scope: &Scope<'t>, init: bool, spine: bool, apart: Option<Vec<NodeId>>) -> Out<ActId> {
         let at = (crate::lexer::small(scope.tree), self.tree(scope.tree).at(e));
         let before = std::mem::replace(&mut self.at, at);
         // As in TLC, once each variable has a value the rest is one condition: `x' = 1 /\ (A \/ B)` is one step.
         let done = self.enabled.is_none() && self.given.is_some_and(|g| g.count_ones() as usize == self.p.vars.len());
-        let make = |c: &mut Self| if done { c.guard(e, scope) } else { c.act_here(e, scope, init, spine) };
+        let make = |c: &mut Self| if done { c.guard(e, scope) } else { c.act_here(e, scope, init, spine, apart) };
         let act = self.deeper(make).map_err(|mut err| {
             err.at.get_or_insert(at);
             err
@@ -3208,7 +3258,7 @@ impl<'t> Compiler<'t> {
     }
 
     #[expect(clippy::too_many_lines, reason = "an arm for each kind of expression")]
-    fn act_here(&mut self, e: ExprId, scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
+    fn act_here(&mut self, e: ExprId, scope: &Scope<'t>, init: bool, spine: bool, apart: Option<Vec<NodeId>>) -> Out<ActId> {
         let t = self.tree(scope.tree);
         match t[e] {
             Expr::And(_) | Expr::Infix(Tok::And, ..) => {
@@ -3217,13 +3267,28 @@ impl<'t> Compiler<'t> {
             }
             Expr::Or(_) | Expr::Infix(Tok::Or, ..) => {
                 let any = self.chain(Tok::Or, e, scope.tree);
-                let any = any.into_iter().map(|e| self.act(e, scope, init, spine)).collect::<Out<Vec<_>>>()?;
+                let any = any.into_iter().map(|e| self.act_in(e, scope, init, spine, apart.clone())).collect::<Out<Vec<_>>>()?;
                 Ok(self.add_act(Act::Any(any)))
             }
             Expr::Exists(bounds, body) => {
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
-                let Some((first, sets, inside)) = self.bounds(&bounds, scope)? else { return self.guard(e, scope) };
-                let body = self.act(body, &inside, init, spine)?;
+                let Some((first, mut sets, inside)) = self.bounds(&bounds, scope)? else { return self.guard(e, scope) };
+                let of: Vec<ExprId> = bounds.iter().filter_map(|b| b.set).collect();
+                let mut apart = self.constants_apart(apart, &of, scope)?;
+                if let Some(around) = &mut apart {
+                    // `\E x, y \in S` has the set once.
+                    let mut done: Vec<(NodeId, NodeId)> = Vec::new();
+                    for set in &mut sets {
+                        let one = done.iter().find(|d| d.0 == *set).map(|d| d.1);
+                        let one = one.unwrap_or_else(|| self.for_all_steps(*set, around));
+                        done.push((*set, one));
+                        *set = one;
+                    }
+                    for i in 0..sets.len() {
+                        around.push(self.node(Op::Slot(first + crate::lexer::small(i)), &[]));
+                    }
+                }
+                let body = self.act_in(body, &inside, init, spine, apart)?;
                 let body = self.guarded(&bounds, first, scope, body);
                 Ok(self.add_act(Act::Exists(first, sets, body)))
             }
@@ -3263,10 +3328,10 @@ impl<'t> Compiler<'t> {
             }
             Expr::Let(defs, body) => {
                 let (inside, lets) = self.let_scope(defs, scope, true, init)?;
-                let body = self.act(body, &inside, init, spine)?;
+                let body = self.act_in(body, &inside, init, spine, apart)?;
                 Ok(self.let_act(&lets, body))
             }
-            Expr::Label(_, a) => self.act(a, scope, init, spine),
+            Expr::Label(_, a) => self.act_in(a, scope, init, spine, apart),
             // As TLC: where `a` is false there is one way, which says nothing, and else the ways of `b`.
             Expr::Infix(Tok::Implies, a, b) => {
                 let c = self.expr(a, scope)?;
@@ -3319,21 +3384,21 @@ impl<'t> Compiler<'t> {
                     return self.guard(e, scope);
                 }
                 let of = self.resolve(e, scope)?;
-                self.act_used(e, of, &[], scope, init, spine)
+                self.act_used(e, of, &[], scope, (init, spine, apart))
             }
             Expr::Call(head, args) => {
                 let args: Vec<ExprId> = t.list(args).collect();
                 let of = self.resolve(head, scope)?;
-                self.act_used(e, of, &args, scope, init, spine)
+                self.act_used(e, of, &args, scope, (init, spine, apart))
             }
             // An operator of the spec's own, as `a ++ b`.
             Expr::Infix(op, a, b) if self.is_own(op, scope) => {
                 let of = self.symbol(op, scope)?;
-                self.act_used(e, of, &[a, b], scope, init, spine)
+                self.act_used(e, of, &[a, b], scope, (init, spine, apart))
             }
             Expr::Prefix(op, a) | Expr::Postfix(op, a) if self.is_own(op, scope) => {
                 let of = self.symbol(op, scope)?;
-                self.act_used(e, of, &[a], scope, init, spine)
+                self.act_used(e, of, &[a], scope, (init, spine, apart))
             }
             _ => self.guard(e, scope),
         }
@@ -3424,13 +3489,25 @@ impl<'t> Compiler<'t> {
     }
 
     /// The use `e` of what `of` is, with these arguments.
-    fn act_used(&mut self, e: ExprId, of: Bind<'t>, args: &[ExprId], scope: &Scope<'t>, init: bool, spine: bool) -> Out<ActId> {
+    fn act_used(
+        &mut self,
+        e: ExprId,
+        of: Bind<'t>,
+        args: &[ExprId],
+        scope: &Scope<'t>,
+        (init, spine, apart): (bool, bool, Option<Vec<NodeId>>),
+    ) -> Out<ActId> {
         match of {
             Bind::Def(g) => {
                 let of = self.tree(g.tree);
                 let def = &of[g.def];
                 let name = of.name(def.name);
                 if !def.fn_bounds.is_empty() {
+                    return self.guard(e, scope);
+                }
+                // TLC works out a definition that is a constant before the first state, so what is random in one is the same in
+                // all steps.
+                if def.params.is_empty() && self.global_level(&g)? == UNSTEADY {
                     return self.guard(e, scope);
                 }
                 if self.copying.contains(&key(&g)) {
@@ -3448,14 +3525,19 @@ impl<'t> Compiler<'t> {
                     body: Body::Expr(def.body),
                     scope: Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false },
                 };
-                let (inside, lets) = self.arguments(&c, args, scope, init)?;
+                let mut apart = self.constants_apart(apart, args, scope)?;
+                let (inside, lets) = self.arguments(&c, args, scope, init, apart.as_deref())?;
+                // TLC takes nothing apart in an instance that puts something in place of its module's names.
+                if g.ctx != scope.ctx && self.in_instance.contains(&g.ctx) {
+                    apart = None;
+                }
                 self.copying.push(key(&g));
-                let body = self.act(def.body, &inside, init, spine);
+                let body = self.act_in(def.body, &inside, init, spine, apart);
                 let mut shown = Vec::new();
                 if spine {
                     for &(p, arity) in &c.params {
                         if arity == 0
-                            && let Some(Bind::Lazy(_, node, _)) = self.find(p, &inside)
+                            && let Some(Bind::Lazy(_, node, _) | Bind::Node(_, node)) = self.find(p, &inside)
                         {
                             shown.push((p.to_owned(), node));
                         }
@@ -3470,8 +3552,9 @@ impl<'t> Compiler<'t> {
             }
             Bind::Op(c) => {
                 let Body::Expr(inner) = c.body else { return self.guard(e, scope) };
-                let (inside, lets) = self.arguments(&c, args, scope, init)?;
-                let body = self.act(inner, &inside, init, spine)?;
+                let apart = self.constants_apart(apart, args, scope)?;
+                let (inside, lets) = self.arguments(&c, args, scope, init, apart.as_deref())?;
+                let body = self.act_in(inner, &inside, init, spine, apart)?;
                 Ok(self.let_act(&lets, body))
             }
             Bind::Again(a) if self.is_step(e, scope, init)? => {
