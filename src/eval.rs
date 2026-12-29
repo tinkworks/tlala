@@ -102,6 +102,9 @@ impl Held {
 pub(crate) struct Worker {
     pub(crate) state: Vec<Val>,
     pub(crate) next: Vec<Val>,
+    /// For a step, or an initial state, that is looked for: the value each variable must get, or [`UNSET`] for any. Empty
+    /// where all are asked for.
+    pub(crate) wanted: Vec<Val>,
     slots: Vec<Val>,
     /// Where the frame of the function being evaluated starts in `slots`.
     base: usize,
@@ -184,6 +187,7 @@ impl Worker {
         Self {
             state: vec![UNSET; p.vars.len()],
             next: vec![UNSET; p.vars.len()],
+            wanted: Vec::new(),
             slots: Vec::new(),
             base: 0,
             stack: Vec::new(),
@@ -207,6 +211,11 @@ impl Worker {
             memory: None,
             lately: None,
         }
+    }
+
+    /// The value that is looked for in a variable.
+    fn wants(&self, var: u32) -> Option<Val> {
+        self.wanted.get(var as usize).copied().filter(|&v| v != UNSET)
     }
 
     fn slot(&self, s: u32) -> Val {
@@ -708,6 +717,7 @@ impl Program {
             Op::Enabled(a) => {
                 let next = std::mem::replace(&mut w.next, vec![UNSET; if self.mapped > 0 { VARS } else { self.vars.len() }]);
                 let named = w.named;
+                let wanted = std::mem::take(&mut w.wanted);
                 let noted = std::mem::replace(&mut w.notes.next, false);
                 // What the step around it has changed so far is no change to the next values in here.
                 let changes = std::mem::take(&mut w.notes.changes);
@@ -718,6 +728,7 @@ impl Program {
                 });
                 w.next = next;
                 w.named = named;
+                w.wanted = wanted;
                 w.notes.next = noted;
                 w.notes.changes = changes;
                 done?;
@@ -1075,6 +1086,24 @@ impl Program {
             }
         }
         Ok(vals.sorted_set(&out))
+    }
+
+    /// Whether a set is all integers from one to another, `Nat`, `Int` or `STRING`: a value that can't be compared with
+    /// what is in it isn't in it.
+    fn is_plain(&self, w: &mut Worker, set: NodeId) -> bool {
+        let mark = w.mark();
+        let of = w.early(|w| self.eval(w, set)).inspect_err(|_| w.back(mark));
+        of.is_ok_and(|v| matches!(self.values.as_sym(v), Some(Sym::Range(..) | Sym::Nat | Sym::Int | Sym::Strings)))
+    }
+
+    /// [`Self::is_in`] where an error is caught: what was being worked out is taken off.
+    fn asked_in(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<bool> {
+        let mark = w.mark();
+        let is = w.early(|w| self.is_in(w, v, set));
+        if is.is_err() {
+            w.back(mark);
+        }
+        is
     }
 
     /// Whether `v` is in the set `set` gives, without making the set where its parts say enough.
@@ -2515,6 +2544,15 @@ impl Program {
                     let given = if INIT { given } else { self.next_value(w, *var)? };
                     return Ok(self.is_in(w, given, *n)? && self.then::<INIT>(w, rest, found)?);
                 }
+                // Asking whether one value is in a large set is quicker than going through it. Where that can't be said, as of
+                // a value of another kind, it is gone through.
+                if let Some(v) = w.wants(*var) {
+                    match self.asked_in(w, v, *n) {
+                        Ok(is) => return Ok(is && self.give::<INIT>(w, *var, v, rest, found)?),
+                        Err(_) if self.is_plain(w, *n) => return Ok(false),
+                        Err(_) => {}
+                    }
+                }
                 self.each(w, *n, &mut |p, w, v| p.give::<INIT>(w, *var, v, rest, found))
             }
             Act::Same(var) if !INIT && w.notes.on && w.next[*var as usize] == UNSET => {
@@ -2561,11 +2599,15 @@ impl Program {
             return fault("`A \\cdot B` after a part of the step that gives a variable its value can't be checked yet: put that in B");
         }
         let mut between = Vec::new();
-        self.act::<false>(w, a, None, &mut |w| {
+        // What is looked for is where `b` leads.
+        let wanted = std::mem::take(&mut w.wanted);
+        let done = self.act::<false>(w, a, None, &mut |w| {
             self.whole(&w.next, "the first action of a `\\cdot`")?;
             between.push(w.next.clone());
             Ok(false)
-        })?;
+        });
+        w.wanted = wanted;
+        done?;
         let (from, level) = (w.state.clone(), w.level);
         for state in between {
             (w.state, w.level) = (state, None);
@@ -2629,6 +2671,11 @@ impl Program {
             let given = if INIT { given } else { self.next_value(w, var)? };
             return Ok(self.values.eq(given, v)? && self.then::<INIT>(w, rest, found)?);
         }
+        // Equal values are one, and one of another kind is just not the one that is looked for.
+        if w.wants(var).is_some_and(|wanted| wanted != v) {
+            return Ok(false);
+        }
+        let to = if INIT { &mut w.state } else { &mut w.next };
         to[var as usize] = v;
         let stop = self.then::<INIT>(w, rest, found);
         (if INIT { &mut w.state } else { &mut w.next })[var as usize] = UNSET;

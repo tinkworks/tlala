@@ -1,5 +1,8 @@
 //! Reads JSON as the `Json` module of the `CommunityModules` does: an array is a sequence, an object a record.
 //! TLC also reads what isn't JSON, like `[a, 'b']`, and cuts `1.5` to `1`: both are errors here.
+//!
+//! And reads the states of a run ([`state`]), where an object with one name that starts with `#` is a value that JSON has none
+//! for, as in the Informal Trace Format of Apalache.
 
 use crate::value::{Out, Val, Values, fault};
 use std::collections::HashMap;
@@ -63,9 +66,73 @@ fn value(vals: &Values, j: &Json) -> Out<Val> {
     })
 }
 
+/// A state of a run: the object in `text`, with a value for each variable that it names.
+pub(crate) fn state(vals: &Values, text: &str) -> Result<Vec<(String, Val)>, String> {
+    let mut p = Parser { text, at: 0, once: true };
+    let read = p.value(0).and_then(|j| {
+        p.space();
+        if p.at < text.len() { p.fail("the end") } else { Ok(j) }
+    });
+    match read.map_err(|(_, msg)| msg)? {
+        Json::Object(all) => all
+            .into_iter()
+            .map(|(name, j)| {
+                let v = logged(vals, &j).map_err(|msg| format!("`{name}`: {msg}"))?;
+                Ok((name, v))
+            })
+            .collect(),
+        _ => Err("this isn't a state: expected an object with the names of variables".to_owned()),
+    }
+}
+
+/// The value of a variable in a run.
+fn logged(vals: &Values, j: &Json) -> Result<Val, String> {
+    let each = |all: &[Json]| all.iter().map(|j| logged(vals, j)).collect::<Result<Vec<_>, _>>();
+    let made = match j {
+        Json::Bool(_) | Json::Int(_) | Json::Str(_) => value(vals, j),
+        Json::Array(all) => Ok(vals.seq(&each(all)?)),
+        Json::Object(all) => match all.iter().find(|(name, _)| name.starts_with('#')) {
+            None => vals.fun_of(&all.iter().map(|(name, j)| Ok((vals.str(name), logged(vals, j)?))).collect::<Result<Vec<_>, String>>()?),
+            Some(_) if all.len() > 1 => return Err("a name that starts with `#` must be the only one of its object".to_owned()),
+            Some((name, j)) => match (name.as_str(), j) {
+                ("#set", Json::Array(all)) => vals.set(&mut each(all)?),
+                ("#tup", Json::Array(all)) => Ok(vals.seq(&each(all)?)),
+                ("#model", Json::Str(name)) => Ok(vals.model(name)),
+                ("#bigint", Json::Str(n)) => match n.parse() {
+                    Ok(n) => Ok(vals.int(n)),
+                    Err(_) => return Err(format!("the number {n} isn't written as an integer of 32 bits")),
+                },
+                ("#map", Json::Array(all)) => vals.fun_of(&pairs(vals, all)?),
+                _ => {
+                    return Err(format!(
+                        "`{name}` isn't known like this: expected `#set`, `#tup` or `#map` with an array, or `#model` or `#bigint` with a string"
+                    ));
+                }
+            },
+        },
+    };
+    made.map_err(|e| e.msg)
+}
+
+/// The arguments and values of a function, `[[1, "a"], [2, "b"]]`.
+fn pairs(vals: &Values, all: &[Json]) -> Result<Vec<(Val, Val)>, String> {
+    let mut had = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for j in all {
+        let Json::Array(pair) = j else { return Err("a `#map` has pairs in it: `[argument, value]`".to_owned()) };
+        let [x, to] = pair.as_slice() else { return Err("a `#map` has pairs in it: `[argument, value]`".to_owned()) };
+        let x = logged(vals, x)?;
+        if !had.insert(x) {
+            return Err(format!("a `#map` has two values for {}", vals.show(x)));
+        }
+        out.push((x, logged(vals, to)?));
+    }
+    Ok(out)
+}
+
 /// The one value that `text` holds, or the byte of what is wrong.
 fn parse(text: &str) -> Result<Json, (usize, String)> {
-    let mut p = Parser { text, at: 0 };
+    let mut p = Parser { text, at: 0, once: false };
     let j = p.value(0)?;
     p.space();
     if p.at < text.len() { p.fail("the end") } else { Ok(j) }
@@ -74,6 +141,8 @@ fn parse(text: &str) -> Result<Json, (usize, String)> {
 struct Parser<'t> {
     text: &'t str,
     at: usize,
+    /// Whether a name that an object has twice is an error.
+    once: bool,
 }
 
 type Read<T> = Result<T, (usize, String)>;
@@ -143,6 +212,9 @@ impl Parser<'_> {
                 }
                 let is = self.value(depth + 1)?;
                 if let Some(&at) = places.get(&name) {
+                    if self.once {
+                        return Err((self.at, format!("the name \"{name}\" is twice in one object")));
+                    }
                     all[at].1 = is;
                 } else {
                     places.insert(name.clone(), all.len());
@@ -275,6 +347,42 @@ mod tests {
         assert_eq!(shown("1\n\n  \n{\"a\":2}\r\n3", true), "<<1, [a |-> 2], 3>>");
         assert_eq!(shown("", true), "<<>>");
         assert_eq!(shown(r#"{"b":1,"a":{"c":[]}}"#, false).matches("|->").count(), 3);
+    }
+
+    #[test]
+    fn reads_a_state_of_a_run() {
+        let said = |text: &str| {
+            let vals = Values::new();
+            state(&vals, text).map(|all| all.iter().map(|(name, v)| format!("{name}={}", vals.show(*v))).collect::<Vec<_>>().join(" "))
+        };
+        for (text, is) in [
+            (r#"{"x": 1, "y": "a"}"#, r#"x=1 y="a""#),
+            (r##"{"x": {"#set": [2, 1, 2]}}"##, "x={1, 2}"),
+            (r##"{"x": {"#set": []}, "y": {"#map": []}, "z": {}}"##, "x={} y=<<>> z=<<>>"),
+            (r##"{"x": {"#tup": [1, {"#model": "m1"}]}}"##, "x=<<1, m1>>"),
+            (r##"{"x": {"#map": [[2, "b"], [1, "a"]]}}"##, r#"x=<<"a", "b">>"#),
+            (r##"{"x": {"#map": [["k", {"#bigint": "-7"}]]}}"##, "x=[k |-> -7]"),
+            ("{}", ""),
+        ] {
+            assert_eq!(said(text).as_deref(), Ok(is), "{text}");
+        }
+        for (text, msg) in [
+            ("[1]", "isn't a state"),
+            (r#"{"x": 1"#, "expected `,` or `}`"),
+            (r#"{"x": 1} 2"#, "expected the end"),
+            (r#"{"x": 1, "x": 1}"#, "\"x\" is twice"),
+            (r#"{"x": null}"#, "`null` is no value"),
+            (r##"{"x": {"#set": 1}}"##, "`x`: `#set` isn't known like this"),
+            (r##"{"x": {"#sets": []}}"##, "`#sets` isn't known"),
+            (r##"{"x": {"#set": [], "y": 1}}"##, "must be the only one"),
+            (r##"{"x": {"#set": [1, "a"]}}"##, "compare"),
+            (r##"{"x": {"#map": [[1, 2], [1, 3]]}}"##, "two values for 1"),
+            (r##"{"x": {"#map": [[1]]}}"##, "pairs in it"),
+            (r##"{"x": {"#bigint": "2147483648"}}"##, "32 bits"),
+        ] {
+            let said = said(text);
+            assert!(said.as_ref().is_err_and(|e| e.contains(msg)), "{text}: {said:?}");
+        }
     }
 
     #[test]
