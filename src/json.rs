@@ -418,4 +418,80 @@ mod tests {
         assert!(shown(&deep(1000), false).starts_with("<<<<"));
         assert!(shown(&deep(1002), false).contains("inside each other"));
     }
+
+    /// What `tlala-trace` writes, `tlala trace` reads as the same value, and it refuses what has none.
+    #[test]
+    fn what_is_written_can_be_read() {
+        use tlala_trace::{Run, ToTla, Value};
+        fn draw(random: &mut u64, n: u64) -> u64 {
+            *random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (*random >> 33) % n
+        }
+        fn any(random: &mut u64, depth: u32) -> Value {
+            let many = |random: &mut u64| (0..draw(random, 4)).map(|_| any(random, depth - 1)).collect::<Vec<_>>();
+            let names = ["a", "b", "#set", "", "\u{1}\"\\\u{e9}"];
+            match draw(random, if depth == 0 { 6 } else { 14 }) {
+                0..3 => Value::Int(i128::from(draw(random, 3))),
+                3 => Value::Str(names[usize::try_from(draw(random, 5)).expect("few")].to_owned()),
+                4 => Value::model(["m", "n"][usize::from(draw(random, 2) == 0)]),
+                5 => (draw(random, 2) == 0).to_tla(),
+                6..8 => Value::Seq(many(random)),
+                8..10 => Value::Set(many(random)),
+                10 => Value::record(names.into_iter().zip(many(random))),
+                _ => Value::Fun(many(random).into_iter().map(|x| (x, any(random, depth - 1))).collect()),
+            }
+        }
+        // The value as tlala makes it, with no text between.
+        fn made(vals: &Values, v: &Value) -> Result<Val, String> {
+            let each = |all: &[Value]| all.iter().map(|v| made(vals, v)).collect::<Result<Vec<_>, _>>();
+            let fun = |all: Vec<(Val, Val)>| {
+                let args: std::collections::HashSet<Val> = all.iter().map(|&(x, _)| x).collect();
+                if args.len() < all.len() { Err("an argument twice".to_owned()) } else { vals.fun_of(&all).map_err(|e| e.msg) }
+            };
+            match v {
+                Value::Bool(b) => Ok(Val::bool(*b)),
+                Value::Int(n) => i32::try_from(*n).map(|n| vals.int(n)).map_err(|e| e.to_string()),
+                Value::Str(s) => Ok(vals.str(s)),
+                Value::Model(name) => Ok(vals.model(name)),
+                Value::Seq(all) => Ok(vals.seq(&each(all)?)),
+                Value::Set(all) => vals.set(&mut each(all)?).map_err(|e| e.msg),
+                Value::Record(all) => {
+                    fun(all.iter().map(|(name, v)| Ok((vals.str(name), made(vals, v)?))).collect::<Result<_, String>>()?)
+                }
+                Value::Fun(all) => fun(all.iter().map(|(x, v)| Ok((made(vals, x)?, made(vals, v)?))).collect::<Result<_, String>>()?),
+            }
+        }
+        let write = |v: &Value| {
+            let mut run = Run::new(Vec::new());
+            run.state(&[("x", v.clone())]).map(|()| String::from_utf8(run.into_inner()).expect("text"))
+        };
+        let vals = Values::new();
+        // tlala has strings in the order it met them, and the crate in that of the alphabet.
+        for s in ["", "#set", "\u{1}\"\\\u{e9}", "a", "b"] {
+            vals.str(s);
+        }
+        for s in ["m", "n"] {
+            vals.model(s);
+        }
+        let (mut random, mut refused, mut strict) = (1, 0, 0);
+        for _ in 0..20_000 {
+            let v = any(&mut random, 3);
+            match (write(&v), made(&vals, &v)) {
+                (Ok(line), Ok(is)) => assert_eq!(state(&vals, &line), Ok(vec![("x".to_owned(), is)]), "{v:?}: {line}"),
+                (Err(_), Err(_)) => refused += 1,
+                // Whether these can be compared depends on which is asked first.
+                (Err(e), Ok(_)) if e.to_string().contains("can't compare") => strict += 1,
+                (line, is) => panic!("{v:?}: {line:?}, but {:?}", is.map(|is| vals.show(is))),
+            }
+        }
+        assert!((2_000..15_000).contains(&refused) && strict * 20 < refused, "{refused} {strict}");
+        // As deep as the crate writes, by each form.
+        let forms =
+            [|v| Value::Seq(vec![v]), |v| Value::record([("a", v)]), |v| Value::Set(vec![v]), |v| Value::Fun(vec![(v, 1.to_tla())])];
+        for of in forms {
+            let deep = (0..99).fold(1.to_tla(), |v, _| of(v));
+            assert!(state(&vals, &write(&deep).expect("not too deep")).is_ok());
+            write(&of(deep)).expect_err("too deep");
+        }
+    }
 }

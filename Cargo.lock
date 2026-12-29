@@ -171,7 +171,12 @@ version = "0.1.7"
 dependencies = [
  "clap",
  "tear-pbt",
+ "tlala-trace",
 ]
+
+[[package]]
+name = "tlala-trace"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

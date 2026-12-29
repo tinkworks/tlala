@@ -1,0 +1,12 @@
+[package]
+name = "tlala-trace"
+description = "Writes down a program's states, one JSON line each, for `tlala trace` to check against a TLA+ specification."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "FSL-1.1-ALv2"
+repository = "https://github.com/tinkworks/tlala"
+publish = false
+
+[lints]
+workspace = true

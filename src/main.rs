@@ -379,8 +379,12 @@ fn trace_one(loaded: &Loaded, run: &Path) -> u8 {
             EVALUATION
         }
         Err(trace::Wrong::Broken { line, broken, others }) => {
-            let (what, code) = if broken.step { ("Action property", 13) } else { ("Invariant", 12) };
-            println!("{shown}:{}: Error: {what} {} is violated.", broken.line, broken.name);
+            let (what, how, code) = match broken.what {
+                trace::Asked::Invariant => ("Invariant", "", 12),
+                trace::Asked::First => ("Property", " by the initial state", 13),
+                trace::Asked::Step => ("Action property", "", 13),
+            };
+            println!("{shown}:{}: Error: {what} {} is violated{how}.", broken.line, broken.name);
             print(&broken.state);
             if others {
                 println!(

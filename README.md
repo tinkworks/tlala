@@ -156,6 +156,18 @@ Closest to it is Up(by = 1), but for:
 | `{"#model": "r1"}` | the model value `r1` of the config |
 | `{"#bigint": "7"}` | `7`, still of 32 bits |
 
+A Rust program writes such a file with the crate `tlala-trace` ([`crates/tlala-trace`](crates/tlala-trace/src/lib.rs)), which has no
+dependencies. It isn't on crates.io yet:
+
+```toml
+tlala-trace = { git = "https://github.com/tinkworks/tlala" }
+```
+
+```rust
+let mut run = tlala_trace::Run::create("target/runs/lease.ndjson")?;
+run.state(&[("holder", self.holder.to_tla()), ("waiting", self.waiting.to_tla())])?; // first, and after each step
+```
+
 All but `#model` are written as in Apalache's [Informal Trace Format](https://apalache-mc.org/docs/adr/015adr-trace.html).
 
 - **A variable may be left out**, one that the program doesn't have, say, but then in every line, and the answer names it. Such a line stands
@@ -169,7 +181,7 @@ All but `#model` are written as in Apalache's [Informal Trace Format](https://ap
 - A spec that uses `TLCGet`, `TLCSet` or the time, or picks values at random, is refused by name.
 
 Exit codes: 0 every run keeps to the spec; 15 a run has a state that the spec doesn't allow; 16 a run without a state; 10, 12 and 13 an
-assumption, an invariant or an action property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
+assumption, an invariant or a property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
 error in the spec or the config; 2 to 5 as for `check`. With several runs it is the highest of theirs.
 
 ## Prove
@@ -337,8 +349,7 @@ which is one more JVM run.
   and the same number of distinct states as TLC. Built: `tlala check`.
 - **Trace validation**: a program logs its states, and tlala checks
   each logged step against the specification's next-state relation. A model says what a design
-  promises; this says whether the code that ships keeps it on the runs it had. Built: `tlala trace`. A small crate that
-  writes the log for a Rust program isn't built yet.
+  promises; this says whether the code that ships keeps it on the runs it had. Built: `tlala trace`, and the crate `tlala-trace` that writes the log.
 
 - **Model tests from a spec**: [tear](https://github.com/anomalyco/tear) generates runs of the spec's
   actions, drives the Rust implementation through them, and checks it against the spec after every

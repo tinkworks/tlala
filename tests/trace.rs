@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use tlala_trace::{Run, ToTla, Value};
 
 /// Writes a spec, its config and runs to a folder of the test's own, and checks the runs.
 fn trace(test: &str, spec: &str, config: &str, runs: &[&str]) -> (Option<i32>, String) {
@@ -229,6 +230,70 @@ fn a_run_of_a_target_spec() {
     assert!(code == Some(15) && said.contains("1.ndjson:5:"), "{code:?} {said}");
 }
 
+/// A log that gives receipts, as mek's does in `Provenance.tla`. With `early`, it gives one before a witness has cosigned the log.
+struct Log {
+    sent: Vec<Value>,
+    entries: Vec<Value>,
+    cosigned: usize,
+    receipts: Vec<Value>,
+    early: bool,
+}
+
+impl Log {
+    fn write(&self, run: &mut Run<Vec<u8>>) {
+        let vars = [
+            ("sent", Value::set(self.sent.iter().cloned())),
+            ("log", self.entries.to_tla()),
+            ("wview", self.entries[..self.cosigned].to_tla()),
+            ("receipts", Value::set(self.receipts.iter().cloned())),
+        ];
+        run.state(&vars).expect("a state that can be written");
+    }
+
+    fn send(&mut self, id: &str, line: &str) {
+        self.sent.push(Value::record([("id", Value::model(id)), ("line", Value::model(line))]));
+    }
+
+    fn submit(&mut self, id: &str, line: &str) {
+        self.entries.push(Value::record([("change", Value::model("c1")), ("rid", Value::model(id)), ("line", Value::model(line))]));
+    }
+
+    fn receipt(&mut self, i: usize) {
+        if i < self.cosigned || self.early {
+            self.receipts.push(Value::record([("idx", (i + 1).to_tla()), ("entry", self.entries[i].clone())]));
+        }
+    }
+}
+
+/// What `tlala-trace` writes is what `tlala trace` reads, and finds the mistake of a program in. How much was rewritten isn't in the run.
+#[test]
+fn a_run_that_a_program_writes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
+    let spec = std::fs::read_to_string(dir.join("Provenance.tla")).expect("the spec").replace("MODULE Provenance", "MODULE T");
+    let config = std::fs::read_to_string(dir.join("Provenance.cfg")).expect("the config");
+    let run = |early| {
+        let mut run = Run::new(Vec::new());
+        let mut log = Log { sent: Vec::new(), entries: Vec::new(), cosigned: 0, receipts: Vec::new(), early };
+        log.write(&mut run);
+        log.send("r1", "a");
+        log.write(&mut run);
+        log.submit("r1", "a");
+        log.write(&mut run);
+        log.receipt(0);
+        log.write(&mut run);
+        log.cosigned = 1;
+        log.write(&mut run);
+        log.receipt(0);
+        log.write(&mut run);
+        String::from_utf8(run.into_inner()).expect("text")
+    };
+    let (code, said) = trace("written", &spec, &config, &[&run(false)]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("6 states, 5 steps, 1 without a change") && said.contains("nothing about rewrites"), "{said}");
+    let (code, said) = trace("written-early", &spec, &config, &[&run(true)]);
+    assert!(code == Some(15) && said.contains("1.ndjson:4: Error: the spec allows no such step."), "{code:?} {said}");
+}
+
 /// A spec of `x`, which the run has, and `h`, which it may not.
 fn two(test: &str, defs: &str, config: &str, run: &str) -> (Option<i32>, String) {
     let spec = format!("---- MODULE T ----\nEXTENDS Integers\nVARIABLES x, h\n{defs}\n====\n");
@@ -255,6 +320,35 @@ P == [][x = 1 => h # 2]_<<x, h>>";
     assert!(code == Some(12) && said.contains("up to line 2"), "{code:?} {said}");
     let codes = [11, 12, 13].map(|last| two("one", defs, "INVARIANT I\nPROPERTY P\n", &run(last)).0);
     assert_eq!(codes, [Some(12), Some(13), Some(0)]);
+}
+
+/// An error on a behavior that breaks an invariant anyway is passed over while another behavior fits.
+#[test]
+fn an_error_after_something_is_broken() {
+    let defs = "Init == x = 0 /\\ h \\in {0, 1}\nNext == x' = 10 \\div h /\\ h' = h\nI == h = 1";
+    let run = |last: u32| format!("{{\"x\": 0}}\n{{\"x\": {last}}}\n");
+    assert_eq!(two("error", defs, "INVARIANT I\n", &run(10)).0, Some(0));
+    // No behavior is left, and the one that failed might have been it.
+    let (code, said) = two("error", defs, "INVARIANT I\n", &run(9));
+    assert!(code == Some(5) && said.contains("1.ndjson:2: Error:"), "{code:?} {said}");
+}
+
+/// Of the behaviors that break something, the one that goes the furthest is shown, also where several lead to one state.
+#[test]
+fn the_behavior_that_goes_the_furthest() {
+    let defs = "Init == x = 0 /\\ h \\in {1, 2}
+Next == x = 0 /\\ ((h = 1 /\\ h' = 2 /\\ x' = 0) \\/ (h = 2 /\\ h' = 0 /\\ x' = 1))
+I == h # 2";
+    let (code, said) = two("furthest", defs, "INVARIANT I\n", "{\"x\": 0}\n{\"x\": 0}\n{\"x\": 1}\n");
+    assert!(code == Some(12) && said.contains("1.ndjson:2: Error: Invariant I is violated."), "{code:?} {said}");
+}
+
+/// A property may say something of the first state.
+#[test]
+fn a_property_of_the_first_state() {
+    let defs = "Init == x \\in 0..1 /\\ h = 0\nNext == x' = x + 1 /\\ h' = h\nQ == x = 0 /\\ [][x' > x]_x";
+    let codes = [0, 1].map(|x| two("first", defs, "PROPERTY Q\n", &format!("{{\"x\": {x}}}\n{{\"x\": {}}}\n", x + 1)).0);
+    assert_eq!(codes, [Some(0), Some(13)]);
 }
 
 /// Two states before lead to the same one, and an action property holds of the step from the second.
@@ -288,4 +382,12 @@ fn an_element_of_a_set_that_cannot_be_listed() {
     assert!(code == Some(15) && said.contains("What is closest to it can't be worked out"), "{code:?} {said}");
     assert_eq!(run("1", "\"a\"").0, Some(15));
     assert_eq!(run("true", "1").0, Some(15));
+}
+
+/// An error on a behavior that breaks something anyway hides steps too, so it isn't said that there are none.
+#[test]
+fn steps_that_cannot_be_listed_after_something_is_broken() {
+    let defs = "Init == x = 1 /\\ h \\in {1, 2}\nNext == h = 2 /\\ x' \\in Nat /\\ x' > x /\\ h' = h\nI == h = 1";
+    let (code, said) = two("hidden", defs, "INVARIANT I\n", "{\"x\": 1}\n{\"x\": 0}\n");
+    assert!(code == Some(15) && said.contains("can't be worked out") && !said.contains("no step from there"), "{code:?} {said}");
 }
