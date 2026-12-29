@@ -314,6 +314,7 @@ RandomOnce.set.cfg	0	pass	5	0
 RandomOnce.sets.cfg	0	pass	5	0
 RandomOnce.setsvalue.cfg	0	pass	5	0
 RandomOnce.subset.cfg	0	pass	5	0
+RandomOnce.tuple.cfg	0	pass	5	0
 RandomOnce.unlisted.cfg	0	pass	5	0
 RandomOnce.unlistedlarge.cfg	0	pass	5	0
 RandomOnce.uses.cfg	0	pass	5	0

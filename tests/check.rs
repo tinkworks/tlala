@@ -700,7 +700,6 @@ fn a_file_that_is_not_utf_8_is_an_error() {
 
 /// Where README.md says that tlala's answer isn't TLC's.
 #[test]
-#[expect(clippy::too_many_lines, reason = "a row for each difference")]
 fn what_differs_from_tlc_is_as_the_readme_says() {
     let clocks = std::fs::read_to_string(checks().join("newer/VectorClocks.tla")).expect("read the module");
     let svg = std::fs::read_to_string(checks().join("newer/SVG.tla")).expect("read the module");
@@ -788,14 +787,6 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
              Next == T(RandomElement(1..1000000), Head(<<>>))\nOne == Cardinality(x) <= 1\n",
             "INIT Init\nNEXT Next\nINVARIANT One\nCHECK_DEADLOCK FALSE\n",
             0,
-        ),
-        (
-            "tuples-of-a-set",
-            "VARIABLE x\nInit == x = {}\n\
-             Next == Cardinality(x) < 3 /\\ \\E <<a, b>> \\in {<<RandomElement(1..1000000), 1>>} : x' = x \\cup {a}\n\
-             One == Cardinality(x) <= 1\n",
-            "INIT Init\nNEXT Next\nINVARIANT One\nCHECK_DEADLOCK FALSE\n",
-            12,
         ),
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
