@@ -1527,6 +1527,7 @@ impl Program {
     }
 
     /// [`Program::each_held`] for a loop, which in TLC has the next element before it looks at one: finding that may fail.
+    #[inline(never)]
     fn each_ahead(&self, w: &mut Worker, set: &Held, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
         let mut last = None;
         let stopped = self.each_held(w, set, &mut |p, w, v| match last.replace(v) {
@@ -1596,6 +1597,7 @@ impl Program {
     }
 
     /// The value of a set where a value is asked for. If it has none, the failure keeps the set.
+    #[inline(never)]
     fn written(&self, w: &mut Worker, set: Held) -> Out<Val> {
         if !self.can_list(&set) {
             return set.unlisted();
@@ -1643,10 +1645,8 @@ impl Program {
 
     /// The set `n` as TLC keeps it, if there is more to it than its value: a filter of what isn't a list, or a set with
     /// one in it.
+    #[inline(never)]
     fn kept(&self, w: &mut Worker, n: NodeId) -> Out<Option<Held>> {
-        if !self.has_test(n) {
-            return Ok(None);
-        }
         let kids = self.kids(n);
         let op = self.nodes[n as usize].op;
         Ok(match op {
@@ -1674,7 +1674,9 @@ impl Program {
     /// The value of a set that is a part of another, also where it can't be written out, as `{n \in Nat : n > 0}`:
     /// TLC holds that as it is. Any other failure is the spec's.
     fn operand(&self, w: &mut Worker, set: NodeId) -> Out<Held> {
-        if let Some(kept) = self.kept(w, set).map_err(|e| self.place(set, e))? {
+        if self.has_test(set)
+            && let Some(kept) = self.kept(w, set).map_err(|e| self.place(set, e))?
+        {
             return Ok(kept);
         }
         let mark = w.mark();
@@ -1833,6 +1835,7 @@ impl Program {
         };
         if how == Through::Any
             && range.is_none()
+            && self.has_test(set)
             && let Some(set) = self.kept(w, set)?
             && !self.is_listed(&set)
             && self.can_list(&set)
@@ -1871,6 +1874,7 @@ impl Program {
 
     /// [`Program::each`] of a set that there is a value of.
     /// [`Program::each_to`] for a filter `n` of the set `of`, which is held.
+    #[inline(never)]
     fn each_filtered(
         &self,
         w: &mut Worker,
@@ -2206,7 +2210,7 @@ impl Program {
             })?;
             return Ok(vals.int(n));
         }
-        if l == Lib::IsFiniteSet && self.kept(w, kids[0])?.is_some_and(|set| self.can_list(&set)) {
+        if l == Lib::IsFiniteSet && self.has_test(kids[0]) && self.kept(w, kids[0])?.is_some_and(|set| self.can_list(&set)) {
             return Ok(TRUE);
         }
         let mut args = [UNSET; 3];
