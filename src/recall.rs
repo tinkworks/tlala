@@ -1710,7 +1710,7 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
         let kids = p.kids(n);
         match p.nodes[n as usize].op {
             Op::And => kids.iter().try_fold(0, |all, &k| Some(all | same(p, k)?)),
-            Op::Eq => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
+            Op::Eq | Op::Same => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
                 (Op::Prime(v), Op::Var(u)) if u == v => Some(1 << v),
                 _ => None,
             },

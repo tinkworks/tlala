@@ -342,6 +342,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         tests: HashMap::new(),
         acts: Vec::new(),
         memos: Vec::new(),
+        kept_as: Vec::new(),
         once: Vec::new(),
         texts: Vec::new(),
         vars: Vec::new(),
@@ -417,6 +418,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         e
     })?;
     crate::inputs::remember(&mut c.p)?;
+    c.p.note_kept();
     Ok(c.p)
 }
 
@@ -1881,8 +1883,9 @@ impl<'t> Compiler<'t> {
             }
             Expr::Lambda(..) => return fault("a LAMBDA can only be an argument"),
             Expr::BoxAction(a, v) => {
-                let (a, v) = (self.expr(a, scope)?, self.unchanged(v, scope)?);
-                self.node(Op::Or, &[v, a])
+                // TLC asks `A` first, and then whether `v` is the same, which can fail. Most often one look says that it is.
+                let (a, same, v) = (self.expr(a, scope)?, self.compared(v, scope, Op::Same)?, self.unchanged(v, scope)?);
+                self.node(Op::Or, &[same, a, v])
             }
             Expr::AngleAction(a, v) => {
                 let v = self.unchanged(v, scope)?;
@@ -1907,24 +1910,28 @@ impl<'t> Compiler<'t> {
 
     /// `v' = v`.
     fn unchanged(&mut self, v: ExprId, scope: &Scope<'t>) -> Out<NodeId> {
+        self.compared(v, scope, Op::Eq)
+    }
+
+    fn compared(&mut self, v: ExprId, scope: &Scope<'t>, by: Op) -> Out<NodeId> {
         if scope.primed {
             return fault("a prime inside a primed expression");
         }
         let (now, next) = (self.expr(v, scope)?, self.expr(v, &scope.primed(true))?);
-        Ok(self.equal(next, now))
+        Ok(self.equal(by, next, now))
     }
 
-    /// `a = b`, part by part for two tuples: what differs first is mostly enough.
-    fn equal(&mut self, a: NodeId, b: NodeId) -> NodeId {
+    /// `a = b`, or whether they are one value, part by part for two tuples: what differs first is mostly enough.
+    fn equal(&mut self, by: Op, a: NodeId, b: NodeId) -> NodeId {
         let (kids, others) = (self.p.kids(a).to_vec(), self.p.kids(b).to_vec());
         if let (Op::SeqOf, Op::SeqOf) = (self.p.nodes[a as usize].op, self.p.nodes[b as usize].op)
             && kids.len() == others.len()
             && !kids.is_empty()
         {
-            let parts: Vec<NodeId> = kids.into_iter().zip(others).map(|(a, b)| self.equal(a, b)).collect();
+            let parts: Vec<NodeId> = kids.into_iter().zip(others).map(|(a, b)| self.equal(by, a, b)).collect();
             return self.node(Op::And, &parts);
         }
-        self.node(Op::Eq, &[a, b])
+        self.node(by, &[a, b])
     }
 
     /// What is in brackets after a function: one value, or a tuple of several.
@@ -3766,8 +3773,7 @@ impl<'t> Compiler<'t> {
                     let Some(set) = t[b].set else { return fault("a bound without a set can't be checked") };
                     let root = self.root(|c| c.expr(set, scope))?;
                     let mut w = Worker::new(&self.p);
-                    let set = self.p.value(&mut w, root)?;
-                    let vals = self.p.values.list(set)?.to_vec();
+                    let vals = self.p.elements(&mut w, root)?;
                     for v in t.list(t[b].vars) {
                         if matches!(t[v], Expr::Tuple(_)) {
                             return fault("a tuple bound in a temporal formula can't be checked yet");

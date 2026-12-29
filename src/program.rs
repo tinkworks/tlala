@@ -110,6 +110,8 @@ pub(crate) enum Op {
     Implies,
     Iff,
     Eq,
+    /// Whether both are one value, without a failure if they can't be compared.
+    Same,
     If,
     /// Pairs of a condition and a value; with `true`, a last part for `OTHER`.
     Case(bool),
@@ -271,6 +273,8 @@ pub(crate) struct Program {
     /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
     pub(crate) tests: HashMap<ActId, [ActId; 2]>,
     pub(crate) memos: Vec<Memo>,
+    /// How TLC keeps the set that each node gives ([`Program::note_kept`]). Empty until all nodes are there.
+    pub(crate) kept_as: Vec<u8>,
     pub(crate) once: Vec<OnceLock<Val>>,
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,

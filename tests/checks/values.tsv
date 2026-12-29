@@ -520,6 +520,82 @@ Cardinality({IF (i * 13) % 61 < 30 \/ i % 3 = 0 THEN [a |-> (i * 13) % 61] ELSE 
 \A m \in [bodyA : {1, 2}, typeA : {"data"}] \cup [bodyA : {"none"}, kindA : {"ack"}] : DOMAIN m # {}	TRUE
 \A m \in [bodyB : 1..20, typeB : {"data"}] \cup [bodyB : {"none"}, kindB : {"ack"}] : DOMAIN m # {}	TRUE
 [pA |-> 1, qA |-> 1] \in {[pA |-> 1, qA |-> 1], [pA |-> "x", rA |-> 1]}	TRUE
+[one1 |-> 1, two1 |-> 1] = [one1 |-> "x", three1 |-> 1]	error
+[one2 |-> 1, two2 |-> 1] = [one2 |-> 2, three2 |-> 1]	FALSE
+[one3 |-> 1, two3 |-> 1] = [two3 |-> "x", three3 |-> 1]	FALSE
+[one4 |-> "x", three4 |-> 1] \in {[one4 |-> 1, two4 |-> 1]}	error
+<<1, 1>> = [y \in {1, 3} |-> "x"]	error
+[y \in {1, 3} |-> "x"] = <<1, 1>>	error
+[y \in {2, 3} |-> "x"] = <<1, 1>>	FALSE
+[y \in {1, 3} |-> 1] = [y \in {1, 4} |-> "x"]	error
+[y \in {m1, "a"} |-> 1] = [y \in {m1, "b"} |-> "x"]	error
+(CHOOSE r \in {[one5 |-> 2, two5 |-> 1], [one5 |-> 1, three5 |-> 1]} : TRUE).one5	1
+(CHOOSE f \in {<<5, 5>>, [y \in {1, 3} |-> 1]} : TRUE)[1]	1
+{[one6 |-> 1, two6 |-> 1], [one6 |-> "x", three6 |-> 1]}	error
+Cardinality({<<1, 2>>, [y \in {1, 3} |-> "x"]})	error
+Cardinality({IF i % 2 = 0 THEN [one7 |-> i, two7 |-> 1] ELSE [one7 |-> "x", three7 |-> i] : i \in 1..20})	error
+Cardinality({IF i % 2 = 0 THEN [one8 |-> i, two8 |-> 1] ELSE [two8 |-> "x", three8 |-> i] : i \in 1..20})	20
+\A m \in ([bodyQ0 : {1, 2}, typeQ0 : {"data"}] \cup [bodyQ0 : {"none"}, kindQ0 : {"ack"}]) : "bodyQ0" \in DOMAIN m	TRUE
+\E m \in ([bodyQ1 : {1, 2}, typeQ1 : {"data"}] \cup [bodyQ1 : {"none"}, kindQ1 : {"ack"}]) : FALSE	FALSE
+{m.bodyQ2 : m \in ([bodyQ2 : {1, 2}, typeQ2 : {"data"}] \cup [bodyQ2 : {"none"}, kindQ2 : {"ack"}])} # {}	error
+Cardinality({("typeQ3" \in DOMAIN m) : m \in ([bodyQ3 : {1, 2}, typeQ3 : {"data"}] \cup [bodyQ3 : {"none"}, kindQ3 : {"ack"}])})	2
+Cardinality({m \in ([bodyQ4 : {1, 2}, typeQ4 : {"data"}] \cup [bodyQ4 : {"none"}, kindQ4 : {"ack"}]) : FALSE})	0
+Cardinality({m \in ([bodyQ5 : {1, 2}, typeQ5 : {"data"}] \cup [bodyQ5 : {"none"}, kindQ5 : {"ack"}]) : TRUE})	error
+Cardinality(([bodyQ6 : {1, 2}, typeQ6 : {"data"}] \cup [bodyQ6 : {"none"}, kindQ6 : {"ack"}]))	error
+(CHOOSE m \in ([bodyQ7 : {1, 2}, typeQ7 : {"data"}] \cup [bodyQ7 : {"none"}, kindQ7 : {"ack"}]) : m.bodyQ7 = 1).bodyQ7	error
+[bodyQ8 |-> 1, typeQ8 |-> "data"] \in ([bodyQ8 : {1, 2}, typeQ8 : {"data"}] \cup [bodyQ8 : {"none"}, kindQ8 : {"ack"}])	TRUE
+{[bodyQ9 |-> 1, typeQ9 |-> "data"]} \subseteq ([bodyQ9 : {1, 2}, typeQ9 : {"data"}] \cup [bodyQ9 : {"none"}, kindQ9 : {"ack"}])	TRUE
+([bodyQ10 : {1, 2}, typeQ10 : {"data"}] \cup [bodyQ10 : {"none"}, kindQ10 : {"ack"}]) \subseteq {[bodyQ10 |-> 1, typeQ10 |-> "data"]}	FALSE
+([bodyQ11 : {1, 2}, typeQ11 : {"data"}] \cup [bodyQ11 : {"none"}, kindQ11 : {"ack"}]) = ([bodyQ11 : {1, 2}, typeQ11 : {"data"}] \cup [bodyQ11 : {"none"}, kindQ11 : {"ack"}])	error
+{[bodyQ12 |-> 1, typeQ12 |-> "data"]} \cap ([bodyQ12 : {1, 2}, typeQ12 : {"data"}] \cup [bodyQ12 : {"none"}, kindQ12 : {"ack"}]) = {[bodyQ12 |-> 1, typeQ12 |-> "data"]}	TRUE
+{[bodyQ13 |-> 1, typeQ13 |-> "data"]} \ ([bodyQ13 : {1, 2}, typeQ13 : {"data"}] \cup [bodyQ13 : {"none"}, kindQ13 : {"ack"}])	{}
+{[bodyQ14 |-> 1, typeQ14 |-> "data"]} \in SUBSET ([bodyQ14 : {1, 2}, typeQ14 : {"data"}] \cup [bodyQ14 : {"none"}, kindQ14 : {"ack"}])	TRUE
+<<[bodyQ15 |-> 1, typeQ15 |-> "data"]>> \in Seq(([bodyQ15 : {1, 2}, typeQ15 : {"data"}] \cup [bodyQ15 : {"none"}, kindQ15 : {"ack"}]))	TRUE
+IsFiniteSet(([bodyQ16 : {1, 2}, typeQ16 : {"data"}] \cup [bodyQ16 : {"none"}, kindQ16 : {"ack"}]))	TRUE
+\A m \in [toQ17 : ([bodyQ17 : {1, 2}, typeQ17 : {"data"}] \cup [bodyQ17 : {"none"}, kindQ17 : {"ack"}]), numQ17 : 1..2] : m.numQ17 < 3	TRUE
+\A m \in ([bodyQ18 : {1, 2}, typeQ18 : {"data"}] \cup [bodyQ18 : {"none"}, kindQ18 : {"ack"}]) \X {1} : m[2] = 1	TRUE
+\A m \in ([bodyQ19 : {1, 2}, typeQ19 : {"data"}] \cup [bodyQ19 : {"none"}, kindQ19 : {"ack"}]) \cup {[bodyQ19 |-> 1, typeQ19 |-> "data"]} \cup {} : TRUE	TRUE
+\A m \in ([bodyQ20 : {1}, oneQ20 : {1}, twoQ20 : {3}] \cup [bodyQ20 : {1}, threeQ20 : {3}]) \cup {[bodyQ20 |-> "s", threeQ20 |-> <<1, 2>>]} : TRUE	TRUE
+LET S == ([bodyQ21 : {1, 2}, typeQ21 : {"data"}] \cup [bodyQ21 : {"none"}, kindQ21 : {"ack"}]) IN [bodyQ21 |-> 1, typeQ21 |-> "data"] \in S /\ \A m \in S : TRUE	TRUE
+1 \in {1, "a"}	TRUE
+"a" \in {1, "a"}	error
+1 \in {1, "a"} \cup {}	TRUE
+1 \in {1, "a"} \cup {1}	TRUE
+1 \in {1} \cup {1, "a"}	error
+\A x \in {1, "a"} : TRUE	error
+\A x \in {1} \cup {"a"} : TRUE	error
+{1} \cap {1, "a"}	{1}
+{1, "a"} \cap {1}	error
+{1} \subseteq {1, "a"}	TRUE
+1 \in UNION {{1, "a"}}	error
+[bodyQ33 |-> "none", kindQ33 |-> 1] \in [bodyQ33 : {1}, typeQ33 : {2}]	error
+[bodyQ34 |-> 2, kindQ34 |-> 1] \in [bodyQ34 : {1}, typeQ34 : {2}]	FALSE
+[bodyR0 |-> "none", kindR0 |-> "ack"] \in {m \in ([bodyR0 : {1, 2}, typeR0 : {"data"}] \cup [bodyR0 : {"none"}, kindR0 : {"ack"}]) : m.bodyR0 = "none"}	error
+[bodyR1 |-> 1, typeR1 |-> "data"] \in {m \in ([bodyR1 : {1, 2}, typeR1 : {"data"}] \cup [bodyR1 : {"none"}, kindR1 : {"ack"}]) : m.bodyR1 = 1}	TRUE
+{[bodyR2 |-> "none", kindR2 |-> "ack"]} \subseteq {m \in ([bodyR2 : {1, 2}, typeR2 : {"data"}] \cup [bodyR2 : {"none"}, kindR2 : {"ack"}]) : "kindR2" \in DOMAIN m}	error
+{m \in ([bodyR3 : {1, 2}, typeR3 : {"data"}] \cup [bodyR3 : {"none"}, kindR3 : {"ack"}]) : "kindR3" \in DOMAIN m}	{[bodyR3 |-> "none", kindR3 |-> "ack"]}
+{m \in ([bodyR4 : {1, 2}, typeR4 : {"data"}] \cup [bodyR4 : {"none"}, kindR4 : {"ack"}]) : "kindR4" \in DOMAIN m} \cup {[bodyR4 |-> 1]}	{[bodyR4 |-> 1], [bodyR4 |-> "none", kindR4 |-> "ack"]}
+[bodyR5 |-> 1] \in [bodyR5 : {1}] \cup {m \in [bodyR5 : {"none"}] : TRUE}	TRUE
+[bodyR6 |-> "none"] \in [bodyR6 : {1}] \cup {m \in [bodyR6 : {"none"}] : TRUE}	error
+[bodyR7 |-> "none"] \in {m \in [bodyR7 : {1}] : TRUE}	error
+[bodyR8 |-> 2] \in {m \in [bodyR8 : {1}] : m.bodyR8 = "a"}	FALSE
+\A m \in ([bodyR9 : {1, 2}, typeR9 : {"data"}] \cup [bodyR9 : {"none"}, kindR9 : {"ack"}]) \ {} : TRUE	TRUE
+\E m \in ([bodyR10 : {1, 2}, typeR10 : {"data"}] \cup [bodyR10 : {"none"}, kindR10 : {"ack"}]) \ {[bodyR10 |-> 1, typeR10 |-> "data"]} : TRUE	error
+Cardinality(([bodyR11 : {1, 2}, typeR11 : {"data"}] \cup [bodyR11 : {"none"}, kindR11 : {"ack"}]) \ [bodyR11 : {"none"}, kindR11 : {"ack"}])	error
+([bodyR12 : {1, 2}, typeR12 : {"data"}] \cup [bodyR12 : {"none"}, kindR12 : {"ack"}]) \cap [bodyR12 : {1, 2}, typeR12 : {"data"}]	error
+IsFiniteSet(([bodyR13 : {1, 2}, typeR13 : {"data"}] \cup [bodyR13 : {"none"}, kindR13 : {"ack"}]) \ {})	TRUE
+\A f \in [{1} -> ([bodyR14 : {1, 2}, typeR14 : {"data"}] \cup [bodyR14 : {"none"}, kindR14 : {"ack"}])] : f[1] \in ([bodyR14 : {1, 2}, typeR14 : {"data"}] \cup [bodyR14 : {"none"}, kindR14 : {"ack"}])	error
+\A f \in [{1} -> {1, "a"}] : TRUE	error
+[{1} -> ([bodyR16 : {1, 2}, typeR16 : {"data"}] \cup [bodyR16 : {"none"}, kindR16 : {"ack"}])] = {}	error
+\A s \in SUBSET ([bodyR17 : {1, 2}, typeR17 : {"data"}] \cup [bodyR17 : {"none"}, kindR17 : {"ack"}]) : TRUE	error
+SUBSET {m \in ([bodyR18 : {1, 2}, typeR18 : {"data"}] \cup [bodyR18 : {"none"}, kindR18 : {"ack"}]) : "kindR18" \in DOMAIN m}	{{}, {[bodyR18 |-> "none", kindR18 |-> "ack"]}}
+[toR19 : 1..2, mR19 : {m \in ([bodyR19 : {1, 2}, typeR19 : {"data"}] \cup [bodyR19 : {"none"}, kindR19 : {"ack"}]) : "kindR19" \in DOMAIN m}]	{[toR19 |-> 1, mR19 |-> [bodyR19 |-> "none", kindR19 |-> "ack"]], [toR19 |-> 2, mR19 |-> [bodyR19 |-> "none", kindR19 |-> "ack"]]}
+[toR20 |-> 1, mR20 |-> [bodyR20 |-> "none", kindR20 |-> "ack"]] \in [toR20 : 1..2, mR20 : {m \in ([bodyR20 : {1, 2}, typeR20 : {"data"}] \cup [bodyR20 : {"none"}, kindR20 : {"ack"}]) : "kindR20" \in DOMAIN m}]	error
+[bodyR21 |-> 1, typeR21 |-> "data"] \in ([bodyR21 : {1, 2}, typeR21 : {"data"}] \cup [bodyR21 : {"none"}, kindR21 : {"ack"}]) \ {m \in ([bodyR21 : {1, 2}, typeR21 : {"data"}] \cup [bodyR21 : {"none"}, kindR21 : {"ack"}]) : "kindR21" \in DOMAIN m}	TRUE
+\E m \in {m \in ([bodyR22 : {1, 2}, typeR22 : {"data"}] \cup [bodyR22 : {"none"}, kindR22 : {"ack"}]) : m.bodyR22 = 1} : TRUE	error
+\E m \in {m \in ([bodyR23 : {1, 2}, typeR23 : {"data"}] \cup [bodyR23 : {"none"}, kindR23 : {"ack"}]) : "typeR23" \in DOMAIN m => m.bodyR23 = 1} : TRUE	TRUE
+CHOOSE m \in {m \in ([bodyR24 : {1, 2}, typeR24 : {"data"}] \cup [bodyR24 : {"none"}, kindR24 : {"ack"}]) : "kindR24" \in DOMAIN m} : TRUE	[bodyR24 |-> "none", kindR24 |-> "ack"]
+LET K == {m \in ([bodyR25 : {1, 2}, typeR25 : {"data"}] \cup [bodyR25 : {"none"}, kindR25 : {"ack"}]) : "kindR25" \in DOMAIN m} IN [bodyR25 |-> "none", kindR25 |-> "ack"] \in K	error
 LET Near(a, b) == \E i \in 1..3 : \E j \in 1..3 : a + i = b * j - 1 IN [p \in 0..3 |-> [q \in 0..3 |-> <<Near(p, q), Near(q, p), Near(p, p), Near(q, q), Near(p, 2), Near(2, p)>>]]	(0 :> (0 :> <<FALSE, FALSE, FALSE, FALSE, TRUE, FALSE>> @@ 1 :> <<TRUE, FALSE, FALSE, TRUE, TRUE, FALSE>> @@ 2 :> <<TRUE, FALSE, FALSE, TRUE, TRUE, FALSE>> @@ 3 :> <<TRUE, FALSE, FALSE, TRUE, TRUE, FALSE>>) @@ 1 :> (0 :> <<FALSE, TRUE, TRUE, FALSE, TRUE, FALSE>> @@ 1 :> <<TRUE, TRUE, TRUE, TRUE, TRUE, FALSE>> @@ 2 :> <<TRUE, FALSE, TRUE, TRUE, TRUE, FALSE>> @@ 3 :> <<TRUE, FALSE, TRUE, TRUE, TRUE, FALSE>>) @@ 2 :> (0 :> <<FALSE, TRUE, TRUE, FALSE, TRUE, TRUE>> @@ 1 :> <<FALSE, TRUE, TRUE, TRUE, TRUE, TRUE>> @@ 2 :> <<TRUE, TRUE, TRUE, TRUE, TRUE, TRUE>> @@ 3 :> <<TRUE, TRUE, TRUE, TRUE, TRUE, TRUE>>) @@ 3 :> (0 :> <<FALSE, TRUE, TRUE, FALSE, TRUE, TRUE>> @@ 1 :> <<FALSE, TRUE, TRUE, TRUE, TRUE, TRUE>> @@ 2 :> <<TRUE, TRUE, TRUE, TRUE, TRUE, TRUE>> @@ 3 :> <<TRUE, TRUE, TRUE, TRUE, TRUE, TRUE>>))
 [p \in 0..4 |-> <<\E i \in 1..3 : \E j \in 1..3 : i * p = j + 5, \E i \in 1..3 : \E j \in 1..3 : i * i = j + 5, \E i \in 1..3 : \E j \in 1..3 : j * p = i + 5, \E i \in 1..3 : \E j \in 1..3 : p * p = j + 5>>]	(0 :> <<FALSE, FALSE, FALSE, FALSE>> @@ 1 :> <<FALSE, FALSE, FALSE, FALSE>> @@ 2 :> <<TRUE, FALSE, TRUE, FALSE>> @@ 3 :> <<TRUE, FALSE, TRUE, FALSE>> @@ 4 :> <<TRUE, FALSE, TRUE, FALSE>>)
 [p \in 1..3 |-> [q \in 1..3 |-> <<{i \in 1..3 : \A j \in 1..p : i + j # q + 2}, {i \in 1..3 : \A j \in 1..q : i + j # p + 2}, {i \in 1..p : \A j \in 1..3 : i + j # q + 2}, {j \in 1..3 : \A i \in 1..p : i + j # q + 2}>>]]	<<<<<<{1, 3}, {1, 3}, {}, {1, 3}>>, <<{1, 2}, {3}, {}, {1, 2}>>, <<{1, 2, 3}, {3}, {1}, {1, 2, 3}>>>>, <<<<{3}, {1, 2}, {}, {3}>>, <<{1}, {1}, {}, {1}>>, <<{1, 2}, {}, {1}, {1, 2}>>>>, <<<<{3}, {1, 2, 3}, {3}, {3}>>, <<{}, {1, 2}, {}, {}>>, <<{1}, {1}, {1}, {1}>>>>>>
@@ -576,4 +652,18 @@ Cardinality({n \in {k \in [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"non
 (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}])) = (SUBSET ([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]))	error
 ToString(([bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]) \X {1})	error
 ToString([a : [bodyC : {1, 2}, typeC : {"data"}] \cup [bodyC : {"none"}, typeC : {"ack"}]])	error
+IsFiniteSet({m \in [bodyS0 : {1, 2}, typeS0 : {"data"}] \cup [bodyS0 : {"none"}, kindS0 : {"ack"}] : m.bodyS0 = 1})	TRUE
+[bodyS1 |-> 2] \in LET K == {m \in [bodyS1 : {1, 2}] \cup [bodyS1 : {"none"}] : m.bodyS1 # "none"} IN K	error
 [p \in 1..3 |-> LET RECURSIVE A(_), B(_) A(n) == IF n = 0 THEN p = 1 ELSE \E i, j \in 1..2 : A(n - 1) /\ i + j > 2 B(n) == IF n = 0 THEN p = 2 ELSE \E i, j \in 1..2 : B(n - 1) /\ i + j > 2 IN <<A(2), B(2)>>]	<<<<TRUE, FALSE>>, <<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+[n \in 1..2 |-> [bT |-> 1, tT |-> "x"] \in ({q \in [bT : 1..n, tT : {"x"}] : q.bT < 5} \cup {[bT |-> n, tT |-> "0"]} \cup {[bT |-> n, tT |-> "1"]} \cup {[bT |-> n, tT |-> "2"]} \cup {[bT |-> n, tT |-> "3"]} \cup {[bT |-> n, tT |-> "4"]} \cup {[bT |-> n, tT |-> "5"]} \cup {[bT |-> n, tT |-> "6"]} \cup {[bT |-> n, tT |-> "7"]} \cup {[bT |-> n, tT |-> "8"]} \cup {[bT |-> n, tT |-> "9"]} \cup {[bT |-> n, tT |-> "10"]} \cup {[bT |-> n, tT |-> "11"]} \cup {[bT |-> n, tT |-> "12"]} \cup {[bT |-> n, tT |-> "13"]} \cup {[bT |-> n, tT |-> "14"]} \cup {[bT |-> n, tT |-> "15"]} \cup {[bT |-> n, tT |-> "16"]} \cup {[bT |-> n, tT |-> "17"]} \cup {[bT |-> n, tT |-> "18"]} \cup {[bT |-> n, tT |-> "19"]} \cup {[bT |-> n, tT |-> "20"]} \cup {[bT |-> n, tT |-> "21"]} \cup {[bT |-> n, tT |-> "22"]} \cup {[bT |-> n, tT |-> "23"]} \cup {[bT |-> n, tT |-> "24"]} \cup {[bT |-> n, tT |-> "25"]} \cup {[bT |-> n, tT |-> "26"]} \cup {[bT |-> n, tT |-> "27"]} \cup {[bT |-> n, tT |-> "28"]} \cup {[bT |-> n, tT |-> "29"]})]	<<TRUE, TRUE>>
+[n \in 1..2 |-> \A m \in ({q23 \in ({q22 \in ({q21 \in ({q20 \in ({q19 \in ({q18 \in ({q17 \in ({q16 \in ({q15 \in ({q14 \in ({q13 \in ({q12 \in ({q11 \in ({q10 \in ({q9 \in ({q8 \in ({q7 \in ({q6 \in ({q5 \in ({q4 \in ({q3 \in ({q2 \in ({q1 \in ({q0 \in [bT : 1..(n+2), tT : {"x"}] : q0.bT < 5} \cup {[bT |-> 0 + n, tT |-> "0"]}) : q1.bT < 6} \cup {[bT |-> 1 + n, tT |-> "1"]}) : q2.bT < 7} \cup {[bT |-> 2 + n, tT |-> "2"]}) : q3.bT < 8} \cup {[bT |-> 3 + n, tT |-> "3"]}) : q4.bT < 9} \cup {[bT |-> 4 + n, tT |-> "4"]}) : q5.bT < 10} \cup {[bT |-> 5 + n, tT |-> "5"]}) : q6.bT < 11} \cup {[bT |-> 6 + n, tT |-> "6"]}) : q7.bT < 12} \cup {[bT |-> 7 + n, tT |-> "7"]}) : q8.bT < 13} \cup {[bT |-> 8 + n, tT |-> "8"]}) : q9.bT < 14} \cup {[bT |-> 9 + n, tT |-> "9"]}) : q10.bT < 15} \cup {[bT |-> 10 + n, tT |-> "10"]}) : q11.bT < 16} \cup {[bT |-> 11 + n, tT |-> "11"]}) : q12.bT < 17} \cup {[bT |-> 12 + n, tT |-> "12"]}) : q13.bT < 18} \cup {[bT |-> 13 + n, tT |-> "13"]}) : q14.bT < 19} \cup {[bT |-> 14 + n, tT |-> "14"]}) : q15.bT < 20} \cup {[bT |-> 15 + n, tT |-> "15"]}) : q16.bT < 21} \cup {[bT |-> 16 + n, tT |-> "16"]}) : q17.bT < 22} \cup {[bT |-> 17 + n, tT |-> "17"]}) : q18.bT < 23} \cup {[bT |-> 18 + n, tT |-> "18"]}) : q19.bT < 24} \cup {[bT |-> 19 + n, tT |-> "19"]}) : q20.bT < 25} \cup {[bT |-> 20 + n, tT |-> "20"]}) : q21.bT < 26} \cup {[bT |-> 21 + n, tT |-> "21"]}) : q22.bT < 27} \cup {[bT |-> 22 + n, tT |-> "22"]}) : q23.bT < 28} \cup {[bT |-> 23 + n, tT |-> "23"]}) : m.tT # "z"]	<<TRUE, TRUE>>
+[bU |-> 1] \in UNION {[bU : {2}], [bU : {"a"}]}	error
+[bU1 |-> "a"] \in UNION {[bU1 : {2}], [bU1 : {"a"}]}	error
+[bU2 |-> 1] \in UNION {[bU2 : {"a"}], [bU2 : {1}]}	error
+[bU3 |-> 1] \in UNION {[bU3 : {1}], [bU3 : {"a"}]}	error
+[bU4 |-> 1] \in UNION {[bU4 : {1}, cU4 : {1}], [bU4 : {1}]}	TRUE
+<<1, 2>> \in UNION {{1} \X {3}, {1} \X {2}}	TRUE
+[bU5 |-> 3, cU5 |-> 1] \in UNION {[bU5 : {2}, cU5 : {"a"}], [bU5 : {3}, cU5 : {1}]}	TRUE
+[bU6 |-> 3, cU6 |-> 1] \in UNION {[bU6 : {3}, cU6 : {"a"}], [bU6 : {2}, cU6 : {1}]}	error
+[bU7 |-> 3, cU7 |-> 1] \in UNION {[bU7 : {3}, cU7 : {"a"}], [bU7 : {3}, cU7 : {1}]}	error
+[bU8 |-> 3, cU8 |-> 1] \in UNION {[bU8 : {3}, cU8 : {1}], [bU8 : {3}, cU8 : {"a"}]}	error

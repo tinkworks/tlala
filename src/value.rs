@@ -66,6 +66,11 @@ impl Val {
         (self.0 & 1 == 1).then_some(self.0.cast_signed() >> 1)
     }
 
+    /// Whether it is an integer kept in the number itself.
+    pub(crate) fn is_small(self) -> bool {
+        self.0 & 1 == 1
+    }
+
     fn item(self) -> u32 {
         self.0 >> 1
     }
@@ -83,14 +88,7 @@ pub(crate) enum Data {
     Seq(Box<[Val]>),
     /// Its domain, which isn't `1..n`, and a value for each element in order.
     Fun(Val, Box<[Val]>),
-    Sym(Box<(Sym, OnceLock<Result<Val, Unwritten>>)>),
-}
-
-/// Why a [`Sym`] can't be written out, and its elements where that is only because no order fits them all.
-#[derive(PartialEq, Eq, Debug)]
-pub(crate) struct Unwritten {
-    why: String,
-    list: Option<Box<[Val]>>,
+    Sym(Box<(Sym, OnceLock<Val>)>),
 }
 
 /// A set that isn't written out.
@@ -207,6 +205,13 @@ thread_local! {
     static LATELY: [Cell<(u32, u32)>; NEAR] = const { [const { Cell::new((0, 0)) }; NEAR] };
     /// The shapes of values that this thread asked for lately, by number, each with the [`Values`] it is from.
     static SHAPES: [Cell<(u32, Val, Shape)>; NEAR] = const { [const { Cell::new((0, UNSET, Shape::ANY)) }; NEAR] };
+}
+
+/// The first two parts in which two functions of one size differ, each given by its arguments and its values: the first
+/// argument, its value, the second argument and so on, as TLC compares them.
+fn first_apart((d, x): (&[Val], &[Val]), (e, y): (&[Val], &[Val])) -> Option<(Val, Val)> {
+    let one = d.iter().zip(x).flat_map(|(&arg, &v)| [arg, v]);
+    one.zip(e.iter().zip(y).flat_map(|(&arg, &v)| [arg, v])).find(|(p, q)| p != q)
 }
 
 /// What a value is made of, if all its parts at one depth are of one kind: a sequence of sets of integers. Two
@@ -363,27 +368,35 @@ impl Values {
         })
     }
 
-    /// Whether `vals` are functions, any two of which can be compared: by size, then by domain, then value by value.
-    /// They all have one domain, or are records of no more than 16 sorts, with sets of strings as domains; and all that
-    /// is at one place of one domain fits.
+    /// Whether `vals` are functions, any two of which can be compared: by size, then argument by argument, each with its
+    /// value. They all have one domain, or are records with at most 16 sets of names, which are strings. Two values are
+    /// compared only where the functions are of one size and the arguments are the same, so all those fit.
     fn functions_fit(&self, vals: &[Val]) -> bool {
         SHAPES.with(|lately| {
-            let shape = |v: Val| self.shape(lately, v, &mut { Shape::PARTS });
             // Each is a string: with a model value first, TLC takes it for no record, and fails.
-            let names =
-                |dom: Val| self.is_record(dom) && self.elems(dom).is_ok_and(|all| all.iter().all(|&name| self.as_str(name).is_some()));
-            let mut sorts: Vec<(Val, Vec<Shape>)> = Vec::new();
+            let names = |of: &[Val]| of.iter().all(|&name| self.as_str(name).is_some());
+            // Each domain, and where the shapes of its places are; and these, by size and argument.
+            let mut sorts: Vec<(Val, Vec<usize>)> = Vec::new();
+            let mut places: Vec<(usize, Val, Shape)> = Vec::new();
             vals.iter().all(|&v| {
                 let Some(Data::Fun(dom, fields)) = self.data(v) else { return false };
                 let at = sorts.iter().position(|sort| sort.0 == *dom).unwrap_or(sorts.len());
                 if at == sorts.len() {
-                    if at == 16 || at > 0 && !(names(sorts[0].0) && names(*dom)) {
+                    let Some(args) = self.as_set(*dom) else { return false };
+                    if at == 16 || at > 0 && !(names(args) && self.as_set(sorts[0].0).is_some_and(names)) {
                         return false;
                     }
-                    sorts.push((*dom, vec![Shape::ANY; fields.len()]));
+                    let place = |&arg: &Val| {
+                        places.iter().position(|place| (place.0, place.1) == (args.len(), arg)).unwrap_or_else(|| {
+                            places.push((args.len(), arg, Shape::ANY));
+                            places.len() - 1
+                        })
+                    };
+                    sorts.push((*dom, args.iter().map(place).collect()));
                 }
-                sorts[at].1.iter_mut().zip(fields).all(|(all, &field)| {
-                    let both = shape(field).and_then(|one| all.or(one));
+                sorts[at].1.iter().zip(fields).all(|(&place, &field)| {
+                    let all = &mut places[place].2;
+                    let both = self.shape(lately, field, &mut { Shape::PARTS }).and_then(|one| all.or(one));
                     both.is_some_and(|both| {
                         *all = both;
                         true
@@ -514,82 +527,30 @@ impl Values {
     /// The same value with nothing in it left to write out: a [`Sym`] becomes the set it stands for.
     pub(crate) fn full(&self, v: Val) -> Out<Val> {
         let Some(Data::Sym(s)) = self.data(v) else { return Ok(v) };
-        self.written(s).as_ref().map_or_else(|no| fault(no.why.clone()), |&full| Ok(full))
-    }
-
-    /// The elements of a set to go through where their order doesn't matter: also those of a union that can't be put in
-    /// order, part by part as TLC lists them, each once.
-    pub(crate) fn list(&self, v: Val) -> Out<&[Val]> {
-        if let Some(Data::Sym(s)) = self.data(v)
-            && let Err(Unwritten { list: Some(list), .. }) = self.written(s)
-        {
-            return Ok(list);
+        if let Some(&full) = s.1.get() {
+            return Ok(full);
         }
-        self.elems(v)
-    }
-
-    /// A `\cup`, `\cap` or `\` that can be listed, or a set made of a union that no order fits, written out: an error if it can't be.
-    /// Any other value as it is.
-    pub(crate) fn ordered(&self, v: Val) -> Out<Val> {
-        match self.as_sym(v) {
-            Some(&(Sym::Cup(a, b) | Sym::Cap(a, b) | Sym::Minus(a, b)))
-                if self.list(v).is_ok() || self.is_unordered(a) || self.is_unordered(b) =>
-            {
-                self.full(v)
-            }
-            Some(_) if self.is_unordered(v) => self.full(v),
-            _ => Ok(v),
-        }
-    }
-
-    /// Whether a set is a `\cup`, `\cap` or `\` that no order fits, or is made of one, as a `\X` is of its parts.
-    fn is_unordered(&self, v: Val) -> bool {
-        match self.as_sym(v) {
-            Some(&(Sym::Cup(a, b) | Sym::Cap(a, b) | Sym::Minus(a, b))) => {
-                self.list(v).is_ok() && self.full(v).is_err() || self.is_unordered(a) || self.is_unordered(b)
-            }
-            Some(Sym::Records(_, sets) | Sym::Product(sets)) => sets.iter().any(|&s| self.is_unordered(s)),
-            Some(&Sym::Functions(a, b)) => self.is_unordered(a) || self.is_unordered(b),
-            Some(&(Sym::Subsets(of) | Sym::Seqs(of))) => self.is_unordered(of),
-            _ => false,
-        }
-    }
-
-    fn written<'a>(&self, s: &'a (Sym, OnceLock<Result<Val, Unwritten>>)) -> &'a Result<Val, Unwritten> {
-        if let Some(full) = s.1.get() {
-            return full;
-        }
-        let full = match self.listing(&s.0) {
-            Ok((all, true)) => Ok(self.sorted_set(&all)),
-            // Listed again if it can't be sorted, as that leaves it half done.
-            Ok((mut all, false)) => {
-                self.set(&mut all).map_err(|e| Unwritten { why: e.msg, list: self.listing(&s.0).ok().map(|(all, _)| all.into()) })
-            }
-            Err(e) => Err(Unwritten { why: e.msg, list: None }),
-        };
-        s.1.get_or_init(|| full)
+        let full = self.write_out(&s.0)?;
+        Ok(*s.1.get_or_init(|| full))
     }
 
     fn too_large<T>(&self, s: &Sym) -> Out<T> {
         fault(format!("the set {} has too many elements to write out", self.show_sym(s)))
     }
 
-    /// The elements of a set, and whether they are in order.
-    fn listing(&self, s: &Sym) -> Out<(Vec<Val>, bool)> {
-        Ok(match s {
+    fn write_out(&self, s: &Sym) -> Out<Val> {
+        match s {
             Sym::Range(a, b) => {
                 if i64::from(*b) - i64::from(*a) >= i64::try_from(LARGEST).unwrap_or(i64::MAX) {
                     return self.too_large(s);
                 }
-                ((*a..=*b).map(|n| self.int(n)).collect(), true)
+                Ok(self.sorted_set(&(*a..=*b).map(|n| self.int(n)).collect::<Vec<_>>()))
             }
-            Sym::Nat | Sym::Int | Sym::Strings => {
-                return fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s)));
-            }
+            Sym::Nat | Sym::Int | Sym::Strings => fault(format!("the elements of {} can't be listed: it is infinite", self.show_sym(s))),
             // TLC doesn't list `Seq({})` either.
             Sym::Seqs(of) => {
                 let why = if self.elems(*of).is_ok_and(<[Val]>::is_empty) { "TLC can't either" } else { "it is infinite" };
-                return fault(format!("the elements of {} can't be listed: {why}", self.show_sym(s)));
+                fault(format!("the elements of {} can't be listed: {why}", self.show_sym(s)))
             }
             Sym::Subsets(of) => {
                 let of = self.elems(*of)?;
@@ -601,35 +562,33 @@ impl Values {
                     all.push(self.sorted_set(some));
                     Ok(false)
                 })?;
-                (all, true)
+                Ok(self.sorted_set(&all))
             }
             Sym::Functions(dom, to) => {
-                let (dom, to) = (self.full(*dom)?, self.list(*to)?);
+                let (dom, to) = (self.full(*dom)?, self.elems(*to)?);
                 let n = self.elems(dom)?.len();
-                (self.each_choice(s, &vec![to; n], |vals| self.fun(dom, vals))?, false)
+                self.each_choice(s, &vec![to; n], |vals| self.fun(dom, vals))
             }
-            Sym::Records(names, sets) => (self.each_choice(s, &self.until_empty(sets)?, |vals| self.fun(*names, vals))?, false),
-            Sym::Product(sets) => (self.each_choice(s, &self.until_empty(sets)?, |vals| self.seq(vals))?, false),
+            Sym::Records(names, sets) => self.each_choice(s, &self.until_empty(sets)?, |vals| self.fun(*names, vals)),
+            Sym::Product(sets) => self.each_choice(s, &self.until_empty(sets)?, |vals| self.seq(vals)),
             Sym::Cup(a, b) => {
-                let mut all = [self.list(*a)?, self.list(*b)?].concat();
-                let mut seen = HashSet::with_capacity(all.len());
-                all.retain(|&v| seen.insert(v));
-                (all, false)
+                let mut all = [self.elems(*a)?, self.elems(*b)?].concat();
+                self.set(&mut all)
             }
             Sym::Cap(a, b) => {
                 // The one that can be listed is, and the other is asked about each element.
-                let (list, ask) = if self.list(*a).is_ok() { (*a, *b) } else { (*b, *a) };
-                self.pick(list, |v| self.contains(ask, v))?
+                let (list, ask) = if self.elems(*a).is_ok() { (*a, *b) } else { (*b, *a) };
+                self.pick(list, |v| self.contains(ask, v))
             }
-            Sym::Minus(a, b) => self.pick(*a, |v| Ok(!self.contains(*b, v)?))?,
-        })
+            Sym::Minus(a, b) => self.pick(*a, |v| Ok(!self.contains(*b, v)?)),
+        }
     }
 
     /// The elements of each of `sets`, up to the first that has none: then those after it don't matter, as in TLC.
     fn until_empty(&self, sets: &[Val]) -> Out<Vec<&[Val]>> {
         let mut all = Vec::with_capacity(sets.len());
         for &s in sets {
-            let elems = self.list(s)?;
+            let elems = self.elems(s)?;
             all.push(elems);
             if elems.is_empty() {
                 break;
@@ -638,19 +597,19 @@ impl Values {
         Ok(all)
     }
 
-    /// The elements of `from` that `keep` holds of, and whether they are in order.
-    fn pick(&self, from: Val, keep: impl Fn(Val) -> Out<bool>) -> Out<(Vec<Val>, bool)> {
+    /// The elements of `from` that `keep` holds of.
+    fn pick(&self, from: Val, keep: impl Fn(Val) -> Out<bool>) -> Out<Val> {
         let mut out = Vec::new();
-        for &v in self.list(from)? {
+        for &v in self.elems(from)? {
             if keep(v)? {
                 out.push(v);
             }
         }
-        Ok((out, self.full(from).is_ok()))
+        Ok(self.sorted_set(&out))
     }
 
-    /// What `make` gives for each way to take one value of each of `sets`.
-    fn each_choice(&self, s: &Sym, sets: &[&[Val]], make: impl Fn(&[Val]) -> Val) -> Out<Vec<Val>> {
+    /// The set of what `make` gives for each way to take one value of each of `sets`.
+    fn each_choice(&self, s: &Sym, sets: &[&[Val]], make: impl Fn(&[Val]) -> Val) -> Out<Val> {
         let total = sets.iter().try_fold(1_usize, |n, s| n.checked_mul(s.len()).filter(|&n| n <= LARGEST));
         let Some(total) = total else { return self.too_large(s) };
         let mut all = Vec::with_capacity(total);
@@ -668,7 +627,7 @@ impl Values {
                 vals[i] = sets[i][0];
             }
         }
-        Ok(all)
+        self.set(&mut all)
     }
 
     // Choosing at random.
@@ -811,13 +770,25 @@ impl Values {
         }
         self.record_with(a, b)?;
         match (self.data(a), self.data(b)) {
-            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if x.len() == y.len() => drop(self.eq(*d, *e)?),
+            (Some(Data::Fun(d, x)), Some(Data::Fun(e, y))) if x.len() == y.len() => {
+                if let Some((p, q)) = first_apart((self.elems(*d)?, x), (self.elems(*e)?, y)) {
+                    self.eq(p, q)?;
+                }
+            }
             (Some(Data::Seq(x)), Some(Data::Fun(d, y))) | (Some(Data::Fun(d, y)), Some(Data::Seq(x))) if x.len() == y.len() => {
                 self.sequence_with(*d)?;
+                if let Some((p, q)) = first_apart((&self.one_to(x.len()), x), (self.elems(*d)?, y)) {
+                    self.eq(p, q)?;
+                }
             }
             _ => {}
         }
         Ok(false)
+    }
+
+    /// The arguments of a sequence of `n`.
+    fn one_to(&self, n: usize) -> Vec<Val> {
+        (1..=n).map(|n| self.int(i32::try_from(n).unwrap_or(i32::MAX))).collect()
     }
 
     /// [`Values::eq`] where one of two different sets isn't written out. Of infinite ones, TLC says only whether they
@@ -860,7 +831,7 @@ impl Values {
     }
 
     /// One order over all values that are written out: model values, then integers, strings (both in the order
-    /// they were made), sets by size and then elements, and functions by size, then domain, then values. TLC orders sets so too.
+    /// they were made), sets by size and then elements, and functions by size, then the first argument, its value, the second argument and so on. TLC orders sets so too.
     pub(crate) fn cmp(&self, a: Val, b: Val) -> Out<Ordering> {
         if a == b {
             return Ok(Ordering::Equal);
@@ -896,7 +867,7 @@ impl Values {
                 if size != Ordering::Equal {
                     return Ok(size);
                 }
-                self.cmp(*d, *e)
+                first_apart((self.elems(*d)?, x), (self.elems(*e)?, y)).map_or(Ok(size), |(p, q)| self.cmp(p, q))
             }
             (Some(Data::Seq(x)), Some(Data::Fun(d, y))) => self.cmp_seq(x, *d, y),
             (Some(Data::Fun(d, y)), Some(Data::Seq(x))) => Ok(self.cmp_seq(x, *d, y)?.reverse()),
@@ -930,15 +901,14 @@ impl Values {
         }
     }
 
-    /// A sequence against a function: by size, then by domain, which differ.
+    /// A sequence against a function: by size, then place by place.
     fn cmp_seq(&self, x: &[Val], dom: Val, y: &[Val]) -> Out<Ordering> {
         let size = x.len().cmp(&y.len());
         if size != Ordering::Equal {
             return Ok(size);
         }
         self.sequence_with(dom)?;
-        let one_to_n: Vec<Val> = (1..=x.len()).map(|n| self.int(i32::try_from(n).unwrap_or(i32::MAX))).collect();
-        self.cmp(self.sorted_set(&one_to_n), dom)
+        first_apart((&self.one_to(x.len()), x), (self.elems(dom)?, y)).map_or(Ok(size), |(p, q)| self.cmp(p, q))
     }
 
     /// Where `v` is in the sorted `set`.
@@ -1070,9 +1040,7 @@ impl Values {
                 _ => fault(strange()),
             },
             Sym::Functions(dom, to) => Ok(self.is_from(v, *dom)? && function()?.map_or(Ok(false), |(_, x)| self.all_in(x, |_| *to))?),
-            Sym::Records(names, sets) => {
-                Ok(self.has_fields(v, *names)? && function()?.map_or(Ok(false), |(_, x)| self.all_in(x, |i| sets[i]))?)
-            }
+            Sym::Records(names, sets) => self.is_record_of(v, *names, |i, field| self.contains(sets[i], field)),
             Sym::Product(sets) => {
                 let Some((d, x)) = function()? else { return Ok(false) };
                 if let Some(d) = d {
@@ -1106,15 +1074,27 @@ impl Values {
         }
     }
 
-    /// Whether `v` is a record with the fields `names`. A model value isn't; of any other value TLC can't tell.
-    pub(crate) fn has_fields(&self, v: Val, names: Val) -> Out<bool> {
-        match self.data(v) {
-            Some(Data::Fun(d, _)) if self.is_record(*d) => Ok(*d == names),
+    /// Whether `v` is a record with the fields `names`, each of which is in its set, as `is_in` says. TLC asks place by place,
+    /// the name and then the value, so a value may fail before a name is found to be another. A model value is no record; of
+    /// any other value TLC can't tell.
+    pub(crate) fn is_record_of(&self, v: Val, names: Val, mut is_in: impl FnMut(usize, Val) -> Out<bool>) -> Out<bool> {
+        let (dom, fields) = match self.data(v) {
+            Some(Data::Fun(dom, fields)) if self.is_record(*dom) => (self.elems(*dom)?, &**fields),
+            Some(Data::Model(_)) => return Ok(false),
             // The empty function is a record too.
-            Some(Data::Model(_)) => Ok(false),
-            _ if v == EMPTY_SEQ => Ok(false),
-            _ => fault(format!("can't tell whether {} is in a set of records", self.show(v))),
+            _ if v == EMPTY_SEQ => return Ok(false),
+            _ => return fault(format!("can't tell whether {} is in a set of records", self.show(v))),
+        };
+        let names = self.elems(names)?;
+        if names.len() != dom.len() {
+            return Ok(false);
         }
+        for (i, (&field, (name, of))) in fields.iter().zip(names.iter().zip(dom)).enumerate() {
+            if name != of || !is_in(i, field)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn all_in(&self, vals: &[Val], set: impl Fn(usize) -> Val) -> Out<bool> {
@@ -1140,7 +1120,7 @@ impl Values {
         // Both are in one order, so each element is looked for after the one before it.
         let of = self.as_set(b).filter(|of| of.len() <= 256).unwrap_or(&[]);
         let mut next = 0;
-        for &v in self.list(a)? {
+        for &v in self.elems(a)? {
             if let Some(at) = of[next..].iter().position(|&e| e == v) {
                 next += at + 1;
             } else if !self.contains(b, v)? {
@@ -1586,17 +1566,16 @@ mod tests {
         assert!(fit > 1000 && failed > 1000, "{fit} {failed}");
     }
 
-    /// A difference from TLC that the README names: it goes name, value, name, value, so the first two are the other way
-    /// round there, and the last two an error. Sets are put in order when they are made here, so going TLC's way would make
-    /// a union of two sorts of messages an error, which TLC lists without putting it in order.
+    /// Name, value, name, value, as TLC has it: a set of both kinds may be in another order if all the names came first,
+    /// and the last two would differ where TLC fails.
     #[test]
-    fn records_are_compared_by_all_names_first() -> Out<()> {
+    fn records_are_compared_name_by_name_each_with_its_value() -> Out<()> {
         let vals = Values::new();
         let [a, b, c, x] = ["a", "b", "c", "x"].map(|name| vals.str(name));
         let record = |names: [Val; 2], of: [Val; 2]| vals.fun(vals.sorted_set(&names), &of);
         let (one, two) = (vals.int(1), vals.int(2));
-        assert_eq!(vals.cmp(record([a, b], [two, one]), record([a, c], [one, one]))?, Ordering::Less);
-        assert!(!vals.eq(record([a, b], [one, one]), record([a, c], [x, one]))?);
+        assert_eq!(vals.cmp(record([a, b], [two, one]), record([a, c], [one, one]))?, Ordering::Greater);
+        assert!(vals.eq(record([a, b], [one, one]), record([a, c], [x, one])).is_err());
         Ok(())
     }
 
