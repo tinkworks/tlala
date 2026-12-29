@@ -90,11 +90,11 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - if: ${{ !inputs.test }}
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - if: ${{ !inputs.test }}
-        run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --profile ci -- -D warnings
       # A filter that matches no test fails the run.
-      - run: cargo nextest run --locked --cargo-profile ci --profile ci -E "${TEST:-all()}"
+      - run: cargo nextest run --locked --workspace --cargo-profile ci --profile ci -E "${TEST:-all()}"
         env:
           # rustc's own warnings fail here, so that this doesn't hang on clippy.
           CARGO_BUILD_WARNINGS: deny

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use tlala_trace::{Run, ToTla, Value};
 
 /// Writes a spec, its config and runs to a folder of the test's own, and checks the runs.
 fn trace(test: &str, spec: &str, config: &str, runs: &[&str]) -> (Option<i32>, String) {
@@ -221,4 +222,68 @@ fn a_run_of_a_target_spec() {
     let twice = [entry("none"), entry("r1"), entry("r1")];
     let (code, said) = trace("mek-twice", &spec, &config, &[&format!("{}{}", start.concat(), state(&sent, &twice, &[], ""))]);
     assert!(code == Some(15) && said.contains("1.ndjson:5:"), "{code:?} {said}");
+}
+
+/// A log that gives receipts, as mek's does in `Provenance.tla`. With `early`, it gives one before a witness has cosigned the log.
+struct Log {
+    sent: Vec<Value>,
+    entries: Vec<Value>,
+    cosigned: usize,
+    receipts: Vec<Value>,
+    early: bool,
+}
+
+impl Log {
+    fn write(&self, run: &mut Run<Vec<u8>>) {
+        let vars = [
+            ("sent", Value::set(self.sent.iter().cloned())),
+            ("log", self.entries.to_tla()),
+            ("wview", self.entries[..self.cosigned].to_tla()),
+            ("receipts", Value::set(self.receipts.iter().cloned())),
+        ];
+        run.state(&vars).expect("a state that can be written");
+    }
+
+    fn send(&mut self, id: &str, line: &str) {
+        self.sent.push(Value::record([("id", Value::model(id)), ("line", Value::model(line))]));
+    }
+
+    fn submit(&mut self, id: &str, line: &str) {
+        self.entries.push(Value::record([("change", Value::model("c1")), ("rid", Value::model(id)), ("line", Value::model(line))]));
+    }
+
+    fn receipt(&mut self, i: usize) {
+        if i < self.cosigned || self.early {
+            self.receipts.push(Value::record([("idx", (i + 1).to_tla()), ("entry", self.entries[i].clone())]));
+        }
+    }
+}
+
+/// What `tlala-trace` writes is what `tlala trace` reads, and finds the mistake of a program in. How much was rewritten isn't in the run.
+#[test]
+fn a_run_that_a_program_writes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
+    let spec = std::fs::read_to_string(dir.join("Provenance.tla")).expect("the spec").replace("MODULE Provenance", "MODULE T");
+    let config = std::fs::read_to_string(dir.join("Provenance.cfg")).expect("the config");
+    let run = |early| {
+        let mut run = Run::new(Vec::new());
+        let mut log = Log { sent: Vec::new(), entries: Vec::new(), cosigned: 0, receipts: Vec::new(), early };
+        log.write(&mut run);
+        log.send("r1", "a");
+        log.write(&mut run);
+        log.submit("r1", "a");
+        log.write(&mut run);
+        log.receipt(0);
+        log.write(&mut run);
+        log.cosigned = 1;
+        log.write(&mut run);
+        log.receipt(0);
+        log.write(&mut run);
+        String::from_utf8(run.into_inner()).expect("text")
+    };
+    let (code, said) = trace("written", &spec, &config, &[&run(false)]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("6 states, 5 steps, 1 without a change") && said.contains("nothing about rewrites"), "{said}");
+    let (code, said) = trace("written-early", &spec, &config, &[&run(true)]);
+    assert!(code == Some(15) && said.contains("1.ndjson:4: Error: the spec allows no such step."), "{code:?} {said}");
 }

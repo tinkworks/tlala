@@ -1,3 +1,9 @@
+[workspace]
+# The release takes the first for the one to release.
+members = [".", "crates/tlala-trace"]
+# `cargo publish` and `cargo package` are for tlala alone. What is for both says `--workspace`.
+default-members = ["."]
+
 [package]
 name = "tlala"
 description = "Checks TLA+ specifications, and checks that a Rust program's runs keep to them."
@@ -16,14 +22,20 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 # tinkworks/waaagh pins. Without a version it is dropped when the crate is published.
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
 
-[lints.rust]
+# Writes the runs that `tests/trace.rs` checks.
+tlala-trace = { path = "crates/tlala-trace" }
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
 unreachable_pub = "warn"
 
 # Pedantic, minus the lints that are noise here. Silence one at the site with
 # `#[expect(lint, reason = "...")]`.
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "warn"
