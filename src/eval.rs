@@ -372,7 +372,7 @@ impl Program {
     fn place(&self, n: NodeId, mut e: Box<Fault>) -> Box<Fault> {
         let own = match self.nodes[n as usize].op {
             op if makes_sets(op) => e.fresh,
-            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
+            Op::Once(_) | Op::OnceEach(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
             op => matches!(op, Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_)),
         };
         if !own {
@@ -475,9 +475,21 @@ impl Program {
                 if let Some(&v) = known().get(&by) {
                     return Ok(v);
                 }
+                // What fails with nothing to tell apart is kept as `Once` keeps it, under numbers that `Once` doesn't use.
+                let failed = by.is_empty().then_some(!i);
+                if let Some(e) = failed.and_then(|f| w.constants.get(&f)) {
+                    return Err(Box::new((**e).clone()));
+                }
                 // Another thread may have come first: its value is the one. The part may ask for this same node of others.
-                let v = self.eval(w, kids[0])?;
-                *known().entry(by).or_insert(v)
+                match self.eval(w, kids[0]) {
+                    Ok(v) => *known().entry(by).or_insert(v),
+                    Err(e) => {
+                        if let Some(f) = failed.filter(|_| e.held.is_some()) {
+                            w.constants.insert(f, Arc::new((*e).clone()));
+                        }
+                        return Err(e);
+                    }
+                }
             }
             Op::Memo(m) => return self.remembered(w, m, kids[0]),
             Op::Let(s) => {

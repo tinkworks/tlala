@@ -292,6 +292,7 @@ Primed.enabled.cfg	0	pass	4	0
 Primed.large.cfg	12	invariant Inv		2
 Primes.recursive.cfg	12	invariant Inv		4
 Primes.wrapped.cfg	12	invariant Inv		4
+RandomOnce.among.cfg	0	pass	5	0
 RandomOnce.argument.cfg	0	pass	5	0
 RandomOnce.behind.cfg	12	invariant One		3
 RandomOnce.beside.cfg	12	invariant AtMostTwo		3
@@ -300,6 +301,7 @@ RandomOnce.both.cfg	0	pass	5	0
 RandomOnce.chosen.cfg	12	invariant One		3
 RandomOnce.condition.cfg	0	pass	21	0
 RandomOnce.conjunct.cfg	12	invariant One		3
+RandomOnce.constraint.cfg	0	pass	5	0
 RandomOnce.defined.cfg	0	pass	5	0
 RandomOnce.each.cfg	0	pass	12	0
 RandomOnce.eachargument.cfg	0	pass	12	0
@@ -307,11 +309,15 @@ RandomOnce.filter.cfg	0	pass	21	0
 RandomOnce.filterdefined.cfg	0	pass	21	0
 RandomOnce.local.cfg	0	pass	5	0
 RandomOnce.passed.cfg	0	pass	5	0
+RandomOnce.register.cfg	12	invariant Unkept		1
 RandomOnce.set.cfg	0	pass	5	0
 RandomOnce.sets.cfg	0	pass	5	0
 RandomOnce.setsvalue.cfg	0	pass	5	0
 RandomOnce.subset.cfg	0	pass	5	0
+RandomOnce.unlisted.cfg	0	pass	5	0
+RandomOnce.unlistedlarge.cfg	0	pass	5	0
 RandomOnce.uses.cfg	0	pass	5	0
+RandomOnce.view.cfg	0	pass	1	0
 RandomOnce.way.cfg	0	pass	5	0
 Reach.helper.cfg	12	invariant IL		2
 Reach.helpervalue.cfg	12	invariant IL		2

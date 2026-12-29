@@ -44,6 +44,16 @@ Looked(S) == \E x \in {{1} \cup (3..12), {2} \cup (3..12)} : x \in S /\ Only(x)
 Few == {y \in SUBSET ({RandomElement(1..2)} \cup (3..12)) : 3 \in y}
 Filter == Looked({y \in SUBSET ({RandomElement(1..2)} \cup (3..12)) : 3 \in y})
 FilterDefined == Looked(Few)
+\* A random set that can't be written out is still there to be looked in.
+Naturals == {x \in Nat : x >= RandomElement(1..1)}
+Unlisted == Take(1) /\ 1 \in Naturals
+Large == {x \in SUBSET (1..30) : RandomElement(1..1) \in x}
+UnlistedLarge == Take(1) /\ {1} \in Large
+Among == n + 1 \in Naturals
+\* What sets a register as an invariant, a view or a constraint.
+Unkept == TLCSet(1, 0) /\ FALSE
+Kept == TLCSet(1, 0)
+Plain == Take(1)
 One == Cardinality(got) <= 1
 AtMostTwo == Cardinality(got) <= 2
 ====
