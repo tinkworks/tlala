@@ -186,6 +186,31 @@ fn what_works_with_files_and_programs_is_an_error() {
     }
 }
 
+/// TLC prints the whole environment in such an error, and with it any secret there. `CARGO_PKG_NAME` is `tlala` here.
+#[test]
+fn an_error_does_not_show_what_the_environment_has() {
+    let module = "---- MODULE IOUtils ----\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE\n====\n";
+    let v = "IOEnv.CARGO_PKG_NAME";
+    for (is, config) in [
+        ("IOEnv.NOT_SET = \"a\"".to_owned(), "INVARIANT Is"),
+        ("IOEnv + 1 = 2".to_owned(), "INVARIANT Is"),
+        (format!("{v} + 1 = 2"), "INVARIANT Is"),
+        (format!("[IOEnv EXCEPT !.a = 1].no = {v}"), "INVARIANT Is"),
+        (format!("{{{v}}} + 1 = 2"), "INVARIANT Is"),
+        (format!("Assert(FALSE, ToString({v}))"), "INVARIANT Is"),
+        // Found before the spec is checked, as it is compiled.
+        ("IOEnv".to_owned(), "INVARIANT Is"),
+        (v.to_owned(), "CONSTRAINT Is"),
+    ] {
+        let spec =
+            format!("---- MODULE T ----\nEXTENDS Integers, TLC, IOUtils\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n");
+        let out = check_texts("environment", &spec, &format!("INIT Init\nNEXT Next\n{config}\n"), &[("IOUtils", module)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{is}: {said}");
+        assert!(!said.contains("\\\"tlala") && !said.contains("\"tlala\""), "{is}: {said}");
+    }
+}
+
 /// tlala's definitions are only for the text that the `CommunityModules` have: another module of the name says what it says.
 #[test]
 fn a_graphs_module_with_another_text_is_what_it_says() {
