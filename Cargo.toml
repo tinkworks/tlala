@@ -7,7 +7,7 @@ default-members = ["."]
 [package]
 name = "tlala"
 description = "Checks TLA+ specifications, and checks that a Rust program's runs keep to them."
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 rust-version = "1.100"
 license = "FSL-1.1-ALv2"
