@@ -105,7 +105,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    `VIEW` with symmetry, and checking `\AA`/`\EE` (they are only read).
 3. **Trace validation**: `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step, and names the first that isn't: done, with the crate `tlala-trace` that writes
-   the states. What is left: its first user, mek's provenance log against `Provenance.tla`.
+   the states and its first user, mek's provenance log, held to `Provenance.tla` in mek's CI. The crate isn't on crates.io.
 4. **tear models from a spec**: a `tlala-tear` crate that turns a spec into a
    [tear](https://github.com/anomalyco/tear) model test. tear generates sequences of the spec's
    enabled actions, runs each on the Rust implementation, and after every step checks that a
