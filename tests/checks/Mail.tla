@@ -40,4 +40,9 @@ Answer == last' = Reply /\ UNCHANGED <<sent, count>>
 Rest == \E m \in Message \ sent : last' = m /\ UNCHANGED <<sent, count>>
 Fresh == \A m \in Message \ sent : m \in Message \/ TRUE
 Never == [][count' = 5]_last
+(* A temporal formula for each message. *)
+Tick == count' = (count + 1) % 3 /\ UNCHANGED <<last, sent>>
+Fairly == Init /\ [][Tick]_vars /\ \A m \in Message : WF_vars(DOMAIN m # {} /\ Tick)
+Each == \A m \in Message : []<>(count = 1 /\ "body" \in DOMAIN m)
+Some == \E m \in Message : <>[](count = 1 /\ "sort" \in DOMAIN m)
 ====

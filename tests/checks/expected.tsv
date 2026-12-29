@@ -216,12 +216,14 @@ Lines.variableleft.cfg	151	error		0
 Lines.varies.cfg	151	error		0
 Loops.cfg	13	temporal property		8
 Mail.cfg	0	pass	60	0
+Mail.fair.cfg	0	pass	3	0
 Mail.filter.cfg	76	error		2
 Mail.given.cfg	0	pass	5	0
 Mail.listed.cfg	75	error		0
 Mail.mix.cfg	75	error		3
 Mail.never.cfg	75	error		2
 Mail.rest.cfg	75	error		0
+Mail.some.cfg	13	temporal property		3
 Mail.typed.cfg	75	error		1
 Member.both.cfg	0	pass	4	0
 Member.bothmore.cfg	12	invariant Named		3

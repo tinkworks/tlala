@@ -79,6 +79,11 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - A set whose values can't all be compared, as messages with a number and with a string in one field (`[t : {1}] \cup [t : {"x"}]`), is taken
   where TLC takes it: a loop goes through a union part by part, `\in` and `\subseteq` ask each part, and only what needs the elements in order is an
   error. More does so here than in TLC: such a set as an element of a set, tuple, record or function, or as the domain of a function.
+- A filter over such a set or over records (`{m \in Message : P(m)}`) is asked its test only for the values it is asked about, as in TLC, but
+  not where an `IF` or a `CASE` chooses it, or where it is over a parameter of a definition: `x \in F(Message)` can be `FALSE` or `TRUE` there where TLC
+  can't compare `x` with a message.
+- Where a `\A` or `\E` has one element that decides it and another that is an error, what is said depends on which comes first. The order is TLC's in
+  most cases, but not in a union whose elements can all be compared, nor in an action, where TLC takes them in an order of its own.
 - `<<1, 2>> = "p"` is `FALSE` in TLC, and `"p" = <<1, 2>>` an error. Both are errors here, also inside records and in the order of a set.
 - `IsABag` of what isn't a function to integers (`IsABag(3)`) is an error, where TLC says `FALSE`, and so is a
   `BagUnion` of one thing that isn't a bag. `BagOfAll` takes an operator that doesn't use its argument, which TLC refuses.
@@ -109,7 +114,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 656 expressions, 297 of them errors, 477 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 668 expressions, 304 of them errors, 479 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
