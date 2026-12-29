@@ -1088,6 +1088,14 @@ impl Program {
         Ok(vals.sorted_set(&out))
     }
 
+    /// Whether a set is all integers from one to another, `Nat`, `Int` or `STRING`: a value that can't be compared with
+    /// what is in it isn't in it.
+    fn is_plain(&self, w: &mut Worker, set: NodeId) -> bool {
+        let mark = w.mark();
+        let of = w.early(|w| self.eval(w, set)).inspect_err(|_| w.back(mark));
+        of.is_ok_and(|v| matches!(self.values.as_sym(v), Some(Sym::Range(..) | Sym::Nat | Sym::Int | Sym::Strings)))
+    }
+
     /// [`Self::is_in`] where an error is caught: what was being worked out is taken off.
     fn asked_in(&self, w: &mut Worker, v: Val, set: NodeId) -> Out<bool> {
         let mark = w.mark();
@@ -2538,10 +2546,12 @@ impl Program {
                 }
                 // Asking whether one value is in a large set is quicker than going through it. Where that can't be said, as of
                 // a value of another kind, it is gone through.
-                if let Some(v) = w.wants(*var)
-                    && let Ok(is) = self.asked_in(w, v, *n)
-                {
-                    return Ok(is && self.give::<INIT>(w, *var, v, rest, found)?);
+                if let Some(v) = w.wants(*var) {
+                    match self.asked_in(w, v, *n) {
+                        Ok(is) => return Ok(is && self.give::<INIT>(w, *var, v, rest, found)?),
+                        Err(_) if self.is_plain(w, *n) => return Ok(false),
+                        Err(_) => {}
+                    }
                 }
                 self.each(w, *n, &mut |p, w, v| p.give::<INIT>(w, *var, v, rest, found))
             }
