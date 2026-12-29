@@ -383,3 +383,11 @@ fn an_element_of_a_set_that_cannot_be_listed() {
     assert_eq!(run("1", "\"a\"").0, Some(15));
     assert_eq!(run("true", "1").0, Some(15));
 }
+
+/// An error on a behavior that breaks something anyway hides steps too, so it isn't said that there are none.
+#[test]
+fn steps_that_cannot_be_listed_after_something_is_broken() {
+    let defs = "Init == x = 1 /\\ h \\in {1, 2}\nNext == h = 2 /\\ x' \\in Nat /\\ x' > x /\\ h' = h\nI == h = 1";
+    let (code, said) = two("hidden", defs, "INVARIANT I\n", "{\"x\": 1}\n{\"x\": 0}\n");
+    assert!(code == Some(15) && said.contains("can't be worked out") && !said.contains("no step from there"), "{code:?} {said}");
+}

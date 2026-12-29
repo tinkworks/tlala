@@ -99,6 +99,9 @@ jobs:
           # rustc's own warnings fail here, so that this doesn't hang on clippy.
           CARGO_BUILD_WARNINGS: deny
           TEST: ${{ inputs.test }}
+      # nextest leaves out the example in the crate's documentation.
+      - if: ${{ !inputs.test }}
+        run: cargo test --locked --doc -p tlala-trace
       # `tlala parse` against SANY 1.7.4's parser on every file of the corpus, with the runner's own Java:
       # a disagreement sany/known-gaps.tsv doesn't list fails, and so does a listed one that agrees now
       # (scripts/sany-compare.sh). The jar and tlaplus/Examples are cached by sany/pins.tsv.

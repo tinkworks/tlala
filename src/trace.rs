@@ -342,7 +342,8 @@ impl<'p> Run<'p> {
             // An error here is no error of the run: that the spec doesn't allow the state is known.
             closest: match (closest, looked) {
                 (Some((_, name, state)), _) => Closest::Is(name, only(&state, &|i| wanted[i] != UNSET && wanted[i] != state[i])),
-                (None, Ok(())) => Closest::Nothing,
+                // From a behavior that breaks something, an error was passed over: that there is no step can't be said.
+                (None, Ok(())) => self.passed.take().map_or(Closest::Nothing, |(_, e)| Closest::Unknown(e)),
                 (None, Err(e)) => Closest::Unknown(e),
             },
         }))
