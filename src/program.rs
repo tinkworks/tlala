@@ -3,7 +3,7 @@
 
 use crate::value::{Val, Values};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The number of a node in [`Program::nodes`].
 pub(crate) type NodeId = u32;
@@ -94,6 +94,9 @@ pub(crate) enum Op {
     Prime(u32),
     /// Its part has the same value everywhere: worked out once, for all threads.
     Once(u32),
+    /// Its first part, which is random or prints, worked out once for each value of the others, for all threads. Nothing
+    /// looks through it at how that part is made, as at an [`Op::Once`]: that would be another draw.
+    OnceEach(u32),
     /// Its part's value follows from a few inputs ([`Program::memos`]): remembered by them.
     Memo(u32),
     /// Empties a slot, then its part.
@@ -276,6 +279,7 @@ pub(crate) struct Program {
     /// How TLC keeps the set that each node gives ([`Program::note_kept`]). Empty until all nodes are there.
     pub(crate) kept_as: Vec<u8>,
     pub(crate) once: Vec<OnceLock<Val>>,
+    pub(crate) once_each: Vec<Mutex<HashMap<Box<[Val]>, Val>>>,
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
     /// How many variables of instances stand for something else than a variable. In an `ENABLED` their

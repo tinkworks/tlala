@@ -781,6 +781,13 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
             "INIT Init\nNEXT Next\nPOSTCONDITION P\nCHECK_DEADLOCK FALSE\n",
             0,
         ),
+        (
+            "failed-argument",
+            "VARIABLE x\nInit == x = {}\nT(a, b) == Cardinality(x) < 3 /\\ x' = x \\cup {a}\n\
+             Next == T(RandomElement(1..1000000), Head(<<>>))\nOne == Cardinality(x) <= 1\n",
+            "INIT Init\nNEXT Next\nINVARIANT One\nCHECK_DEADLOCK FALSE\n",
+            0,
+        ),
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),

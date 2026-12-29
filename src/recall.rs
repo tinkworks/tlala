@@ -2213,7 +2213,7 @@ pub(crate) mod tests {
 
     /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` and
     /// `Checked` that have one.
-    /// Not those with registers, which hold what was evaluated before.
+    /// Not those with registers, which hold what was evaluated before, or that pick something else at random in each step.
     #[test]
     fn remembering_finds_the_steps_of_the_small_specs() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
@@ -2222,7 +2222,11 @@ pub(crate) mod tests {
         for line in table.lines().skip(1) {
             let row: Vec<&str> = line.split('\t').collect();
             let (config, name) = (row[0], row[0].split('.').next().expect("a name"));
-            if name.starts_with("Registers") || (!["Taking", "Checked"].contains(&name) && !["0", "11", "12", "13"].contains(&row[1])) {
+            let again = name.starts_with("RandomOnce") && (row[1] != "0" || name.starts_with("RandomOnce.sets"));
+            if again
+                || name.starts_with("Registers")
+                || (!["Taking", "Checked"].contains(&name) && !["0", "11", "12", "13"].contains(&row[1]))
+            {
                 continue;
             }
             specs += 1;

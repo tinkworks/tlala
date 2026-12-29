@@ -181,6 +181,7 @@ fn what_a_run_cannot_be_checked_against() {
         (with("Reset == TLCSet(1, n) /\\ "), CONFIG, "`TLCSet`"),
         (with("Reset == TLCGet(\"level\") > 0 /\\ "), CONFIG, "`TLCGet`"),
         (with("Reset == n = RandomElement({0, 1}) /\\ "), CONFIG, "at random"),
+        (with("Is(x) == n = x\nReset == Is(RandomElement({0, 1})) /\\ "), CONFIG, "at random"),
         (COUNTER.to_owned(), "CONSTANT Most = 9\n", "names no behavior"),
     ] {
         let (code, said) = trace("refused", &spec, config, run);

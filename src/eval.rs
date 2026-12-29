@@ -10,7 +10,7 @@ use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sy
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 /// An argument whose value couldn't be worked out, an error only if it is read, as in TLC: from here on, by its
 /// number in [`Worker::failed`].
@@ -372,7 +372,7 @@ impl Program {
     fn place(&self, n: NodeId, mut e: Box<Fault>) -> Box<Fault> {
         let own = match self.nodes[n as usize].op {
             op if makes_sets(op) => e.fresh,
-            Op::Once(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
+            Op::Once(_) | Op::OnceEach(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
             op => matches!(op, Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_)),
         };
         if !own {
@@ -464,6 +464,28 @@ impl Program {
                     Err(e) => {
                         if e.held.is_some() {
                             w.constants.insert(i, Arc::new((*e).clone()));
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            Op::OnceEach(i) => {
+                let by = kids[1..].iter().map(|&k| self.eval(w, k)).collect::<Out<Box<[Val]>>>()?;
+                let known = || self.once_each[i as usize].lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(&v) = known().get(&by) {
+                    return Ok(v);
+                }
+                // What fails with nothing to tell apart is kept as `Once` keeps it, under numbers that `Once` doesn't use.
+                let failed = by.is_empty().then_some(!i);
+                if let Some(e) = failed.and_then(|f| w.constants.get(&f)) {
+                    return Err(Box::new((**e).clone()));
+                }
+                // Another thread may have come first: its value is the one. The part may ask for this same node of others.
+                match self.eval(w, kids[0]) {
+                    Ok(v) => *known().entry(by).or_insert(v),
+                    Err(e) => {
+                        if let Some(f) = failed.filter(|_| e.held.is_some()) {
+                            w.constants.insert(f, Arc::new((*e).clone()));
                         }
                         return Err(e);
                     }
