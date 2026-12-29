@@ -186,6 +186,19 @@ fn what_works_with_files_and_programs_is_an_error() {
     }
 }
 
+/// TLC prints the whole environment in such an error, and with it any secret there.
+#[test]
+fn an_error_about_the_environment_does_not_show_it() {
+    let module = "---- MODULE IOUtils ----\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE\n====\n";
+    for is in ["IOEnv.NOT_SET = \"a\"", "IOEnv + 1 = 2", "[e |-> IOEnv].no = 1", "IOEnv[\"NOT_SET\"] = \"a\""] {
+        let spec = format!("---- MODULE T ----\nEXTENDS Integers, IOUtils\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n");
+        let out = check_texts("environment", &spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &[("IOUtils", module)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{is}: {said}");
+        assert!(!said.contains("CARGO_PKG_NAME |->"), "{is}: {said}");
+    }
+}
+
 /// tlala's definitions are only for the text that the `CommunityModules` have: another module of the name says what it says.
 #[test]
 fn a_graphs_module_with_another_text_is_what_it_says() {

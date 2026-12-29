@@ -251,7 +251,12 @@ impl Loaded {
     }
 
     fn show(&self, e: &value::Fault) -> String {
-        placed(&self.spec, &self.sources, e)
+        let said = placed(&self.spec, &self.sources, e);
+        match self.p.env {
+            // Not the values of the environment, which may hold secrets and end up in the log of a CI run.
+            Some(env) => said.replace(&self.p.values.show(env), "IOEnv"),
+            None => said,
+        }
     }
 }
 

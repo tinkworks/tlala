@@ -26,6 +26,7 @@ beside the spec, or in a folder that `--library` names, `Reals` and those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
 reads it. Of what those read, write or run, only the environment (`IOEnv`) and files of JSON
 (`JsonDeserialize` and `ndJsonDeserialize`) are there: the rest is an error where a check comes to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
+An error about `IOEnv` says `IOEnv`, where TLC prints the environment with every secret in it.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.
