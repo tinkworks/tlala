@@ -2,16 +2,17 @@
 //! allows, and each next one the same or a step of `Next` from the one before.
 //!
 //! A run may leave out variables. Then a line stands for every state that the spec can be in there, and all of them are gone on
-//! from: the run keeps to the spec as long as there is one.
+//! from: the run keeps to the spec as long as there is one behavior that fits it and keeps every invariant and property. Those
+//! that break one are gone on from too, only to say what is wrong once no other is left.
 
 use crate::check::{Shown, on_a_large_stack};
 use crate::eval::Worker;
 use crate::json;
-use crate::lexer::small;
-use crate::program::{Act, Lib, Named, Op, Program, Root};
+use crate::program::{Act, Lib, Named, Op, Program};
 use crate::value::{Fault, Out, UNSET, Val};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
+use std::rc::Rc;
 
 /// What is wrong with a run; lines are counted from 1.
 pub(crate) enum Wrong {
@@ -23,12 +24,29 @@ pub(crate) enum Wrong {
     Empty,
     /// The spec doesn't allow a state.
     Strays(Box<Stray>),
-    /// Each state that the line can stand for breaks an invariant.
-    Invariant(usize, String, Shown),
-    /// Each step that the line can stand for breaks an action property.
-    Step(usize, String, Shown),
+    /// Every behavior that fits the run up to the line breaks an invariant or a property.
+    Broken { line: usize, broken: Broken, others: bool },
     /// Something has no value.
     Fault(usize, Box<Fault>),
+}
+
+/// How a behavior breaks what the config asks for.
+#[derive(Clone)]
+pub(crate) struct Broken {
+    pub(crate) line: usize,
+    pub(crate) name: String,
+    /// Whether it is an action property, and not an invariant.
+    pub(crate) step: bool,
+    pub(crate) state: Shown,
+}
+
+/// What the spec allows where a run strays from it.
+pub(crate) enum Closest {
+    /// Of what it allows, what differs in the fewest variables: its action, and what it has for those.
+    Is(String, Shown),
+    Nothing,
+    /// Not all of it can be gone through.
+    Unknown(Box<Fault>),
 }
 
 /// The first state that the spec doesn't allow.
@@ -40,8 +58,7 @@ pub(crate) struct Stray {
     pub(crate) ways: usize,
     /// What the line has for the variables that are other than before.
     pub(crate) changed: Shown,
-    /// Of what the spec allows there, the one that differs in the fewest variables: its action, and what it has for those.
-    pub(crate) closest: Option<(String, Shown)>,
+    pub(crate) closest: Closest,
 }
 
 /// What is said of a run that keeps to its spec.
@@ -64,14 +81,12 @@ pub(crate) fn refused(p: &Program) -> Option<&'static str> {
     if p.no_behavior {
         return Some("the config names no behavior: a run is checked against its `SPECIFICATION`, or its `INIT` and `NEXT`");
     }
-    if p.sets_registers() {
-        return Some("a run of a spec that uses `TLCSet` can't be checked: what it says depends on all states that TLC looks at");
+    let uses = |is: fn(Lib) -> bool| p.nodes.iter().any(|n| matches!(n.op, Op::Lib(l) if is(l)));
+    if uses(|l| matches!(l, Lib::TlcGet | Lib::TlcSet)) {
+        return Some("a run of a spec that uses `TLCGet` or `TLCSet` can't be checked: what they say is about a search");
     }
-    let random = |op| matches!(op, Op::Lib(Lib::RandomElement | Lib::RandomPick));
-    p.nodes
-        .iter()
-        .any(|n| random(n.op))
-        .then_some("a run of a spec that picks values at random can't be checked: it may pick others than the run did")
+    uses(|l| matches!(l, Lib::RandomElement | Lib::RandomPick | Lib::JavaTime))
+        .then_some("a run of a spec that uses the time or picks values at random can't be checked: they may be others than in the run")
 }
 
 pub(crate) fn trace(p: &Program, run: &mut (dyn BufRead + Send)) -> Result<Kept, Wrong> {
@@ -80,11 +95,17 @@ pub(crate) fn trace(p: &Program, run: &mut (dyn BufRead + Send)) -> Result<Kept,
 
 type State = Vec<Val>;
 
+/// A state that a line can stand for, and what every behavior to it breaks: nothing, if there is one that keeps everything.
+struct Way {
+    state: State,
+    broke: Option<Rc<Broken>>,
+}
+
 struct Run<'p> {
     p: &'p Program,
     w: Worker,
-    /// The states that the last line can stand for.
-    at: Vec<State>,
+    /// The states that the last line can stand for: first those with a behavior that keeps everything.
+    at: Vec<Way>,
     /// The last line's values, with [`UNSET`] for what it leaves out.
     last: State,
     /// Its place in the file.
@@ -144,16 +165,24 @@ impl<'p> Run<'p> {
     fn take(&mut self, line: usize, wanted: State) -> Result<(), Wrong> {
         let fault = |e| Wrong::Fault(line, e);
         let first = self.kept.states == 0;
-        self.w.level = Some(small(self.kept.states));
-        // Each state that this line can stand for, with the one it is a step from.
-        let mut to: Vec<(usize, State)> = Vec::new();
-        let mut had = HashSet::new();
         let still = !first && self.last == wanted;
-        if still {
-            for (from, state) in self.at.iter().enumerate() {
-                had.insert(state.clone());
-                to.push((from, state.clone()));
+        // The states that this line can stand for, and each step to one: the numbers of the state before and this one.
+        let mut to: Vec<State> = Vec::new();
+        let mut steps: Vec<(usize, usize)> = Vec::new();
+        let mut numbers: HashMap<State, usize> = HashMap::new();
+        let mut had: HashSet<(usize, usize)> = HashSet::new();
+        let mut note = |from: usize, state: &State| {
+            let n = numbers.get(state).copied().unwrap_or_else(|| {
+                to.push(state.clone());
+                numbers.insert(state.clone(), to.len() - 1);
+                to.len() - 1
+            });
+            if had.insert((from, n)) {
+                steps.push((from, n));
             }
+        };
+        if still {
+            self.at.iter().enumerate().for_each(|(from, way)| note(from, &way.state));
         }
         // A step that changes nothing the run has may change what it leaves out.
         if !still || !self.kept.left_out.is_empty() {
@@ -161,10 +190,7 @@ impl<'p> Run<'p> {
             let mut action = None;
             self.w.wanted.clone_from(&wanted);
             let found = self.each(&mut |p, w, from| {
-                let state = if first { &w.state } else { &w.next };
-                if had.insert(state.clone()) {
-                    to.push((from, state.clone()));
-                }
+                note(from, if first { &w.state } else { &w.next });
                 if action.is_none() && !first {
                     action = Some(named(p, w));
                 }
@@ -179,15 +205,55 @@ impl<'p> Run<'p> {
         if to.is_empty() {
             return Err(self.stray(line, &wanted));
         }
-        if let Some(wrong) = self.broken(line, &to).map_err(fault)? {
-            return Err(wrong);
+        let mut ways = self.ways(line, to, &steps).map_err(fault)?;
+        // Those that keep everything come first: what is said of a step is of one of them if it can be.
+        ways.sort_by_key(|way| way.broke.is_some());
+        // Of what is broken, what is broken last: that behavior goes the furthest.
+        let broke = ways.iter().filter_map(|way| way.broke.as_ref()).rev().max_by_key(|b| b.line);
+        if let Some(broken) = broke.filter(|_| ways[0].broke.is_some()) {
+            return Err(Wrong::Broken { line, broken: (**broken).clone(), others: ways.len() > 1 || broken.line < line });
         }
         self.kept.states += 1;
         self.kept.still += usize::from(still);
-        self.at = to.into_iter().map(|(_, state)| state).collect();
+        self.at = ways;
         self.last = wanted;
         self.line = line;
         Ok(())
+    }
+
+    /// What every behavior to each of the states breaks, if there is none that keeps everything.
+    fn ways(&mut self, line: usize, to: Vec<State>, steps: &[(usize, usize)]) -> Out<Vec<Way>> {
+        let p = self.p;
+        let first = self.kept.states == 0;
+        // What a state breaks itself, once that was asked.
+        let mut own: Vec<Option<Option<Rc<Broken>>>> = vec![None; to.len()];
+        let mut ways: Vec<Way> = Vec::new();
+        let mut broke: Vec<Option<Option<Rc<Broken>>>> = vec![None; to.len()];
+        for &(from, n) in steps {
+            // There is a behavior that keeps everything.
+            if matches!(broke[n], Some(None)) {
+                continue;
+            }
+            let state = &to[n];
+            let mut breaks = if first { None } else { self.at[from].broke.clone() };
+            if breaks.is_none() {
+                if own[n].is_none() {
+                    let asked = p.invariants.iter().chain(if first { &p.first[..] } else { &[] });
+                    own[n] = Some(self.broken(asked, None, state)?.map(|name| broken(p, line, name, false, state)));
+                }
+                breaks = own[n].clone().flatten();
+            }
+            if breaks.is_none() && !first {
+                breaks = self.broken(p.steps.iter(), Some(from), state)?.map(|name| broken(p, line, name, true, state));
+            }
+            if broke[n].is_none() || breaks.is_none() {
+                broke[n] = Some(breaks);
+            }
+        }
+        for (state, broke) in to.into_iter().zip(broke) {
+            ways.push(Way { state, broke: broke.flatten() });
+        }
+        Ok(ways)
     }
 
     /// Gives `found` each initial state, or each step from the states that the last line can stand for, with the number of the
@@ -199,8 +265,8 @@ impl<'p> Run<'p> {
         }
         let Some(next) = p.next else { return Ok(()) };
         let mut stop = false;
-        for (from, state) in self.at.iter().enumerate() {
-            w.state.clone_from(state);
+        for (from, way) in self.at.iter().enumerate() {
+            w.state.clone_from(&way.state);
             p.steps(w, next, &mut |w| {
                 stop = found(p, w, from)?;
                 Ok(stop)
@@ -212,33 +278,16 @@ impl<'p> Run<'p> {
         Ok(())
     }
 
-    /// The first invariant or action property that no state the line can stand for keeps.
-    fn broken(&mut self, line: usize, to: &[(usize, State)]) -> Out<Option<Wrong>> {
-        let p = self.p;
-        let first = self.kept.states == 0;
-        for (name, root) in p.invariants.iter().chain(if first { &p.first[..] } else { &[] }) {
-            if !self.any(to, *root, false)? {
-                return Ok(Some(Wrong::Invariant(line, name.clone(), shown(p, &to[0].1))));
-            }
-        }
-        for (name, root) in if first { &[] as &[Named] } else { &p.steps } {
-            if !self.any(to, *root, true)? {
-                return Ok(Some(Wrong::Step(line, name.clone(), shown(p, &to[0].1))));
+    /// The first of `all` that doesn't hold in `state`, or of the step to it from the state numbered `from`.
+    fn broken<'n>(&mut self, all: impl Iterator<Item = &'n Named>, from: Option<usize>, state: &State) -> Out<Option<&'n str>> {
+        self.w.state.clone_from(from.map_or(state, |from| &self.at[from].state));
+        self.w.next.clone_from(state);
+        for (name, root) in all {
+            if !self.p.holds(&mut self.w, *root)? {
+                return Ok(Some(name));
             }
         }
         Ok(None)
-    }
-
-    /// Whether `root` holds in one of the states, or `of_step` for one of the steps to them.
-    fn any(&mut self, to: &[(usize, State)], root: Root, of_step: bool) -> Out<bool> {
-        for (from, state) in to {
-            self.w.state.clone_from(if of_step { &self.at[*from] } else { state });
-            self.w.next.clone_from(state);
-            if self.p.holds(&mut self.w, root)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// What to say of a state that the spec doesn't allow.
@@ -257,8 +306,6 @@ impl<'p> Run<'p> {
             }
             Ok(looks >= LOOKS)
         });
-        // What fails here comes after what was asked for: the answer stands without it.
-        drop(looked);
         let p = self.p;
         let only = |state: &[Val], but: &dyn Fn(usize) -> bool| -> Shown {
             let all = p.vars.iter().zip(state).enumerate();
@@ -269,13 +316,19 @@ impl<'p> Run<'p> {
             before: (!first).then(|| (self.line, only(&self.last, &|i| self.last[i] != UNSET))),
             ways: self.at.len(),
             changed: only(wanted, &|i| wanted[i] != UNSET && (first || wanted[i] != self.last[i])),
-            closest: closest.map(|(_, name, state)| (name, only(&state, &|i| wanted[i] != UNSET && wanted[i] != state[i]))),
+            // An error here is no error of the run: that the spec doesn't allow the state is known.
+            closest: match (closest, looked) {
+                (Some((_, name, state)), _) => Closest::Is(name, only(&state, &|i| wanted[i] != UNSET && wanted[i] != state[i])),
+                (None, Ok(())) => Closest::Nothing,
+                (None, Err(e)) => Closest::Unknown(e),
+            },
         }))
     }
 }
 
-fn shown(p: &Program, state: &[Val]) -> Shown {
-    p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), p.values.show(v))).collect()
+fn broken(p: &Program, line: usize, name: &str, step: bool, state: &[Val]) -> Rc<Broken> {
+    let state = p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), p.values.show(v))).collect();
+    Rc::new(Broken { line, name: name.to_owned(), step, state })
 }
 
 /// The name of the action that made the worker's step.

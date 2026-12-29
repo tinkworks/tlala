@@ -159,14 +159,14 @@ Closest to it is Up(by = 1), but for:
 All but `#model` are written as in Apalache's [Informal Trace Format](https://apalache-mc.org/docs/adr/015adr-trace.html).
 
 - **A variable may be left out**, one that the program doesn't have, say, but then in every line, and the answer names it. Such a line stands
-  for every state that the spec can be in there: the run keeps to the spec if one of them leads on to its end, and breaks an
-  invariant only if each of them does. Leave out little: the more states a line can stand for, the longer it takes and the less it says.
+  for every state that the spec can be in there. The run keeps to the spec if there is one behavior that fits all of its lines and keeps
+  every invariant and property. Leave out little: the more states a line can stand for, the longer it takes and the less it says.
 - **The constants are the config's**, so they must cover what the run has: a `MaxLog = 2` that bounds the model refuses a longer log if `Next`
   reads it. A run may need a config of its own. Its `CONSTRAINT`s, `ACTION_CONSTRAINT`s, `SYMMETRY`, `VIEW`, `ALIAS` and
-  `POSTCONDITION`s are about a search and aren't used. Temporal properties and fairness aren't checked, as a run ends; each property that is passed over is named.
+  `POSTCONDITION`s are about a search and aren't used. Temporal properties and fairness aren't checked, as a run ends; each property with such a part is named.
 - `x' \in S` may have a set that can't be listed (`Nat`), as the run says which element it is; `check` and TLC refuse that.
 - One line is one step. A program that writes a line only after several steps of the spec strays from it.
-- A spec that uses `TLCSet`, or picks values at random, is refused by name.
+- A spec that uses `TLCGet`, `TLCSet` or the time, or picks values at random, is refused by name.
 
 Exit codes: 0 every run keeps to the spec; 15 a run has a state that the spec doesn't allow; 16 a run without a state; 10, 12 and 13 an
 assumption, an invariant or an action property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an

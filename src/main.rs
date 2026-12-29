@@ -329,7 +329,7 @@ fn trace_all(spec: &Path, config: &Path, runs: &[PathBuf], library: &[PathBuf]) 
     }
     let ends: std::collections::BTreeSet<String> = loaded.p.temporal.drain(..).map(|t| t.0).collect();
     for name in ends {
-        eprintln!("{}: note: `{name}` isn't checked: it is about behaviors that go on for ever, and a run ends", config.display());
+        eprintln!("{}: note: what `{name}` says of behaviors that go on for ever isn't checked, as a run ends", config.display());
     }
     runs.iter().map(|run| trace_one(&loaded, run)).max().unwrap_or(0)
 }
@@ -378,15 +378,16 @@ fn trace_one(loaded: &Loaded, run: &Path) -> u8 {
             println!("{shown}:{line}: Error: {}", loaded.show(&fault));
             EVALUATION
         }
-        Err(trace::Wrong::Invariant(line, name, state)) => {
-            println!("{shown}:{line}: Error: Invariant {name} is violated.");
-            print(&state);
-            12
-        }
-        Err(trace::Wrong::Step(line, name, state)) => {
-            println!("{shown}:{line}: Error: Action property {name} is violated.");
-            print(&state);
-            13
+        Err(trace::Wrong::Broken { line, broken, others }) => {
+            let (what, code) = if broken.step { ("Action property", 13) } else { ("Invariant", 12) };
+            println!("{shown}:{}: Error: {what} {} is violated.", broken.line, broken.name);
+            print(&broken.state);
+            if others {
+                println!(
+                    "So does every behavior that fits the run up to line {line} break an invariant or a property; this one goes the furthest."
+                );
+            }
+            code
         }
         Err(trace::Wrong::Strays(s)) => {
             match &s.before {
@@ -403,9 +404,10 @@ fn trace_one(loaded: &Loaded, run: &Path) -> u8 {
             }
             print(&s.changed);
             match &s.closest {
-                None if s.before.is_none() => println!("The spec has no initial state."),
-                None => println!("The spec has no step from there."),
-                Some((name, state)) => {
+                trace::Closest::Nothing if s.before.is_none() => println!("The spec has no initial state."),
+                trace::Closest::Nothing => println!("The spec has no step from there."),
+                trace::Closest::Unknown(e) => println!("What is closest to it can't be worked out: {}", loaded.show(e)),
+                trace::Closest::Is(name, state) => {
                     println!("Closest to it is {name}, but for:");
                     print(state);
                 }

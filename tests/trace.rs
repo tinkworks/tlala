@@ -116,8 +116,9 @@ Two == shown # 1 \\/ hidden = 2
     let codes: Vec<_> = runs.iter().map(|r| trace("several", spec, config, &[r]).0).collect();
     assert_eq!(codes, [Some(0), Some(15), Some(0), Some(15), Some(0), Some(0)]);
     assert!(trace("several-said", spec, config, &[&runs[1]]).1.contains("that can be 3 states"));
-    // An invariant is violated only if every state that the line can be breaks it.
-    assert_eq!(trace("several-holds", spec, &format!("{config}INVARIANT Two\n"), &[&runs[0]]).0, Some(0));
+    // One of the states that the line can be keeps the invariant, and only what comes next says whether it was that one.
+    let holds = [run(1, 12), run(1, 13)].map(|r| trace("several-holds", spec, &format!("{config}INVARIANT Two\n"), &[&r]).0);
+    assert_eq!(holds, [Some(0), Some(12)]);
 }
 
 #[test]
@@ -133,7 +134,11 @@ fn what_the_config_asks_for_is_checked() {
     let config = "SPECIFICATION Spec\nCONSTANT Most = 9\nCONSTRAINT Never\nACTION_CONSTRAINT Never\nPOSTCONDITION Never\nPROPERTY Ends\n";
     let (code, said) = trace("search", COUNTER, config, &[run]);
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("note: `Ends` isn't checked") && said.contains("Checked no invariant and no property."), "{said}");
+    assert!(
+        said.contains("note: what `Ends` says of behaviors that go on for ever isn't checked")
+            && said.contains("Checked no invariant and no property."),
+        "{said}"
+    );
     let (code, said) = trace("assume", &COUNTER.replace("VARIABLES", "ASSUME Most > 9\nVARIABLES"), CONFIG, &[run]);
     assert_eq!(code, Some(10), "{said}");
 }
@@ -173,6 +178,7 @@ fn what_a_run_cannot_be_checked_against() {
     let with = |def: &str| COUNTER.replace("Sequences\n", "Sequences, TLC\n").replace("Reset == ", def);
     for (spec, config, part) in [
         (with("Reset == TLCSet(1, n) /\\ "), CONFIG, "`TLCSet`"),
+        (with("Reset == TLCGet(\"level\") > 0 /\\ "), CONFIG, "`TLCGet`"),
         (with("Reset == n = RandomElement({0, 1}) /\\ "), CONFIG, "at random"),
         (COUNTER.to_owned(), "CONSTANT Most = 9\n", "names no behavior"),
     ] {
@@ -221,4 +227,65 @@ fn a_run_of_a_target_spec() {
     let twice = [entry("none"), entry("r1"), entry("r1")];
     let (code, said) = trace("mek-twice", &spec, &config, &[&format!("{}{}", start.concat(), state(&sent, &twice, &[], ""))]);
     assert!(code == Some(15) && said.contains("1.ndjson:5:"), "{code:?} {said}");
+}
+
+/// A spec of `x`, which the run has, and `h`, which it may not.
+fn two(test: &str, defs: &str, config: &str, run: &str) -> (Option<i32>, String) {
+    let spec = format!("---- MODULE T ----\nEXTENDS Integers\nVARIABLES x, h\n{defs}\n====\n");
+    trace(&format!("two-{test}"), &spec, &format!("INIT Init\nNEXT Next\n{config}"), &[run])
+}
+
+/// One behavior must keep all that the config asks for: not one line by one state and the next by another, nor one invariant
+/// by one state and another by another.
+#[test]
+fn one_behavior_keeps_everything() {
+    let defs = "Init == x = 0 /\\ h = 0
+Next == (x = 0 /\\ x' = 1 /\\ h' \\in 1..3) \\/ (x = 1 /\\ x' = 10 + h /\\ h' = 0)
+I == h # 1
+A == x = 1 => h # 1
+B == x = 1 => h = 1
+P == [][x = 1 => h # 2]_<<x, h>>";
+    let run = |last: u32| format!("{{\"x\": 0}}\n{{\"x\": 1}}\n{{\"x\": {last}}}\n");
+    let (code, said) = two("one", defs, "INVARIANT I\n", &run(11));
+    assert!(code == Some(12) && said.contains("1.ndjson:2: Error: Invariant I is violated.\n/\\ x = 1\n/\\ h = 1\n"), "{code:?} {said}");
+    assert!(said.contains("up to line 3"), "{said}");
+    assert_eq!(two("one", defs, "INVARIANT I\n", &run(12)).0, Some(0));
+    assert_eq!(two("one", defs, "INVARIANT I\n", &run(14)).0, Some(15));
+    let (code, said) = two("one", defs, "INVARIANTS A B\n", &run(11));
+    assert!(code == Some(12) && said.contains("up to line 2"), "{code:?} {said}");
+    let codes = [11, 12, 13].map(|last| two("one", defs, "INVARIANT I\nPROPERTY P\n", &run(last)).0);
+    assert_eq!(codes, [Some(12), Some(13), Some(0)]);
+}
+
+/// Two states before lead to the same one, and an action property holds of the step from the second.
+#[test]
+fn an_action_property_is_of_both_ends_of_a_step() {
+    for (init, code) in [("{1, 2}", 0), ("{2, 3}", 0), ("{1, 3}", 13)] {
+        let defs = format!("Init == x = 0 /\\ h \\in {init}\nNext == x = 0 /\\ x' = 1 /\\ h' = 4\nP == [][h = 2]_<<x, h>>");
+        let (is, said) = two("ends", &defs, "PROPERTY P\n", "{\"x\": 0}\n{\"x\": 1}\n");
+        assert_eq!(is, Some(code), "{init}: {said}");
+    }
+}
+
+/// What is looked for is where the second action leads, not the first.
+#[test]
+fn a_composed_step() {
+    let defs = "Init == x = 0 /\\ h = 0\nA == x' \\in {x + 1, x + 2} /\\ h' = h\nNext == A \\cdot A";
+    let codes = [1, 2, 4, 5].map(|x| two("composed", defs, "", &format!("{{\"x\": 0, \"h\": 0}}\n{{\"x\": {x}, \"h\": 0}}\n")).0);
+    assert_eq!(codes, [Some(15), Some(0), Some(0), Some(15)]);
+}
+
+/// The run says which element of a set it is, so the set needn't be listed; a value of another kind isn't in it.
+#[test]
+fn an_element_of_a_set_that_cannot_be_listed() {
+    let defs = "Init == x \\in Int \\/ x \\in STRING\nNext == x' \\in Nat\n";
+    let defs = format!("{}\n", defs.replace("STRING\n", "STRING\nStart == Init /\\ h = 0\n").replace("Nat\n", "Nat /\\ h' = h\n"));
+    let defs = defs.replace("Init ==", "Any ==").replace("Start == Init", "Init == Any");
+    let run = |a: &str, b: &str| two("element", &defs, "", &format!("{{\"x\": {a}, \"h\": 0}}\n{{\"x\": {b}, \"h\": 0}}\n"));
+    assert_eq!(run("\"a\"", "7").0, Some(0));
+    assert_eq!(run("-1", "7").0, Some(0));
+    let (code, said) = run("1", "-7");
+    assert!(code == Some(15) && said.contains("What is closest to it can't be worked out"), "{code:?} {said}");
+    assert_eq!(run("1", "\"a\"").0, Some(15));
+    assert_eq!(run("true", "1").0, Some(15));
 }
