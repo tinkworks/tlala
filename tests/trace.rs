@@ -322,6 +322,35 @@ P == [][x = 1 => h # 2]_<<x, h>>";
     assert_eq!(codes, [Some(12), Some(13), Some(0)]);
 }
 
+/// An error on a behavior that breaks an invariant anyway is passed over while another behavior fits.
+#[test]
+fn an_error_after_something_is_broken() {
+    let defs = "Init == x = 0 /\\ h \\in {0, 1}\nNext == x' = 10 \\div h /\\ h' = h\nI == h = 1";
+    let run = |last: u32| format!("{{\"x\": 0}}\n{{\"x\": {last}}}\n");
+    assert_eq!(two("error", defs, "INVARIANT I\n", &run(10)).0, Some(0));
+    // No behavior is left, and the one that failed might have been it.
+    let (code, said) = two("error", defs, "INVARIANT I\n", &run(9));
+    assert!(code == Some(5) && said.contains("1.ndjson:2: Error:"), "{code:?} {said}");
+}
+
+/// Of the behaviors that break something, the one that goes the furthest is shown, also where several lead to one state.
+#[test]
+fn the_behavior_that_goes_the_furthest() {
+    let defs = "Init == x = 0 /\\ h \\in {1, 2}
+Next == x = 0 /\\ ((h = 1 /\\ h' = 2 /\\ x' = 0) \\/ (h = 2 /\\ h' = 0 /\\ x' = 1))
+I == h # 2";
+    let (code, said) = two("furthest", defs, "INVARIANT I\n", "{\"x\": 0}\n{\"x\": 0}\n{\"x\": 1}\n");
+    assert!(code == Some(12) && said.contains("1.ndjson:2: Error: Invariant I is violated."), "{code:?} {said}");
+}
+
+/// A property may say something of the first state.
+#[test]
+fn a_property_of_the_first_state() {
+    let defs = "Init == x \\in 0..1 /\\ h = 0\nNext == x' = x + 1 /\\ h' = h\nQ == x = 0 /\\ [][x' > x]_x";
+    let codes = [0, 1].map(|x| two("first", defs, "PROPERTY Q\n", &format!("{{\"x\": {x}}}\n{{\"x\": {}}}\n", x + 1)).0);
+    assert_eq!(codes, [Some(0), Some(13)]);
+}
+
 /// Two states before lead to the same one, and an action property holds of the step from the second.
 #[test]
 fn an_action_property_is_of_both_ends_of_a_step() {

@@ -30,13 +30,21 @@ pub(crate) enum Wrong {
     Fault(usize, Box<Fault>),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Asked {
+    Invariant,
+    /// What a property says of the first state.
+    First,
+    /// What a property says of each step.
+    Step,
+}
+
 /// How a behavior breaks what the config asks for.
 #[derive(Clone)]
 pub(crate) struct Broken {
     pub(crate) line: usize,
     pub(crate) name: String,
-    /// Whether it is an action property, and not an invariant.
-    pub(crate) step: bool,
+    pub(crate) what: Asked,
     pub(crate) state: Shown,
 }
 
@@ -110,12 +118,14 @@ struct Run<'p> {
     last: State,
     /// Its place in the file.
     line: usize,
+    /// The first error on a behavior that breaks something anyway, with its line: it counts only once no other behavior is left.
+    passed: Option<(usize, Box<Fault>)>,
     kept: Kept,
 }
 
 impl<'p> Run<'p> {
     fn new(p: &'p Program) -> Self {
-        Self { p, w: Worker::new(p), at: Vec::new(), last: Vec::new(), line: 0, kept: Kept::default() }
+        Self { p, w: Worker::new(p), at: Vec::new(), last: Vec::new(), line: 0, passed: None, kept: Kept::default() }
     }
 
     fn all(mut self, run: &mut (dyn BufRead + Send)) -> Result<Kept, Wrong> {
@@ -189,7 +199,7 @@ impl<'p> Run<'p> {
             let one = self.kept.left_out.is_empty();
             let mut action = None;
             self.w.wanted.clone_from(&wanted);
-            let found = self.each(&mut |p, w, from| {
+            let found = self.each(line, &mut |p, w, from| {
                 note(from, if first { &w.state } else { &w.next });
                 if action.is_none() && !first {
                     action = Some(named(p, w));
@@ -203,6 +213,10 @@ impl<'p> Run<'p> {
             }
         }
         if to.is_empty() {
+            // What failed may have led here.
+            if let Some((line, e)) = self.passed.take() {
+                return Err(Wrong::Fault(line, e));
+            }
             return Err(self.stray(line, &wanted));
         }
         let mut ways = self.ways(line, to, &steps).map_err(fault)?;
@@ -238,15 +252,20 @@ impl<'p> Run<'p> {
             let mut breaks = if first { None } else { self.at[from].broke.clone() };
             if breaks.is_none() {
                 if own[n].is_none() {
-                    let asked = p.invariants.iter().chain(if first { &p.first[..] } else { &[] });
-                    own[n] = Some(self.broken(asked, None, state)?.map(|name| broken(p, line, name, false, state)));
+                    let mut breaks = self.broken(&p.invariants, None, state)?.map(|name| broken(p, line, name, Asked::Invariant, state));
+                    if breaks.is_none() && first {
+                        breaks = self.broken(&p.first, None, state)?.map(|name| broken(p, line, name, Asked::First, state));
+                    }
+                    own[n] = Some(breaks);
                 }
                 breaks = own[n].clone().flatten();
             }
             if breaks.is_none() && !first {
-                breaks = self.broken(p.steps.iter(), Some(from), state)?.map(|name| broken(p, line, name, true, state));
+                breaks = self.broken(&p.steps, Some(from), state)?.map(|name| broken(p, line, name, Asked::Step, state));
             }
-            if broke[n].is_none() || breaks.is_none() {
+            // Of the behaviors to it that break something, the one that goes the furthest before it does.
+            let last = |b: &Option<Rc<Broken>>| b.as_ref().map_or(usize::MAX, |b| b.line);
+            if broke[n].as_ref().is_none_or(|known| last(known) < last(&breaks)) {
                 broke[n] = Some(breaks);
             }
         }
@@ -258,7 +277,7 @@ impl<'p> Run<'p> {
 
     /// Gives `found` each initial state, or each step from the states that the last line can stand for, with the number of the
     /// one it is from, until it says to stop. With [`Worker::wanted`] only those that lead there.
-    fn each(&mut self, found: &mut dyn FnMut(&Program, &mut Worker, usize) -> Out<bool>) -> Out<()> {
+    fn each(&mut self, line: usize, found: &mut dyn FnMut(&Program, &mut Worker, usize) -> Out<bool>) -> Out<()> {
         let (p, w) = (self.p, &mut self.w);
         if self.kept.states == 0 {
             return p.initial(w, p.init, &mut |w| found(p, w, 0));
@@ -267,10 +286,14 @@ impl<'p> Run<'p> {
         let mut stop = false;
         for (from, way) in self.at.iter().enumerate() {
             w.state.clone_from(&way.state);
-            p.steps(w, next, &mut |w| {
+            let done = p.steps(w, next, &mut |w| {
                 stop = found(p, w, from)?;
                 Ok(stop)
-            })?;
+            });
+            match done {
+                Err(e) if way.broke.is_some() => _ = self.passed.get_or_insert((line, e)),
+                done => done?,
+            }
             if stop {
                 break;
             }
@@ -279,7 +302,7 @@ impl<'p> Run<'p> {
     }
 
     /// The first of `all` that doesn't hold in `state`, or of the step to it from the state numbered `from`.
-    fn broken<'n>(&mut self, all: impl Iterator<Item = &'n Named>, from: Option<usize>, state: &State) -> Out<Option<&'n str>> {
+    fn broken<'n>(&mut self, all: &'n [Named], from: Option<usize>, state: &State) -> Out<Option<&'n str>> {
         self.w.state.clone_from(from.map_or(state, |from| &self.at[from].state));
         self.w.next.clone_from(state);
         for (name, root) in all {
@@ -295,7 +318,7 @@ impl<'p> Run<'p> {
         let first = self.kept.states == 0;
         let mut closest: Option<(usize, String, State)> = None;
         let mut looks = 0;
-        let looked = self.each(&mut |p, w, _| {
+        let looked = self.each(line, &mut |p, w, _| {
             looks += 1;
             let state = if first { &w.state } else { &w.next };
             let off = wanted.iter().zip(state).filter(|(want, is)| **want != UNSET && want != is).count();
@@ -326,9 +349,9 @@ impl<'p> Run<'p> {
     }
 }
 
-fn broken(p: &Program, line: usize, name: &str, step: bool, state: &[Val]) -> Rc<Broken> {
+fn broken(p: &Program, line: usize, name: &str, what: Asked, state: &[Val]) -> Rc<Broken> {
     let state = p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), p.values.show(v))).collect();
-    Rc::new(Broken { line, name: name.to_owned(), step, state })
+    Rc::new(Broken { line, name: name.to_owned(), what, state })
 }
 
 /// The name of the action that made the worker's step.

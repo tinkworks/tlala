@@ -181,7 +181,7 @@ All but `#model` are written as in Apalache's [Informal Trace Format](https://ap
 - A spec that uses `TLCGet`, `TLCSet` or the time, or picks values at random, is refused by name.
 
 Exit codes: 0 every run keeps to the spec; 15 a run has a state that the spec doesn't allow; 16 a run without a state; 10, 12 and 13 an
-assumption, an invariant or an action property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
+assumption, an invariant or a property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
 error in the spec or the config; 2 to 5 as for `check`. With several runs it is the highest of theirs.
 
 ## Prove
