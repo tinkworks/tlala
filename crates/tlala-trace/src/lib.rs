@@ -45,6 +45,13 @@ const DEEPEST: usize = 100;
 ///
 /// TLA+ doesn't say whether `1` and `"a"` are different, so values of two such kinds can't be in one set, or be arguments of one
 /// function; nor can `<<1>>` and `<<"a">>`, or a record and a sequence. Only a model value differs from every other value. [`Run::state`] refuses such a set.
+///
+/// It also refuses a set of functions of one size where the arguments of one start with a model value and those of another with a
+/// number, as tlala can't always compare those.
+///
+/// One kind of set is written that `tlala trace` may not read: records with the same fields, where a field is a number in one and
+/// a string in another. Whether those can be put in order depends on which field's name the specification has first. If they can't,
+/// it is an error that names the line, never a wrong answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
