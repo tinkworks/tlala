@@ -14,7 +14,7 @@ mod live;
 mod modules;
 mod names;
 mod parser;
-#[cfg_attr(not(test), expect(dead_code, reason = "trace validation and tear models (#7, #8) show a spec's state with it"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "tear models (#8) show a spec's state with it"))]
 mod print;
 mod program;
 mod prove;
@@ -22,6 +22,7 @@ mod recall;
 mod states;
 mod symmetry;
 mod table;
+mod trace;
 mod value;
 
 use std::path::{Path, PathBuf};
@@ -44,6 +45,10 @@ const USAGE: u8 = 2;
 const TOOL: u8 = 6;
 /// For `prove`: Lean takes the file, but it doesn't prove what it says.
 const UNPROVED: u8 = 14;
+/// For `trace`: the run does what the spec doesn't allow.
+const STRAYS: u8 = 15;
+/// For `trace`: a run without a state in it.
+const EMPTY: u8 = 16;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -82,6 +87,20 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         library: Vec<PathBuf>,
     },
+    /// Check that runs of a program keep to a spec: the first state is one that `Init` allows, and each next one a step of `Next`.
+    Trace {
+        /// The `.tla` file.
+        spec: PathBuf,
+        /// The runs: files with a state on each line, as a JSON object with the spec's variables.
+        #[arg(required = true)]
+        runs: Vec<PathBuf>,
+        /// The config; without one, the spec's name with `.cfg`.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// A folder with modules that aren't beside the spec, as for `check`.
+        #[arg(long, value_name = "DIR")]
+        library: Vec<PathBuf>,
+    },
     /// Check Lean 4 proofs with the Lean that is installed: no error, no `sorry`, and no axiom but Lean's own.
     Prove {
         /// `.lean` files. One in a Lake project has what it imports built first.
@@ -100,6 +119,10 @@ fn main() -> ExitCode {
         Cmd::Check { spec, config, workers, no_deadlock, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library)
+        }
+        Cmd::Trace { spec, runs, config, library } => {
+            let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
+            trace_all(&spec, &config, &runs, &library)
         }
         Cmd::Prove { files, allow_axiom } => prove_all(&files, &allow_axiom),
     })
@@ -163,101 +186,233 @@ fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTree
     }
 }
 
-/// Checks one spec and prints the answer as TLC does; returns its exit code.
-fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, library: &[PathBuf]) -> u8 {
-    let started = std::time::Instant::now();
-    if let Some(dir) = library.iter().find(|d| !d.is_dir()) {
-        eprintln!("{}: `--library` takes a folder", dir.display());
-        return UNREADABLE;
+/// A spec that is ready to check, with its config.
+struct Loaded {
+    spec: PathBuf,
+    sources: Vec<modules::Source>,
+    config: config::Config,
+    p: program::Program,
+}
+
+impl Loaded {
+    /// Reads a spec and its config, which `set` may change, or prints what is wrong and gives the exit code.
+    fn new(spec: &Path, config_file: &Path, library: &[PathBuf], set: impl FnOnce(&mut config::Config)) -> Result<Self, u8> {
+        if let Some(dir) = library.iter().find(|d| !d.is_dir()) {
+            eprintln!("{}: `--library` takes a folder", dir.display());
+            return Err(UNREADABLE);
+        }
+        let text = std::fs::read_to_string(config_file).map_err(|e| {
+            eprintln!("{}: {e}", config_file.display());
+            UNREADABLE
+        })?;
+        let mut config = config::parse(&text).map_err(|e| {
+            eprintln!("{}:{}: {}", config_file.display(), e.line, e.msg);
+            SYNTAX
+        })?;
+        set(&mut config);
+        let (sources, by_name) = modules::load(spec, module_name(spec).as_deref(), library).map_err(|e| match e {
+            modules::LoadError::Unreadable(path, e) => {
+                eprintln!("{}: {e}", path.display());
+                UNREADABLE
+            }
+            modules::LoadError::Wrong(path, e) => {
+                eprintln!("{}:{}:{}: {}", path.display(), e.line, e.col, e.msg);
+                if e.unsupported { UNSUPPORTED } else { SYNTAX }
+            }
+            modules::LoadError::Missing(name, path) => {
+                eprintln!("{}: there is no `{name}.tla` beside it or in a `--library`, and tlala has no module `{name}`", path.display());
+                UNSUPPORTED
+            }
+        })?;
+        let misnamed = |w: &names::Wrong| {
+            let s = &sources[w.source];
+            let (line, col) = s.tree.place(w.at);
+            eprintln!("{}:{line}:{col}: {}", s.path.display(), w.msg);
+            SYNTAX
+        };
+        names::check(&sources, &by_name).map_err(|w| misnamed(&w))?;
+        // Compiling goes as deep as the spec nests.
+        let program = std::thread::scope(|s| {
+            let run = || levels::check(&sources, &by_name).map(|()| compile::compile(&sources, &by_name, &config));
+            match std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).map(std::thread::ScopedJoinHandle::join) {
+                Ok(Ok(p)) => p,
+                Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                Err(e) => panic!("start a thread to compile on: {e}"),
+            }
+        });
+        let p = program.map_err(|w| misnamed(&w))?.map_err(|e| {
+            eprintln!("{}", placed(spec, &sources, &e));
+            EVALUATION
+        })?;
+        for (name, line) in &p.unused {
+            eprintln!("{}:{line}: warning: the spec has no `{name}`", config_file.display());
+        }
+        Ok(Self { spec: spec.to_owned(), sources, config, p })
     }
-    let text = match std::fs::read_to_string(config) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{}: {e}", config.display());
-            return UNREADABLE;
-        }
-    };
-    let config_file = config;
-    let mut config = match config::parse(&text) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{}:{}: {}", config.display(), e.line, e.msg);
-            return SYNTAX;
-        }
-    };
-    let deadlock = !no_deadlock && config.check_deadlock.unwrap_or(true);
-    config.run = Some((workers, deadlock));
-    let (sources, by_name) = match modules::load(spec, module_name(spec).as_deref(), library) {
-        Ok(s) => s,
-        Err(modules::LoadError::Unreadable(path, e)) => {
-            eprintln!("{}: {e}", path.display());
-            return UNREADABLE;
-        }
-        Err(modules::LoadError::Wrong(path, e)) => {
-            eprintln!("{}:{}:{}: {}", path.display(), e.line, e.col, e.msg);
-            return if e.unsupported { UNSUPPORTED } else { SYNTAX };
-        }
-        Err(modules::LoadError::Missing(name, path)) => {
-            eprintln!("{}: there is no `{name}.tla` beside it or in a `--library`, and tlala has no module `{name}`", path.display());
-            return UNSUPPORTED;
-        }
-    };
-    let misnamed = |w: &names::Wrong| {
-        let s = &sources[w.source];
-        let (line, col) = s.tree.place(w.at);
-        eprintln!("{}:{line}:{col}: {}", s.path.display(), w.msg);
-        SYNTAX
-    };
-    if let Err(w) = names::check(&sources, &by_name) {
-        return misnamed(&w);
+
+    fn show(&self, e: &value::Fault) -> String {
+        placed(&self.spec, &self.sources, e)
     }
-    let show = |e: &value::Fault| match e.at {
+}
+
+/// What went wrong, with its place in the text.
+fn placed(spec: &Path, sources: &[modules::Source], e: &value::Fault) -> String {
+    match e.at {
         Some((tree, at)) => {
             let s = &sources[tree as usize];
             let (line, col) = s.tree.place(at);
             format!("{}:{line}:{col}: {}", s.path.display(), e.msg)
         }
         None => format!("{}: {}", spec.display(), e.msg),
-    };
-    // Compiling goes as deep as the spec nests.
-    let program = std::thread::scope(|s| {
-        let run = || levels::check(&sources, &by_name).map(|()| compile::compile(&sources, &by_name, &config));
-        match std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).map(std::thread::ScopedJoinHandle::join) {
-            Ok(Ok(p)) => p,
-            Ok(Err(panic)) => std::panic::resume_unwind(panic),
-            Err(e) => panic!("start a thread to compile on: {e}"),
-        }
-    });
-    let p = match program {
-        Err(w) => return misnamed(&w),
-        Ok(Ok(p)) => p,
-        Ok(Err(e)) => {
-            eprintln!("{}", show(&e));
-            return EVALUATION;
-        }
-    };
-    for (name, line) in &p.unused {
-        eprintln!("{}:{line}: warning: the spec has no `{name}`", config_file.display());
     }
-    if let Some((name, line)) = &config.symmetry
+}
+
+/// Checks one spec and prints the answer as TLC does; returns its exit code.
+fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, library: &[PathBuf]) -> u8 {
+    let started = std::time::Instant::now();
+    let mut deadlock = true;
+    let loaded = Loaded::new(spec, config, library, |c| {
+        deadlock = !no_deadlock && c.check_deadlock.unwrap_or(true);
+        c.run = Some((workers, deadlock));
+    });
+    let loaded = match loaded {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    let p = &loaded.p;
+    if let Some((name, line)) = &loaded.config.symmetry
         && !p.temporal.is_empty()
     {
-        eprintln!("{}:{line}: note: `{name}` isn't used, as there is a temporal property", config_file.display());
+        eprintln!("{}:{line}: note: `{name}` isn't used, as there is a temporal property", config.display());
     }
-    let report = check::check(&p, &check::Options { workers, deadlock });
+    let report = check::check(p, &check::Options { workers, deadlock });
     let code = if let Some(fault) = &report.fault {
-        println!("Error: {}", show(fault));
+        println!("Error: {}", loaded.show(fault));
         EVALUATION
     } else {
         answer(report.wrong.as_ref())
     };
     if code == 0 {
-        println!("{}", checked(&p));
+        println!("{}", checked(p));
     }
     print_rest(&report);
     let workers = if p.sets_registers() { 1 } else { workers };
     println!("Finished in {:.2} s with {workers} workers.", started.elapsed().as_secs_f64());
     code
+}
+
+/// Checks runs against a spec; the highest exit code is the answer.
+fn trace_all(spec: &Path, config: &Path, runs: &[PathBuf], library: &[PathBuf]) -> u8 {
+    let loaded = Loaded::new(spec, config, library, |c| {
+        c.run = Some((1, false));
+        // These are about a search: how far it goes, and what it says at its end.
+        (c.symmetry, c.view, c.alias) = (None, None, None);
+        c.constraints.clear();
+        c.action_constraints.clear();
+        c.postconditions.clear();
+    });
+    let mut loaded = match loaded {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    if let Some(why) = trace::refused(&loaded.p) {
+        eprintln!("{}: {why}", spec.display());
+        return EVALUATION;
+    }
+    match check::assumptions(&loaded.p) {
+        Ok(None) => {}
+        Ok(Some(wrong)) => return answer(Some(&wrong)),
+        Err(fault) => {
+            println!("Error: {}", loaded.show(&fault));
+            return EVALUATION;
+        }
+    }
+    let ends: std::collections::BTreeSet<String> = loaded.p.temporal.drain(..).map(|t| t.0).collect();
+    for name in ends {
+        eprintln!("{}: note: `{name}` isn't checked: it is about behaviors that go on for ever, and a run ends", config.display());
+    }
+    runs.iter().map(|run| trace_one(&loaded, run)).max().unwrap_or(0)
+}
+
+/// Checks one run and prints the answer; returns its exit code.
+fn trace_one(loaded: &Loaded, run: &Path) -> u8 {
+    let shown = run.display();
+    let done = match std::fs::File::open(run) {
+        Ok(f) => trace::trace(&loaded.p, &mut std::io::BufReader::new(f)),
+        Err(e) => Err(trace::Wrong::Unreadable(e)),
+    };
+    let print = |state: &check::Shown| state.iter().for_each(|(name, value)| println!("/\\ {name} = {value}"));
+    match done {
+        Ok(kept) => {
+            let steps = kept.states - 1;
+            let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+            println!(
+                "{shown}: it keeps to the spec: {}, {}, {} without a change.",
+                count(kept.states, "state"),
+                count(steps, "step"),
+                kept.still
+            );
+            if !kept.actions.is_empty() {
+                let actions: Vec<_> = kept.actions.iter().map(|(name, n)| format!("{name} {n}")).collect();
+                println!("Steps: {}.", actions.join(", "));
+            }
+            if !kept.left_out.is_empty() {
+                println!("It says nothing about {}: any value that the spec allows was taken.", kept.left_out.join(", "));
+            }
+            println!("{}", checked(&loaded.p));
+            0
+        }
+        Err(trace::Wrong::Unreadable(e)) => {
+            eprintln!("{shown}: {e}");
+            UNREADABLE
+        }
+        Err(trace::Wrong::Line(line, msg)) => {
+            eprintln!("{shown}:{line}: {msg}");
+            SYNTAX
+        }
+        Err(trace::Wrong::Empty) => {
+            eprintln!("{shown}: there is no state in it");
+            EMPTY
+        }
+        Err(trace::Wrong::Fault(line, fault)) => {
+            println!("{shown}:{line}: Error: {}", loaded.show(&fault));
+            EVALUATION
+        }
+        Err(trace::Wrong::Invariant(line, name, state)) => {
+            println!("{shown}:{line}: Error: Invariant {name} is violated.");
+            print(&state);
+            12
+        }
+        Err(trace::Wrong::Step(line, name, state)) => {
+            println!("{shown}:{line}: Error: Action property {name} is violated.");
+            print(&state);
+            13
+        }
+        Err(trace::Wrong::Strays(s)) => {
+            match &s.before {
+                None => println!("{shown}:{}: Error: the spec allows no such initial state.", s.line),
+                Some((line, before)) => {
+                    println!("{shown}:{}: Error: the spec allows no such step.", s.line);
+                    println!("The state before it, on line {line}:");
+                    print(before);
+                    if s.ways > 1 {
+                        println!("With what the run doesn't say, that can be {} states.", s.ways);
+                    }
+                    println!("What the run changes:");
+                }
+            }
+            print(&s.changed);
+            match &s.closest {
+                None if s.before.is_none() => println!("The spec has no initial state."),
+                None => println!("The spec has no step from there."),
+                Some((name, state)) => {
+                    println!("Closest to it is {name}, but for:");
+                    print(state);
+                }
+            }
+            STRAYS
+        }
+    }
 }
 
 /// Prints what was found, and returns its exit code: TLC's.

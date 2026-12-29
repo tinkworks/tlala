@@ -169,11 +169,15 @@ struct Found {
 type Stop = Result<Wrong, Box<Fault>>;
 
 pub(crate) fn check(p: &Program, options: &Options) -> Report {
-    let run = || run(p, options);
+    on_a_large_stack(|| run(p, options))
+}
+
+/// Does `run` on a thread that a spec's recursion has room on.
+pub(crate) fn on_a_large_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, run);
         match thread.map(std::thread::ScopedJoinHandle::join) {
-            Ok(Ok(report)) => report,
+            Ok(Ok(done)) => done,
             Ok(Err(panic)) => std::panic::resume_unwind(panic),
             Err(e) => panic!("start a thread to check on: {e}"),
         }
@@ -276,22 +280,31 @@ fn put(place: &mut Vec<Val>, state: &[Val]) {
     place.extend_from_slice(state);
 }
 
+/// The first assumption that doesn't hold.
+pub(crate) fn assumptions(p: &Program) -> Out<Option<Wrong>> {
+    on_a_large_stack(|| assumed(p, &mut Worker::new(p)))
+}
+
+fn assumed(p: &Program, w: &mut Worker) -> Out<Option<Wrong>> {
+    for &c in &p.constants {
+        // A set that can't be listed is a value too.
+        if let Err(e) = p.value(w, c)
+            && e.held.is_none()
+        {
+            return Err(e);
+        }
+    }
+    for (i, &a) in p.assumes.iter().enumerate() {
+        if !p.holds(w, a)? {
+            return Ok(Some(Wrong::Assumption(i)));
+        }
+    }
+    Ok(None)
+}
+
 impl Search<'_> {
     fn assumptions(&self, w: &mut Worker) -> Result<(), Stop> {
-        for &c in &self.p.constants {
-            // A set that can't be listed is a value too.
-            if let Err(e) = self.p.value(w, c)
-                && e.held.is_none()
-            {
-                return Err(Err(e));
-            }
-        }
-        for (i, &a) in self.p.assumes.iter().enumerate() {
-            if !self.p.holds(w, a).map_err(Err)? {
-                return Err(Ok(Wrong::Assumption(i)));
-            }
-        }
-        Ok(())
+        assumed(self.p, w).map_err(Err)?.map_or(Ok(()), |wrong| Err(Ok(wrong)))
     }
 
     /// The first postcondition that doesn't hold. `TLCGet` has what TLC says of a check that is done, and the registers are

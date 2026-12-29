@@ -2,10 +2,10 @@
 
 Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
-**Status: it parses and checks.** `tlala check <spec.tla>` checks a spec as its TLC config says.
+**Status: it parses, checks, and checks runs.** `tlala check <spec.tla>` checks a spec as its TLC config says.
+`tlala trace <spec.tla> <run.ndjson>...` checks that runs of a program, written down state by state, keep to a spec.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
 `file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
-Trace validation, below, isn't built.
 
 ## Check
 
@@ -121,6 +121,56 @@ arguments or a level, and the target specs in `tests/specs`. `compare/small.py` 
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
 check, with random modules and with real specs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+## Trace
+
+```bash
+tlala trace docs/verification/Provenance.tla run.ndjson                      # with Provenance.cfg beside it
+tlala trace docs/verification/Provenance.tla target/runs/*.ndjson --config docs/verification/Provenance.trace.cfg
+```
+
+A run is a file with a state on each line: a JSON object that gives the spec's variables their values. tlala checks that the
+first is a state that `Init` allows, that each next one is a step of `Next` from the one before or changes nothing, and that
+the config's invariants and action properties hold on the way. It says how often each action was taken, or names the first line
+that the spec doesn't allow, with what changed there and the step of the spec that comes closest:
+
+```
+run.ndjson:2: Error: the spec allows no such step.
+The state before it, on line 1:
+/\ n = 1
+/\ had = <<>>
+What the run changes:
+/\ n = 3
+/\ had = <<1>>
+Closest to it is Up(by = 1), but for:
+/\ n = 2
+```
+
+| JSON | TLA+ |
+|---|---|
+| `true`, `7`, `"a"` | `TRUE`, `7`, `"a"`; integers have 32 bits, and there is no `null` |
+| `[1, 2]`, `{"#tup": [1, 2]}` | `<<1, 2>>` |
+| `{"a": 1}` | `[a \|-> 1]` |
+| `{"#set": [1, 2]}` | `{1, 2}` |
+| `{"#map": [[1, "a"], [5, "b"]]}` | the function `1 :> "a" @@ 5 :> "b"` |
+| `{"#model": "r1"}` | the model value `r1` of the config |
+| `{"#bigint": "7"}` | `7`, still of 32 bits |
+
+All but `#model` are written as in Apalache's [Informal Trace Format](https://apalache-mc.org/docs/adr/015adr-trace.html).
+
+- **A variable may be left out**, one that the program doesn't have, say, but then in every line, and the answer names it. Such a line stands
+  for every state that the spec can be in there: the run keeps to the spec if one of them leads on to its end, and breaks an
+  invariant only if each of them does. Leave out little: the more states a line can stand for, the longer it takes and the less it says.
+- **The constants are the config's**, so they must cover what the run has: a `MaxLog = 2` that bounds the model refuses a longer log if `Next`
+  reads it. A run may need a config of its own. Its `CONSTRAINT`s, `ACTION_CONSTRAINT`s, `SYMMETRY`, `VIEW`, `ALIAS` and
+  `POSTCONDITION`s are about a search and aren't used. Temporal properties and fairness aren't checked, as a run ends; each property that is passed over is named.
+- `x' \in S` may have a set that can't be listed (`Nat`), as the run says which element it is; `check` and TLC refuse that.
+- One line is one step. A program that writes a line only after several steps of the spec strays from it.
+- A spec that uses `TLCSet`, or picks values at random, is refused by name.
+
+Exit codes: 0 every run keeps to the spec; 15 a run has a state that the spec doesn't allow; 16 a run without a state; 10, 12 and 13 an
+assumption, an invariant or an action property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
+error in the spec or the config; 2 to 5 as for `check`. With several runs it is the highest of theirs.
 
 ## Prove
 
@@ -285,9 +335,10 @@ which is one more JVM run.
   the safety configs of the specifications in tinkworks' repositories (mek's `JobLease.tla` and
   `Provenance.tla`, reseetz's `ReceiptProtocol.tla`, tot's `ModelSwap.tla`), with the same answer
   and the same number of distinct states as TLC. Built: `tlala check`.
-- **Trace validation**: a Rust program logs its state changes through a small crate, and tlala checks
+- **Trace validation**: a program logs its states, and tlala checks
   each logged step against the specification's next-state relation. A model says what a design
-  promises; this says whether the code that ships keeps it on the runs it had.
+  promises; this says whether the code that ships keeps it on the runs it had. Built: `tlala trace`. A small crate that
+  writes the log for a Rust program isn't built yet.
 
 - **Model tests from a spec**: [tear](https://github.com/anomalyco/tear) generates runs of the spec's
   actions, drives the Rust implementation through them, and checks it against the spec after every

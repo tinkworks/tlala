@@ -1964,7 +1964,7 @@ impl<'p> Reach<'p> {
 
 /// [`Memory`] against plain evaluation, on every state of a spec.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{compile, config, modules};
     use std::path::Path as File;
@@ -1985,8 +1985,9 @@ mod tests {
         again: usize,
     }
 
-    fn load(spec: &File, cfg: &File) -> Program {
-        let config = config::parse(&std::fs::read_to_string(cfg).expect("a config")).expect("a config that parses");
+    pub(crate) fn load(spec: &File, cfg: &File) -> Program {
+        let mut config = config::parse(&std::fs::read_to_string(cfg).expect("a config")).expect("a config that parses");
+        config.run = Some((1, true));
         let name = spec.file_stem().map(|s| s.to_string_lossy().into_owned());
         let (sources, by_name) = modules::load(spec, name.as_deref(), &[]).ok().expect("a spec that loads");
         compile::compile(&sources, &by_name, &config).expect("a spec that compiles")
