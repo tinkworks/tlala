@@ -4,6 +4,10 @@ Able.part.cfg	12	invariant Part		3
 Able.pick.cfg	0	pass	3	0
 Again.cfg	0	pass	3	0
 Again.more.cfg	12	invariant Below		4
+Alike.bound.cfg	12	invariant Bound		1
+Alike.cfg	0	pass	16	0
+Alike.names.cfg	0	pass	16	0
+Alike.operator.cfg	12	invariant Operator		1
 Assume.cfg	0	pass	2	0
 Assume.false.cfg	10	error		0
 Assume.fault.cfg	255	error		1

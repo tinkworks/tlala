@@ -119,6 +119,8 @@ pub(crate) struct Worker {
     /// anywhere else, what fails for being too large may be passed over for something else that is found, and going
     /// through it could take forever. And not [`early`](Worker::early).
     narrows: bool,
+    /// Whether it works out `Init`, [`early`](Worker::early) or not. What is known there may come of what only it can work out.
+    initial: bool,
     /// Why arguments that are in use failed.
     failed: Vec<Arc<Fault>>,
     /// Why the constant definitions that can't be written out have no value, by their number.
@@ -191,6 +193,7 @@ impl Worker {
             depth: 0,
             through: 0,
             narrows: false,
+            initial: false,
             failed: Vec::new(),
             constants: HashMap::new(),
             kept: HashMap::new(),
@@ -265,6 +268,7 @@ impl Worker {
         self.depth = 0;
         self.through = 0;
         self.narrows = false;
+        self.initial = false;
         self.failed.clear();
         self.slots.clear();
         self.slots.resize(frame as usize, UNSET);
@@ -293,6 +297,7 @@ impl Program {
         w.enter(root.frame);
         w.state.fill(UNSET);
         w.narrows = true;
+        w.initial = true;
         self.act::<true>(w, root.id, None, &mut |w| {
             self.whole(&w.state, "Init")?;
             found(w)
@@ -2115,7 +2120,7 @@ impl Program {
     /// values that they stand for are put in `inputs`.
     fn noted_in(&self, w: &Worker, m: u32, inputs: &mut [Val; INPUTS]) -> Out<u64> {
         let mut kinds = u64::from(w.notes.next);
-        for (is, from) in inputs.iter_mut().zip(&self.memos[m as usize]) {
+        for (is, from) in inputs.iter_mut().zip(&self.memos[m as usize].inputs) {
             kinds <<= 2;
             let Input::Prime(v) = *from else { continue };
             if *is == SAME {
@@ -2132,32 +2137,34 @@ impl Program {
     /// The value of `n`, looked up by the memo's inputs, or worked out and remembered.
     fn remembered(&self, w: &mut Worker, m: u32, n: NodeId) -> Out<Val> {
         // Slots alone are the same in every piece, and nothing that notes are of is read for the answer.
-        let slots = self.memos[m as usize].iter().all(|i| matches!(i, Input::Slot(_)));
+        let memo = &self.memos[m as usize];
+        let slots = memo.inputs.iter().all(|i| matches!(i, Input::Slot(_)));
         let in_piece = w.notes.on && !slots;
-        let count = m as usize + if in_piece { self.memos.len() } else { 0 };
+        let count = memo.like as usize + if in_piece { self.memos.len() } else { 0 };
         let (asked, knew) = w.asked[count];
         // Not worth it here: too few answers were known.
         if asked == u32::MAX {
             return self.eval(w, n);
         }
         let mut inputs = [UNSET; INPUTS];
-        for (to, from) in inputs.iter_mut().zip(&self.memos[m as usize]) {
+        for (to, from) in inputs.iter_mut().zip(&memo.inputs) {
             *to = match *from {
                 Input::Slot(s) => w.slot(s),
                 Input::Var(v) => w.state[v as usize],
                 Input::Prime(v) => w.next[v as usize],
             };
         }
-        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { 0 };
+        // The answers of `Init` are its own. What is noted is a larger number.
+        let noted = if in_piece { self.noted_in(w, m, &mut inputs)? } else { u64::from(w.initial) };
         if w.memo.is_empty() {
             w.memo = vec![Remembered { memo: u32::MAX, noted: 0, inputs: [UNSET; INPUTS], value: UNSET }; REMEMBERED];
         }
         #[expect(clippy::cast_possible_truncation, reason = "any bits do")]
-        let hash = crate::table::hash(m ^ noted as u32, inputs.iter().map(|v| v.0));
+        let hash = crate::table::hash(memo.like ^ noted as u32, inputs.iter().map(|v| v.0));
         #[expect(clippy::cast_possible_truncation, reason = "any bits of a hash do")]
         let at = hash as usize & (REMEMBERED - 1);
         let known = &w.memo[at];
-        if known.memo == m && known.noted == noted && known.inputs == inputs {
+        if known.memo == memo.like && known.noted == noted && known.inputs == inputs {
             let v = known.value;
             w.asked[count] = (asked + 1, knew + 1);
             return Ok(v);
@@ -2172,7 +2179,7 @@ impl Program {
         let v = self.eval(w, n)?;
         // An argument that failed says so again only from its own error.
         if !inputs.iter().any(|&v| failed(v).is_some()) {
-            w.memo[at] = Remembered { memo: m, noted, inputs, value: v };
+            w.memo[at] = Remembered { memo: memo.like, noted, inputs, value: v };
         }
         Ok(v)
     }

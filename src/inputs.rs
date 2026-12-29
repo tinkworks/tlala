@@ -1,12 +1,14 @@
 //! Finds what each part of a program depends on, and marks the parts worth remembering: one that depends
 //! on nothing is worked out once ([`Op::Once`]), and a loop that depends on a few variables and slots is
 //! looked up by their values ([`Op::Memo`]). A state is mostly like the one before it, so most of what a
-//! spec asks about it was asked before.
+//! spec asks about it was asked before. A definition is written out wherever it is used, so many parts are the same but
+//! for the numbers of their slots ([`Shapes`]): these share what they remember.
 
 use crate::lexer::small;
-use crate::program::{Act, ActId, INPUTS, Input, Node, NodeId, Op, Program, VARS};
+use crate::program::{Act, ActId, INPUTS, Input, Memo, Node, NodeId, Op, Program, VARS};
 use crate::value::{Out, fault};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 /// What a part depends on, and roughly how many nodes working it out takes.
@@ -219,7 +221,11 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
     let needs: Vec<Needs> = needs.into_iter().map(Option::unwrap_or_default).collect();
     let mut needs = needs;
     narrow(p, &mut needs);
-    let mut w = Wrapper { needs, done: HashMap::new() };
+    let mut shapes = Shapes { of: vec![None; p.nodes.len()], known: HashMap::new() };
+    for n in 0..p.nodes.len() {
+        shapes.node(p, &needs, small(n));
+    }
+    let mut w = Wrapper { needs, shapes: shapes.of, first: HashMap::new(), done: HashMap::new() };
     for n in 0..p.nodes.len() {
         let node = p.nodes[n];
         if w.needs[n].is_constant() {
@@ -389,8 +395,78 @@ fn add(p: &mut Program, op: Op, kids: &[NodeId], at: NodeId) -> NodeId {
     small(p.nodes.len() - 1)
 }
 
+/// The shape of a part, and the slots it reads that aren't set inside it, in the order they are met.
+type Shape = (u32, Rc<[u32]>);
+
+/// Numbers the parts by what they are but for the numbers of their slots: two of one number have the same value where
+/// the slots of the one have the values of the other's, in order.
+struct Shapes {
+    of: Vec<Option<Shape>>,
+    /// By the operator without its slot, and for each part its shape and which of the slots around it are its own.
+    known: HashMap<(Op, Vec<u32>), u32>,
+}
+
+impl Shapes {
+    fn node(&mut self, p: &Program, needs: &[Needs], n: NodeId) -> Shape {
+        if let Some(known) = &self.of[n as usize] {
+            return known.clone();
+        }
+        let kids = p.kids(n);
+        // The operator, the slots it sets, and how many of its parts see these.
+        let (op, first, count, see) = match p.nodes[n as usize].op {
+            Op::Forall(s) => (Op::Forall(0), s, kids.len() - 1, 1),
+            Op::Exists(s) => (Op::Exists(0), s, kids.len() - 1, 1),
+            Op::Choose(s) => (Op::Choose(0), s, kids.len() - 1, 1),
+            Op::Filter(s) => (Op::Filter(0), s, kids.len() - 1, 1),
+            Op::Map(s) => (Op::Map(0), s, kids.len() - 1, 1),
+            Op::Function(s) => (Op::Function(0), s, kids.len() - 1, 1),
+            Op::SelectSeq(s) => (Op::SelectSeq(0), s, 1, 1),
+            Op::SortSeq(s) => (Op::SortSeq(0), s, 2, 1),
+            Op::Let(s) => (Op::Let(0), s, 1, 1),
+            Op::Except(s) => (Op::Except(0), s, 1, kids.len()),
+            op => (op, 0, 0, 0),
+        };
+        let shape = match op {
+            // Their value is their part's.
+            Op::Lazy(_) | Op::Once(_) => self.node(p, needs, kids[0]),
+            Op::Slot(s) => (self.number(Op::Slot(0), Vec::new()), [s].into()),
+            // What these read is not in their parts: each is only like itself.
+            Op::Enabled(_) | Op::CallSelf(_) | Op::Fail(_) => (self.number(op, vec![n]), needs[n as usize].slots.as_slice().into()),
+            _ => {
+                let (mut key, mut free) = (Vec::new(), Vec::new());
+                for (i, &k) in kids.iter().enumerate() {
+                    let (shape, slots) = self.node(p, needs, k);
+                    key.extend([shape, small(slots.len())]);
+                    for &s in &*slots {
+                        if i < see && (first..first + small(count)).contains(&s) {
+                            key.push(s - first);
+                            continue;
+                        }
+                        let at = free.iter().position(|&f| f == s).unwrap_or_else(|| {
+                            free.push(s);
+                            free.len() - 1
+                        });
+                        key.push(small(count + at));
+                    }
+                }
+                (self.number(op, key), free.into())
+            }
+        };
+        self.of[n as usize] = Some(shape.clone());
+        shape
+    }
+
+    fn number(&mut self, op: Op, key: Vec<u32>) -> u32 {
+        let next = small(self.known.len());
+        *self.known.entry((op, key)).or_insert(next)
+    }
+}
+
 struct Wrapper {
     needs: Vec<Needs>,
+    shapes: Vec<Option<Shape>>,
+    /// The first memo of each shape.
+    first: HashMap<u32, u32>,
     done: HashMap<NodeId, NodeId>,
 }
 
@@ -415,9 +491,18 @@ impl Wrapper {
                 Some(Op::Once(small(p.once.len() - 1)))
             }
         } else if is_loop && needs.cost >= WORTH {
-            needs.inputs().map(|inputs| {
-                p.memos.push(inputs);
-                Op::Memo(small(p.memos.len() - 1))
+            needs.inputs().map(|mut inputs| {
+                let m = small(p.memos.len());
+                let mut like = m;
+                if let Some((shape, slots)) = &self.shapes[n as usize]
+                    && slots.len() == needs.slots.len()
+                    && slots.iter().all(|s| needs.slots.contains(s))
+                {
+                    inputs.iter_mut().zip(&**slots).for_each(|(to, &s)| *to = Input::Slot(s));
+                    like = *self.first.entry(*shape).or_insert(m);
+                }
+                p.memos.push(Memo { like, inputs });
+                Op::Memo(m)
             })
         } else {
             None
@@ -431,5 +516,49 @@ impl Wrapper {
         });
         self.done.insert(n, out);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{compile, config, modules};
+
+    /// The memos of the two loops over `p` and `q` that an invariant of the spec has.
+    fn memos(invariant: &str) -> [Memo; 2] {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks/Alike.tla");
+        let config = config::parse(&format!("INIT Init\nNEXT Next\nINVARIANT {invariant}\n")).expect("a config that parses");
+        let (sources, by_name) = modules::load(&spec, Some("Alike"), &[]).ok().expect("a spec that loads");
+        let p: Program = compile::compile(&sources, &by_name, &config).expect("a spec that compiles");
+        let of_a_loop = |m: usize| {
+            let is = |n: &Node| n.op == Op::Memo(small(m));
+            p.nodes.iter().find(|n| is(n)).is_some_and(|n| matches!(p.nodes[p.kids[n.first as usize] as usize].op, Op::Exists(_)))
+        };
+        let loops: Vec<usize> = (0..p.memos.len()).filter(|&m| of_a_loop(m)).collect();
+        let found: Vec<Memo> = p.memos.into_iter().enumerate().filter(|(m, _)| loops.contains(m)).map(|(_, m)| m).collect();
+        found.try_into().unwrap_or_else(|all: Vec<Memo>| panic!("{invariant}: {} loops", all.len()))
+    }
+
+    #[test]
+    fn a_definition_that_is_used_twice_shares_what_it_remembers() {
+        let [a, b] = memos("Twice");
+        assert_eq!((a.like, a.inputs), (b.like, b.inputs));
+    }
+
+    #[test]
+    fn arguments_the_other_way_round_are_looked_up_the_other_way_round() {
+        let [a, mut b] = memos("Swapped");
+        assert_eq!(a.like, b.like);
+        assert_ne!(a.inputs, b.inputs);
+        b.inputs.reverse();
+        assert_eq!(a.inputs, b.inputs);
+    }
+
+    #[test]
+    fn parts_that_differ_share_nothing() {
+        for invariant in ["Same", "Number", "Operator", "Bound", "Free"] {
+            let [a, b] = memos(invariant);
+            assert_ne!(a.like, b.like, "{invariant}");
+        }
     }
 }
