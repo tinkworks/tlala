@@ -10,7 +10,7 @@ pub(crate) type NodeId = u32;
 /// The number of an action in [`Program::acts`].
 pub(crate) type ActId = u32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Arith {
     Add,
     Sub,
@@ -42,7 +42,7 @@ impl Arith {
 }
 
 /// An operator of a standard module that isn't arithmetic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Lib {
     Len,
     Head,
@@ -84,7 +84,7 @@ impl Lib {
 
 /// What a node does with its parts. A slot is a place for a value in the frame of the function being
 /// evaluated; `u32` in the loops is the first of a slot for each set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Op {
     Const(Val),
     Slot(u32),
@@ -174,7 +174,15 @@ pub(crate) struct Func {
     pub(crate) body: NodeId,
 }
 
-/// Where to look for the inputs of a [`Op::Memo`].
+/// What the answers of an [`Op::Memo`] are remembered by.
+pub(crate) struct Memo {
+    /// The first memo whose part is the same but for the numbers of its slots: they share their answers.
+    pub(crate) like: u32,
+    /// In the same order for each that shares its answers.
+    pub(crate) inputs: Vec<Input>,
+}
+
+/// Where to look for an input of an [`Op::Memo`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Input {
     Slot(u32),
@@ -262,7 +270,7 @@ pub(crate) struct Program {
     /// For [`crate::recall`], which takes actions apart. Of an [`Act::If`]: what says that its condition holds, and what
     /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
     pub(crate) tests: HashMap<ActId, [ActId; 2]>,
-    pub(crate) memos: Vec<Vec<Input>>,
+    pub(crate) memos: Vec<Memo>,
     pub(crate) once: Vec<OnceLock<Val>>,
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
