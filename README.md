@@ -350,6 +350,7 @@ which is one more JVM run.
 - **Trace validation**: a program logs its states, and tlala checks
   each logged step against the specification's next-state relation. A model says what a design
   promises; this says whether the code that ships keeps it on the runs it had. Built: `tlala trace`, and the crate `tlala-trace` that writes the log.
+  [mek](https://github.com/tinkworks/mek) checks its provenance log this way in CI.
 
 - **Model tests from a spec**: [tear](https://github.com/anomalyco/tear) generates runs of the spec's
   actions, drives the Rust implementation through them, and checks it against the spec after every
