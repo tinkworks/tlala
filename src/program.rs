@@ -265,8 +265,6 @@ pub(crate) const VARS: usize = 128;
 
 pub(crate) struct Program {
     pub(crate) values: Values,
-    /// The environment, where the spec has `IOEnv`: what is in it may be secret, so errors don't show it.
-    pub(crate) env: Option<Val>,
     pub(crate) nodes: Vec<Node>,
     /// Where each node is in the text: its module's number and the byte.
     pub(crate) places: Vec<(u32, u32)>,

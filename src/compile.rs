@@ -335,7 +335,6 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
     let none = Root { id: 0, frame: 0 };
     let p = Program {
         values: crate::modules::values(sources, by_name, config),
-        env: None,
         nodes: Vec::new(),
         places: Vec::new(),
         kids: Vec::new(),
@@ -3016,7 +3015,6 @@ impl<'t> Compiler<'t> {
             Builtin::Env => {
                 let env = std::env::vars_os().map(|(k, v)| [k, v].map(|s| self.p.values.str(&s.to_string_lossy())));
                 let env = self.p.values.fun_of(&env.map(|[k, v]| (k, v)).collect::<Vec<_>>())?;
-                self.p.env = Some(env);
                 return Ok(self.constant(env));
             }
             Builtin::Nat | Builtin::Int => {
