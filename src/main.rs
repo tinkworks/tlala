@@ -329,9 +329,14 @@ fn hidden(mut vars: Vec<(String, String)>, msg: &str) -> String {
             i += 1;
         }
         out.push_str(&msg[done..start]);
-        out.push_str("(hidden IOEnv.");
-        out.push_str(name);
-        out.push(')');
+        // A name can have another variable's value in it.
+        if vars.iter().any(|(_, v)| name.contains(v.as_str())) {
+            out.push_str("(hidden)");
+        } else {
+            out.push_str("(hidden IOEnv.");
+            out.push_str(name);
+            out.push(')');
+        }
         done = end;
     }
     out.push_str(&msg[done..]);
@@ -604,6 +609,7 @@ mod tests {
             (&[("S", "a\"b\\c")], r#""a\"b\\c" "\"a\\\"b\\\\c\"""#, r#""(hidden IOEnv.S)" "\"(hidden IOEnv.S)\"""#),
             (&[("A", "abcd"), ("B", "cdefgh")], "abcdefgh!", "(hidden IOEnv.B)!"),
             (&[("SHORT", "abc")], "abc", "abc"),
+            (&[("KEY_xyzzy", "wxyz9"), ("S", "xyzzy")], "wxyz9", "(hidden)"),
         ] {
             assert_eq!(super::hidden(vars(env), msg), says, "{msg}");
         }
