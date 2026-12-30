@@ -269,28 +269,73 @@ fn placed(spec: &Path, sources: &[modules::Source], e: &value::Fault) -> String 
 
 /// An error's words, which may quote a value. Where the spec can read `IOEnv`, the environment's values are left out: they
 /// may hold secrets, and the error ends up in the log of a CI run. They are looked for in the words themselves, so that it
-/// doesn't matter how the spec came by one, or whether it was compiled yet.
+/// doesn't matter how the spec came by one, or whether it was compiled yet. What stands in a value's place names its
+/// variable, so that a file whose name came from there can still be found.
 fn said(sources: &[modules::Source], msg: &str) -> String {
-    let mut msg = msg.to_owned();
     if !sources.iter().any(|s| s.tree.source().contains("IOEnv")) {
-        return msg;
+        return msg.to_owned();
     }
-    let mut values: Vec<String> = std::env::vars_os().map(|(_, v)| v.to_string_lossy().into_owned()).collect();
-    // The longest first, as one may be a part of another. A shorter one than this is no secret, and is in any message.
-    values.retain(|v| v.len() >= 4);
-    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    for value in values {
-        // As it is, as a string is shown, and as `ToString` of one is shown.
-        let shown = |s: &str| {
-            let quoted = format!("{s:?}");
-            quoted[1..quoted.len() - 1].to_owned()
-        };
-        let once = shown(&value);
-        for form in [shown(&once), once, value] {
-            msg = msg.replace(&form, "(hidden)");
+    let vars = std::env::vars_os().map(|(n, v)| (n.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
+    hidden(vars.collect(), msg)
+}
+
+/// Words that errors are made of: a variable with one of these as its value hides only a string in quotes.
+const OWN_WORDS: &str = "action argument arguments boolean bound compare condition constant define defined empty expected \
+    expression fails field file first found function functions holds infinite instance integer integers invariant model \
+    module name names needs number operator parameter part primed property record records sequence sets state states string \
+    strings takes than that them this tuple twice value values variable variables where with without";
+
+/// `msg` with `(hidden IOEnv.NAME)` wherever it has the value of one of `vars`.
+fn hidden(mut vars: Vec<(String, String)>, msg: &str) -> String {
+    // Of variables with one value the first by name is named. A shorter value than this is no secret, and is in any message.
+    vars.retain(|(_, v)| v.len() >= 4);
+    vars.sort();
+    // The places to hide, with the variable of each.
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    for (name, value) in &vars {
+        let own = OWN_WORDS.split_whitespace().any(|w| w == value);
+        // As it is, as a string is shown, and as `ToString` of one is shown, once or more.
+        let mut form = value.clone();
+        for escaped in 0..4 {
+            let quoted = |before: &str| before.trim_end_matches('\\').len() < before.len() || before.ends_with('"');
+            let places = msg.match_indices(&form).filter(|&(at, _)| {
+                let after = &msg[at + form.len()..];
+                !own || (quoted(&msg[..at]) && (after.starts_with('"') || after.starts_with('\\')))
+            });
+            found.extend(places.map(|(at, _)| (at, at + form.len(), name.as_str())));
+            let next = format!("{form:?}");
+            let next = &next[1..next.len() - 1];
+            if next == form && escaped > 0 {
+                break;
+            }
+            next.clone_into(&mut form);
         }
     }
-    msg
+    // Places that overlap are hidden as one, named for the longest.
+    found.sort_by_key(|&(start, end, name)| (start, std::cmp::Reverse(end), name));
+    let mut out = String::new();
+    let mut done = 0;
+    let mut i = 0;
+    while let Some(&(start, mut end, mut name)) = found.get(i) {
+        let mut longest = end - start;
+        i += 1;
+        while let Some(&(s, e, other)) = found.get(i)
+            && s < end
+        {
+            if e - s > longest {
+                (longest, name) = (e - s, other);
+            }
+            end = end.max(e);
+            i += 1;
+        }
+        out.push_str(&msg[done..start]);
+        out.push_str("(hidden IOEnv.");
+        out.push_str(name);
+        out.push(')');
+        done = end;
+    }
+    out.push_str(&msg[done..]);
+    out
 }
 
 /// Checks one spec and prints the answer as TLC does; returns its exit code.
@@ -550,6 +595,20 @@ pub(crate) const SPECS: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hides_the_environment_but_not_an_errors_own_words() {
+        let vars = |all: &[(&str, &str)]| all.iter().map(|&(n, v)| (n.to_owned(), v.to_owned())).collect::<Vec<_>>();
+        for (env, msg, says) in [
+            (&[("P", "integer")][..], "expected an integer, found \"integer\"", "expected an integer, found \"(hidden IOEnv.P)\""),
+            (&[("IN", "/tmp/a.json"), ("Z", "/tmp/a.json")], "/tmp/a.json: no such file", "(hidden IOEnv.IN): no such file"),
+            (&[("S", "a\"b\\c")], r#""a\"b\\c" "\"a\\\"b\\\\c\"""#, r#""(hidden IOEnv.S)" "\"(hidden IOEnv.S)\"""#),
+            (&[("A", "abcd"), ("B", "cdefgh")], "abcdefgh!", "(hidden IOEnv.B)!"),
+            (&[("SHORT", "abc")], "abc", "abc"),
+        ] {
+            assert_eq!(super::hidden(vars(env), msg), says, "{msg}");
+        }
+    }
+
     #[test]
     fn every_target_spec_parses() {
         for src in super::SPECS {
