@@ -49,6 +49,11 @@ missing_panics_doc = "allow"
 needless_pass_by_value = "allow"
 format_push_string = "allow"
 
+# nagz (advisory in CI) has most lints in preview. It exits 4 when a lint named above is at deny (`-D warnings`
+# puts it there) and went unchecked, so turn them all on.
+[workspace.metadata.nagz]
+preview = ["all"]
+
 # Unoptimized, the slowest tests take 28 s of the 30 s they have on a slow CI runner. Debug assertions stay on.
 [profile.dev]
 opt-level = 1
