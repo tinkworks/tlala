@@ -261,10 +261,36 @@ fn placed(spec: &Path, sources: &[modules::Source], e: &value::Fault) -> String 
         Some((tree, at)) => {
             let s = &sources[tree as usize];
             let (line, col) = s.tree.place(at);
-            format!("{}:{line}:{col}: {}", s.path.display(), e.msg)
+            format!("{}:{line}:{col}: {}", s.path.display(), said(sources, &e.msg))
         }
-        None => format!("{}: {}", spec.display(), e.msg),
+        None => format!("{}: {}", spec.display(), said(sources, &e.msg)),
     }
+}
+
+/// An error's words, which may quote a value. Where the spec can read `IOEnv`, the environment's values are left out: they
+/// may hold secrets, and the error ends up in the log of a CI run. They are looked for in the words themselves, so that it
+/// doesn't matter how the spec came by one, or whether it was compiled yet.
+fn said(sources: &[modules::Source], msg: &str) -> String {
+    let mut msg = msg.to_owned();
+    if !sources.iter().any(|s| s.tree.source().contains("IOEnv")) {
+        return msg;
+    }
+    let mut values: Vec<String> = std::env::vars_os().map(|(_, v)| v.to_string_lossy().into_owned()).collect();
+    // The longest first, as one may be a part of another. A shorter one than this is no secret, and is in any message.
+    values.retain(|v| v.len() >= 4);
+    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    for value in values {
+        // As it is, as a string is shown, and as `ToString` of one is shown.
+        let shown = |s: &str| {
+            let quoted = format!("{s:?}");
+            quoted[1..quoted.len() - 1].to_owned()
+        };
+        let once = shown(&value);
+        for form in [shown(&once), once, value] {
+            msg = msg.replace(&form, "(hidden)");
+        }
+    }
+    msg
 }
 
 /// Checks one spec and prints the answer as TLC does; returns its exit code.

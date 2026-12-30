@@ -26,6 +26,8 @@ beside the spec, or in a folder that `--library` names, `Reals` and those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
 reads it. Of what those read, write or run, only the environment (`IOEnv`) and files of JSON
 (`JsonDeserialize` and `ndJsonDeserialize`) are there: the rest is an error where a check comes to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
+Where a spec can read `IOEnv`, an error shows `(hidden)` for a value of the environment of four or more characters,
+which may be a secret; TLC prints it. A counterexample and `PrintT` show what the spec made of it.
 
 Two states are the same only if they are equal: nothing is told apart by a fingerprint alone, so none is
 missed by chance.
@@ -350,6 +352,7 @@ which is one more JVM run.
 - **Trace validation**: a program logs its states, and tlala checks
   each logged step against the specification's next-state relation. A model says what a design
   promises; this says whether the code that ships keeps it on the runs it had. Built: `tlala trace`, and the crate `tlala-trace` that writes the log.
+  [mek](https://github.com/tinkworks/mek) checks its provenance log this way in CI.
 
 - **Model tests from a spec**: [tear](https://github.com/anomalyco/tear) generates runs of the spec's
   actions, drives the Rust implementation through them, and checks it against the spec after every
@@ -376,6 +379,10 @@ are the same but for the names.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
 `LET` or an argument like `x + TLCGet(1)` in a condition of `Init`, an argument of a recursive operator in an `ENABLED` or a
 prime, and an argument that is itself a part of an action after another way of an `IF`, `\/` or `\E` used its value.
+What is random in `Next` is picked as often as in TLC: once for all steps in a constant argument or set that `Next` reaches through `\/`, `\E`, `LET` and
+definitions alone (`Next == Step(RandomElement(S))`), and in each step elsewhere. One differs: an operator with a constant
+argument that fails still has its other arguments picked once, where TLC then picks them in each step. TLC works such arguments out before the first state, and tlala when a step first
+needs them, which shows only if one prints.
 
 | | tlala | tlx 0.3.2 (`-tlc`) |
 |---|---:|---:|
