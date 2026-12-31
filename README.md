@@ -73,11 +73,10 @@ missed by chance.
 | 4 | a module tlala doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption or a postcondition, deadlock, an invariant, an action or temporal property: TLC's codes |
-| 18 | the checkpoint to [go on from](#more-states-than-memory-holds-and-going-on-later) is of another check |
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
 with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
-a variable in it, but for a plain number or string, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
+a variable in it, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
 in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
 `\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; an argument with primes that a recursive operator gives to an operator with an `ENABLED` that it was given too, or one like `x'` that an `ENABLED` in it compares (`ENABLED (v = 5)`), which TLC checks; one of an
@@ -324,56 +323,6 @@ Other than there, on purpose:
 - With `--difftrace` the last state is shown as the others are. TLC shows it whole if there are three or more.
 - `--dot` numbers the states as `--dump` does, where TLC has fingerprints, and a step has the name that it has in a counterexample. Two actions that lead from
   one state to the same are two lines, where a `strict` graph, as TLC's, shows one of them. The options `colorize` and `snapshot` aren't there.
-
-### More states than memory holds, and going on later
-
-```bash
-tlala check Spec.tla --metadir states --memory 4000                      # the states take about 4 GB of memory, the rest is on disk
-tlala check Spec.tla --metadir states --checkpoint 30                    # writes a checkpoint every 30 minutes
-tlala check Spec.tla --recover states --checkpoint 30                    # goes on from the last one
-```
-
-| | |
-|---|---|
-| `--metadir DIR` | a folder for the files of this check alone, which is made if it isn't there. Once there is an answer the files are removed, but for an empty `lock` |
-| `--memory MB` | about how much memory the states may take. Past it they go to files in the `--metadir`. 0 keeps as few in memory as it can |
-| `--checkpoint MINUTES` | writes what the search has found every so many minutes, or with 0 after each level of the search |
-| `--recover DIR` | goes on from the checkpoint in what was the `--metadir` of a check that didn't come to its end, also with another `--workers` or `--memory` |
-
-Without these options nothing is written, and the states stay in memory. The answer is the same with them. States on disk are compared whole too, so
-none is taken for another, where TLC compares fingerprints there as well. A checkpoint replaces the last one only once it is on disk whole, so a check can be killed at any time.
-
-- `--memory` is for the states, the initial ones too, which are worked out twice for it. The values that they are made of stay in memory, each once, and so does the index of the
-  rows of values that states share: 13 to 26 bytes for each row, which `--memory` counts but can't free. With a temporal property the steps between the states stay too: 4 bytes for
-  each and 8 for each state, and more while the property is checked.
-- The first checkpoint comes once all initial states are found.
-- There are 2,147,483,648 (2^31) numbers for states, and as many for the rows that they are made of, with these options or without. Once either are given out the check ends with
-  an error that says so, and exit code 5. Threads take numbers for states 8 to 256 at a time and may leave some unused, so it can end a little before there are that many.
-- Go on with the same spec, modules, config, `--no-deadlock` and version of tlala: with any other the exit code is 18. A folder that has a checkpoint
-  isn't written over, two checks can't use one folder at once, and a folder that has a file with the name of one of a check's, as `values`, but no `lock` isn't used (exit code 2).
-- If the disk is full the exit code is 3, and the last checkpoint is still there.
-- Without `--checkpoint`, `--recover` makes no new checkpoint, and the one that it went on from stays until there is an answer.
-- Refused with `--checkpoint`, by name, with exit code 5: a spec that sets a register, writes files, runs programs or asks how much of the check is done; one that uses
-  what is random or the time; one that reads a file; and one that can read `IOEnv`, as its values may be secrets, which would end up in the folder. `--coverage`, `--continue`, `--dump` and `--dot`
-  don't go with it. All of these go with `--memory`.
-
-`tests/checks/Grid.tla` with `N = 39` has 102,400,000 states:
-
-| | Time | Most memory |
-|---|---:|---:|
-| no limit | 23.2 s | 3,085 MB |
-| `--memory 1024` | 56.8 s | 1,113 MB |
-| `--memory 256` | 95.7 s | 462 MB |
-
-With `N = 24`, which is 9,765,625 states, it takes 2.1 s, and TLC 1.7.4 with 4 workers 75.5 s. One run each on 2026-12-31 on a 4-core Linux VM with 15 GB of memory:
-
-```bash
-sed 's/N = 4/N = 39/' tests/checks/Grid.cfg > Grid.39.cfg
-/usr/bin/time -v tlala check tests/checks/Grid.tla --config Grid.39.cfg --metadir states --memory 256
-sed 's/N = 4/N = 24/' tests/checks/Grid.cfg > Grid.24.cfg
-tlala check tests/checks/Grid.tla --config Grid.24.cfg
-java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 4 -config Grid.24.cfg tests/checks/Grid.tla
-```
 
 ### TLCGet and TLCSet
 
@@ -678,17 +627,18 @@ compare/run.sh run --tools tlala,tlx --workers 8
 compare/run.sh mutants --tools tlala
 ```
 
-The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.30 GHz Linux VM (time, and most memory):
+The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.10 GHz Linux VM (time, and most memory):
 
 | | tlala | tlx 0.3.2 (`-tlc`) | TLC 1.7.4 |
 |---|---:|---:|---:|
-| `Provenance.deep.cfg` | 1.9 s, 205 MB | 3.2 s, 490 MB | 117 s, 2.3 GB |
-| `WhatIfAtomicCrash2.cfg` | 6.1 s, 793 MB | 5.3 s, 1.5 GB | 189 s, 1.6 GB |
-| `MkdirLock_round2.cfg` | 8.2 s, 997 MB | 7.5 s, 1.2 GB | 313 s, 3.2 GB |
-| `MkdirLock_round2_fix.cfg` | 3.2 s, 477 MB | 3.0 s, 423 MB | 128 s, 2.2 GB |
+| `Provenance.deep.cfg` | 2.0 s, 177 MB | 3.8 s, 512 MB | 138 s, 2.3 GB |
+| `WhatIfAtomicCrash2.cfg` | 6.2 s, 786 MB | 6.2 s, 1.5 GB | 174 s, 1.6 GB |
+| `MkdirLock_round2.cfg` | 8.5 s, 976 MB | 10.0 s, 1.2 GB | 324 s, 3.2 GB |
+| `MkdirLock_round2_fix.cfg` | 3.5 s, 464 MB | 4.2 s, 429 MB | 130 s, 2.2 GB |
 
-On the last three, where an invariant is violated, tlala takes 8 to 14% longer than tlx: it does the level that has the violation to its
-end, and so finds 4 to 7% more states. The median of three runs, one for TLC, for each of the four names:
+On the last three an invariant is violated: tlala does the level that has the violation to its end, and so finds 4 to 7% more
+states than tlx. How the two compare depends on the machine: earlier that day, on another VM at 2.30 GHz and before the last change,
+tlala took 8 to 14% longer than tlx on these three. The median of three runs, one for TLC, for each of the four names:
 
 ```bash
 compare/run.sh run --tools tlc,tlala,tlx --workers 4 --cfg MkdirLock_round2_fix
