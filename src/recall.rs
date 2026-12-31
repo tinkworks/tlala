@@ -1690,7 +1690,7 @@ pub(crate) fn steps_ask_how_much(p: &Program) -> bool {
         reach.node(root.id);
     }
     let how_much = |n: NodeId| match p.nodes[p.kids(n)[0] as usize].op {
-        Op::Const(name) => matches!(p.values.as_str(name), Some("stats" | "queue" | "distinct" | "generated" | "diameter")),
+        Op::Const(name) => matches!(p.values.as_str(name), Some("stats" | "queue" | "distinct" | "generated" | "diameter" | "duration")),
         _ => !p.sets_registers(),
     };
     reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)) && how_much(n))
