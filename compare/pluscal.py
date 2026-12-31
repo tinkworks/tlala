@@ -6,7 +6,7 @@
 
 Each config there (`Spec.cfg`, or `Spec.what.cfg` of the same module): TLC's exit code, its verdict, the states
 generated and the distinct states of a pass, and the states of a counterexample. `cargo t` holds `tlala translate`
-and `tlala check` to them.
+and `tlala check` to them, but for the length of a temporal property's counterexample.
 """
 
 import shutil
