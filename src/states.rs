@@ -25,6 +25,9 @@ use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 const WIDTH: usize = 4;
 /// The state that an initial state came from.
 pub(crate) const NONE: u32 = u32::MAX;
+/// How many numbers a search gives to states, and to rows, before it stops: half of those there are, as threads look only between
+/// two batches whether any are left.
+pub(crate) const NUMBERS: u32 = 1 << 31;
 
 /// What a state is known by.
 pub(crate) type Key = [u32; WIDTH];
@@ -49,6 +52,8 @@ pub(crate) struct States {
     one_by_one: Mutex<()>,
     /// The numbers that no state got.
     holes: AtomicU32,
+    /// How many numbers may be given out: [`NUMBERS`], or fewer in a test.
+    pub(crate) most: u32,
     disk: Option<Disk>,
 }
 
@@ -210,6 +215,7 @@ impl States {
             taken: AtomicU64::new(0),
             one_by_one: Mutex::new(()),
             holes: AtomicU32::new(0),
+            most: NUMBERS,
             disk: None,
         }
     }
@@ -294,6 +300,11 @@ impl States {
         // A number of a row takes 13 to 26 bytes in the index.
         let rows = self.rows.bytes() + u64::from(self.rows.len()) * 20;
         table + rows + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
+    }
+
+    /// Whether so many states or rows are numbered that the search must stop.
+    pub(crate) fn is_out(&self) -> bool {
+        self.all.len().max(self.rows.len()) >= self.most
     }
 
     /// What the state `n` is found by.

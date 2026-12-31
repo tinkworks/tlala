@@ -21,6 +21,8 @@ pub(crate) fn hash(seed: u32, parts: impl IntoIterator<Item = u32>) -> u64 {
 const CHUNK: usize = 1 << 14;
 /// Rows in a chunk: a multiple of those that a [`RowFile`] reads at a time.
 pub(crate) const ROWS: usize = 1 << 16;
+/// Enough for every `u32`.
+const ROW_CHUNKS: usize = 1 << 16;
 /// Enough for every number a [`crate::value::Val`] can hold.
 const CHUNKS: usize = (1 << 17) - 1;
 
@@ -68,7 +70,7 @@ pub(crate) struct Rows<const W: usize> {
 impl<const W: usize> Rows<W> {
     pub(crate) fn new() -> Self {
         Self {
-            chunks: (0..1 << 15).map(|_| OnceLock::new()).collect(),
+            chunks: (0..ROW_CHUNKS).map(|_| OnceLock::new()).collect(),
             len: AtomicU32::new(0),
             held: AtomicUsize::new(0),
             file: None,

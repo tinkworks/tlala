@@ -217,6 +217,10 @@ impl Storage {
                 eprintln!("{shown}: another check is using it");
                 USAGE
             }
+            disk::Refused::Strays(file) => {
+                eprintln!("{}: it isn't a check's, and would be written over: name another folder", file.display());
+                USAGE
+            }
             disk::Refused::Holds => {
                 eprintln!(
                     "{shown}: it has the checkpoint of a check that didn't end: go on from it with --recover, or name another folder"
@@ -684,7 +688,14 @@ fn check_one(
         Ok(dump) => dump,
         Err(code) => return code,
     };
-    let options = check::Options { workers, deadlock, coverage: reports.coverage, goes_on: reports.goes_on, dump: dump.into() };
+    let options = check::Options {
+        workers,
+        deadlock,
+        coverage: reports.coverage,
+        goes_on: reports.goes_on,
+        dump: dump.into(),
+        numbers: states::NUMBERS,
+    };
     let report = check::check(p, &options, store, &mut |wrong, trace| {
         answer(Some(wrong));
         print_trace(trace, None, reports.difftrace);

@@ -160,6 +160,11 @@ fn a_folder_that_cannot_be_used_is_an_error() {
     assert!(!dir.0.join("none").exists(), "nothing is made");
     let (code, text) = dir.check(&["--metadir", "T.tla", "--memory", "1"]);
     assert_eq!(code, Some(3), "{text}");
+    // A folder with somebody's files.
+    dir.write("values", "mine");
+    let (code, text) = dir.check(&["--metadir", ".", "--memory", "1"]);
+    assert!(code == Some(2) && text.contains("values: it isn't a check's"), "{code:?} {text}");
+    assert_eq!(std::fs::read_to_string(dir.0.join("values")).expect("read the file"), "mine");
     for more in [
         &["--memory", "1"][..],
         &["--checkpoint", "1"],
@@ -189,10 +194,47 @@ fn a_full_disk_is_no_answer() {
         ("checkpoint.new", ["--checkpoint", "0"]),
     ] {
         std::fs::create_dir_all(dir.0.join("states")).expect("make the folder");
+        dir.write("states/lock", "");
         std::os::unix::fs::symlink("/dev/full", dir.0.join("states").join(file)).expect("link to a full disk");
         let (code, text) = dir.check(&[&["--metadir", "states"], &more[..]].concat());
         assert!(code == Some(3) && text.contains(file) && !text.contains("No error"), "{file}: {code:?} {text}");
         assert_eq!(dir.files("states"), ["lock"], "{file}");
+    }
+}
+
+/// Many initial states go to disk while they are found, and what is said of them is the same: also if one is wrong, or `Init`
+/// has no value after that.
+#[test]
+fn many_initial_states_are_checked_with_little_memory() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\n\
+        Init == x \\in 0..149 /\\ y \\in 0..149\n\
+        Bad == Init /\\ (x = 149 => 1 \\div (149 - y) > 0 \\/ y < 149)\n\
+        Next == x' = (x + 1) % 150 /\\ y' = y\n\
+        Right == x + y < 299\nWrong == x + y /= 200\n====\n";
+    let dir = Dir::new("initial", spec, "");
+    for (init, invariant, exit) in [("Init", "Right", 0), ("Init", "Wrong", 12), ("Bad", "Right", 5), ("Bad", "Wrong", 5)] {
+        dir.write("T.cfg", &format!("INIT {init}\nNEXT Next\nINVARIANT {invariant}\n"));
+        for more in [&[][..], &["--coverage"]] {
+            let said = |(code, text): (Option<i32>, String)| {
+                (code, text.lines().filter(|l| !l.starts_with("Finished in")).map(str::to_owned).collect::<Vec<_>>())
+            };
+            let whole = said(dir.check(more));
+            // In TLC's order a state that is wrong comes before what has no value.
+            let exit = if init == "Bad" && invariant == "Wrong" && !more.is_empty() { 12 } else { exit };
+            assert_eq!(whole.0, Some(exit), "{init} {invariant} {more:?}: {whole:?}");
+            for memory in ["0", "1"] {
+                let few = said(dir.check(&[&["--metadir", "states", "--memory", memory], more].concat()));
+                assert_eq!(few, whole, "{init} {invariant} {more:?} {memory}");
+            }
+        }
+    }
+    // They were on disk before the first level: with a full one that is an error, and no answer.
+    #[cfg(target_os = "linux")]
+    {
+        dir.write("T.cfg", "INIT Init\nNEXT Next\n");
+        std::os::unix::fs::symlink("/dev/full", dir.0.join("states/keys-0")).expect("link to a full disk");
+        let (code, text) = dir.check(&["--metadir", "states", "--memory", "0"]);
+        assert!(code == Some(3) && text.contains("keys-0") && !text.contains("No error"), "{code:?} {text}");
     }
 }
 

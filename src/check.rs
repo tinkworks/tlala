@@ -110,6 +110,8 @@ pub(crate) struct Options {
     pub(crate) goes_on: bool,
     /// The files for the states and the steps.
     pub(crate) dump: Mutex<Dump>,
+    /// How many numbers there are for states, and for the rows that they are made of: [`crate::states::NUMBERS`].
+    pub(crate) numbers: u32,
 }
 
 impl Options {
@@ -283,11 +285,13 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         Some((saved, _)) => saved.order.clone(),
         None => Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len()),
     };
+    let mut states = States::new(&order, p.view.is_some());
+    states.most = options.numbers;
     let mut s = Search {
         p,
         next: p.next,
         deadlock: options.deadlock,
-        states: States::new(&order, p.view.is_some()),
+        states,
         generated: AtomicU64::new(0),
         stop: AtomicBool::new(false),
         found: Mutex::new(None),
@@ -312,12 +316,14 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
     let mut looked = Looked::default();
     let goes_on = saved.is_some();
     s.failed = s.files(saved, &mut had, &mut looked).err();
+    // With little memory the initial states aren't put aside before they are checked.
+    let mut aside = (in_order.is_none() && s.store.as_ref().is_some_and(|s| s.memory.is_some())).then(worker);
     let first = &mut workers[0];
     if s.failed.is_some() {
     } else if let Err(stop) = live::can_fail(p, first)
         .map_err(Err)
         .and_then(|()| s.assumptions(first))
-        .and_then(|()| if p.no_behavior || goes_on { Ok(()) } else { s.initial(first, in_order.as_mut()) })
+        .and_then(|()| if p.no_behavior || goes_on { Ok(()) } else { s.initial(first, in_order.as_mut(), aside.as_mut()) })
     {
         s.stopped(stop, NONE, Some(first.state.clone()));
         s.count_initial();
@@ -326,10 +332,12 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
             had.initial = (s.states.len(), s.generated.load(Ordering::Relaxed));
         }
         s.count_initial();
-        depth = match &mut in_order {
-            Some(other) => s.levels_in_order(&mut workers[0], other, &mut looked),
-            None => s.levels(&mut workers, &mut looked, &mut had),
-        };
+        if s.failed.is_none() {
+            depth = match &mut in_order {
+                Some(other) => s.levels_in_order(&mut workers[0], other, &mut looked),
+                None => s.levels(&mut workers, &mut looked, &mut had),
+            };
+        }
     }
     let (initial, first_generated) = had.initial;
     let w = &mut workers[0];
@@ -493,6 +501,17 @@ impl Search<'_> {
         self.dump.is_some_and(|d| lock(d).has_failed())
     }
 
+    /// Whether there are numbers left for new states. If not the search stops, which is no answer.
+    fn has_numbers(&self) -> bool {
+        if !self.states.is_out() {
+            return true;
+        }
+        let most = grouped(self.states.most.into());
+        let why = format!("there are too many states: tlala has {most} numbers for them, and as many for the rows that they are made of");
+        self.stopped(Err(Fault::new(why)), NONE, None);
+        false
+    }
+
     fn assumptions(&self, w: &mut Worker) -> Result<(), Stop> {
         assumed(self.p, w).map_err(Err)?.map_or(Ok(()), |wrong| Err(Ok(wrong)))
     }
@@ -572,32 +591,51 @@ impl Search<'_> {
         Ok((at, new))
     }
 
-    /// Finds the initial states. With another worker each is checked by that one before the next is made.
-    fn initial(&self, w: &mut Worker, mut other: Option<&mut Worker>) -> Result<(), Stop> {
-        // The states are checked once all are there: checking one starts its own evaluation.
-        let mut all = Vec::new();
-        let mut wrong = None;
-        self.p
-            .initial(w, self.p.init, &mut |w| {
-                let Some(other) = &mut other else {
+    /// Finds the initial states and checks them. In TLC's order the worker `in_order` checks each before the next is made. Else
+    /// all are made first, so that an error in `Init` goes before what is wrong with a state. They are put aside for that, or
+    /// made once more for the worker `aside`, if there is one, so that they needn't all be in memory.
+    fn initial(&mut self, w: &mut Worker, in_order: Option<&mut Worker>, aside: Option<&mut Worker>) -> Result<(), Stop> {
+        let p = self.p;
+        let is_in_order = in_order.is_some();
+        let other = in_order.or(aside);
+        if !is_in_order {
+            let (mut all, mut made) = (Vec::new(), 0);
+            let mut found = |w: &mut Worker| {
+                made += 1;
+                if other.is_none() {
                     all.push(w.state.clone());
-                    return Ok(false);
-                };
-                self.generated.fetch_add(1, Ordering::Relaxed);
-                count(w, |c| (c.generated, c.initial) = (c.generated + 1, c.initial + 1));
-                std::mem::swap(&mut w.registers, &mut other.registers);
-                let checked = self.first(other, &w.state);
-                std::mem::swap(&mut w.registers, &mut other.registers);
-                wrong = checked.err().map(|stop| (stop, w.state.clone()));
-                Ok(wrong.is_some())
-            })
-            .map_err(Err)?;
-        if let Some((stop, state)) = wrong {
-            w.state = state;
-            return Err(stop);
+                }
+                Ok(false)
+            };
+            p.initial(w, p.init, &mut found).map_err(Err)?;
+            self.generated.fetch_add(made, Ordering::Relaxed);
+            for state in &all {
+                self.first(w, state)?;
+                if !self.has_numbers() {
+                    break;
+                }
+            }
         }
-        self.generated.fetch_add(all.len() as u64, Ordering::Relaxed);
-        all.iter().try_for_each(|state| self.first(w, state))
+        let Some(other) = other else { return Ok(()) };
+        let mut wrong = None;
+        let mut found = |w: &mut Worker| {
+            if is_in_order {
+                self.generated.fetch_add(1, Ordering::Relaxed);
+            }
+            count(w, |c| (c.generated, c.initial) = (c.generated + 1, c.initial + 1));
+            std::mem::swap(&mut w.registers, &mut other.registers);
+            let checked = self.first(other, &w.state);
+            std::mem::swap(&mut w.registers, &mut other.registers);
+            wrong = checked.err().map(|stop| (stop, w.state.clone()));
+            if self.states.is_full() {
+                self.failed = self.states.spill().err();
+            }
+            Ok(wrong.is_some() || self.failed.is_some() || !self.has_numbers())
+        };
+        p.initial(w, p.init, &mut found).map_err(Err)?;
+        let Some((stop, state)) = wrong else { return Ok(()) };
+        w.state = state;
+        Err(stop)
     }
 
     /// Adds an initial state and checks it.
@@ -647,7 +685,7 @@ impl Search<'_> {
         let Some(store) = &self.store else { return false };
         // Once something is wrong there is no checkpoint to stop for.
         let saves = || !self.stop.load(Ordering::Relaxed) && store.checkpoints.as_ref().is_some_and(|c| c.is_due(false));
-        self.states.is_full() || saves()
+        self.states.is_out() || self.states.is_full() || saves()
     }
 
     /// Frees memory if it is full, and makes a checkpoint if one is due, while no thread is at work.
@@ -701,7 +739,7 @@ impl Search<'_> {
                 }
                 count(w, |c| c.queue -= 1);
                 self.expand_in_order(w, other, n, &mut steps);
-                if self.stop.load(Ordering::Relaxed) || self.cannot_write() {
+                if self.stop.load(Ordering::Relaxed) || self.cannot_write() || !self.has_numbers() {
                     break 'search;
                 }
                 if keeps {
@@ -848,6 +886,9 @@ impl Search<'_> {
                 }
             }
             self.some_of_level(workers, &mut had.place);
+            if !self.has_numbers() {
+                return had.place.depth;
+            }
             if let Err(e) = self.pause(looked, had) {
                 self.failed = Some(e);
                 return had.place.depth;
@@ -912,6 +953,9 @@ impl Search<'_> {
                 // Many steps from few states.
                 if batch.steps.len() >= FULL {
                     self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
+                    if self.states.is_out() {
+                        break;
+                    }
                 }
             }
             self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
@@ -1248,10 +1292,11 @@ mod tests {
     use crate::checkpoint;
     use crate::disk::tests::folder;
     use crate::recall::tests::load;
+    use crate::states::NUMBERS;
     use std::path::Path;
 
     fn options(workers: usize) -> Options {
-        Options { workers, deadlock: true, coverage: false, goes_on: false, dump: Mutex::default() }
+        Options { workers, deadlock: true, coverage: false, goes_on: false, dump: Mutex::default(), numbers: NUMBERS }
     }
 
     /// What doesn't depend on how threads take turns, or on where the search was stopped.
@@ -1291,6 +1336,42 @@ mod tests {
             }
         }
         unreachable!("it ends")
+    }
+
+    /// Without a number for the next state the search ends with an error, not with an answer or a panic: in the levels, with
+    /// more threads and in TLC's order, and among the initial states, whether they are put aside or not.
+    #[test]
+    fn a_search_without_numbers_left_is_no_answer() {
+        let dir = folder("numbers");
+        let spec = |init: &str| {
+            format!(
+                "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == {init}\n\
+                 Next == \\/ x < 99 /\\ x' = x + 1 /\\ y' = y\n        \\/ y < 99 /\\ y' = y + 1 /\\ x' = x\n====\n"
+            )
+        };
+        std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+        for init in ["x = 0 /\\ y = 0", "x \\in 0..99 /\\ y \\in 0..99"] {
+            std::fs::write(dir.join("T.tla"), spec(init)).expect("write the spec");
+            for (workers, coverage, memory) in
+                [(1, false, None), (3, false, None), (1, true, None), (2, false, Some(0)), (1, true, Some(0))]
+            {
+                let p = load(&dir.join("T.tla"), &dir.join("T.cfg"));
+                for (numbers, ends) in [(5000, false), (NUMBERS, true)] {
+                    let store = memory.map(|_| {
+                        let Ok(folder) = Folder::open(&dir.join("states"), false) else { panic!("a folder") };
+                        Store { folder, memory, checkpoints: None, saved: None }
+                    });
+                    let options = Options { coverage, numbers, deadlock: false, ..options(workers) };
+                    let report = check(&p, &options, store, &mut |_, _| {});
+                    let said = report.fault.as_ref().map_or("", |f| &f.msg);
+                    let what = format!("{init}, {workers} workers, {coverage}, {memory:?}, {numbers}: {said}");
+                    assert_eq!((report.is_whole, said.is_empty()), (ends, ends), "{what}");
+                    assert!(ends && report.distinct == 10_000 || said.contains("tlala has 5,000 numbers"), "{what}");
+                    assert!(report.wrong.is_none() && report.trace.is_empty(), "{what}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).expect("remove the test directory");
     }
 
     /// Every small spec that can have a checkpoint has the same answer when the search is stopped over and over.

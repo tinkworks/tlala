@@ -32,6 +32,8 @@ pub(crate) struct Folder {
 pub(crate) enum Refused {
     Failed(Failure),
     InUse,
+    /// It has this file, which no check made: each makes [`LOCK`] first, and leaves it.
+    Strays(PathBuf),
     /// It holds a checkpoint, which would be lost.
     Holds,
     /// There is no checkpoint in it to go on from.
@@ -52,6 +54,14 @@ impl Folder {
             at(path, std::fs::create_dir_all(path)).map_err(Refused::Failed)?;
         }
         let name = path.join(LOCK);
+        // A link that leads nowhere is a file too.
+        let is_there = |file: &Path| file.symlink_metadata().is_ok();
+        if !recovers
+            && let Some(file) = NAMES.iter().map(|n| path.join(n)).find(|f| is_there(f))
+            && !is_there(&name)
+        {
+            return Err(Refused::Strays(file));
+        }
         let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&name);
         let lock = at(&name, lock).map_err(Refused::Failed)?;
         match lock.try_lock() {
@@ -430,6 +440,17 @@ pub(crate) mod tests {
         let one = Folder::open(&dir, true).ok().expect("a folder");
         one.clear().expect("remove its files");
         assert!(!one.has_checkpoint() && dir.join("other").exists());
+        std::fs::remove_dir_all(dir).expect("remove the test directory");
+    }
+
+    /// What is there before any check was is somebody's, and stays.
+    #[test]
+    fn a_folder_with_files_of_others_is_refused() {
+        let dir = folder("strays");
+        std::fs::write(dir.join("values"), "mine").expect("write a file");
+        assert!(matches!(Folder::open(&dir, false), Err(Refused::Strays(file)) if file == dir.join("values")));
+        assert_eq!(std::fs::read_to_string(dir.join("values")).expect("read it"), "mine");
+        assert!(!dir.join(LOCK).exists());
         std::fs::remove_dir_all(dir).expect("remove the test directory");
     }
 

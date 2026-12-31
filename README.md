@@ -343,10 +343,14 @@ tlala check Spec.tla --recover states --checkpoint 30                    # goes 
 Without these options nothing is written, and the states stay in memory. The answer is the same with them. States on disk are compared whole too, so
 none is taken for another, where TLC compares fingerprints there as well. A checkpoint replaces the last one only once it is on disk whole, so a check can be killed at any time.
 
-- `--memory` is for the states. The values that they are made of stay in memory, each once, and with a temporal property the steps between the states do too: 4 bytes for
+- `--memory` is for the states, the initial ones too, which are worked out twice for it. The values that they are made of stay in memory, each once, and so does the index of the
+  rows of values that states share: 13 to 26 bytes for each row, which `--memory` counts but can't free. With a temporal property the steps between the states stay too: 4 bytes for
   each and 8 for each state, and more while the property is checked.
+- The first checkpoint comes once all initial states are found.
+- There are 2,147,483,648 (2^31) numbers for states, and as many for the rows that they are made of, with these options or without. Once either are given out the check ends with
+  an error that says so, and exit code 5. Threads take numbers for states 8 to 256 at a time and may leave some unused, so it can end a little before there are that many.
 - Go on with the same spec, modules, config, `--no-deadlock` and version of tlala: with any other the exit code is 18. A folder that has a checkpoint
-  isn't written over, and two checks can't use one folder at once (exit code 2).
+  isn't written over, two checks can't use one folder at once, and a folder that has a file with the name of one of a check's, as `values`, but no `lock` isn't used (exit code 2).
 - If the disk is full the exit code is 3, and the last checkpoint is still there.
 - Without `--checkpoint`, `--recover` makes no new checkpoint, and the one that it went on from stays until there is an answer.
 - Refused with `--checkpoint`, by name, with exit code 5: a spec that sets a register, writes files, runs programs or asks how much of the check is done; one that uses
@@ -361,11 +365,14 @@ none is taken for another, where TLC compares fingerprints there as well. A chec
 | `--memory 1024` | 72.8 s | 1,144 MB |
 | `--memory 256` | 111.8 s | 375 MB |
 
-With `N = 24`, which is 9,765,625 states, it takes 2.3 s, and TLC 1.7.4 with 4 workers 80.8 s. One run each on 2026-12-31 on a 4-core Linux VM with 15 GB of memory:
+With `N = 24`, which is 9,765,625 states, it takes 2.1 s, and TLC 1.7.4 with 4 workers 75.5 s. One run each on 2026-12-31 on a 4-core Linux VM with 15 GB of memory:
 
 ```bash
 sed 's/N = 4/N = 39/' tests/checks/Grid.cfg > Grid.39.cfg
 /usr/bin/time -v tlala check tests/checks/Grid.tla --config Grid.39.cfg --metadir states --memory 256
+sed 's/N = 4/N = 24/' tests/checks/Grid.cfg > Grid.24.cfg
+tlala check tests/checks/Grid.tla --config Grid.24.cfg
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 4 -config Grid.24.cfg tests/checks/Grid.tla
 ```
 
 ### TLCGet and TLCSet
