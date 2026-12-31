@@ -16,6 +16,9 @@ include = ["/src/**", "/README.md", "/LICENSE-*"]
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# The sine, cosine and gamma function for the community's `SVG` and `Statistics`: the standard library's are the system's, and
+# differ between machines.
+libm = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 # Property tests: it shrinks a failure and prints a token that replays it. Not on crates.io: the commit

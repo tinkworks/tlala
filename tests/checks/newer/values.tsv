@@ -1,0 +1,159 @@
+# Expressions with the modules of files, programs and what else TLC works out in Java, and TLC's value of each, as its
+# `ToString` writes it in a string, or `error`. Each is worked out in an empty folder. `compare/small.py --newer` writes them.
+ToJson([b |-> 1, a |-> {2,1}, c |-> <<TRUE, "x\"y\\z\n/<é">>])	\"{\\\"b\\\":1,\\\"a\\\":[1,2],\\\"c\\\":[true,\\\"x\\\\\\\"y\\\\\\\\z\\\\n/<é\\\"]}\"
+ToJson(2 :> 1 @@ 1 :> 5)	\"[5,1]\"
+ToJson([i \in 1..3 |-> i])	\"[1,2,3]\"
+ToJson([i \in {3,1,2} |-> i])	\"[1,2,3]\"
+ToJson([i \in 2..3 |-> i])	\"{\\\"2\\\":2,\\\"3\\\":3}\"
+ToJson([i \in {<<1,"a">>, <<2,"b">>} |-> i])	\"{\\\"<<1, \\\\\\\"a\\\\\\\">>\\\":[1,\\\"a\\\"],\\\"<<2, \\\\\\\"b\\\\\\\">>\\\":[2,\\\"b\\\"]}\"
+ToJson([i \in {TRUE} |-> i])	\"{\\\"TRUE\\\":true}\"
+ToJson([i \in {m1} |-> m1])	\"{\\\"m1\\\":\\\"m1\\\"}\"
+ToJson({})	\"[]\"
+ToJson(<<>>)	\"[]\"
+ToJson([i \in {} |-> 1])	\"[]\"
+ToJson(1..3)	\"[1,2,3]\"
+ToJson(SUBSET {1,2})	\"[[],[1],[2],[1,2]]\"
+ToJson([{1} -> {2,3}])	\"[[2],[3]]\"
+ToJson(5)	\"5\"
+ToJson("a")	\"\\\"a\\\"\"
+ToJson(Nat)	error
+ToJson({"b","a"})	\"[\\\"a\\\",\\\"b\\\"]\"
+ToJson({<<1,2>>, <<1>>})	\"[[1],[1,2]]\"
+ToJsonArray(<<1,2>>)	\"[1,2]\"
+ToJsonArray({2,1})	\"[1,2]\"
+ToJsonArray([a |-> 1])	error
+ToJsonArray([i \in {5} |-> 1])	\"{\\\"5\\\":1}\"
+ToJsonArray(3)	error
+ToJsonObject(<<5,6>>)	\"{\\\"0\\\":5,\\\"1\\\":6}\"
+ToJsonObject([a |-> 1])	\"{\\\"a\\\":1}\"
+ToJsonObject({1})	error
+ToJsonObject([i \in {5} |-> 1])	\"{\\\"5\\\":1}\"
+ToJson([x \in {"b","a"} |-> 1])	\"{\\\"a\\\":1,\\\"b\\\":1}\"
+ToJson("a" :> 1 @@ "b" :> 2)	\"{\\\"a\\\":1,\\\"b\\\":2}\"
+<<JsonSerialize("d/e/f.json", [a |-> 1]), JsonDeserialize("d/e/f.json")>>	<<TRUE, [a |-> 1]>>
+JsonSerialize("f.json", {1})	error
+JsonSerialize("f.json", [i \in 5..6 |-> 1])	error
+JsonSerialize("f.json", "a")	error
+<<ndJsonSerialize("f.json", <<1, [a |-> 2]>>), Deserialize("f.json", [format |-> "TXT", charset |-> "UTF-8"])>>	<<TRUE, [exitValue |-> 0, stdout |-> \"1\\n{\\\"a\\\":2}\\n\", stderr |-> \"\"]>>
+ndJsonSerialize("f.json", [a |-> 2])	error
+ndJsonSerialize("f.json", {2})	error
+<<CSVRecords("n.csv"), CSVRead(<<"a">>, ",", "n.csv")>>	<<0, <<>>>>
+<<CSVWrite("%1$s#%2$s#%s", <<"abc", 42, {"x", "y"}>>, "o.csv"), CSVWrite("%s", <<<<1,2>>>>, "o.csv"), CSVRecords("o.csv"), CSVRead(<<"p","q","r">>, "#", "o.csv")>>	error
+<<CSVWriteRecord([name |-> "Al", age |-> 30], ",", TRUE, "o.csv"), CSVWriteRecord([age |-> 3, name |-> "B"], ",", FALSE, "o.csv"), Deserialize("o.csv", [format |-> "TXT", charset |-> "UTF-8"]).stdout>>	<<TRUE, TRUE, \"name,age\\n\\\"Al\\\",30\\n\\\"B\\\",3\\n\">>
+<<CSVWrite("a,b,,", <<>>, "o.csv"), CSVRead(<<"a","b">>, ",", "o.csv")>>	<<TRUE, <<[a |-> \"a\", b |-> \"b\"]>>>>
+<<CSVWrite("a,b,c", <<>>, "o.csv"), CSVRead(<<"a","b">>, ",", "o.csv")>>	<<TRUE, <<[a |-> \"a\", b |-> \"b\"]>>>>
+<<CSVWrite("a,b", <<>>, "o.csv"), CSVRead(<<"a","b","c">>, ",", "o.csv")>>	error
+<<CSVWrite("a|b", <<>>, "o.csv"), CSVRead(<<"a","b">>, "\\|", "o.csv")>>	<<TRUE, <<[a |-> \"a\", b |-> \"b\"]>>>>
+<<CSVWrite("", <<>>, "o.csv"), CSVRead(<<"a">>, ",", "o.csv")>>	<<TRUE, <<[a |-> \"\"]>>>>
+CSVWrite("%d", <<1>>, "o.csv")	error
+CSVWrite("%s %s", <<1>>, "o.csv")	error
+<<CSVWrite("%5s|%-5s|%.1s|%S|%b|%h|%%|%n|%<s|%2$5.3s", <<"ab", 123456, "c", "d", 5, 6>>, "o.csv"), Deserialize("o.csv", [format |-> "TXT", charset |-> "UTF-8"]).stdout>>	<<TRUE, \" \\\"ab\\\"|123456|\\\"|\\\"D\\\"|true|36|%|\\n|6|  123\\n\">>
+CSVWrite("%s", [a |-> 1], "o.csv")	error
+CSVWrite("%s", {1}, "o.csv")	error
+CSVWriteRecord(<<1>>, ",", TRUE, "o.csv")	error
+CSVWriteRecord({1}, ",", TRUE, "o.csv")	error
+CSVWrite("x", <<>>, "no/such/o.csv")	error
+CSVRead(<<1>>, ",", "no")	<<>>
+Serialize("ab\n", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"WRITE", "CREATE", "TRUNCATE_EXISTING">>])	[exitValue |-> 0, stdout |-> \"Finish writing to the file with success!\", stderr |-> \"\"]
+Serialize("ab", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"WRITE">>])	[exitValue |-> 1, stdout |-> \"\", stderr |-> \"Serialize error writing to the file: java.nio.file.NoSuchFileException: o.txt\"]
+<<Serialize("é", "o.txt", [format |-> "TXT", charset |-> "ISO-8859-1", openOptions |-> <<"CREATE", "WRITE">>]), Deserialize("o.txt", [format |-> "TXT", charset |-> "ISO-8859-1"]), Deserialize("o.txt", [format |-> "TXT", charset |-> "UTF-8"])>>	<<[exitValue |-> 0, stdout |-> \"Finish writing to the file with success!\", stderr |-> \"\"], [exitValue |-> 0, stdout |-> \"é\", stderr |-> \"\"], [exitValue |-> 1, stdout |-> \"\", stderr |-> \"Deserialize error reading from the file: java.nio.charset.MalformedInputException: Input length = 1\"]>>
+Serialize("é", "o.txt", [format |-> "TXT", charset |-> "US-ASCII", openOptions |-> <<"CREATE", "WRITE">>])	[exitValue |-> 1, stdout |-> \"\", stderr |-> \"Serialize error writing to the file: java.nio.charset.UnmappableCharacterException: Input length = 1\"]
+<<Serialize("a", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"CREATE_NEW", "WRITE">>]), Serialize("a", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"CREATE_NEW", "WRITE">>]), Serialize("a", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"APPEND">>]), Deserialize("o.txt", [format |-> "TXT", charset |-> "UTF-8"])>>	<<[exitValue |-> 0, stdout |-> \"Finish writing to the file with success!\", stderr |-> \"\"], [exitValue |-> 1, stdout |-> \"\", stderr |-> \"Serialize error writing to the file: java.nio.file.FileAlreadyExistsException: o.txt\"], [exitValue |-> 0, stdout |-> \"Finish writing to the file with success!\", stderr |-> \"\"], [exitValue |-> 0, stdout |-> \"aa\", stderr |-> \"\"]>>
+Serialize("a", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<>>])	[exitValue |-> 0, stdout |-> \"Finish writing to the file with success!\", stderr |-> \"\"]
+Serialize("a", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"APPEND","TRUNCATE_EXISTING">>])	[exitValue |-> 1, stdout |-> \"\", stderr |-> \"Serialize error writing to the file: java.lang.IllegalArgumentException: APPEND + TRUNCATE_EXISTING not allowed\"]
+Serialize("a", "o.txt", [format |-> "BIN"])	error
+Deserialize("none.txt", [format |-> "TXT", charset |-> "UTF-8"])	[exitValue |-> 1, stdout |-> \"\", stderr |-> \"Deserialize error reading from the file: java.nio.file.NoSuchFileException: none.txt\"]
+IOExec(<<"sh", "-c", "echo hi; echo no >&2; exit 3">>)	[exitValue |-> 3, stdout |-> \"hi\\n\", stderr |-> \"no\\n\"]
+IOExec(<<"no-such-program">>)	error
+IOExec(<<"echo", 5>>)	error
+IOExec(<<"sh", "-c", "kill -9 $$">>)	[exitValue |-> 137, stdout |-> \"\", stderr |-> \"\"]
+IOEnvExec([A |-> "1", B |-> 2], <<"sh", "-c", "echo $A $B">>)	[exitValue |-> 0, stdout |-> \"1 2\\n\", stderr |-> \"\"]
+IOExecTemplate(<<"echo", "%s-%s", "%2$s">>, <<"a", "b">>)	[exitValue |-> 0, stdout |-> \"a-b b\\n\", stderr |-> \"\"]
+IOExecTemplate(<<"echo", "%s-%s">>, <<"a", 1>>)	error
+IOEnvExecTemplate([A |-> <<1,"x">>], <<"sh", "-c", "echo $A %s">>, <<"q">>)	[exitValue |-> 0, stdout |-> \"<<1, \\\"x\\\">> q\\n\", stderr |-> \"\"]
+SVGElemToString([name |-> "g", attrs |-> [font_size |-> "3", a |-> "b"], children |-> <<[name |-> "t", attrs |-> <<>>, children |-> <<>>, innerText |-> "<<1, 2>>"]>>, innerText |-> "é"])	\"<g font-size='3' a='b'>é<t>&lt;&lt;1, 2&gt;&gt;</t></g>\"
+SVGElemToString([name |-> "g", attrs |-> [b |-> "3", a |-> "b"], children |-> <<>>, innerText |-> ""])	\"<g b='3' a='b'></g>\"
+SVGElemToString([name |-> "g", attrs |-> [b |-> 3], children |-> <<>>, innerText |-> ""])	error
+SVGElemToString([name |-> "g", attrs |-> <<>>, children |-> <<>>])	error
+SVGElemToString(<<>>)	error
+SVGElemToString([name |-> "g", attrs |-> <<>>, children |-> {}, innerText |-> ""])	error
+SVGElemToString([name |-> "g", attrs |-> <<>>, children |-> <<>>, innerText |-> "<<<>>>"])	\"<g>&lt;&lt;<&gt;&gt;></g>\"
+[i \in 0..12 |-> NodeOfRingNetwork(0, 0, 10, i, 12)]	(0 :> [x |-> 10, y |-> 0] @@ 1 :> [x |-> 8, y |-> 4] @@ 2 :> [x |-> 5, y |-> 8] @@ 3 :> [x |-> 0, y |-> 10] @@ 4 :> [x |-> -4, y |-> 8] @@ 5 :> [x |-> -8, y |-> 5] @@ 6 :> [x |-> -10, y |-> 0] @@ 7 :> [x |-> -8, y |-> -4] @@ 8 :> [x |-> -5, y |-> -8] @@ 9 :> [x |-> 0, y |-> -10] @@ 10 :> [x |-> 4, y |-> -8] @@ 11 :> [x |-> 8, y |-> -5] @@ 12 :> [x |-> 10, y |-> 0])
+[i \in 0..7 |-> NodeOfRingNetwork(100, 100, 33, i, 7)]	(0 :> [x |-> 133, y |-> 100] @@ 1 :> [x |-> 120, y |-> 125] @@ 2 :> [x |-> 92, y |-> 132] @@ 3 :> [x |-> 70, y |-> 114] @@ 4 :> [x |-> 70, y |-> 85] @@ 5 :> [x |-> 92, y |-> 67] @@ 6 :> [x |-> 120, y |-> 74] @@ 7 :> [x |-> 133, y |-> 99])
+NodeOfRingNetwork(0, 0, 10, 1, 0)	[x |-> 0, y |-> 0]
+NodeOfRingNetwork(2147483647, 0, 2147483647, 0, 5)	[x |-> 2147483647, y |-> 0]
+NodeOfRingNetwork(1, 0, "a", 0, 5)	error
+ChiSquare(<<10, 20>>, <<11, 19>>, "0.2")	TRUE
+ChiSquare(<<10, 20>>, <<19, 11>>, "0.05")	FALSE
+ChiSquare(<<10>>, <<19>>, "0.05")	error
+ChiSquare(<<10, 0>>, <<19, 1>>, "0.05")	error
+ChiSquare(<<10, 1>>, <<-19, 1>>, "0.05")	error
+ChiSquare(<<10, 1>>, <<19, 1, 2>>, "0.05")	error
+ChiSquare(<<10, 1>>, <<19, 1>>, "0.6")	error
+ChiSquare(<<10, 1>>, <<19, 1>>, "0")	error
+ChiSquare(<<10, 1>>, <<19, 1>>, "0.5")	TRUE
+ChiSquare(<<10, 1>>, <<0, 0>>, "0.5")	TRUE
+ChiSquare(<<10, 1>>, <<19, 1>>, "x")	error
+ChiSquare(<<10, 1>>, <<19, 1>>, " 5e-2d ")	TRUE
+ChiSquare([a |-> 1, b |-> 3], [b |-> 3, c |-> 1], "0.5")	FALSE
+ChiSquare({1}, <<1>>, "0.5")	error
+ToCBOR([b |-> 1, a |-> {2,1,-1,100}, c |-> <<TRUE, "é", m1>>])	<<163, 97, 97, 217, 1, 2, 132, 1, 2, 24, 100, 32, 97, 98, 1, 97, 99, 131, 245, 98, 195, 169, 216, 39, 98, 109, 49>>
+FromCBOR(ToCBOR([i \in {5,300,70000} |-> {<<1>>}]))	(5 :> {<<1>>} @@ 300 :> {<<1>>} @@ 70000 :> {<<1>>})
+FromCBOR(<<161, 1, 2>>)	<<2>>
+FromCBOR(<<162, 1, 2, 24, 1, 3>>)	error
+FromCBOR(<<217, 1, 2, 130, 1, 97, 97>>)	error
+FromCBOR(<<27, 0, 0, 0, 0, 128, 0, 0, 0>>)	error
+FromCBOR(<<1, 1>>)	error
+FromCBOR(<<>>)	error
+FromCBOR(<<216, 39, 98, 109, 49>>) = m1	TRUE
+FromCBOR(<<216, 39, 98, 109, 50>>)	error
+FromCBOR(<<160>>)	<<>>
+FromCBOR(<<256>>)	error
+<<CBORSerialize("d/x.cbor", <<1,{}>>), CBORDeserialize("d/x.cbor")>>	<<TRUE, <<1, {}>>>>
+CBORDeserialize("no.cbor")	error
+ToCBOR(Nat)	error
+ToJson(FromCBOR(<<109, 1, 12, 8, 127, 9, 10, 13, 226, 128, 168, 194, 133, 65>>))	\"\\\"\\\\u0001\\\\f\\\\b\\\\t\\\\n\\\\r\\\\u2028A\\\"\"
+Serialize(FromCBOR(<<100, 240, 159, 152, 128>>), "o", [format |-> "TXT", charset |-> "US-ASCII", openOptions |-> <<>>]).stderr	\"Serialize error writing to the file: java.nio.charset.UnmappableCharacterException: Input length = 2\"
+Serialize("a", ".", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<>>]).stderr	\"Serialize error writing to the file: java.nio.file.FileSystemException: .: Is a directory\"
+Serialize("a", "o", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"READ">>]).stderr	\"Serialize error writing to the file: java.lang.IllegalArgumentException: READ not allowed\"
+Deserialize(".", [format |-> "TXT", charset |-> "utf8"]).stderr	\"Deserialize error reading from the file: java.io.IOException: Is a directory\"
+<<CSVWrite("%8.3s|%-8.2s|%5%|%H|%B", <<"ab", "c", "zz", 1>>, "o"), CSVRead(<<"a">>, "#", "o")>>	<<TRUE, <<[a |-> \"     \\\"ab|\\\"c      |    %|114D80|TRUE\"]>>>>
+CSVWrite("%-s", <<1>>, "o")	error
+CSVWrite("%5n", <<1>>, "o")	error
+CSVWrite("%#s", <<1>>, "o")	error
+CSVWrite("%", <<1>>, "o")	error
+CSVWrite("%0$s", <<1>>, "o")	error
+CSVWrite("%<s", <<1>>, "o")	error
+CSVWrite("%-05s", <<1>>, "o")	error
+CSVWrite("%05s", <<1>>, "o")	error
+CSVWrite("%c", <<1>>, "o")	error
+CSVWrite("%.s", <<1>>, "o")	error
+<<CSVWrite("%-5%|%2$s", <<1, 2>>, "o"), CSVRead(<<"a">>, "#", "o")>>	<<TRUE, <<[a |-> \"%    |2\"]>>>>
+<<CSVWrite("%.1b|%6b|%.2h", <<1, 2, "abc">>, "o"), CSVRead(<<"a">>, "#", "o")>>	<<TRUE, <<[a |-> \"t|  true|20\"]>>>>
+<<CSVWrite(",x", <<>>, "o"), CSVRead(<<"a","b">>, ",", "o")>>	<<TRUE, <<[a |-> \"\", b |-> \"x\"]>>>>
+<<CSVWrite("a,,b", <<>>, "o"), CSVRead(<<"a","b","c">>, ",", "o")>>	<<TRUE, <<[a |-> \"a\", b |-> \"\", c |-> \"b\"]>>>>
+<<CSVWrite("a::b", <<>>, "o"), CSVRead(<<"a","b">>, "::", "o")>>	<<TRUE, <<[a |-> \"a\", b |-> \"b\"]>>>>
+<<CSVWriteRecord(<<>>, ",", TRUE, "o"), CSVRecords("o")>>	<<TRUE, 2>>
+IOExec(<<>>)	error
+IOExec(<<"printf", "\\377a">>).stdout	\"�a\"
+FromCBOR(<<159, 255>>)	error
+FromCBOR(<<130, 129>>)	error
+FromCBOR(<<247>>)	error
+FromCBOR(<<249, 0, 0>>)	error
+FromCBOR(<<97, 255>>)	error
+FromCBOR(<<217, 128, 232, 129, 130, 97, 97, 1>>)	[a |-> 1]
+FromCBOR(<<217, 128, 232, 129, 129, 1>>)	error
+FromCBOR(<<193, 1>>)	error
+ToCBOR([i \in {} |-> 1])	<<128>>
+ToCBOR([a |-> 1, bb |-> 2, B |-> 3])	<<163, 97, 66, 3, 97, 97, 1, 98, 98, 98, 2>>
+ToJson(ToString(FromCBOR(<<109, 1, 12, 8, 127, 9, 10, 13, 226, 128, 168, 194, 133, 65>>)))	\"\\\"\\\\\\\"\\\\u0001\\\\\\\\f\\\\b\\\\\\\\t\\\\\\\\n\\\\\\\\r\\\\u2028A\\\\\\\"\\\"\"
+ToJson(ToString(FromCBOR(<<109, 97, 204, 129, 226, 128, 139, 240, 159, 152, 128, 34, 92, 39>>)))	\"\\\"\\\\\\\"á​😀\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\\\'\\\\\\\"\\\"\"
+Serialize("a", "o", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"CREATE_NEW", "APPEND", "TRUNCATE_EXISTING">>]).stderr	\"Serialize error writing to the file: java.lang.IllegalArgumentException: APPEND + TRUNCATE_EXISTING not allowed\"
+<<ToJson([a |-> 1] @@ [b |-> 2]), ToJson([x \in 1..2 |-> [y \in {"z"} |-> x]])>>	<<\"{\\\"a\\\":1,\\\"b\\\":2}\", \"[{\\\"z\\\":1},{\\\"z\\\":2}]\">>
+Serialize("ab", "o.txt", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<"NOPE">>])	[exitValue |-> 1, stdout |-> \"\", stderr |-> \"Serialize error writing to the file: java.lang.IllegalArgumentException: No enum constant java.nio.file.StandardOpenOption.NOPE\"]
+ToCBOR({1000, -1000, 10, 100})	<<217, 1, 2, 132, 10, 24, 100, 25, 3, 232, 57, 3, 231>>
+ToCBOR(<<2147483647, -2147483647 - 1, 65535, 65536>>)	<<132, 26, 127, 255, 255, 255, 58, 127, 255, 255, 255, 25, 255, 255, 26, 0, 1, 0, 0>>
+<<CSVWrite("a\nb\n\n", <<>>, "o"), CSVRecords("o")>>	<<TRUE, 4>>
+IOEnvExec([A |-> "$B"], <<"sh", "-c", "echo $A">>)	[exitValue |-> 0, stdout |-> \"$B\\n\", stderr |-> \"\"]
+[m \in 1..9 |-> [n \in 0..m |-> NodeOfRingNetwork(-3, 5, 1000, n, m)]]	<<(0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> -1003, y |-> 5] @@ 2 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> -502, y |-> 871] @@ 2 :> [x |-> -503, y |-> -861] @@ 3 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> -2, y |-> 1005] @@ 2 :> [x |-> -1003, y |-> 5] @@ 3 :> [x |-> -3, y |-> -995] @@ 4 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> 306, y |-> 956] @@ 2 :> [x |-> -812, y |-> 592] @@ 3 :> [x |-> -812, y |-> -582] @@ 4 :> [x |-> 306, y |-> -946] @@ 5 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> 497, y |-> 871] @@ 2 :> [x |-> -502, y |-> 871] @@ 3 :> [x |-> -1003, y |-> 5] @@ 4 :> [x |-> -503, y |-> -861] @@ 5 :> [x |-> 496, y |-> -861] @@ 6 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> 620, y |-> 786] @@ 2 :> [x |-> -225, y |-> 979] @@ 3 :> [x |-> -903, y |-> 438] @@ 4 :> [x |-> -903, y |-> -428] @@ 5 :> [x |-> -225, y |-> -969] @@ 6 :> [x |-> 620, y |-> -776] @@ 7 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> 704, y |-> 712] @@ 2 :> [x |-> -2, y |-> 1005] @@ 3 :> [x |-> -710, y |-> 712] @@ 4 :> [x |-> -1003, y |-> 5] @@ 5 :> [x |-> -710, y |-> -702] @@ 6 :> [x |-> -3, y |-> -995] @@ 7 :> [x |-> 704, y |-> -702] @@ 8 :> [x |-> 997, y |-> 4]), (0 :> [x |-> 997, y |-> 5] @@ 1 :> [x |-> 763, y |-> 647] @@ 2 :> [x |-> 170, y |-> 989] @@ 3 :> [x |-> -502, y |-> 871] @@ 4 :> [x |-> -942, y |-> 347] @@ 5 :> [x |-> -942, y |-> -337] @@ 6 :> [x |-> -503, y |-> -861] @@ 7 :> [x |-> 170, y |-> -979] @@ 8 :> [x |-> 763, y |-> -637] @@ 9 :> [x |-> 997, y |-> 4])>>
+<<ChiSquare(<<56, 36, 55, 60, 50, 30, 29, 33, 55>>, <<65, 33, 51, 67, 56, 26, 23, 38, 55>>, "0.3"), ChiSquare(<<35, 52, 57>>, <<27, 55, 62>>, "0.01"), ChiSquare(<<40, 1, 54, 34>>, <<33, 0, 46, 31>>, "0.3"), ChiSquare(<<50, 30>>, <<51, 35>>, "0.05"), ChiSquare(<<34, 15, 41, 19, 32>>, <<25, 8, 46, 18, 36>>, "0.05"), ChiSquare(<<46, 17, 21>>, <<44, 24, 21>>, "0.5"), ChiSquare(<<37, 50, 7>>, <<40, 44, 7>>, "0.1"), ChiSquare(<<2, 55, 44>>, <<0, 52, 41>>, "0.5"), ChiSquare(<<25, 46, 26, 27, 5, 37, 41, 13, 50>>, <<24, 47, 19, 27, 6, 28, 45, 7, 45>>, "0.3"), ChiSquare(<<1, 4, 30>>, <<7, 0, 38>>, "0.3"), ChiSquare(<<33, 13, 47, 50, 9, 27, 42, 25, 8>>, <<36, 17, 44, 41, 8, 36, 42, 16, 5>>, "0.3"), ChiSquare(<<55, 39, 42, 37, 7, 3, 10, 14>>, <<60, 38, 33, 38, 7, 6, 3, 7>>, "0.5"), ChiSquare(<<38, 41, 16, 1, 39>>, <<40, 43, 21, 0, 48>>, "0.1"), ChiSquare(<<56, 25, 12, 41>>, <<51, 25, 10, 39>>, "0.01"), ChiSquare(<<11, 48, 41, 36, 13>>, <<14, 54, 34, 40, 5>>, "0.5"), ChiSquare(<<3, 33, 17>>, <<1, 36, 16>>, "0.1"), ChiSquare(<<19, 34, 12, 60, 47, 5, 9, 15, 31>>, <<27, 27, 11, 57, 44, 0, 2, 14, 35>>, "0.1"), ChiSquare(<<4, 3, 12, 19, 24>>, <<11, 12, 7, 12, 26>>, "0.3"), ChiSquare(<<22, 43, 47, 45, 34, 38, 9, 38, 3>>, <<13, 49, 49, 45, 26, 29, 2, 44, 0>>, "0.01"), ChiSquare(<<21, 9, 5, 5, 29, 35>>, <<23, 1, 0, 6, 31, 28>>, "0.01"), ChiSquare(<<58, 5, 56, 55, 27, 51, 2, 56, 32>>, <<67, 0, 59, 58, 36, 42, 0, 49, 25>>, "0.01"), ChiSquare(<<17, 57, 27>>, <<18, 60, 36>>, "0.1"), ChiSquare(<<30, 54, 35, 6, 34, 49, 33, 2, 20>>, <<23, 60, 26, 4, 28, 55, 39, 1, 11>>, "0.2"), ChiSquare(<<10, 44, 40, 13, 34, 11>>, <<11, 49, 46, 11, 35, 14>>, "0.01"), ChiSquare(<<13, 41, 28, 52, 52, 49>>, <<10, 38, 31, 50, 61, 50>>, "0.3"), ChiSquare(<<9, 32, 23, 54>>, <<1, 25, 22, 50>>, "0.5"), ChiSquare(<<31, 18, 60, 14, 54, 27, 25, 41, 34>>, <<37, 19, 65, 15, 47, 19, 24, 33, 33>>, "0.05"), ChiSquare(<<20, 42, 51, 37, 2, 42, 9>>, <<23, 47, 48, 28, 1, 40, 4>>, "1e-3"), ChiSquare(<<41, 8>>, <<46, 2>>, "0.01"), ChiSquare(<<5, 44, 13, 13, 53, 31, 17>>, <<1, 35, 19, 21, 45, 27, 15>>, "0.2"), ChiSquare(<<35, 45, 34, 33, 40, 49, 11>>, <<38, 43, 27, 37, 43, 44, 16>>, "0.1"), ChiSquare(<<41, 57, 59, 1, 25>>, <<49, 66, 66, 2, 30>>, "0.2"), ChiSquare(<<7, 47, 56, 53, 52>>, <<1, 44, 54, 56, 45>>, "0.2"), ChiSquare(<<17, 59, 46, 55, 2, 23, 33>>, <<10, 51, 51, 56, 10, 27, 32>>, "0.1"), ChiSquare(<<14, 52>>, <<7, 56>>, "1e-3"), ChiSquare(<<12, 35>>, <<13, 30>>, "0.1"), ChiSquare(<<34, 58, 47, 34>>, <<39, 64, 56, 27>>, "1e-3"), ChiSquare(<<29, 34, 36, 19, 54>>, <<37, 30, 43, 26, 62>>, "0.2"), ChiSquare(<<43, 25, 55, 56, 58, 40>>, <<40, 25, 50, 64, 65, 39>>, "0.05"), ChiSquare(<<13, 27, 35, 8, 33, 1, 39, 25, 2>>, <<21, 19, 42, 11, 41, 10, 33, 31, 0>>, "0.01"), ChiSquare(<<5, 60, 35, 30>>, <<9, 63, 34, 28>>, "0.1"), ChiSquare(<<9, 22, 28, 58, 53, 60, 58, 59, 31>>, <<16, 23, 22, 55, 57, 51, 57, 54, 22>>, "0.5"), ChiSquare(<<10, 15, 1, 44, 19>>, <<11, 17, 0, 50, 13>>, "0.1"), ChiSquare(<<55, 33, 40>>, <<54, 30, 47>>, "0.1"), ChiSquare(<<25, 41>>, <<29, 48>>, "0.05"), ChiSquare(<<35, 14, 56, 41>>, <<43, 11, 63, 38>>, "1e-3"), ChiSquare(<<15, 59, 48, 41>>, <<17, 55, 49, 42>>, "0.3"), ChiSquare(<<50, 13, 57, 7, 9>>, <<48, 8, 50, 6, 12>>, "0.5"), ChiSquare(<<54, 27, 35, 51, 46, 9, 13, 26>>, <<45, 21, 32, 60, 48, 11, 7, 33>>, "0.01"), ChiSquare(<<33, 44, 54, 13, 52, 5, 31>>, <<27, 35, 46, 21, 59, 14, 37>>, "0.3"), ChiSquare(<<12, 8, 14, 12, 54>>, <<8, 8, 8, 21, 46>>, "0.3"), ChiSquare(<<5, 49, 7, 21, 26, 30, 28, 33, 23>>, <<9, 46, 9, 12, 18, 27, 24, 37, 28>>, "0.2"), ChiSquare(<<26, 59, 13, 39, 11, 7, 33>>, <<17, 60, 6, 42, 20, 4, 40>>, "0.05"), ChiSquare(<<52, 49, 17, 18, 59, 8, 48>>, <<48, 52, 12, 19, 67, 10, 52>>, "1e-3"), ChiSquare(<<26, 14, 47, 12>>, <<19, 15, 47, 18>>, "0.5"), ChiSquare(<<57, 23>>, <<49, 21>>, "0.2"), ChiSquare(<<22, 14, 43, 26, 37, 12>>, <<30, 7, 46, 33, 43, 9>>, "0.01"), ChiSquare(<<49, 26, 37>>, <<40, 20, 31>>, "0.01"), ChiSquare(<<17, 29, 26, 33, 4>>, <<14, 32, 17, 27, 3>>, "0.2"), ChiSquare(<<58, 22, 36, 35, 33, 27>>, <<65, 31, 30, 40, 26, 35>>, "0.05")>>	<<TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE>>

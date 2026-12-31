@@ -1,0 +1,31 @@
+config	exit	file	contents
+Writes.cfg	0	before.ndjson	1\n2\n
+Writes.cfg	0	deep/er/last.json	{"x":5}
+Writes.cfg	0	init.csv	init 0\ninit 1\n
+Writes.cfg	0	last.cbor	\x81\x05
+Writes.cfg	0	once.csv	once\n
+Writes.cfg	0	order.csv	<<"inv", 0>>\n<<"inv", 1>>\n<<"up", 0>>\n<<"inv", 2>>\n<<"up", 1>>\n<<"inv", 3>>\n<<"up", 2>>\n<<"inv", 4>>\n<<"down", 2>>\n<<"up", 3>>\n<<"inv", 5>>\n<<"down", 3>>\n<<"down", 4>>\n<<"down", 5>>\n
+Writes.cfg	0	post.csv	6\n
+Writes.cfg	0	record.csv	x,twice\n0,0\n1,2\n2,4\n3,6\n4,8\n5,10\n
+Writes.cfg	0	run.txt	run\nrun\nrun\nrun\nrun\nrun\n
+Writes.cfg	0	text.txt	text\n
+Writes.kept.cfg	0	before.ndjson	5\n
+Writes.kept.cfg	0	init.csv	init 0\ninit 1\n
+Writes.kept.cfg	0	once.csv	once\n
+Writes.kept.cfg	0	order.csv	<<"up", 0>>\n<<"up", 1>>\n<<"up", 2>>\n<<"down", 2>>\n<<"up", 3>>\n<<"down", 3>>\n<<"down", 4>>\n<<"down", 5>>\n
+Writes.kept.cfg	0	text.txt	text\n
+Writes.temporal.cfg	0	before.ndjson	1\n2\n
+Writes.temporal.cfg	0	init.csv	init 0\ninit 1\n
+Writes.temporal.cfg	0	once.csv	once\n
+Writes.temporal.cfg	0	order.csv	<<"up", 0>>\n<<"up", 1>>\n<<"up", 2>>\n<<"down", 2>>\n<<"up", 3>>\n<<"down", 3>>\n<<"down", 4>>\n<<"down", 5>>\n
+Writes.temporal.cfg	0	text.txt	text\n
+Writes.view.cfg	0	before.ndjson	1\n2\n
+Writes.view.cfg	0	init.csv	init 0\ninit 1\n
+Writes.view.cfg	0	once.csv	once\n
+Writes.view.cfg	0	order.csv	<<"view", 0>>\n<<"view", 1>>\n<<"up", 0>>\n<<"view", 2>>\n<<"up", 2>>\n<<"view", 4>>\n<<"down", 2>>\n<<"view", 1>>\n<<"down", 4>>\n<<"view", 3>>\n
+Writes.view.cfg	0	text.txt	text\n
+Writes.within.cfg	0	before.ndjson	1\n2\n
+Writes.within.cfg	0	init.csv	init 0\ninit 1\n
+Writes.within.cfg	0	once.csv	once\n
+Writes.within.cfg	0	order.csv	<<"small", 0>>\n<<"small", 1>>\n<<"up", 0>>\n<<"small", 2>>\n<<"goes", 0, 2>>\n<<"up", 1>>\n<<"small", 3>>\n<<"goes", 1, 3>>\n<<"up", 2>>\n<<"down", 2>>\n<<"small", 1>>\n<<"goes", 2, 1>>\n<<"up", 3>>\n<<"down", 3>>\n<<"small", 2>>\n<<"goes", 3, 2>>\n
+Writes.within.cfg	0	text.txt	text\n

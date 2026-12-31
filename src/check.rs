@@ -193,7 +193,8 @@ fn run(p: &Program, options: &Options) -> Report {
         (w.registers.counts, w.registers.pauses) = (Some(Counts::new(started)), true);
         w
     };
-    // Each thread has registers of its own, and what they hold depends on the order in which all is worked out.
+    // Each thread has registers of its own, and what they hold depends on the order in which all is worked out, as does what is
+    // in a file.
     let mut in_order = recall::is_in_order(p).then(worker);
     let threads = if in_order.is_some() { 1 } else { options.workers.max(1) };
     let mut workers: Vec<Worker> = (0..threads).map(|_| worker()).collect();
@@ -314,6 +315,10 @@ fn assumed(p: &Program, w: &mut Worker) -> Out<Option<Wrong>> {
         {
             return Err(e);
         }
+    }
+    for &e in &p.early {
+        // As in TLC, one that fails is worked out where it is used.
+        let _ = p.value(w, e);
     }
     for (i, &a) in p.assumes.iter().enumerate() {
         if !p.holds(w, a)? {
@@ -461,7 +466,7 @@ impl Search<'_> {
         Ok(())
     }
 
-    /// The same as [`Search::levels`] in the order of TLC with one worker, for a spec that sets registers: each step is
+    /// The same as [`Search::levels`] in the order of TLC with one worker, for a spec that sets registers or changes files: each step is
     /// checked, by the other worker, before the next is made, everything is worked out once, and the first that is wrong is
     /// the last. `TLCSet("exit", TRUE)` stops it before the next state.
     fn levels_in_order(&self, w: &mut Worker, other: &mut Worker, looked: &mut Looked) -> u32 {
@@ -843,6 +848,7 @@ impl Search<'_> {
             let mut real = state.clone();
             if let (Some(before), Ok(least)) = (out.last(), self.p.stands_for(w, &state)) {
                 w.state.clone_from(before);
+                w.again = true;
                 let found = self.p.steps(w, next, &mut |w| {
                     let to = w.next.clone();
                     let same = self.p.stands_for(w, &to)? == least;
@@ -851,6 +857,7 @@ impl Search<'_> {
                     }
                     Ok(same)
                 });
+                w.again = false;
                 // Each step was made before: an error is of one that comes before the one that is asked for.
                 drop(found);
             }
@@ -900,6 +907,7 @@ impl Search<'_> {
         let p = self.p;
         w.state = from;
         let mut said = "Next".to_owned();
+        w.again = true;
         let named = p.steps(w, next, &mut |w| {
             if w.next != to {
                 return Ok(false);
@@ -911,6 +919,7 @@ impl Search<'_> {
             }
             Ok(true)
         });
+        w.again = false;
         // The step was found before, so an error can only come from a way that wasn't it.
         drop(named);
         said

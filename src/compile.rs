@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
-use crate::modules::{Builtin, Source, coded, in_code, standard};
+use crate::modules::{Builtin, Source, changes_files, coded, in_code, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -225,11 +225,12 @@ const ENABLED_PRIMES: u8 = 8;
 /// before the first state, so it is no constant.
 const REGISTERS: u8 = 16;
 
-fn sets_registers(p: &Program, t: &Temporal) -> bool {
+/// Whether working out a part of `t` does what `does` says.
+fn some_part(t: &Temporal, does: &impl Fn(Root) -> bool) -> bool {
     match t {
-        Temporal::Holds(root, _) => recall::sets_registers(p, *root),
-        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => sets_registers(p, a),
-        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| sets_registers(p, a)),
+        Temporal::Holds(root, _) => does(*root),
+        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => some_part(a, does),
+        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| some_part(a, does)),
     }
 }
 /// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
@@ -266,6 +267,8 @@ struct Compiler<'t> {
     sources: &'t [Source],
     by_name: &'t HashMap<String, usize>,
     config: &'t Config,
+    /// Whether the spec changes files.
+    changing: bool,
     p: Program,
     ctxs: Vec<HashMap<&'t str, Entry<'t>>>,
     /// Contexts made already: a module's own, and an instance's.
@@ -392,6 +395,8 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         unused: Vec::new(),
         no_behavior: false,
         constants: Vec::new(),
+        early: Vec::new(),
+        may_run: config.may_run,
         assumes: Vec::new(),
         init: none,
         next: None,
@@ -412,6 +417,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         sources,
         by_name,
         config,
+        changing: changes_files(sources, config),
         p,
         ctxs: Vec::new(),
         modules: HashMap::new(),
@@ -606,7 +612,23 @@ impl<'t> Compiler<'t> {
         }
         let live = self.p.fairness.iter().chain(self.p.temporal.iter().map(|t| &t.1));
         // Without a temporal property nothing asks the fairness.
-        if !self.p.temporal.is_empty() && self.p.sets_registers() && live.into_iter().any(|t| sets_registers(&self.p, t)) {
+        if self.p.temporal.is_empty() {
+            return Ok(());
+        }
+        let any = |does: &dyn Fn(Root) -> bool| live.clone().any(|t| some_part(t, &does));
+        if self.p.goes_outside() {
+            if self.p.view.is_some() {
+                return fault(
+                    "a temporal property and a `VIEW` in a spec that writes files or runs programs can't be checked: its steps are worked out twice",
+                );
+            }
+            if any(&|root| recall::goes_outside(&self.p, root)) {
+                return fault(
+                    "a temporal property or fairness that writes files, runs programs, or reads what those may change, can't be checked: when TLC asks one, and how often, isn't said",
+                );
+            }
+        }
+        if self.p.sets_registers() && any(&|root| recall::sets_registers(&self.p, root)) {
             return fault(
                 "`TLCSet` in a temporal property or the fairness can't be checked: how often TLC does it depends on the steps that it compares",
             );
@@ -1152,7 +1174,7 @@ impl<'t> Compiler<'t> {
             None => Global { ctx, tree, def },
         };
         let t = self.tree(of.tree);
-        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name)).map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
+        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name), self.changing).map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
     }
 
     /// The context of a standard module.
@@ -1679,7 +1701,8 @@ impl<'t> Compiler<'t> {
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
             Bind::Def(g) => return self.global_level(g),
-            Bind::Builtin(Builtin::Lib(Lib::TlcGet | Lib::TlcSet)) => REGISTERS | UNSTEADY,
+            // TLC runs no program before the first state either.
+            Bind::Builtin(Builtin::Lib(l)) if l.is_register() || matches!(l, Lib::Run(_)) => REGISTERS | UNSTEADY,
             Bind::Builtin(Builtin::Lib(l)) if !l.is_steady() => UNSTEADY,
             _ => 0,
         })
@@ -2459,6 +2482,17 @@ impl<'t> Compiler<'t> {
         false
     }
 
+    /// The constant definition that `call` works out once, as `once` says. If it changes a file, or reads one that may change, that
+    /// is before the first state.
+    fn early(&mut self, once: Op, call: NodeId) -> NodeId {
+        let node = self.node(once, &[call]);
+        let (mut funcs, mut used) = (HashSet::new(), HashMap::new());
+        if self.reaches(call, &mut used, |op| matches!(op, Op::Lib(l) if l.is_outside()), &mut |f| funcs.insert(f)) {
+            self.p.early.push(Root { id: node, frame: 0 });
+        }
+        node
+    }
+
     /// Whether the value of `node` may depend on the next state: an argument counts where the function uses it.
     fn reads_next(&self, node: NodeId) -> bool {
         let (mut funcs, mut used) = (HashSet::new(), HashMap::new());
@@ -3206,7 +3240,7 @@ impl<'t> Compiler<'t> {
                 let f = &mut self.p.funcs[func as usize];
                 (f.body, f.frame) = (body?, frame);
                 let call = self.node(Op::Call(func), &[]);
-                return Ok(self.node(once, &[call]));
+                return Ok(self.early(once, call));
             }
         }
         if let Some(made) = self.recursive_function(g, scope)? {

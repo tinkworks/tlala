@@ -2,10 +2,13 @@
 
 #[expect(dead_code, reason = "proofs are read but not checked")]
 mod ast;
+mod cbor;
 mod check;
 mod compile;
 mod config;
+mod drawn;
 mod eval;
+mod files;
 mod inputs;
 mod json;
 mod levels;
@@ -96,6 +99,9 @@ enum Cmd {
         /// first that has a module is used.
         #[arg(long, value_name = "DIR")]
         library: Vec<PathBuf>,
+        /// Let the spec run programs with the community modules' `IOExec` and the like. Without it that is an error.
+        #[arg(long)]
+        allow_exec: bool,
     },
     /// Check that runs of a program keep to a spec: the first state is one that `Init` allows, and each next one a step of `Next`.
     Trace {
@@ -127,9 +133,9 @@ fn main() -> ExitCode {
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
         Cmd::Translate { spec } => translate_one(&spec),
-        Cmd::Check { spec, config, workers, no_deadlock, library } => {
+        Cmd::Check { spec, config, workers, no_deadlock, library, allow_exec } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
-            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library)
+            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec)
         }
         Cmd::Trace { spec, runs, config, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
@@ -349,12 +355,12 @@ fn placed(spec: &Path, sources: &[modules::Source], e: &value::Fault) -> String 
     }
 }
 
-/// An error's words, which may quote a value. Where the spec can read `IOEnv`, the environment's values are left out: they
-/// may hold secrets, and the error ends up in the log of a CI run. They are looked for in the words themselves, so that it
-/// doesn't matter how the spec came by one, or whether it was compiled yet. What stands in a value's place names its
-/// variable, so that a file whose name came from there can still be found.
+/// An error's words, which may quote a value. Where the spec can read `IOEnv`, or run a program, which has the environment too,
+/// that one's values are left out: they may hold secrets, and the error ends up in the log of a CI run. They are looked for in
+/// the words themselves, so that it doesn't matter how the spec came by one, or whether it was compiled yet. What stands in a
+/// value's place names its variable, so that a file whose name came from there can still be found.
 fn said(sources: &[modules::Source], msg: &str) -> String {
-    if !sources.iter().any(|s| s.tree.source().contains("IOEnv")) {
+    if !sources.iter().any(|s| ["IOEnv", "IOExec"].iter().any(|name| s.tree.source().contains(name))) {
         return msg.to_owned();
     }
     let vars = std::env::vars_os().map(|(n, v)| (n.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
@@ -385,7 +391,7 @@ fn hidden(mut vars: Vec<(String, String)>, msg: &str) -> String {
                 !own || (quoted(&msg[..at]) && (after.starts_with('"') || after.starts_with('\\')))
             });
             found.extend(places.map(|(at, _)| (at, at + form.len(), name.as_str())));
-            let next = format!("{form:?}");
+            let next = value::quoted(&form);
             let next = &next[1..next.len() - 1];
             if next == form && escaped > 0 {
                 break;
@@ -426,12 +432,13 @@ fn hidden(mut vars: Vec<(String, String)>, msg: &str) -> String {
 }
 
 /// Checks one spec and prints the answer as TLC does; returns its exit code.
-fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, library: &[PathBuf]) -> u8 {
+fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, library: &[PathBuf], allow_exec: bool) -> u8 {
     let started = std::time::Instant::now();
     let mut deadlock = true;
     let loaded = Loaded::new(spec, config, library, |c| {
         deadlock = !no_deadlock && c.check_deadlock.unwrap_or(true);
         c.run = Some((workers, deadlock));
+        c.may_run = allow_exec;
     });
     let loaded = match loaded {
         Ok(l) => l,

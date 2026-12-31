@@ -70,15 +70,107 @@ pub(crate) enum Lib {
     JavaTime,
     /// `atoi(str)` of the community's `IOUtils`.
     Atoi,
-    /// `JsonDeserialize(path)` and `ndJsonDeserialize(path)` of the community's `Json`: a file is taken to stay as it is.
-    JsonFile,
+    /// What the community's modules work out in Java.
+    Java(Java),
+    /// What they read of a file. It is taken to stay as it is, or with `true`, in a spec that writes files or runs programs, read
+    /// each time.
+    Read(Read, bool),
+    Write(Write),
+    Run(Run),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Java {
+    /// `ToJson(value)`, `ToJsonArray(value)` and `ToJsonObject(value)`.
+    ToJson(crate::json::As),
+    ToCbor,
+    FromCbor,
+    /// `SVGElemToString(elem)`.
+    Svg,
+    /// `NodeOfRingNetwork(cx, cy, r, n, m)`.
+    Ring,
+    /// `ChiSquare(expected, actual, alpha)`.
+    ChiSquare,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Read {
+    /// `JsonDeserialize(path)`.
+    Json,
+    /// `ndJsonDeserialize(path)`.
     JsonLines,
+    /// `CBORDeserialize(path)`.
+    Cbor,
+    /// `CSVRead(columns, delimiter, path)`.
+    Csv,
+    /// `CSVRecords(path)`.
+    CsvRecords,
+    /// `Deserialize(path, options)`.
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Write {
+    /// `JsonSerialize(path, value)`.
+    Json,
+    /// `ndJsonSerialize(path, values)`.
+    JsonLines,
+    /// `CBORSerialize(path, value)`.
+    Cbor,
+    /// `CSVWrite(template, values, path)`.
+    Csv,
+    /// `CSVWriteRecord(record, delimiter, headers, path)`.
+    CsvRecord,
+    /// `Serialize(text, path, options)`.
+    Text,
+}
+
+/// Those that run a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Run {
+    /// `IOExec(command)`.
+    Plain,
+    /// `IOEnvExec(env, command)`.
+    Env,
+    /// `IOExecTemplate(template, parameters)`.
+    Template,
+    /// `IOEnvExecTemplate(env, template, parameters)`.
+    EnvTemplate,
 }
 
 impl Lib {
     /// Whether it says the same each time for the same arguments, and does nothing else.
     pub(crate) fn is_steady(self) -> bool {
-        !matches!(self, Self::Print | Self::PrintT | Self::TlcGet | Self::TlcSet | Self::RandomElement | Self::RandomPick | Self::JavaTime)
+        !matches!(self, Self::Print | Self::PrintT | Self::RandomElement | Self::RandomPick | Self::JavaTime)
+            && !self.is_register()
+            && !self.is_outside()
+    }
+
+    /// Whether it reads or sets a register.
+    pub(crate) fn is_register(self) -> bool {
+        matches!(self, Self::TlcGet | Self::TlcSet)
+    }
+
+    /// Whether it changes files or runs a program, or reads what that may change.
+    pub(crate) fn is_outside(self) -> bool {
+        matches!(self, Self::Read(_, true) | Self::Write(_) | Self::Run(_))
+    }
+
+    /// How many arguments it takes.
+    #[expect(clippy::match_same_arms, reason = "a line for the usual ones and one for the community's")]
+    pub(crate) fn takes(self) -> usize {
+        match self {
+            Self::JavaTime => 0,
+            Self::Append | Self::Concat | Self::Print | Self::Assert | Self::Pair | Self::Merge | Self::TlcSet | Self::RandomPick => 2,
+            Self::Read(Read::Text, _) | Self::Write(Write::Json | Write::JsonLines | Write::Cbor) | Self::Run(Run::Env | Run::Template) => {
+                2
+            }
+            Self::SubSeq | Self::Java(Java::ChiSquare) | Self::Read(Read::Csv, _) => 3,
+            Self::Write(Write::Csv | Write::Text) | Self::Run(Run::EnvTemplate) => 3,
+            Self::Write(Write::CsvRecord) => 4,
+            Self::Java(Java::Ring) => 5,
+            _ => 1,
+        }
     }
 }
 
@@ -308,6 +400,10 @@ pub(crate) struct Program {
     pub(crate) no_behavior: bool,
     /// What the config has in place of constants: it must have a value before there is a state.
     pub(crate) constants: Vec<Root>,
+    /// The definitions that are constants and have to do with files: TLC works those out before the first state.
+    pub(crate) early: Vec<Root>,
+    /// Whether the spec may run programs, which the command line says.
+    pub(crate) may_run: bool,
     pub(crate) assumes: Vec<Root>,
     pub(crate) init: Root,
     pub(crate) next: Option<Root>,
@@ -334,7 +430,12 @@ pub(crate) struct Program {
 impl Program {
     /// Whether anything in it sets a register.
     pub(crate) fn sets_registers(&self) -> bool {
-        self.nodes.iter().any(|n| matches!(n.op, Op::Lib(Lib::TlcSet)))
+        self.nodes.iter().any(|n| n.op == Op::Lib(Lib::TlcSet))
+    }
+
+    /// Whether anything in it changes a file or runs a program.
+    pub(crate) fn goes_outside(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(n.op, Op::Lib(l) if l.is_outside()))
     }
 
     /// Numbers the variables of instances after the spec's own, whose number is now known.

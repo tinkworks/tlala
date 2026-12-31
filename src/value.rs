@@ -301,6 +301,12 @@ impl Values {
         self.keep(Key::Model(s))
     }
 
+    /// The model value of this name, if there is one.
+    pub(crate) fn known_model(&self, s: &str) -> Option<Val> {
+        let key = Key::Model(s);
+        self.index.find_or_add(key.hash(), |n| key.is(self.items.get(n))).ok().map(|n| Val(n << 1))
+    }
+
     pub(crate) fn seq(&self, vals: &[Val]) -> Val {
         if vals.is_empty() { EMPTY_SEQ } else { self.keep(Key::Seq(vals)) }
     }
@@ -1242,7 +1248,7 @@ impl Values {
         match data {
             Data::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
             Data::Big(n) => _ = write!(out, "{n}"),
-            Data::Str(s) => _ = write!(out, "{s:?}"),
+            Data::Str(s) => out.push_str(&quoted(s)),
             Data::Model(s) => out.push_str(s),
             Data::Set(s) => {
                 out.push('{');
@@ -1297,6 +1303,25 @@ impl Values {
             Sym::Minus(a, b) => two(a, "\\", b),
         }
     }
+}
+
+/// A string in quotes, as TLC writes one: with a `\` before what TLA+ needs one for, and everything else as it is.
+pub(crate) fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Whether a record's field can be written without quotes.

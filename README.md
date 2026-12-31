@@ -47,9 +47,10 @@ where `TLCGet("stats")` has the numbers of the check. It reads all of TLC's conf
 Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
 beside the spec, or in a folder that `--library` names, `Reals` and those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
-reads it. Of what those read, write or run, only the environment (`IOEnv`) and files of JSON
-(`JsonDeserialize` and `ndJsonDeserialize`) are there: the rest is an error where a check comes to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
-Where a spec can read `IOEnv`, an error shows `(hidden)` for a value of the environment of four or more characters,
+reads it. What those have in Java is there: `Json`, `CBOR` and `CSV`, `ChiSquare`, `DotDiGraph`, `SVG`'s but for `NodesOfDirectedMultiGraph`,
+and `IOUtils` but for `IOSerialize` and `IODeserialize`. A spec writes files as in TLC, from the folder that the check runs in. It runs programs
+(`IOExec`, `IOEnvExec`, `IOExecTemplate`, `IOEnvExecTemplate`) only with `--allow-exec`: without it that is an error where a check comes to it.
+Where a spec can read `IOEnv` or run a program, an error shows `(hidden)` for a value of the environment of four or more characters,
 which may be a secret, and names its variable; TLC prints it. A part that the spec cut out of one is shown, and
 a counterexample and `PrintT` show what the spec made of it.
 
@@ -72,7 +73,7 @@ a variable in it, as TLC does; one that hides what a temporal property or the fa
 or from some point on (`[]<>`, `<>[]`, `WF`, `SF`), as TLC's answer then depends on a hash that it picks at random for each run; one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
-no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; `\AA` and
+no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
 instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
@@ -92,6 +93,20 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - A file of JSON is looked for from the folder that the check runs in, as in TLC. It must be JSON in UTF-8, at most 1000 levels deep, with integers of 32 bits
   and no half of a surrogate pair: TLC 1.8 takes `[a, 'b']` too, and reads `1.5` as 1 and `2147483648` as
   a negative number.
+- What the `CommunityModules` have in Java:
+  - The names in an object of `ToJson`, `JsonSerialize` and the like are in the order that `ToString` has them in. TLC's are too where it has compared
+    the value before, as one of a variable, and else as the spec wrote them. A function is written the same however it was made: `ToJsonObject([i \in 1..2 |-> i])`
+    has the names `0` and `1`, as for `<<1, 2>>`, where TLC writes an array, and `ToJsonArray([i \in {"a"} |-> 1])` is an error, as for `[a |-> 1]`.
+  - `DotDiGraph` names a node by its place in the order of all nodes. TLC names it by a hash that it picks at random for each run.
+  - `NodesOfDirectedMultiGraph` is an error, as its places are what a library of Java's for drawing graphs finds. So are `IOSerialize` and `IODeserialize`,
+    whose files hold TLC's own classes, with the numbers that its strings had in that run.
+  - `CSVRead` takes a separator that stands for one text (`,`, `::`, `\\|`). To TLC it is any regular expression of Java's. A line with fewer fields than
+    there are columns, and two columns with one name, are errors, where TLC makes a record that fails later.
+  - `Serialize` and `Deserialize` know UTF-8, US-ASCII and ISO-8859-1. Arguments that are wrong are an error, where TLC gives a record with the words
+    of a Java exception. What they say of the file itself is TLC's.
+  - A program that is run has nothing to read. In TLC one that reads waits for ever.
+  - What a step writes is written once, where TLC writes it again for the steps of a counterexample. A definition that is a constant and that nothing uses
+    writes nothing, where TLC works it out before the first state.
 - `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
   hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,
   or with a gap. Two equal clocks are in no order, so they are an error, where TLC keeps both or leaves out events. So is a clock whose sum
@@ -239,7 +254,7 @@ All but `#model` are written as in Apalache's [Informal Trace Format](https://ap
   `POSTCONDITION`s are about a search and aren't used. Temporal properties and fairness aren't checked, as a run ends; each property with such a part is named.
 - `x' \in S` may have a set that can't be listed (`Nat`), as the run says which element it is; `check` and TLC refuse that.
 - One line is one step. A program that writes a line only after several steps of the spec strays from it.
-- A spec that uses `TLCGet`, `TLCSet` or the time, or picks values at random, is refused by name.
+- A spec that uses `TLCGet`, `TLCSet` or the time, picks values at random, writes files or runs programs is refused by name.
 
 Exit codes: 0 every run keeps to the spec; 15 a run has a state that the spec doesn't allow; 16 a run without a state; 10, 12 and 13 an
 assumption, an invariant or a property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
@@ -432,7 +447,7 @@ things are wrong at the same depth, it names a deadlock first, then the invarian
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
 thread, and of the states with one view it keeps the one that TLC with one worker comes to first. It works on one thread too
-if the spec uses `TLCSet` or asks how much of the check is done, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
+if the spec uses `TLCSet`, writes files or runs programs, or asks how much of the check is done, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
 name another action for a step that two of them make; with a `SYMMETRY`, a register that keeps a state or a model value may have another of those that
 are the same but for the names.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a
