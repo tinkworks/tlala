@@ -171,6 +171,7 @@ impl Finder<'_> {
                 }
                 all.impure = true;
             }
+            Act::Inside(_, _, a) => all = self.act(*a),
             Act::Named(_, args, a) => {
                 all = self.act(*a);
                 for (_, n) in args {
@@ -252,7 +253,7 @@ pub(crate) fn remember(p: &mut Program) {
             Act::Exists(_, sets, _) | Act::Forall(_, sets, _) => sets.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::Named(_, args, _) => args.iter_mut().for_each(|(_, n)| *n = w.wrap(p, *n)),
             Act::Call(_, args, _) | Act::Passed(_, args) => args.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
-            Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Same(_) | Act::Compose(..) => {}
+            Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Inside(..) | Act::Same(_) | Act::Compose(..) => {}
         }
     }
     p.acts = acts;
@@ -333,7 +334,7 @@ fn conditions(p: &Program, n: NodeId, all: &mut Vec<NodeId>) {
 fn guards(p: &Program, a: ActId, all: &mut Vec<NodeId>) -> bool {
     match &p.acts[a as usize] {
         Act::All(acts) => acts.iter().all(|&a| guards(p, a, all)),
-        Act::Named(_, _, a) => guards(p, *a, all),
+        Act::Named(_, _, a) | Act::Inside(_, _, a) => guards(p, *a, all),
         Act::Guard(n) => {
             conditions(p, *n, all);
             true

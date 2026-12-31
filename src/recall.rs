@@ -801,7 +801,7 @@ impl Memory {
                 && acts[at + 1..].iter().all(of_step);
             let apart = last && (end || checked || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
-                Act::Named(_, _, a) => acts[at] = *a,
+                Act::Named(_, _, a) | Act::Inside(_, _, a) => acts[at] = *a,
                 Act::Let(slot, a) => {
                     lets.push(*slot);
                     acts[at] = *a;
@@ -1639,7 +1639,7 @@ impl By {
 /// Whether one of the ways of an action begins with going through a variable's elements, but for tests.
 fn goes_through(p: &Program, a: ActId) -> bool {
     match &p.acts[a as usize] {
-        Act::Named(_, _, a) | Act::Let(_, a) => goes_through(p, *a),
+        Act::Named(_, _, a) | Act::Inside(_, _, a) | Act::Let(_, a) => goes_through(p, *a),
         Act::All(all) => {
             let first = all.iter().find(|&&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_)));
             first.is_some_and(|&a| goes_through(p, a))
@@ -1690,7 +1690,7 @@ pub(crate) fn steps_ask_how_much(p: &Program) -> bool {
         reach.node(root.id);
     }
     let how_much = |n: NodeId| match p.nodes[p.kids(n)[0] as usize].op {
-        Op::Const(name) => matches!(p.values.as_str(name), Some("stats" | "queue" | "distinct" | "generated" | "diameter")),
+        Op::Const(name) => matches!(p.values.as_str(name), Some("stats" | "queue" | "distinct" | "generated" | "diameter" | "duration")),
         _ => !p.sets_registers(),
     };
     reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)) && how_much(n))
@@ -1763,7 +1763,7 @@ fn branches(p: &Program, a: ActId) -> bool {
     match &p.acts[a as usize] {
         Act::Guard(_) | Act::Set(..) | Act::Same(_) => false,
         Act::All(all) => all.iter().any(|&a| branches(p, a)),
-        Act::Let(_, a) | Act::Named(_, _, a) => branches(p, *a),
+        Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => branches(p, *a),
         _ => !tests(p, a),
     }
 }
@@ -2032,7 +2032,7 @@ impl<'p> Reach<'p> {
                 self.act(*body);
             }
             // The arguments' values of a named one are only for a counterexample.
-            Act::Let(_, a) | Act::Named(_, _, a) => self.act(*a),
+            Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => self.act(*a),
             Act::Guard(n) => self.node(*n),
             Act::Late(n, a) => {
                 self.node(*n);

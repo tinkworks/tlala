@@ -22,6 +22,14 @@ a counterexample is a shortest one. To add a case, add a line with the expressio
 tests/checks/simulate.tsv: a config, how many random behaviors `-simulate` looks at for each worker, `-depth`, `-seed`, the workers, and
 what TLC says: its exit code, its verdict, the states of the behavior it shows, and the states it generated in a pass. TLC leaves out of a behavior a step
 that changes nothing, and goes on counting after an error. To add a case, add a line with the first five.
+tests/checks/reports/: what TLC says with the options that say more than the answer, for the configs that have a line there. To add
+a case, add a line with the config alone.
+  coverage.tsv (`-coverage`): for each action the line and column of its definition, or of the part of it that it is, how often it was taken
+  and how many new states it found. Line 0 has the initial states. What TLC says of an instance's actions isn't there: it has the place of
+  the `INSTANCE` for them.
+  graphs.tsv (`-dump dot,actionlabels`): each step with its action and the states before and after it, and each initial state.
+  continue.tsv (`-continue`): the exit code, and what is violated with the length of the behavior that shows it, one after the other.
+  difftrace.tsv (`-difftrace`): the variables that are shown of each state of the counterexample.
 """
 
 import re
@@ -157,6 +165,84 @@ def simulated(jar, row):
     return [*row, code, r["verdict"], 1 if "violated by the initial state" in text else r["trace"], ""]
 
 
+def state(text):
+    """The variables of a state as TLC writes it, in the order of their names, on one line."""
+    parts = re.split(r"\n(?=/\\ )", text.strip())
+    parts = [re.sub(r"\s+", " ", p.removeprefix("/\\ ")) for p in parts]
+    return " /\\ ".join(sorted(re.sub(r"<< >>", "<<>>", p) for p in parts))
+
+
+def reported(jar, cfg, more):
+    text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent, more)
+    if "Starting..." not in text or "threw an unexpected exception" in text:
+        sys.exit(f"TLC doesn't check {cfg.name}: {text}")
+    return text, code
+
+
+def coverage(jar, cfg):
+    text, _ = reported(jar, cfg, ["-coverage", "1"])
+    found = {}
+    spot = r"^<\S+ line (\d+), col (\d+) to line .* of module \w+(?: \((\d+) (\d+) \d+ \d+\))?>: (\d+):(\d+)$"
+    for i, m in enumerate(re.finditer(spot, text, re.M)):
+        # The first is `Init`.
+        place = (0, 0) if i == 0 else (int(m[3] or m[1]), int(m[4] or m[2]))
+        found[place] = (int(m[6]), int(m[5]))
+    return [[cfg.name, *place, *counts] for place, counts in sorted(found.items())]
+
+
+def graph(jar, cfg):
+    with tempfile.TemporaryDirectory() as d:
+        reported(jar, cfg, ["-dump", "dot,actionlabels", f"{d}/states"])
+        dot = Path(d, "states.dot").read_text()
+    label = r'"((?:[^"\\]|\\.)*)"'
+    states, rows = {}, set()
+    for m in re.finditer(rf"^(-?\d+) \[label={label}(,style = filled)?\];?$", dot, re.M):
+        shown = re.sub(r"\\(.)", lambda e: "\n" if e[1] == "n" else e[1], m[2])
+        states[m[1]] = state(shown)
+        if m[3]:
+            rows.add(("", "", states[m[1]]))
+    for m in re.finditer(rf"^(-?\d+) -> (-?\d+) \[label={label}", dot, re.M):
+        rows.add((states[m[1]], m[3], states[m[2]]))
+    return [[cfg.name, *row] for row in sorted(rows)]
+
+
+def goes_on(jar, cfg):
+    text, code = reported(jar, cfg, ["-continue"])
+    found = []
+    for part in re.split(r"^Error: (?=Invariant|Action property|Property|Deadlock|Temporal)", text, flags=re.M)[1:]:
+        name = re.match(r"(?:Invariant|Action property|Property) (\S+) is", part)
+        name = name[1] if name else part.split()[0]
+        found.append(f"{name} {max(1, len(re.findall(r'^State [0-9]+:', part, re.M)))}")
+    return [[cfg.name, code, ", ".join(found)]]
+
+
+def changes(jar, cfg):
+    text, _ = reported(jar, cfg, ["-difftrace"])
+    shown = re.findall(r"^State \d+: <.*>\n((?:.+\n)*)", text, re.M)
+    names = [" ".join(sorted(re.findall(r"^(?:/\\ )?(\w+) = ", s, re.M))) for s in shown]
+    return [[cfg.name, "; ".join(names)]]
+
+
+REPORTS = {
+    "coverage.tsv": (coverage, "config\tline\tcolumn\ttaken\tnew"),
+    "graphs.tsv": (graph, "config\tfrom\taction\tto"),
+    "continue.tsv": (goes_on, "config\texit\tviolated"),
+    "difftrace.tsv": (changes, "config\tshown"),
+}
+
+
+def reports(jar, pool):
+    """The files of tests/checks/reports/."""
+    files = {}
+    for name, (ask, head) in REPORTS.items():
+        path = CHECKS / "reports" / name
+        configs = dict.fromkeys(ln.split("\t")[0] for ln in path.read_text().splitlines()[1:])
+        folder = {c: next(f for f in (CHECKS, SPECS) if (f / c).exists()) for c in configs}
+        said = pool.map(lambda c, ask=ask: ask(jar, folder[c] / c), configs)
+        files[path] = "".join(f"{ln}\n" for ln in [head, *("\t".join(map(str, r)) for rows in said for r in rows)])
+    return files
+
+
 def table(rows):
     rows = [["config", "exit", "verdict", "distinct", "trace"], *rows]
     return "".join("\t".join(map(str, r)) + "\n" for r in rows)
@@ -246,9 +332,10 @@ def main():
         behaviors = list(pool.map(lambda ln: simulated(jar, ln.split("\t")[:5]), simulations[1:]))
         answers = list(zip(configs, answers))
         taken = list(pool.map(lambda m: names(jar, m), modules))
+        files = reports(jar, pool)
     by = {k: v for f in found for k, v in f.items()}
     new = "\n".join(comments + [f"{e}\t{by[e]}" for e in exprs]) + "\n"
-    files = {CHECKS / "values.tsv": new}
+    files[CHECKS / "values.tsv"] = new
     files[CHECKS / "names.tsv"] = "\n".join(about + ["\t".join([*m, t]) for m, t in zip(modules, taken)]) + "\n"
     rows = [f"{u}\t{a}" for u, a in zip(units, refused.result())]
     files[CHECKS / "levels.tsv"] = "\n".join(about_levels + rows) + "\n"

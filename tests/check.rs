@@ -1954,7 +1954,8 @@ fn tlcget_is_refused_where_it_has_no_one_answer() {
                 Late == <>(TLCGet(\"level\") > 2)\nSteps == [][TLCGet(\"level\") = x + 1]_x\nEnds == <>(x = 3)\nSeen == <<x, TLCGet(\"level\")>>\n\
                 Fair == Init /\\ [][Next]_x /\\ WF_x(TLCGet(\"level\") < 9 /\\ Next)\nCount == TLCGet(\"distinct\") > 0\n\
                 Leads == x = 0 ~> TLCGet(\"queue\") = 0\nStill == <>[](TLCGet(\"queue\") = 0)\nFew == TLCGet(\"distinct\") < 3\n\
-                Reads == Next /\\ Few\nPlain == x\n====\n";
+                Reads == Next /\\ Few\nPlain == x\nQuick == TLCGet(\"duration\") < 1000\n\
+                Timed == Next /\\ Quick\nTimes == <<x, Quick>>\n====\n";
     let along = "it isn't in a `[]<>` or `<>[]` alone";
     for (config, code, says) in [
         ("INIT Init\nNEXT Next\nPROPERTY Late\n", 5, along),
@@ -1967,6 +1968,12 @@ fn tlcget_is_refused_where_it_has_no_one_answer() {
         ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nCONSTRAINT Few\n", 5, "in `Next`, a constraint or the `VIEW`"),
         ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nACTION_CONSTRAINT Few\n", 5, "in `Next`, a constraint or the `VIEW`"),
         ("INIT Init\nNEXT Reads\nVIEW Plain\nPROPERTY Ends\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nCONSTRAINT Quick\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nACTION_CONSTRAINT Quick\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Timed\nVIEW Plain\nPROPERTY Ends\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Times\nPROPERTY Ends\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nCONSTRAINT Quick\n", 0, "No error has been found"),
+        ("SPECIFICATION Fair\nPROPERTY Ends\nCONSTRAINT Quick\n", 0, "No error has been found"),
         ("INIT Init\nNEXT Next\nVIEW Plain\nCONSTRAINT Few\n", 0, "No error has been found"),
         ("INIT Init\nNEXT Next\nPROPERTY Ends\nCONSTRAINT Few\n", 13, "Ends is violated"),
         ("INIT Init\nNEXT Next\nVIEW Seen\n", 0, "No error has been found"),
