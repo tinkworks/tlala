@@ -132,8 +132,7 @@ pub(crate) struct Worker {
     kept: HashMap<u32, Option<Held>>,
     /// The innermost named action being tried.
     pub(crate) named: ActId,
-    /// The values of `TLCSet`.
-    pub(crate) registers: Vec<(Val, Val)>,
+    pub(crate) registers: Registers,
     random: u64,
     /// Whether `Print` and `PrintT` write nothing: what is worked out again has said it before.
     pub(crate) quiet: bool,
@@ -147,6 +146,63 @@ pub(crate) struct Worker {
     pub(crate) lately: Option<Box<crate::states::Lately>>,
 }
 
+/// What `TLCSet` sets and what `TLCGet` says of the check: with several workers in turn, the one that goes on has them.
+#[derive(Clone, Default)]
+pub(crate) struct Registers {
+    /// The values of `TLCSet`, by their numbers or names.
+    set: Vec<(Val, Val)>,
+    /// None where no check has started.
+    pub(crate) counts: Option<Counts>,
+    /// Whether `TLCSet("exit", TRUE)` was done: the check stops before the next state.
+    pub(crate) exit: bool,
+    /// Whether `TLCSet("pause", TRUE)` waits: not where what the search did is worked out again.
+    pub(crate) pauses: bool,
+}
+
+/// How much of a check is done, as `TLCGet` says it.
+#[derive(Clone, Copy)]
+pub(crate) struct Counts {
+    pub(crate) started: std::time::Instant,
+    /// The states found whose steps weren't looked at yet.
+    pub(crate) queue: u64,
+    pub(crate) distinct: u64,
+    pub(crate) generated: u64,
+    /// The initial states among those that were generated.
+    pub(crate) initial: u64,
+    /// The deepest level with a state in it.
+    pub(crate) diameter: u64,
+}
+
+impl Counts {
+    pub(crate) fn new(started: std::time::Instant) -> Self {
+        Self { started, queue: 0, distinct: 0, generated: 0, initial: 0, diameter: 1 }
+    }
+
+    /// The number that has a name of its own in `TLCGet`.
+    fn named(&self, name: &str) -> Option<u64> {
+        Some(match name {
+            "queue" => self.queue,
+            "distinct" => self.distinct,
+            "generated" => self.generated,
+            "diameter" => self.diameter,
+            "duration" => self.started.elapsed().as_secs(),
+            _ => return None,
+        })
+    }
+
+    /// `TLCGet("stats")`, where TLC cuts a number that is too large.
+    fn all(&self, vals: &Values) -> Out<Val> {
+        let of = |name: &str| self.named(name).unwrap_or(0);
+        let numbers = ["queue", "distinct", "generated", "diameter", "duration"].map(|name| (name, of(name)));
+        let fields: Vec<(Val, Val)> = numbers
+            .into_iter()
+            .chain([("initial", self.initial), ("worker", 0)])
+            .map(|(name, n)| (vals.str(name), vals.int(i32::try_from(n).unwrap_or(i32::MAX))))
+            .collect();
+        vals.fun_of(&fields)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Remembered {
     memo: u32,
@@ -154,6 +210,19 @@ struct Remembered {
     noted: u64,
     inputs: [Val; INPUTS],
     value: Val,
+}
+
+/// What the name of a register starts with.
+const NAMED: &str = "s:";
+
+/// `TLCSet("pause", TRUE)`: waits for a byte on the standard input, or its end.
+fn pause() -> Out<()> {
+    use std::io::{Read, Write};
+    println!("Press enter to resume model checking.");
+    match std::io::stdout().flush().and_then(|()| std::io::stdin().read(&mut [0])) {
+        Ok(_) => Ok(()),
+        Err(e) => fault(format!("the check can't wait for a key: {e}")),
+    }
 }
 
 /// How many answers a thread remembers.
@@ -202,7 +271,7 @@ impl Worker {
             constants: HashMap::new(),
             kept: HashMap::new(),
             named: ActId::MAX,
-            registers: Vec::new(),
+            registers: Registers::default(),
             random: 0x9E37_79B9_7F4A_7C15,
             quiet: false,
             level: Some(0),
@@ -2398,9 +2467,7 @@ impl Program {
                 if let Some(name) = vals.as_str(a) {
                     if name == "level" {
                         let Some(level) = w.level else {
-                            return fault(
-                                "`TLCGet(\"level\")` in a temporal property or the fairness, or with one and a `VIEW`, can't be checked, nor in the second action of a `\\cdot`",
-                            );
+                            return fault("`TLCGet(\"level\")` in the second action of a `\\cdot` can't be checked");
                         };
                         return Ok(vals.int(i32::try_from(level).unwrap_or(i32::MAX)));
                     }
@@ -2408,32 +2475,55 @@ impl Program {
                     if name == "-Dtlc2.tool.impl.Tool.cdot" {
                         return Ok(vals.str("true"));
                     }
-                    // Before the check is done, what TLC says of it depends on when it is asked.
-                    return match w.registers.iter().find(|r| r.0 == a) {
-                        Some(r) => Ok(r.1),
-                        None if matches!(name, "stats" | "diameter" | "generated" | "distinct" | "queue" | "duration") => {
-                            fault(format!("TLCGet(\"{name}\") can only be checked in a `POSTCONDITION`, and up to 2147483647"))
+                    if let Some(counts) = &w.registers.counts {
+                        if name == "stats" {
+                            return counts.all(vals);
                         }
-                        None => fault(format!("TLCGet(\"{name}\") can't be checked yet")),
-                    };
+                        if let Some(n) = counts.named(name) {
+                            return match i32::try_from(n) {
+                                Ok(n) => Ok(vals.int(n)),
+                                Err(_) => fault(format!("TLCGet(\"{name}\") is {n}, over 2147483647")),
+                            };
+                        }
+                    }
+                    if matches!(name, "stats" | "queue" | "distinct" | "generated" | "diameter" | "duration") {
+                        return fault(format!("TLCGet(\"{name}\") before the check starts"));
+                    }
+                    if name == "config" {
+                        return fault("`TLCGet(\"config\")` can only be checked with one of its fields: `TLCGet(\"config\").mode`");
+                    }
+                    if !name.starts_with(NAMED) {
+                        return fault(format!("TLCGet(\"{name}\") can't be checked: it is about TLC itself, or no name that it has"));
+                    }
+                } else if vals.as_int(a).is_none_or(|n| n < 0) {
+                    return fault(format!("TLCGet of {}, which isn't a natural number or a name", vals.show(a)));
                 }
-                match w.registers.iter().find(|r| r.0 == a) {
+                match w.registers.set.iter().find(|r| r.0 == a) {
                     Some(r) => r.1,
                     None => return fault(format!("TLCGet({}) before a TLCSet", vals.show(a))),
                 }
             }
             Lib::TlcSet => {
-                // `"exit"` stops TLC, and `"pause"` waits for a key.
-                if let Some(name) = vals.as_str(a) {
-                    if matches!(name, "exit" | "pause") && b == FALSE {
+                match vals.as_str(a) {
+                    // Only TRUE does something, and anything else is no error.
+                    Some("exit") => {
+                        w.registers.exit |= b == TRUE;
                         return Ok(TRUE);
                     }
-                    return fault(format!("TLCSet(\"{name}\", ..) can't be checked yet"));
+                    Some("pause") => {
+                        if b == TRUE && w.registers.pauses {
+                            pause()?;
+                        }
+                        return Ok(TRUE);
+                    }
+                    Some(name) if name.starts_with(NAMED) => {}
+                    None if vals.as_int(a).is_some_and(|n| n >= 0) => {}
+                    _ => return fault(format!("TLCSet of {}, which isn't a natural number or a name that can be set", vals.show(a))),
                 }
                 let b = vals.full(b)?;
-                match w.registers.iter_mut().find(|r| r.0 == a) {
+                match w.registers.set.iter_mut().find(|r| r.0 == a) {
                     Some(r) => r.1 = b,
-                    None => w.registers.push((a, b)),
+                    None => w.registers.set.push((a, b)),
                 }
                 TRUE
             }

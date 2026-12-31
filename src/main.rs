@@ -446,6 +446,13 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     let code = if let Some(fault) = &report.fault {
         println!("Error: {}", loaded.show(fault));
         EVALUATION
+    } else if let (None, Some(left)) = (&report.wrong, report.left) {
+        println!(
+            "Model checking stopped by TLCSet(\"exit\", TRUE). No error has been found up to there: {} of the states found {} left on the queue.",
+            check::grouped(left),
+            if left == 1 { "was" } else { "were" }
+        );
+        0
     } else {
         answer(report.wrong.as_ref())
     };
@@ -453,7 +460,7 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
         println!("{}", checked(p));
     }
     print_rest(&report);
-    let workers = if p.sets_registers() { 1 } else { workers };
+    let workers = if recall::is_in_order(p) { 1 } else { workers };
     println!("Finished in {:.2} s with {workers} workers.", started.elapsed().as_secs_f64());
     code
 }
@@ -628,7 +635,8 @@ fn print_rest(report: &check::Report) {
         check::grouped(report.generated),
         check::grouped(u64::from(report.distinct))
     );
-    println!("The depth of the complete state graph search is {}.", report.depth);
+    let search = if report.left.is_some() { "search up to there" } else { "complete state graph search" };
+    println!("The depth of the {search} is {}.", report.depth);
 }
 
 /// What the module in `file` must be named, as SANY has it: the file's name as given, without its

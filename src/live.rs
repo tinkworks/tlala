@@ -7,7 +7,7 @@
 //! then where the loops are. A behavior may always repeat a state, as in `[][Next]_v`.
 
 use crate::check::{Lasso, STACK};
-use crate::eval::Worker;
+use crate::eval::{Registers, Worker};
 use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
 use crate::recall::{self, Memory};
@@ -23,6 +23,37 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub(crate) struct Steps {
     pub(crate) from: Vec<(u32, u32)>,
     pub(crate) to: Vec<u32>,
+}
+
+/// When the search looked at the states: TLC asks what a property says of a state and of the steps from it once these
+/// are all found, and `TLCGet` has what it has then.
+#[derive(Default)]
+pub(crate) struct Looked {
+    /// The first state of each level.
+    pub(crate) levels: Vec<u32>,
+    /// The registers once the steps of each state were found, if the properties read them.
+    pub(crate) registers: Vec<Registers>,
+    /// The first state whose steps weren't looked at, if the search was told to stop: no behavior goes on from there.
+    pub(crate) until: Option<u32>,
+}
+
+impl Looked {
+    fn at(&self, n: u32) -> bool {
+        self.until.is_none_or(|end| n < end)
+    }
+
+    fn set_level(&self, w: &mut Worker, n: u32) {
+        w.level = Some(small(self.levels.partition_point(|&first| first <= n)));
+    }
+
+    /// Has `TLCGet` say what it said once the steps of the state `n` were found.
+    fn set(&self, w: &mut Worker, n: u32) {
+        self.set_level(w, n);
+        if let Some(registers) = self.registers.get(n as usize) {
+            w.registers.clone_from(registers);
+            w.registers.pauses = false;
+        }
+    }
 }
 
 /// Every step between the states: those from state `n` are at `at[n]..at[n + 1]`.
@@ -107,7 +138,8 @@ fn is(t: &Temporal) -> Option<bool> {
     }
 }
 
-/// Refuses temporal properties that hold whatever the states are, as TLC does: they say nothing about the spec.
+/// Refuses temporal properties that hold whatever the states are, as TLC does: they say nothing about the spec. And
+/// those that can't be checked for what they ask of the search.
 pub(crate) fn can_fail(p: &Program, w: &mut Worker) -> Out<()> {
     let Some((name, _)) = p.temporal.first() else { return Ok(()) };
     if p.fairness.iter().any(|t| is(&known(p, w, t, false)) == Some(false)) {
@@ -118,7 +150,7 @@ pub(crate) fn can_fail(p: &Program, w: &mut Worker) -> Out<()> {
     if p.temporal.iter().all(|(_, t)| is(&known(p, w, t, false)) == Some(true)) {
         return fault(format!("the property `{name}` is TRUE whatever the states are: TLC refuses that"));
     }
-    Ok(())
+    one_answer(p, w)
 }
 
 /// A formula with every `~` at its [`Formula::Is`].
@@ -410,6 +442,7 @@ struct Real<'a> {
     p: &'a Program,
     states: &'a States,
     literals: &'a [(Root, bool)],
+    looked: &'a Looked,
     /// The states' numbers by their views.
     numbers: HashMap<Val, u32>,
     /// The initial states that have the view of one found before, each with that one's number, in the order of these.
@@ -491,7 +524,11 @@ impl Real<'_> {
                 continue;
             }
             self.states.get(to[at], &mut first, &mut path);
-            self.compare(w, memory, &next, &first, &mut out.apart)?;
+            if self.looked.at(to[at]) {
+                self.looked.set_level(w, to[at]);
+                self.compare(w, memory, &next, &first, &mut out.apart)?;
+                self.looked.set_level(w, n);
+            }
             set(w, &state, &next);
             let mut said = row.to_vec();
             let changed = state.iter().zip(&next).enumerate().filter(|(_, (a, b))| a != b).fold(0, |all, (v, _)| all | 1 << v);
@@ -522,7 +559,7 @@ fn ask(
     mut merged: Vec<(u32, Vec<Val>)>,
     graph: &Graph,
     literals: &[(Root, bool)],
-    compared: bool,
+    (looked, compared): (&Looked, bool),
     workers: &mut [Worker],
 ) -> Out<Said> {
     merged.sort_by_key(|m| m.0);
@@ -531,18 +568,19 @@ fn ask(
     let all: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     let (of_state, of_step) = (|i: usize| !literals[i].1, |i: usize| literals[i].1);
     let any_step = literals.iter().any(|l| l.1);
-    let real = states.by_view().map(|numbers| Real { p, states, literals, numbers, merged, compared });
+    let real = states.by_view().map(|numbers| Real { p, states, literals, looked, numbers, merged, compared });
     let some = |w: &mut Worker, memory: &mut Memory, told: &mut Told, from: u32| {
         let (mut state, mut path, mut next, mut other) = (Vec::new(), Path::default(), Vec::new(), Path::default());
         let (mut steps, mut stays) = (Vec::new(), Vec::new());
         let (mut row, mut step) = (vec![0; words], vec![0; words]);
         for n in from..(from + BATCH).min(states.len()) {
-            if states.hole(n) {
-                // No step leads there. What is said of it only keeps the numbers in line.
+            if states.hole(n) || !looked.at(n) {
+                // No step leads there, or none from there. What is said of it only keeps the numbers in line.
                 row.fill(0);
                 stays.push(told.rows.number(&row));
                 continue;
             }
+            looked.set(w, n);
             states.get_near(n, &mut state, &mut path);
             w.state.clone_from(&state);
             w.next.clone_from(&state);
@@ -672,6 +710,7 @@ struct Search<'a> {
     states: &'a States,
     graph: &'a Graph,
     said: &'a Said,
+    looked: &'a Looked,
     f: &'a Formulas,
     wanted: &'a Wanted,
     /// Sets of formulas, by number.
@@ -805,6 +844,9 @@ impl Search<'_> {
     fn steps(&mut self, place: u32, never: &[u32], out: &mut Vec<Step>) -> Out<()> {
         let (state, set) = self.places[place as usize];
         out.clear();
+        if !self.looked.at(state) {
+            return Ok(());
+        }
         let from = self.graph.at[state as usize];
         let to = self.graph.at[state as usize + 1];
         let mut order: Vec<usize> = Vec::new();
@@ -1136,19 +1178,17 @@ pub(crate) type Broken = (String, Vec<u32>, Lasso);
 /// How many initial states there are, and those that a `VIEW` makes one with one of these, each with its number.
 pub(crate) type Initial = (u32, Vec<(u32, Vec<Val>)>);
 
-/// Checks the temporal properties over the states and the steps that were found.
-pub(crate) fn check(p: &Program, states: &States, initial: Initial, found: &[Steps], workers: &mut [Worker]) -> Out<Option<Broken>> {
-    let (initial, merged) = initial;
-    let graph = Graph::new(states.len(), found);
+/// What the behaviors satisfy that break each property, with its name: one of these for each way to break it.
+fn wanted<'p>(p: &'p Program, w: &mut Worker) -> (Formulas, Vec<(&'p String, Wanted)>) {
     let mut f = Formulas::default();
     let mut fairness = Wanted::default();
     for t in &p.fairness {
-        let part = f.of(&known(p, &mut workers[0], t, true), true);
+        let part = f.of(&known(p, w, t, true), true);
         fairness.add(&mut f, part);
     }
     let mut each = Vec::new();
     for (name, t) in &p.temporal {
-        let broken = f.of(&known(p, &mut workers[0], t, true), false);
+        let broken = f.of(&known(p, w, t, true), false);
         // A behavior breaks one side of an `\/`.
         let ways = if let Formula::Or(any) = &f.all[broken as usize]
             && !f.plain(broken)
@@ -1163,8 +1203,71 @@ pub(crate) fn check(p: &Program, states: &States, initial: Initial, found: &[Ste
             each.push((name, wanted));
         }
     }
+    (f, each)
+}
+
+/// Whether the properties or the fairness read registers, or how much of the check is done.
+pub(crate) fn reads_progress(p: &Program) -> bool {
+    fn reads(p: &Program, t: &Temporal) -> bool {
+        match t {
+            Temporal::Holds(root, _) => recall::reads_progress(p, *root),
+            Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => reads(p, t),
+            Temporal::And(all) | Temporal::Or(all) => all.iter().any(|t| reads(p, t)),
+        }
+    }
+    !p.temporal.is_empty() && p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).any(|t| reads(p, t))
+}
+
+/// Refuses `TLCGet` where it has no one answer: TLC asks what is followed along the way of a state once for each step that
+/// leads there, with what `TLCGet` has at that step.
+fn one_answer(p: &Program, w: &mut Worker) -> Out<()> {
+    if p.view.is_some() && reads_progress(p) {
+        return fault(
+            "`TLCGet` of a register or of how much is checked, in a temporal property or the fairness and with a `VIEW`, can't be checked: the steps are worked out once more then",
+        );
+    }
+    if p.view.is_some() && recall::steps_ask_how_much(p) {
+        return fault(
+            "`TLCGet` of how much is checked, in `Next`, a constraint or the `VIEW`, can't be checked with a `VIEW` and a temporal property: the steps are worked out once more then",
+        );
+    }
+    let (f, each) = wanted(p, w);
+    let asks = f.literals.iter().map(|l| recall::uses_get(p, l.0)).collect::<Vec<_>>();
+    if !asks.contains(&true) {
+        return Ok(());
+    }
+    for (name, wanted) in each {
+        let mut todo = wanted.along;
+        while let Some(n) = todo.pop() {
+            match &f.all[n as usize] {
+                Formula::Is(l, _) if asks[*l as usize] => {
+                    return fault(format!(
+                        "`TLCGet` in the property `{name}` can't be checked: it isn't in a `[]<>` or `<>[]` alone, so TLC asks it of a state once for each step that leads there, and it may say something else each time"
+                    ));
+                }
+                Formula::Is(..) => {}
+                Formula::And(all) | Formula::Or(all) => todo.extend(all),
+                Formula::Always(f) | Formula::Eventually(f) => todo.push(*f),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the temporal properties over the states and the steps that were found.
+pub(crate) fn check(
+    p: &Program,
+    states: &States,
+    initial: Initial,
+    found: &[Steps],
+    looked: &Looked,
+    workers: &mut [Worker],
+) -> Out<Option<Broken>> {
+    let (initial, merged) = initial;
+    let graph = Graph::new(states.len(), found);
+    let (f, each) = wanted(p, &mut workers[0]);
     let compared = each.iter().any(|(_, wanted)| !wanted.along.is_empty());
-    let said = ask(p, states, merged, &graph, &f.literals, compared, workers)?;
+    let said = ask(p, states, merged, &graph, &f.literals, (looked, compared), workers)?;
     let holds: Vec<Vec<bool>> =
         (0..small(f.all.len())).map(|n| said.rows.all.iter().map(|row| f.plain(n) && f.holds(n, row)).collect()).collect();
     let graph = said.graph.as_ref().unwrap_or(&graph);
@@ -1189,6 +1292,7 @@ pub(crate) fn check(p: &Program, states: &States, initial: Initial, found: &[Ste
                 states,
                 graph,
                 said: &said,
+                looked,
                 f: &f,
                 wanted,
                 sets: Vec::new(),
