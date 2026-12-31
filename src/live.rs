@@ -281,15 +281,6 @@ impl Formulas {
         }
     }
 
-    /// Whether `f` asks one of the literals that `some` has a bit for.
-    fn asks(&self, f: u32, some: &[u64]) -> bool {
-        match &self.all[f as usize] {
-            Formula::Is(l, _) => some.get(*l as usize / 64).is_some_and(|bits| bits >> (l % 64) & 1 == 1),
-            Formula::And(all) | Formula::Or(all) => all.iter().any(|&f| self.asks(f, some)),
-            Formula::Always(f) | Formula::Eventually(f) => self.asks(*f, some),
-        }
-    }
-
     /// `P` of `[]<>P` where `P` is plain.
     fn again(&self, f: u32) -> Option<u32> {
         let Formula::Always(e) = self.all[f as usize] else { return None };
@@ -317,11 +308,6 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn formulas(&self) -> impl Iterator<Item = u32> {
-        let unless = self.unless.iter().flat_map(|&(never, or)| [Some(never), or]).flatten();
-        self.along.iter().chain(&self.again).copied().chain(unless)
-    }
-
     fn add(&mut self, f: &mut Formulas, part: u32) {
         if let Some(p) = f.again(part) {
             self.again.push(p);
@@ -365,10 +351,6 @@ struct Said {
     steps: Vec<u32>,
     /// For the step from each state to itself.
     stays: Vec<u32>,
-    /// With a `VIEW`, the graph that the steps are of, in place of the one that the search found ([`Real`]).
-    graph: Option<Graph>,
-    /// [`Edges::apart`] of all threads.
-    apart: Vec<u64>,
 }
 
 /// Rows of literals, numbered: a bit for each that holds.
@@ -403,18 +385,8 @@ type Goal<S> = Box<dyn Fn(&S, &Step) -> bool>;
 struct Told {
     rows: Rows,
     parts: Vec<(u32, Vec<u32>, Vec<u32>)>,
-    /// With a `VIEW`, where the steps lead.
-    real: Steps,
-    /// With a `VIEW`, those of the state that is looked at.
-    edges: Edges,
     /// The least of what couldn't be worked out.
     fault: Option<Box<Fault>>,
-}
-
-/// Notes in `apart` which literals two rows differ in.
-fn note_apart(apart: &mut Vec<u64>, one: &[u64], other: &[u64]) {
-    apart.resize(apart.len().max(one.len()), 0);
-    apart.iter_mut().zip(one.iter().zip(other)).for_each(|(all, (a, b))| *all |= a ^ b);
 }
 
 impl Told {
@@ -425,62 +397,30 @@ impl Told {
     }
 }
 
-#[derive(Default)]
-struct Edges {
-    /// Steps from one state: where each leads and what the literals say of it.
-    all: Vec<(u32, Vec<u64>)>,
-    /// The literals, a bit for each, that say one thing of a state or a step and another of the one that the graph has in
-    /// its place. It is of all states so far.
-    apart: Vec<u64>,
-}
-
-/// The steps from the states as they are, where a `VIEW` makes one of several states: the graph has a step to
-/// the first that was found of these, and the step itself may lead to another. Of the steps from a state to those with one
-/// view TLC has all in its graph, or only the first if it has gone on from the state that they lead to before. It has the
-/// state repeated too, after them.
+/// With a `VIEW`, the search goes on from the first state that it finds of those with one view, so what is only reached
+/// from the others is never seen: a property could pass that the spec breaks. It is checked only if no view has two states.
 struct Real<'a> {
     p: &'a Program,
     states: &'a States,
-    literals: &'a [(Root, bool)],
-    looked: &'a Looked,
     /// The states' numbers by their views.
     numbers: HashMap<Val, u32>,
     /// The initial states that have the view of one found before, each with that one's number, in the order of these.
     merged: Vec<(u32, Vec<Val>)>,
-    /// Whether it matters what the literals say of those that aren't in the graph. If not they aren't asked, as in TLC.
-    compared: bool,
 }
 
+/// Why a `VIEW` that makes one state of two is refused.
+const MERGED: &str =
+    "the `VIEW` makes one state of two: a temporal property can't be checked with it, as it could pass though the spec breaks it";
+
 impl Real<'_> {
-    /// Notes the literals that don't say of `state` what they say of `kept`, the one in the graph for it.
-    fn compare(&self, w: &mut Worker, memory: &mut Memory, state: &[Val], kept: &[Val], apart: &mut Vec<u64>) -> Out<()> {
-        if state == kept || !self.compared {
-            return Ok(());
-        }
-        let words = self.literals.len().div_ceil(64).max(1);
-        let mut said = [vec![0; words], vec![0; words]];
-        for (state, said) in [state, kept].into_iter().zip(&mut said) {
-            for vals in [&mut w.state, &mut w.next] {
-                vals.clear();
-                vals.extend_from_slice(state);
-            }
-            memory.ask(self.p, w, &|i: usize| !self.literals[i].1, 0, said)?;
-        }
-        note_apart(apart, &said[0], &said[1]);
-        Ok(())
-    }
-
-    /// The same for each initial state that the state `n`, which is `kept`, stands for.
-    fn compare_initial(&self, w: &mut Worker, memory: &mut Memory, n: u32, kept: &[Val], apart: &mut Vec<u64>) -> Out<()> {
+    /// Refuses the state `n`, which is `state`, if it stands for another one, or a step from it leads to one that does. The
+    /// steps that the search found are to the states `to`.
+    fn check(&self, w: &mut Worker, n: u32, state: &[Val], to: &[u32]) -> Out<()> {
         let from = self.merged.partition_point(|m| m.0 < n);
-        self.merged[from..].iter().take_while(|m| m.0 == n).try_for_each(|(_, state)| self.compare(w, memory, state, kept, apart))
-    }
-
-    /// Puts in `out` the steps from the state `n`, which is the worker's, that are in TLC's graph: where each leads and what
-    /// the literals say of it, of which those of a state say `row`. The search found steps to the states `to`.
-    fn ask(&self, w: &mut Worker, memory: &mut Memory, n: u32, row: &[u64], to: &[u32], out: &mut Edges) -> Out<()> {
-        let (p, state) = (self.p, w.state.clone());
-        let of_step = |i: usize| self.literals[i].1;
+        if self.merged[from..].iter().take_while(|m| m.0 == n).any(|m| m.1 != state) {
+            return fault(MERGED);
+        }
+        let p = self.p;
         let mut all = Vec::new();
         if let Some(next) = p.next {
             p.steps(w, next, &mut |w| {
@@ -488,7 +428,6 @@ impl Real<'_> {
                 Ok(false)
             })?;
         }
-        let mut known: Vec<Option<Vec<u64>>> = vec![None; to.len()];
         let (mut first, mut path) = (Vec::new(), Path::default());
         for next in all {
             let set = |w: &mut Worker, state: &[Val], next: &[Val]| {
@@ -509,7 +448,7 @@ impl Real<'_> {
             if !all_hold(w, &p.constraints)? {
                 continue;
             }
-            set(w, &state, &next);
+            set(w, state, &next);
             if !all_hold(w, &p.action_constraints)? {
                 continue;
             }
@@ -519,33 +458,10 @@ impl Real<'_> {
             let Some(at) = self.numbers.get(&view).and_then(|n| to.binary_search(n).ok()) else {
                 return fault("the `VIEW` of a state isn't always the same: temporal properties can't be checked with it");
             };
-            let once = to[at] < n && known[at].is_some();
-            if once && !self.compared {
-                continue;
-            }
             self.states.get(to[at], &mut first, &mut path);
-            if self.looked.at(to[at]) {
-                self.looked.set_level(w, to[at]);
-                self.compare(w, memory, &next, &first, &mut out.apart)?;
-                self.looked.set_level(w, n);
+            if next != first {
+                return fault(MERGED);
             }
-            set(w, &state, &next);
-            let mut said = row.to_vec();
-            let changed = crate::vars::changed(&state, &next);
-            // Only this is asked for the first time.
-            w.quiet = false;
-            memory.ask(p, w, &of_step, changed, &mut said)?;
-            w.quiet = true;
-            if !once {
-                out.all.push((to[at], said.clone()));
-            }
-            match &known[at] {
-                Some(first) => note_apart(&mut out.apart, first, &said),
-                None => known[at] = Some(said),
-            }
-        }
-        if known.contains(&None) {
-            return fault("the `VIEW` of a state isn't always the same: temporal properties can't be checked with it");
         }
         Ok(())
     }
@@ -559,7 +475,7 @@ fn ask(
     mut merged: Vec<(u32, Vec<Val>)>,
     graph: &Graph,
     literals: &[(Root, bool)],
-    (looked, compared): (&Looked, bool),
+    looked: &Looked,
     workers: &mut [Worker],
 ) -> Out<Said> {
     merged.sort_by_key(|m| m.0);
@@ -568,7 +484,7 @@ fn ask(
     let all: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     let (of_state, of_step) = (|i: usize| !literals[i].1, |i: usize| literals[i].1);
     let any_step = literals.iter().any(|l| l.1);
-    let real = states.by_view().map(|numbers| Real { p, states, literals, looked, numbers, merged, compared });
+    let real = states.by_view().map(|numbers| Real { p, states, numbers, merged });
     let some = |w: &mut Worker, memory: &mut Memory, told: &mut Told, from: u32| {
         let (mut state, mut path, mut next, mut other) = (Vec::new(), Path::default(), Vec::new(), Path::default());
         let (mut steps, mut stays) = (Vec::new(), Vec::new());
@@ -588,29 +504,19 @@ fn ask(
             if let Err(e) = memory.ask(p, w, &of_state, 0, &mut row) {
                 told.failed(e);
             }
-            let mut to = &graph.to[graph.at[n as usize]..graph.at[n as usize + 1]];
+            let to = &graph.to[graph.at[n as usize]..graph.at[n as usize + 1]];
             if let Some(real) = &real {
                 w.quiet = true;
-                if let Err(e) = real.compare_initial(w, memory, n, &state, &mut told.edges.apart) {
-                    told.failed(e);
-                }
-                w.state.clone_from(&state);
-                if let Err(e) = real.ask(w, memory, n, &row, to, &mut told.edges) {
+                if let Err(e) = real.check(w, n, &state, to) {
                     told.failed(e);
                 }
                 w.quiet = false;
-                told.real.from.push((n, small(told.edges.all.len()) + 1));
-                for (to, row) in told.edges.all.drain(..) {
-                    steps.push(told.rows.number(&row));
-                    told.real.to.push(to);
-                }
-                told.real.to.push(n);
-                to = &[];
+                w.state.clone_from(&state);
             }
-            for (i, &next_state) in to.iter().chain([&n]).enumerate() {
+            for (i, &to) in to.iter().chain([&n]).enumerate() {
                 step.copy_from_slice(&row);
                 if any_step {
-                    states.get_near(next_state, &mut next, &mut other);
+                    states.get_near(to, &mut next, &mut other);
                     w.state.clone_from(&state);
                     w.next.clone_from(&next);
                     let changed = crate::vars::changed(&state, &next);
@@ -618,13 +524,7 @@ fn ask(
                         told.failed(e);
                     }
                 }
-                let said = told.rows.number(&step);
-                if i == to.len() {
-                    stays.push(said);
-                }
-                if i < to.len() || real.is_some() {
-                    steps.push(said);
-                }
+                if i < graph.at[n as usize + 1] - graph.at[n as usize] { &mut steps } else { &mut stays }.push(told.rows.number(&step));
             }
         }
         told.parts.push((from, steps, stays));
@@ -653,19 +553,9 @@ fn ask(
     if let Some(fault) = all.iter_mut().filter_map(|told| told.fault.take()).min_by(|a, b| a.rank().cmp(&b.rank())) {
         return Err(fault);
     }
-    let graph = real.is_some().then(|| {
-        let found: Vec<Steps> = all.iter_mut().map(|told| std::mem::take(&mut told.real)).collect();
-        Graph::new(states.len(), &found)
-    });
-    Ok(together(all, graph))
-}
-
-/// What all threads were told, in the order of the states.
-fn together(all: Vec<Told>, graph: Option<Graph>) -> Said {
-    let mut said = Said { rows: Rows::default(), steps: Vec::new(), stays: Vec::new(), graph, apart: Vec::new() };
+    let mut said = Said { rows: Rows::default(), steps: Vec::with_capacity(graph.to.len()), stays: Vec::new() };
     let mut parts = Vec::new();
     for told in all {
-        note_apart(&mut said.apart, &told.edges.apart, &vec![0; told.edges.apart.len()]);
         let numbers: Vec<u32> = told.rows.all.iter().map(|r| said.rows.number(r)).collect();
         parts.extend(told.parts.into_iter().map(|(from, mut steps, mut stays)| {
             steps.iter_mut().chain(&mut stays).for_each(|n| *n = numbers[*n as usize]);
@@ -677,7 +567,7 @@ fn together(all: Vec<Told>, graph: Option<Graph>) -> Said {
         said.steps.extend(steps);
         said.stays.extend(stays);
     }
-    said
+    Ok(said)
 }
 
 /// What the formulas that must hold become after a step: the ones that must hold next, and which of the
@@ -691,18 +581,6 @@ struct Step {
     /// The row of its literals.
     said: u32,
     put_off: u64,
-}
-
-/// Which steps from a state to itself a behavior may take. Without a `VIEW` all say the same.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Still {
-    /// Any.
-    Any,
-    /// As TLC has it if nothing is followed along the way: a loop that never leaves the state must be allowed to take the
-    /// first of them, and may then take any.
-    First,
-    /// None, where they don't all say what the state repeated does.
-    Same,
 }
 
 struct Search<'a> {
@@ -729,7 +607,6 @@ struct Search<'a> {
     /// Whether the steps from a place are taken in the order of what their states say. The numbers of the
     /// states, which are quicker, depend on which thread came first, so a counterexample is looked for so.
     in_order: bool,
-    still: Still,
     /// Values as they are written, for that order.
     written: HashMap<Val, Rc<str>>,
 }
@@ -854,17 +731,13 @@ impl Search<'_> {
             order.extend(from..to);
             order.sort_by_cached_key(|&at| self.written(self.graph.to[at]));
         }
-        let stay = self.said.stays[state as usize];
-        let apart = self.still == Still::Same && (from..to).any(|at| self.graph.to[at] == state && self.said.steps[at] != stay);
-        let mut stays: Vec<u32> = Vec::new();
+        let mut stayed = false;
         for i in from..=to {
             let at = order.get(i - from).copied().unwrap_or(i);
             let (next, said) = if at == to { (state, self.said.stays[state as usize]) } else { (self.graph.to[at], self.said.steps[at]) };
-            if next == state {
-                if apart || stays.contains(&said) {
-                    continue;
-                }
-                stays.push(said);
+            // A step of `Next` that stays says the same as the one that is always there, unless there is a view.
+            if next == state && std::mem::replace(&mut stayed, true) {
+                continue;
             }
             if never.iter().any(|&f| self.holds(f, said)) {
                 continue;
@@ -991,11 +864,6 @@ impl Search<'_> {
         let mut without = never.to_vec();
         without.extend(unless.iter().zip(&wanted.unless).filter(|(seen, _)| seen.0 && !seen.1).map(|(_, w)| w.0));
         if without.len() == never.len() {
-            if let ([place], Still::First) = (part, self.still)
-                && !self.may_stay(*place, never)
-            {
-                return Ok(Vec::new());
-            }
             return Ok(vec![(part.to_vec(), without)]);
         }
         if part.len() == 1 {
@@ -1007,14 +875,6 @@ impl Search<'_> {
             Ok(false)
         })?;
         Ok(found)
-    }
-
-    /// Whether the first step from a place to its own state is one of which no formula in `never` holds.
-    fn may_stay(&self, place: u32, never: &[u32]) -> bool {
-        let state = self.places[place as usize].0;
-        let (from, to) = (self.graph.at[state as usize], self.graph.at[state as usize + 1]);
-        let first = (from..to).find(|&at| self.graph.to[at] == state).map_or(self.said.stays[state as usize], |at| self.said.steps[at]);
-        !never.iter().any(|&f| self.holds(f, first))
     }
 
     /// The shortest way of at least one step from `from` to a step that `goal` accepts, within a group.
@@ -1283,72 +1143,41 @@ pub(crate) fn check(
     let (initial, merged) = initial;
     let graph = Graph::new(states.len(), found);
     let (f, each) = wanted(p, &mut workers[0]);
-    let compared = each.iter().any(|(_, wanted)| !wanted.along.is_empty());
-    let said = ask(p, states, merged, &graph, &f.literals, (looked, compared), workers)?;
+    let said = ask(p, states, merged, &graph, &f.literals, looked, workers)?;
     let holds: Vec<Vec<bool>> =
         (0..small(f.all.len())).map(|n| said.rows.all.iter().map(|row| f.plain(n) && f.holds(n, row)).collect()).collect();
-    let graph = said.graph.as_ref().unwrap_or(&graph);
-    // With a view and formulas that are followed along the way, which of the states with one view TLC asks, and whether it has
-    // a step to one with the same view or the state repeated, depends on what it found first. So a behavior that breaks the
-    // property is looked for among all first, and then among those that TLC has in any case.
-    let mut unclear = None;
     for (name, wanted) in &each {
-        let ways: &[Still] = match (p.view.is_some(), wanted.along.is_empty()) {
-            (false, _) => &[Still::Any],
-            (true, true) => &[Still::First],
-            (true, false) => &[Still::Any, Still::Same],
+        let mut s = Search {
+            p,
+            states,
+            graph: &graph,
+            said: &said,
+            looked,
+            f: &f,
+            wanted,
+            sets: Vec::new(),
+            set_numbers: HashMap::new(),
+            eventual: Vec::new(),
+            after: Vec::new(),
+            holds: holds.clone(),
+            places: Vec::new(),
+            numbers: Vec::new(),
+            in_order: false,
+            written: HashMap::new(),
         };
-        if !wanted.along.is_empty() && wanted.formulas().any(|n| f.asks(n, &said.apart)) {
-            return fault(format!(
-                "the `VIEW` makes one of states or steps that the property `{name}` or the fairness tells apart: with a property that isn't only of what holds again and again or from some point on, that can't be checked"
-            ));
-        }
-        for &still in ways {
-            let mut s = Search {
-                p,
-                states,
-                graph,
-                said: &said,
-                looked,
-                f: &f,
-                wanted,
-                sets: Vec::new(),
-                set_numbers: HashMap::new(),
-                eventual: Vec::new(),
-                after: Vec::new(),
-                holds: holds.clone(),
-                places: Vec::new(),
-                numbers: Vec::new(),
-                in_order: false,
-                still,
-                written: HashMap::new(),
-            };
-            let set = s.set(wanted.along.clone());
-            let roots: Vec<u32> = (0..initial).map(|n| s.place(n, set)).collect();
-            // Every loop that breaks it, for the one that is nearest: the first found is the farthest.
-            let mut found = Vec::new();
-            s.parts(&roots, &[], None, &mut |s, part| {
-                found.extend(s.fair(part, &[])?);
-                Ok(false)
-            })?;
-            s.in_order = true;
-            if found.is_empty() {
-                break;
-            }
-            if still == Still::Any && ways.len() > 1 {
-                unclear = Some(name);
-                continue;
-            }
-            if let Some((part, never)) = s.nearest(&roots, found)? {
-                let (states, lasso) = s.behavior(&roots, &part, &never)?;
-                return Ok(Some(((*name).clone(), states, lasso)));
-            }
+        let set = s.set(wanted.along.clone());
+        let roots: Vec<u32> = (0..initial).map(|n| s.place(n, set)).collect();
+        // Every loop that breaks it, for the one that is nearest: the first found is the farthest.
+        let mut found = Vec::new();
+        s.parts(&roots, &[], None, &mut |s, part| {
+            found.extend(s.fair(part, &[])?);
+            Ok(false)
+        })?;
+        s.in_order = true;
+        if let Some((part, never)) = s.nearest(&roots, found)? {
+            let (states, lasso) = s.behavior(&roots, &part, &never)?;
+            return Ok(Some(((*name).clone(), states, lasso)));
         }
     }
-    match unclear {
-        Some(name) => fault(format!(
-            "the property `{name}` is violated only where a step leads to a state with the same `VIEW`, or one is repeated there: that can't be checked"
-        )),
-        None => Ok(None),
-    }
+    Ok(None)
 }

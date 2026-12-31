@@ -7,7 +7,9 @@
 
 symmetry: with a `SYMMETRY`, and as many names as move the variables in TLC's order.
 hidden: one that hides what `[]<>`, `<>[]`, `WF` and `SF` read.
-followed: one that hides what `<>` and `~>` read: tlala refuses most of these, and may not say anything else than TLC.
+followed: one that hides what `<>` and `~>` read.
+tlala refuses a `VIEW` that makes one state of two, and elsewhere may not say anything else than TLC, nor than tlala without
+the `VIEW`: TLC too passes properties that the spec breaks.
 
 By hand: it needs Java. TLC fails to write some behaviors after it says that a property is violated: that counts as violated.
 """
@@ -224,15 +226,22 @@ def main():
         def one(cfg):
             theirs = said(*tlc(jar, f"{cfg.stem}.tla", cfg.name, d))
             r = subprocess.run([tlala, "check", f"{cfg.stem}.tla"], cwd=d, capture_output=True, text=True)
-            return cfg, theirs, said(r.stdout + r.stderr, r.returncode), r.stdout + r.stderr
+            plain = None
+            if a.mode != "symmetry":
+                whole = cfg.with_suffix(".whole")
+                whole.write_text(cfg.read_text().replace("VIEW View\n", ""))
+                w = subprocess.run([tlala, "check", f"{cfg.stem}.tla", "--config", whole.name], cwd=d, capture_output=True, text=True)
+                plain = said(w.stdout + w.stderr, w.returncode)
+            return cfg, theirs, said(r.stdout + r.stderr, r.returncode), r.stdout + r.stderr, plain
 
-        for cfg, theirs, ours, text in pool.map(one, sorted(out.glob("*.cfg"))):
-            refused = a.mode == "followed" and "can't be checked" in text
+        for cfg, theirs, ours, text, plain in pool.map(one, sorted(out.glob("*.cfg"))):
+            refused = a.mode != "symmetry" and "can't be checked" in text
             same = theirs[:2] == ours[:2] and (theirs[2] == ours[2] or theirs[0] == "property")
+            same = same and plain in (None, ours)
             count[theirs[0], "refused" if refused else ours[0]] += 1
             if not same and not refused:
                 wrong += 1
-                print(f"{theirs} {ours}\n{cfg.with_suffix('.tla').read_text()}{cfg.read_text()}")
+                print(f"{theirs} {ours}, without the VIEW {plain}\n{cfg.with_suffix('.tla').read_text()}{cfg.read_text()}")
     print(dict(count), f"{wrong} differ")
     sys.exit(1 if wrong else 0)
 
