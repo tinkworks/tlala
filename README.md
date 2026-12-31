@@ -164,17 +164,21 @@ instance `K` in it, and only the second `K` has `Op`.
 
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
-**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; and in a part that a
-spec takes with `Op!1` or a label, whether there is one, and its level.
+What is wrong in a proof is refused as SANY refuses it, though nothing there is checked further: a name that isn't known, a step named as
+a fact that says nothing, a level that doesn't fit. So is a part that there isn't, of a definition, a theorem or a step (`Op!3`, `Op!Label`), or one
+of a level that doesn't fit where it is taken.
+
+**Not found yet**, though SANY refuses it even where nothing uses it: in a spec that extends `TLAPS` or a module of theorems, a name that isn't
+known, as it may be from there; and in a proof, a step `@ = c` after one in parentheses, `(a = b)`.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
 `cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 627 small
-configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
+configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 1,045 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
-check, with random modules and with real specs that have one token changed. For all of tinkworks'
+check, with random modules and with real specs and proofs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
 
 ### Hidden variables: `\EE`

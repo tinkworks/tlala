@@ -9,10 +9,10 @@
 //! [`Expr::Infix`], from a parser that doesn't recurse to read it. So a walk over the tree keeps a stack
 //! of its own, or stays in what the parser's limit on nesting bounds (#36).
 //!
-//! The tree has no node for parentheses: what they group is its shape. So text written from a tree
+//! The tree has no node for parentheses: what they group is its shape, but for [`Fact::Grouped`]. So text written from a tree
 //! needs them wherever a part would read differently without, which is `src/print.rs`'s work.
 
-use crate::lexer::{Span, Tok, place, small, unescaped};
+use crate::lexer::{Span, Tok, place, small, step_level, unescaped};
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -364,6 +364,29 @@ impl Tree {
         }
     }
 
+    /// The level of a proof with these steps in one of level `outer`, or -1 for the outermost: the number in its first
+    /// step, or the next.
+    pub(crate) fn proof_level(&self, steps: &[Step], outer: i64) -> i64 {
+        steps.first().and_then(|s| step_level(self.text(s.name))).filter(|&l| l >= 0).unwrap_or(outer + 1)
+    }
+
+    /// The name of a step in a proof of this level, as an expression has it: `<1>2` for `<01>2.`; nothing for `<1>`.
+    pub(crate) fn step_name(&self, name: Span, level: i64) -> Option<String> {
+        let (_, name) = self.text(name).split_once('>')?;
+        let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(name.len());
+        (end > 0).then(|| format!("<{level}>{}", &name[..end]))
+    }
+
+    /// Whether some expression is so.
+    pub(crate) fn has(&self, f: impl Fn(&Expr) -> bool) -> bool {
+        self.nodes.iter().any(|n| f(&n.expr))
+    }
+
+    /// Whether some `ASSUME` has a label.
+    pub(crate) fn has_labeled_assume(&self) -> bool {
+        self.assumes.iter().any(|a| !a.labels.is_empty())
+    }
+
     /// Whether `e` has at most `n` expressions in it.
     pub(crate) fn at_most(&self, e: ExprId, n: usize) -> bool {
         let mut todo = vec![e];
@@ -524,6 +547,8 @@ pub(crate) enum Proof {
 
 /// The facts and definitions of a `BY`, `USE` or `HIDE`.
 pub(crate) struct Use {
+    /// The byte it starts at.
+    pub(crate) at: u32,
     pub(crate) hide: bool,
     pub(crate) only: bool,
     pub(crate) facts: Vec<Fact>,
@@ -533,6 +558,8 @@ pub(crate) struct Use {
 #[derive(Clone, Copy)]
 pub(crate) enum Fact {
     Expr(ExprId),
+    /// A name, a step or a part in parentheses, `(TT)`: SANY takes it for an expression, not for what it names.
+    Grouped(ExprId),
     /// `MODULE Name`.
     Module(Span),
     /// An operator by its symbol: `DEF +`.

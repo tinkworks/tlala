@@ -4,12 +4,17 @@
 //! And SANY's rules for labels, which name parts of a definition: one is in a definition or in a named assumption or
 //! theorem, its arguments are the names that are bound between it and the definition or label around it, no two
 //! beside each other have one name, and there is none in the new value of an `EXCEPT`.
+//!
+//! Proofs are looked at too: a numbered step has a name, and what a step defines, declares or picks is in use until its
+//! proof ends.
 
 use crate::ast::{
-    AssumeId, Assumption, BoundId, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPart, List, ModuleId, Name, Stmt, Tree, Unit,
+    AssumeId, Assumption, BoundId, Decl, Def, DefId, Expr, ExprId, Fact, Id, InstanceId, LetPart, List, ModuleId, Name, Proof, Step,
+    StepBody, Stmt, Tree, Unit, Use,
 };
-use crate::lexer::Tok;
+use crate::lexer::{Span, Tok};
 use crate::modules::{Source, standard};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// What a name stands for, as far as it matters to a second one.
@@ -18,10 +23,13 @@ enum Kind {
     /// With how many arguments it takes.
     Constant(u32),
     Variable,
-    /// What an `ASSUME NEW` declares, here or in one that is in it.
-    New,
-    /// The name of an assumption or a theorem.
+    /// What an `ASSUME NEW` declares, here or in one that is in it: `CONSTANT`, `STATE` and so on, with how many arguments
+    /// it takes.
+    New(&'static str, u32),
+    /// The name of an assumption or a theorem, or of a step that says something.
     Fact,
+    /// The name of a step that only defines, uses or hides.
+    Step,
     /// What `I == INSTANCE M` defines. Those that extend the module have it, and those that instantiate it don't.
     Instance,
     /// Declared `RECURSIVE` with this many arguments, and not defined yet.
@@ -39,7 +47,10 @@ pub(crate) struct Wrong {
     pub(crate) msg: String,
 }
 
-type Names<'t> = HashMap<&'t str, Kind>;
+type Names<'t> = HashMap<Cow<'t, str>, Kind>;
+
+/// In use inside an `ASSUME` without a `[]`, and what is under it. No name is written so.
+const ASSUMED: &str = "$ASSUME";
 
 /// What is left to do, the last first: expressions can nest too deep to go through by recursion.
 enum Do<'t> {
@@ -47,11 +58,18 @@ enum Do<'t> {
     Name(&'t str, u32, Kind),
     /// The name goes out of use.
     Drop(&'t str),
+    /// Starts what `Back` takes back: all names that came into use since.
+    Mark,
+    Back,
+    /// The start of an `ASSUME` with these words, near this place.
+    Assume(u32, (Tok, Tok)),
     /// A `RECURSIVE` name must be defined by now.
     Defined(&'t str, u32),
     /// What a label's name is new in starts: a definition.
     Open,
     Close,
+    /// The start of a label before a nested `ASSUME`.
+    Label(Span),
     /// The end of a label, by its name, which is then one of what is around it.
     Labeled(&'t str, u32),
     /// A name that a label inside must have as an argument.
@@ -123,7 +141,16 @@ impl<'t> Checker<'t> {
         let sources: &'t [Source] = self.sources;
         let t = &sources[source].tree;
         let m = &t[module];
-        let mut w = Walk { t, source, names: around.clone(), todo: Vec::new(), scopes: Vec::new(), barred: Vec::new() };
+        let mut w = Walk {
+            t,
+            source,
+            names: around.clone(),
+            todo: Vec::new(),
+            scopes: Vec::new(),
+            barred: Vec::new(),
+            marks: Vec::new(),
+            log: Vec::new(),
+        };
         for &e in &m.extends {
             w.import(self.names_of(t.text(e), source, e.from)?);
         }
@@ -151,16 +178,11 @@ impl<'t> Checker<'t> {
                     }
                 }
                 Unit::Theorem(theorem) => {
-                    let mut steps = Vec::new();
-                    match theorem.stmt {
-                        Stmt::Expr(e) => steps.push(Do::Look(e)),
-                        Stmt::AssumeProve(a) => w.assume(a, false, &mut steps),
-                    }
-                    scoped(theorem.name.is_some(), &mut steps);
-                    w.run(steps)?;
+                    let declared = w.statement(theorem.stmt, theorem.name.is_some())?;
                     if let Some(n) = theorem.name {
                         w.name(t.text(n), n.from, Kind::Fact)?;
                     }
+                    self.proof_under(&mut w, declared, theorem.proof.as_ref(), -1)?;
                 }
                 Unit::Def(d) => {
                     let mut steps = Vec::new();
@@ -177,10 +199,92 @@ impl<'t> Checker<'t> {
                     w.import(names);
                 }
                 Unit::Module(inner) => self.module(source, *inner, &w.names)?,
-                Unit::Use(_) => {}
+                Unit::Use(facts) => w.used(facts, false)?,
             }
         }
         recursive.into_iter().try_for_each(|d| w.defined(t.name(d.name), place(d.name, 0)))
+    }
+
+    /// A proof, if there is one, where `declared` is in use too.
+    fn proof_under(
+        &mut self,
+        w: &mut Walk<'t>,
+        declared: Vec<(Cow<'t, str>, Kind)>,
+        proof: Option<&'t Proof>,
+        outer: i64,
+    ) -> Result<(), Wrong> {
+        let Some(proof) = proof else { return Ok(()) };
+        w.marks.push(w.log.len());
+        w.put_all(declared);
+        match proof {
+            Proof::Obvious | Proof::Omitted => {}
+            Proof::By(facts) => w.used(facts, false)?,
+            Proof::Steps(steps) => {
+                let level = w.t.proof_level(steps, outer);
+                steps.iter().try_for_each(|s| self.step(w, s, level))?;
+            }
+        }
+        w.back();
+        Ok(())
+    }
+
+    fn step(&mut self, w: &mut Walk<'t>, step: &'t Step, level: i64) -> Result<(), Wrong> {
+        let t = w.t;
+        let name = t.step_name(step.name, level);
+        let named = name.is_some();
+        if named && matches!(t.text(step.name).as_bytes()[1], b'*' | b'+') {
+            return Err(w.wrong(step.name.from, format!("`{}` has a name, so its level must be a number", t.text(step.name))));
+        }
+        let mut steps = Vec::new();
+        // What is in use in the step's own proof, and what is from there on.
+        let (mut inside, mut after) = (Vec::new(), Vec::new());
+        let mut kind = Kind::Fact;
+        match &step.body {
+            StepBody::Define(defs) => {
+                kind = Kind::Step;
+                for &d in defs {
+                    w.def(d, false, &mut steps)?;
+                    w.run(std::mem::take(&mut steps))?;
+                }
+            }
+            StepBody::Use(facts) => {
+                kind = Kind::Step;
+                w.used(facts, named)?;
+            }
+            StepBody::Instance(i) => {
+                kind = Kind::Step;
+                w.with(*i, &mut steps);
+                let module = t[*i].module;
+                let mut brought = self.names_of(t.text(module), w.source, module.from)?;
+                brought.retain(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable | Kind::Instance));
+                scoped(named, &mut steps);
+                w.run(std::mem::take(&mut steps))?;
+                w.import(brought);
+            }
+            StepBody::Have(e) | StepBody::Case(e) => steps.push(Do::Look(*e)),
+            StepBody::Witness(all) => steps.extend(t.list(*all).map(Do::Look)),
+            StepBody::Take(bounds) => {
+                steps.extend(t.list(*bounds).filter_map(|b| t[b].set).map(Do::Look));
+                steps.extend(t.list(*bounds).flat_map(|b| bound_by(t, b)).map(|(name, at)| Do::Name(name, at, Kind::Other)));
+            }
+            StepBody::Pick(bounds, e) => {
+                w.bound(t.list(*bounds), &[], *e, &mut steps);
+                after = t.list(*bounds).flat_map(|b| bound_by(t, b)).map(|(name, _)| (Cow::Borrowed(name), Kind::Other)).collect();
+            }
+            StepBody::Assert { suffices, stmt } => {
+                let declared = w.statement(*stmt, named)?;
+                *(if *suffices { &mut after } else { &mut inside }) = declared;
+            }
+            StepBody::Qed => {}
+        }
+        scoped(named, &mut steps);
+        w.run(steps)?;
+        if let Some(name) = name {
+            w.name(name, step.name.from, kind)?;
+        }
+        self.proof_under(w, inside, step.proof.as_ref(), level)?;
+        w.put_all(after);
+        Ok(())
     }
 
     /// The names that the module `name` has for one in `source` that uses it at `at`. SANY loads no module that
@@ -243,25 +347,82 @@ struct Walk<'t> {
     scopes: Vec<Scope<'t>>,
     /// Why no label may stand here.
     barred: Vec<&'static str>,
+    /// What each name was before it came into use since the first mark, and how many there were at each.
+    log: Vec<(Cow<'t, str>, Option<Kind>)>,
+    marks: Vec<usize>,
 }
 
 impl<'t> Walk<'t> {
     /// Names from another module. One that is there already is only a warning in SANY, and the first one counts.
     fn import(&mut self, names: Vec<(&'t str, Kind)>) {
         for (name, kind) in names {
-            self.names.entry(name).or_insert(kind);
+            if !self.names.contains_key(name) {
+                self.put(Cow::Borrowed(name), kind);
+            }
         }
+    }
+
+    /// Puts a name in use, and gives what it was.
+    fn put(&mut self, name: Cow<'t, str>, kind: Kind) -> Option<Kind> {
+        let before = self.names.insert(name.clone(), kind);
+        if !self.marks.is_empty() {
+            self.log.push((name, before));
+        }
+        before
+    }
+
+    fn put_all(&mut self, names: Vec<(Cow<'t, str>, Kind)>) {
+        for (name, kind) in names {
+            self.put(name, kind);
+        }
+    }
+
+    /// Makes the names what they were at the last mark.
+    fn back(&mut self) {
+        let from = self.marks.pop().unwrap_or(0);
+        while self.log.len() > from {
+            match self.log.pop() {
+                Some((name, Some(kind))) => _ = self.names.insert(name, kind),
+                Some((name, None)) => _ = self.names.remove(&name),
+                None => {}
+            }
+        }
+    }
+
+    /// What a theorem or a step says. Gives the names that it declares, which are out of use again.
+    fn statement(&mut self, stmt: Stmt, named: bool) -> Result<Vec<(Cow<'t, str>, Kind)>, Wrong> {
+        let mut steps = Vec::new();
+        match stmt {
+            Stmt::Expr(e) => steps.push(Do::Look(e)),
+            Stmt::AssumeProve(a) => self.assume(a, false, &mut steps),
+        }
+        scoped(named, &mut steps);
+        let from = self.log.len();
+        self.marks.push(from);
+        self.run(steps)?;
+        let declared = self.log[from..].iter().filter_map(|(name, _)| self.names.get(name).map(|&kind| (name.clone(), kind))).collect();
+        self.back();
+        Ok(declared)
+    }
+
+    /// What follows `BY`, `USE` or `HIDE`.
+    fn used(&mut self, facts: &Use, named: bool) -> Result<(), Wrong> {
+        let mut steps =
+            facts.facts.iter().filter_map(|f| if let Fact::Expr(e) | Fact::Grouped(e) = f { Some(Do::Look(*e)) } else { None }).collect();
+        scoped(named, &mut steps);
+        self.run(steps)
     }
 
     fn wrong(&self, at: u32, msg: String) -> Wrong {
         Wrong { source: self.source, at, msg }
     }
 
-    fn name(&mut self, name: &'t str, at: u32, kind: Kind) -> Result<(), Wrong> {
+    fn name(&mut self, name: impl Into<Cow<'t, str>>, at: u32, kind: Kind) -> Result<(), Wrong> {
+        let name = name.into();
         if LANGUAGE.iter().any(|op| op.text() == name) {
             return Err(self.wrong(at, format!("`{name}` is part of TLA+ and can't be given another meaning")));
         }
-        match self.names.insert(name, kind) {
+        match self.put(name.clone(), kind) {
             None => Ok(()),
             Some(Kind::Recursive(n)) if kind == Kind::Def(n) => Ok(()),
             Some(Kind::Recursive(n)) => {
@@ -273,7 +434,10 @@ impl<'t> Walk<'t> {
                 Err(self.wrong(at, format!("`{name}` is declared RECURSIVE with {n} arguments, {what}")))
             }
             // Said twice, these are still one.
-            Some(old) if old == kind && matches!(kind, Kind::Constant(_) | Kind::Variable | Kind::New | Kind::Fact) => Ok(()),
+            Some(old) if old == kind => match kind {
+                Kind::Constant(_) | Kind::Variable | Kind::New(..) | Kind::Fact | Kind::Step => Ok(()),
+                _ => Err(self.wrong(at, format!("`{name}` is already defined or declared"))),
+            },
             Some(_) => Err(self.wrong(at, format!("`{name}` is already defined or declared"))),
         }
     }
@@ -292,9 +456,16 @@ impl<'t> Walk<'t> {
             match next {
                 Do::Name(name, at, kind) => self.name(name, at, kind)?,
                 Do::Drop(name) => _ = self.names.remove(name),
+                Do::Mark => self.marks.push(self.log.len()),
+                Do::Back => self.back(),
+                Do::Assume(at, words) => self.assumed(at, words)?,
                 Do::Defined(name, at) => self.defined(name, at)?,
                 Do::Open => self.scopes.push(Scope::default()),
                 Do::Close => _ = self.scopes.pop(),
+                Do::Label(l) => {
+                    self.labels(self.t.text(l), l.from, &[])?;
+                    self.scopes.push(Scope::default());
+                }
                 Do::Labeled(name, at) => {
                     self.scopes.pop();
                     if self.scopes.last_mut().is_some_and(|s| !s.labels.insert(name)) {
@@ -315,6 +486,22 @@ impl<'t> Walk<'t> {
         Ok(())
     }
 
+    /// The start of an `ASSUME`: whether its `PROVE` has a `[]` as it does, and one with a `[]` is under none without.
+    fn assumed(&mut self, at: u32, words: (Tok, Tok)) -> Result<(), Wrong> {
+        let boxed = words.0 == Tok::BoxAssume;
+        if boxed != (words.1 == Tok::BoxProve) {
+            return Err(self.wrong(at, "an `ASSUME` and its `PROVE` both have a `[]` before them, or neither".to_owned()));
+        }
+        match (boxed, self.names.contains_key(ASSUMED)) {
+            (true, true) => Err(self.wrong(at, "a `[]ASSUME` can't be where what an `ASSUME` without `[]` says is assumed".to_owned())),
+            (false, false) => {
+                self.put(Cow::Borrowed(ASSUMED), Kind::Other);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether the label may stand here, with these arguments.
     fn label(&self, label: ExprId) -> Result<&'t str, Wrong> {
         let t = self.t;
@@ -322,7 +509,10 @@ impl<'t> Walk<'t> {
             Expr::Call(head, args) => (head, t.list(args).map(|a| t.word(a)).collect()),
             _ => (label, Vec::new()),
         };
-        let (name, at) = (t.word(head), t.at(head));
+        self.labels(t.word(head), t.at(head), &args)
+    }
+
+    fn labels(&self, name: &'t str, at: u32, args: &[&str]) -> Result<&'t str, Wrong> {
         let Some(scope) = self.scopes.last() else {
             return Err(self.wrong(at, format!("the label `{name}` isn't in a definition or a named assumption or theorem")));
         };
@@ -423,17 +613,24 @@ impl<'t> Walk<'t> {
     /// another once it, or one around it but the first, has declared a name.
     fn assume(&self, a: AssumeId, nested: bool, steps: &mut Vec<Do<'t>>) {
         let t = self.t;
-        let mut names = Vec::new();
         let mut barred = 0;
+        if nested {
+            steps.push(Do::Mark);
+        }
+        steps.push(Do::Assume(t.at(t[a].prove), t[a].words));
         for part in &t[a].assume {
             match part {
                 Assumption::Expr(e) => steps.push(Do::Look(*e)),
-                Assumption::Nested(inner) => self.assume(*inner, true, steps),
+                Assumption::Nested(inner) => {
+                    let labels = &t[*inner].labels;
+                    steps.extend(labels.iter().map(|&l| Do::Label(l)));
+                    self.assume(*inner, true, steps);
+                    steps.extend(labels.iter().rev().map(|&l| Do::Labeled(t.text(l), l.from)));
+                }
                 Assumption::New(new) => {
                     steps.extend(new.set.map(Do::Look));
                     let name = t.name(new.decl.name);
-                    steps.push(Do::Name(name, place(new.decl.name, 0), Kind::New));
-                    names.push(name);
+                    steps.push(Do::Name(name, place(new.decl.name, 0), Kind::New(new.level, new.decl.arity)));
                     if nested {
                         steps.push(Do::Bar(true, "under a `NEW` of a nested `ASSUME`"));
                         barred += 1;
@@ -443,7 +640,9 @@ impl<'t> Walk<'t> {
         }
         steps.push(Do::Look(t[a].prove));
         steps.extend((0..barred).map(|_| Do::Bar(false, "")));
-        steps.extend(names.into_iter().map(Do::Drop));
+        if nested {
+            steps.push(Do::Back);
+        }
     }
 
     /// What a definition says, and then its name: from there on it is in use. `here` is whether a `RECURSIVE`
@@ -463,7 +662,8 @@ impl<'t> Walk<'t> {
         let from = steps.len();
         self.bound(t.list(bounds), &params, def.body, steps);
         if !instance {
-            steps.insert(from, Do::Open);
+            // The sets of a function are in what is around it.
+            steps.insert(from + t.list(bounds).filter(|&b| t[b].set.is_some()).count(), Do::Open);
             steps.push(Do::Close);
         }
         // `RECURSIVE F(_)` says nothing of which of its parameters are operators, but SANY doesn't take one as the last.

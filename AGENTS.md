@@ -49,7 +49,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/names.rs`: refuses a name that is already in use where it is defined, declared or bound, as SANY does. Only for
   `check`: `parse` reads the same files as SANY's parser alone.
 - `src/levels.rs`: refuses a name that isn't known where it is used, a wrong number of arguments, and a level that doesn't
-  fit, by SANY's own rules, in definitions that nothing uses too. A change there needs `compare/random_levels.py`, both ways, with
+  fit, by SANY's own rules, in definitions that nothing uses too. `levels/proofs.rs` does so in proofs, and `levels/parts.rs` finds
+  what `Op!1` or `Op!Label` is, from what the walk notes of each expression if some spec takes a part. A change there needs `compare/random_levels.py`, both ways, with
   new seeds: a spec that TLC takes must never be refused, but for what README names.
 - `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,
   operators written out where they are used, and each action is split from what it tests.

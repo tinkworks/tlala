@@ -296,6 +296,11 @@ impl<'a> Printer<'a> {
             }
             Piece::Fact(f) => match f {
                 Fact::Expr(e) => self.alone(e),
+                Fact::Grouped(e) => {
+                    self.text("(");
+                    self.todo.push(Piece::Expr(e, Place::Parenthesized));
+                    self.text(")");
+                }
                 Fact::Module(m) => {
                     self.text("MODULE ");
                     self.todo.push(Piece::Span(m));
@@ -1020,7 +1025,11 @@ mod tests {
 
         fn used(&self, u: &Use) -> String {
             let fact = |f: &Fact| match *f {
-                Fact::Expr(e) => self.expr(e),
+                // `M!+` is printed in parentheses either way, for what follows it.
+                Fact::Grouped(e) if !matches!(self.0[e], Expr::Member(_, part) if matches!(self.0[part], Expr::Op(_))) => {
+                    node("Grouped", [self.expr(e)])
+                }
+                Fact::Expr(e) | Fact::Grouped(e) => self.expr(e),
                 Fact::Module(m) => node("Module", [self.text(m)]),
                 Fact::Op(op) => format!("{op:?}"),
             };
@@ -1182,6 +1191,13 @@ mod tests {
             let text = expr(&module_of(&src), module_of(&src).defs().next().unwrap().body);
             assert!(text == src, "{}…", &src[..20]);
         }
+    }
+
+    /// `BY (TT)` isn't `BY TT` to SANY.
+    #[test]
+    fn a_fact_keeps_its_parentheses() {
+        let text = round_trips("---- MODULE M ----\nTHEOREM TT == TRUE\nTHEOREM TRUE BY (TT), TT, ( (* c *) TT!1), (TT /\\ TT)\n====");
+        assert!(text.contains("BY (TT), TT, (TT!1), TT /\\ TT"), "{text}");
     }
 
     /// A field named as a prefix operator needs parentheses where a definition comes next (#50).
@@ -1546,6 +1562,7 @@ mod tests {
             "ForallTemporal(",
             "Function(",
             "FunctionSet(",
+            "Grouped(",
             "Have(",
             "If(",
             "Infix(",

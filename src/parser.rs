@@ -648,8 +648,9 @@ impl<'a> Parser<'a> {
             }
             Tok::Use if self.peek_at(1) == Tok::Only => self.fail("`USE ONLY` is only for a step of a proof"),
             kw @ (Tok::Use | Tok::Hide) => {
+                let at = self.at();
                 self.toks.skip(1);
-                Ok(Unit::Use(Box::new(self.use_body(kw == Tok::Hide)?)))
+                Ok(Unit::Use(Box::new(self.use_body(at, kw == Tok::Hide)?)))
             }
             Tok::Recursive => {
                 self.toks.skip(1);
@@ -988,8 +989,9 @@ impl<'a> Parser<'a> {
         let (first, second) = (self.peek(), self.peek_at(1));
         if first == Tok::By || second == Tok::By {
             self.eat(Tok::Proof);
+            let at = self.at();
             self.expect(Tok::By)?;
-            return Ok(Proof::By(self.use_body(false)?));
+            return Ok(Proof::By(self.use_body(at, false)?));
         }
         if terminal(first) || (first == Tok::Proof && terminal(second)) {
             self.eat(Tok::Proof);
@@ -1062,9 +1064,10 @@ impl<'a> Parser<'a> {
         if tok == Tok::Instance {
             return Ok((StepBody::Instance(self.instance()?), false));
         }
+        let at = self.at();
         self.toks.skip(1);
         Ok(match tok {
-            kw @ (Tok::Use | Tok::Hide) => (StepBody::Use(self.use_body(kw == Tok::Hide)?), false),
+            kw @ (Tok::Use | Tok::Hide) => (StepBody::Use(self.use_body(at, kw == Tok::Hide)?), false),
             Tok::Have => (StepBody::Have(self.expr()?), false),
             Tok::Take => {
                 let bounded = self.is(Tok::LAngle) || self.names_then(Tok::In);
@@ -1125,7 +1128,7 @@ impl<'a> Parser<'a> {
     }
 
     /// What follows `BY`, `USE` or `HIDE`: `ONLY` (not after `HIDE`), facts, then `DEF` and names.
-    fn use_body(&mut self, hide: bool) -> Result<Use> {
+    fn use_body(&mut self, at: u32, hide: bool) -> Result<Use> {
         let only = !hide && self.eat(Tok::Only);
         let mut facts = Vec::new();
         if self.is(Tok::Module) || (self.starts_expr(0) && !self.at_defbreak()) {
@@ -1136,7 +1139,7 @@ impl<'a> Parser<'a> {
             self.toks.skip(1);
             defs = self.comma_list(Self::fact)?;
         }
-        Ok(Use { hide, only, facts, defs })
+        Ok(Use { at, hide, only, facts, defs })
     }
 
     /// A fact or a definition named in `BY`, `USE` or `HIDE`: an expression, `MODULE M`, or an
@@ -1147,8 +1150,13 @@ impl<'a> Parser<'a> {
         }
         // An infix or postfix operator's symbol is an expression of its own; a prefix one (`-`, `~`,
         // `SUBSET`), a bullet or a quantifier starts one, as in SANY, so `DEF -` is an error.
+        let grouped = self.is(Tok::LParen);
         let e = self.expr()?;
-        Ok(if let Expr::Op(op) = self.tree[e] { Fact::Op(op) } else { Fact::Expr(e) })
+        Ok(match self.tree[e] {
+            Expr::Op(op) => Fact::Op(op),
+            Expr::Name(_) | Expr::Step(_) | Expr::Member(..) if grouped => Fact::Grouped(e),
+            _ => Fact::Expr(e),
+        })
     }
 
     /// The arguments in parentheses after a name or an operator's symbol, or none.
