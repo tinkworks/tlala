@@ -246,7 +246,7 @@ fn a_step_that_ends_the_check_with_an_error_was_taken() {
     assert_eq!(out.status.code(), Some(5), "{said}");
     let line = said.lines().find(|l| l.ends_with("  Wrong, T.tla:5:1")).unwrap_or_else(|| panic!("{said}"));
     assert_eq!(line.split_whitespace().take(2).collect::<Vec<_>>(), ["1", "0"], "{said}");
-    assert!(!said.contains("ot taken up to there") && !said.contains("Never taken"), "{said}");
+    assert!(!said.contains("Not taken up to there") && !said.contains("Never taken"), "{said}");
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
