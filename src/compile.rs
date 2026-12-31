@@ -668,7 +668,7 @@ impl<'t> Compiler<'t> {
             if next.is_empty() {
                 return fault(format!("`{name}` has no `[][Next]_v`: it says nothing about a step"));
             }
-            self.hidden_after_steps()?;
+            self.all_in_subscript()?;
             self.in_specification = false;
         } else if config.init.is_none() && config.next.is_none() && config.invariants.is_empty() && config.properties.is_empty() {
             // Only the assumptions are checked.
@@ -5009,7 +5009,13 @@ impl<'t> Compiler<'t> {
         for b in t.list(bounds) {
             for v in t.list(t[b].vars) {
                 let var = crate::lexer::small(self.p.vars.len());
-                self.p.vars.push(t.word(v).to_owned());
+                // A counterexample shows the variables by name: two must not have one.
+                let (written, mut name, mut n) = (t.word(v), t.word(v).to_owned(), 1);
+                while self.p.vars.contains(&name) {
+                    n += 1;
+                    name = format!("{written}_{n}");
+                }
+                self.p.vars.push(name);
                 self.p.hidden.push(var);
                 inside = inside.with(t.word(v), Bind::Var(var));
             }
@@ -5017,10 +5023,14 @@ impl<'t> Compiler<'t> {
         inside
     }
 
-    /// Fails if a step of the specification may leave its `w` as it is and change a hidden variable: the search would
-    /// have only the values that `Next` gives, and miss what follows from the others.
-    fn hidden_after_steps(&mut self) -> Out<()> {
-        for var in self.p.hidden.clone() {
+    /// With `\\EE`, fails if a step of the specification may leave its `w` as it is and change a variable: the search
+    /// would have only the values that `Next` gives, and miss what follows from the others. Without `\\EE`, TLC passes
+    /// such a spec, and so does tlala.
+    fn all_in_subscript(&mut self) -> Out<()> {
+        if self.p.hidden.is_empty() {
+            return Ok(());
+        }
+        for var in 0..crate::lexer::small(self.p.vars.len()) {
             let mut shown = false;
             for (w, scope) in self.subscripts.clone() {
                 shown |= self.shows(w, &scope, var)?;
@@ -5028,7 +5038,7 @@ impl<'t> Compiler<'t> {
             if !shown {
                 let name = &self.p.vars[var as usize];
                 return fault(format!(
-                    "nothing says what `{name}` is after a step: the `_w` of `[][Next]_w` doesn't have it, so a step that leaves `w` as it is can give `{name}`, which `\\EE` hides, any value"
+                    "nothing says what `{name}` is after a step: the `_w` of `[][Next]_w` doesn't have it, so a step that leaves `w` as it is can give `{name}` any value, and with `\\EE` `w` must have each variable"
                 ));
             }
         }
