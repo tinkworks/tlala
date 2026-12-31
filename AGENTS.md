@@ -35,6 +35,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   each other by number, with no pointers and no copied text: read an item with `tree[id]`. Nothing walks
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
+- `src/pluscal.rs`: `tlala translate`, PlusCal to TLA+ as `pcal.trans` 1.7.4 has it. `tests/pluscal.rs` holds it to TLC's
+  answers on `pcal.trans`'s translations of `tests/pluscal/`, which `compare/pluscal.py` writes. A new construct gets an
+  algorithm there.
 - `src/prove.rs`: `tlala prove`. Runs Lean with a program that also notes each `example` it comes to (`COMPILE`), then asks it
   what each theorem rests on (`AUDIT`). CI has no Lean: `tests/prove.rs` uses
   stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.

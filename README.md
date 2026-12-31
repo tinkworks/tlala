@@ -7,6 +7,29 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
 `file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
 
+## PlusCal
+
+```bash
+tlala translate Spec.tla     # then: tlala check Spec.tla
+```
+
+It writes the TLA+ of the module's algorithm into the file, between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`,
+where `pcal.trans` puts it. It reads both the P and the C syntax: processes and sets of them, `fair` and `fair+` with
+`:+` and `:-` on labels, `--fair`, `define`, `macro`, and every statement but `call` and `return`. The actions and
+their disjunctions are those of `pcal.trans` 1.7.4, so a check finds and generates the same states
+(`tests/pluscal/`). It writes no config: one that `pcal.trans` would add `defaultInitValue` to has to name it.
+
+Not yet translated, each an error that says so: procedures; an algorithm without any label, for which `pcal.trans`
+adds them; an algorithm without variables; `options`, in the algorithm or as `PlusCal options` in the module; two
+variables, processes or labels with one name, which `pcal.trans` renames; a name that the translation uses itself (`pc`,
+`Init`, `Next` and so on); a `\in` of a process's variable that reads another one; `self` in a process declared with `=`,
+where `pcal.trans` writes a translation that TLC refuses; a macro argument that is a junction list over several lines;
+`+` or `-` on the label of a fair process that is one `while TRUE`, in an algorithm that needs no `pc`.
+
+It exits 0 when the translation is in the file, 1 for a mistake in the algorithm, 3 for a file that can't be read or
+written, 4 for something not translated and 17 for a module without an algorithm. The file is left as it was on
+each but 0.
+
 ## Check
 
 ```bash
@@ -52,7 +75,8 @@ no definition or argument from around it that reads variables, and not in a step
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
-PlusCal is read as a comment: translate it first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
+`check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
+algorithm: [translate](#pluscal) first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
 here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is what `--workers`
 says: one for each core unless `--workers` says, where TLC has one.
 
