@@ -6,12 +6,19 @@
 //!
 //! The table that finds a state by its key is open, and threads read and fill it without a lock. It grows
 //! between batches of states, when no thread is in it.
+//!
+//! With a folder for them ([`States::keep_in`]) the states may take more than the memory there is: once the table and the rows
+//! take what they may, the keys go to a sorted file ([`disk::Keys`]) and the table starts empty again. A state that isn't in the
+//! table is looked for in that file, by its key, so it is still taken for no other. The numbers of the rows by hash, and the
+//! values, stay in memory.
 
+use crate::disk::{self, Failure};
 use crate::lexer::small;
 use crate::table::{Index, Rows, hash};
 use crate::value::Val;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path as File, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 
@@ -42,6 +49,16 @@ pub(crate) struct States {
     one_by_one: Mutex<()>,
     /// The numbers that no state got.
     holes: AtomicU32,
+    disk: Option<Disk>,
+}
+
+/// Where states go that aren't kept in memory.
+struct Disk {
+    folder: PathBuf,
+    /// How many bytes the states may take in memory, if that has an end.
+    most: Option<u64>,
+    /// The states that aren't in the table.
+    keys: Option<disk::Keys>,
 }
 
 /// Numbers that one thread gives its new states: states found one after the other are alike, and a thread
@@ -84,6 +101,8 @@ pub(crate) struct Lately {
 }
 
 const NEAR: usize = 1 << 16;
+/// The places of a table that nothing is in yet.
+const LEAST: usize = 1 << 12;
 
 impl Lately {
     pub(crate) fn new() -> Self {
@@ -104,6 +123,15 @@ impl Keys {
     /// Whether so many keys leave enough places free: half of them.
     fn has_room(&self, need: u64) -> bool {
         need * 2 <= self.all.len() as u64
+    }
+
+    /// Puts in a key that isn't there, with the number of its state.
+    fn put(&mut self, is: u64) {
+        let mut at = self.place(is);
+        while *self.all[at].get_mut() != 0 {
+            at = (at + 1) & (self.all.len() - 1);
+        }
+        *self.all[at].get_mut() = is;
     }
 
     /// Makes the table twice as large where it is: another one beside it would take half as much memory again.
@@ -127,9 +155,17 @@ impl Keys {
     }
 }
 
-fn tag(key: &Key, view: Option<Val>) -> u64 {
-    let hash = view.map_or_else(|| hash(3, *key), |v| hash(3, [v.0]));
-    hash & !SOON
+fn tag(key: &Key) -> u64 {
+    hash(3, *key) & !SOON
+}
+
+/// What a state with this view is found by.
+fn by_view(view: Val) -> Key {
+    [view.0, 0, 0, 0]
+}
+
+fn high(tag: u64) -> u32 {
+    small((tag >> 32) as usize)
 }
 
 impl States {
@@ -170,11 +206,141 @@ impl States {
             rows_at: Index::new(),
             all: Rows::new(),
             views: view.then(Rows::new),
-            keys: RwLock::new(Keys::new(1 << 12)),
+            keys: RwLock::new(Keys::new(LEAST)),
             taken: AtomicU64::new(0),
             one_by_one: Mutex::new(()),
             holes: AtomicU32::new(0),
+            disk: None,
         }
+    }
+
+    /// Has files in `folder` for the states, so that they take about `most` bytes in memory, if that is given.
+    pub(crate) fn keep_in(&mut self, folder: &File, most: Option<u64>) -> Result<(), Failure> {
+        self.open(folder, most, None)
+    }
+
+    fn open(&mut self, folder: &File, most: Option<u64>, len: Option<(u32, u32)>) -> Result<(), Failure> {
+        self.rows.keep_in(folder.join("rows"), len.map(|l| l.0))?;
+        self.all.keep_in(folder.join("states"), len.map(|l| l.1))?;
+        if let Some(views) = &mut self.views {
+            views.keep_in(folder.join("views"), len.map(|l| l.1))?;
+        }
+        self.disk = Some(Disk { folder: folder.to_owned(), most, keys: None });
+        Ok(())
+    }
+
+    /// How many rows there are, how many numbers of states were given out, and how many of these no state got: what
+    /// [`States::recover`] needs besides the files.
+    pub(crate) fn sizes(&self) -> [u32; 3] {
+        [self.rows.len(), self.all.len(), self.holes.load(Ordering::Relaxed)]
+    }
+
+    /// Has the states that [`States::save`] left in `folder`.
+    pub(crate) fn recover(&mut self, folder: &File, most: Option<u64>, [rows, states, holes]: [u32; 3]) -> Result<(), Failure> {
+        self.open(folder, most, Some((rows, states)))?;
+        *self.holes.get_mut() = holes;
+        for chunk in self.rows.by_chunk() {
+            self.rows.load(chunk.clone())?;
+            for n in chunk {
+                if let Err(gap) = self.rows_at.find_or_add(hash(1, self.rows.get(n)), |_| false) {
+                    gap.fill(n);
+                }
+            }
+            self.free_rows();
+        }
+        for chunk in self.all.by_chunk() {
+            self.all.load(chunk.clone())?;
+            if let Some(views) = &self.views {
+                views.load(chunk.clone())?;
+            }
+            for n in chunk {
+                if !self.hole(n) {
+                    let tag = tag(&self.known_by(n));
+                    drop(self.room(1));
+                    self.keys.get_mut().unwrap_or_else(PoisonError::into_inner).put(tag | (u64::from(n) + 1));
+                }
+            }
+            if self.is_full() {
+                self.spill()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes all there is to the files. No thread may be adding any.
+    pub(crate) fn save(&mut self) -> Result<(), Failure> {
+        self.rows.write()?;
+        self.rows.sync()?;
+        self.all.write()?;
+        self.all.sync()?;
+        if let Some(views) = &mut self.views {
+            views.write()?;
+            views.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the states take the memory that they may, so that it is time to [`States::spill`].
+    pub(crate) fn is_full(&self) -> bool {
+        let Some(Disk { most: Some(most), keys, .. }) = &self.disk else { return false };
+        let new = self.taken.load(Ordering::Relaxed);
+        // Each time all keys on disk are written anew. With few new ones that would take most of the time.
+        if new == 0 || new < keys.as_ref().map_or(0, |k| k.len) / 64 {
+            return false;
+        }
+        let table = self.keys.read().unwrap_or_else(PoisonError::into_inner).all.len() as u64 * 8;
+        // It is about to take twice as much.
+        let table = if new * 16 > table * 7 / 8 { table * 2 } else { table };
+        // A number of a row takes 13 to 26 bytes in the index.
+        let rows = self.rows.bytes() + u64::from(self.rows.len()) * 20;
+        table + rows + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
+    }
+
+    /// What the state `n` is found by.
+    fn known_by(&self, n: u32) -> Key {
+        if let Some(views) = &self.views {
+            return by_view(Val(views.get(n)[0]));
+        }
+        let [key @ .., _] = self.all.get(n);
+        key
+    }
+
+    /// Frees rows until they take half of what the states may.
+    fn free_rows(&mut self) {
+        if let Some(Disk { most: Some(most), .. }) = self.disk {
+            self.rows.free(most / 2);
+        }
+    }
+
+    /// Writes the states to the files and frees the memory that they take. No thread may be adding any, or have a [`Block`] open.
+    pub(crate) fn spill(&mut self) -> Result<(), Failure> {
+        self.rows.write()?;
+        self.free_rows();
+        self.all.write()?;
+        if let Some(views) = &mut self.views {
+            views.write()?;
+        }
+        let keys = self.keys.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let table = std::mem::replace(keys, Keys::new(LEAST)).all;
+        let mut table: Vec<u64> = table.into_iter().map(AtomicU64::into_inner).filter(|&is| is != 0).collect();
+        table.sort_unstable();
+        let old = self.disk.as_mut().and_then(|d| d.keys.take());
+        let entries = table.iter().map(|&is| {
+            let n = small((is & SOON) as usize - 1);
+            (high(is), self.known_by(n), n)
+        });
+        let Some(folder) = self.disk.as_ref().map(|d| &d.folder) else { return Ok(()) };
+        let merged = disk::Keys::merged(folder, old, entries)?;
+        if let Some(disk) = &mut self.disk {
+            disk.keys = Some(merged);
+        }
+        *self.taken.get_mut() = 0;
+        // Those in the table from now on are new, and in memory.
+        self.all.free(0);
+        if let Some(views) = &mut self.views {
+            views.free(0);
+        }
+        Ok(())
     }
 
     /// The place of each variable: its row, times four, and where it is in that.
@@ -357,7 +523,7 @@ impl States {
     pub(crate) fn touch(&self, keys: &Keys, all: &[Key], tags: &mut Vec<u64>) -> u32 {
         let mut seen = 0;
         tags.clear();
-        tags.extend(all.iter().map(|key| tag(key, None)));
+        tags.extend(all.iter().map(tag));
         for &tag in &*tags {
             #[expect(clippy::cast_possible_truncation, reason = "it is only read")]
             let is = keys.all[keys.place(tag)].load(Ordering::Relaxed) as u32;
@@ -375,7 +541,7 @@ impl States {
     /// Adds the state with this key, which was reached from the state `from`: its number, and whether it is
     /// new. With a `view`, two states are the same when that is.
     pub(crate) fn add(&self, keys: &Keys, key: Key, from: u32, view: Option<Val>, block: Option<&mut Block>) -> (u32, bool) {
-        self.add_tagged(keys, (key, tag(&key, view)), from, view, block)
+        self.add_tagged(keys, (key, tag(&view.map_or(key, by_view))), from, view, block)
     }
 
     /// The same for a key with its tag, which [`States::touch`] gives for one without a `view`.
@@ -389,10 +555,15 @@ impl States {
         mut block: Option<&mut Block>,
     ) -> (u32, bool) {
         let mut at = keys.place(tag);
+        let mut on_disk = self.disk.as_ref().and_then(|d| d.keys.as_ref());
         loop {
             let slot = &keys.all[at];
             let mut is = slot.load(Ordering::Acquire);
             if is == 0 {
+                // It isn't in the table. No thread changes the file now, so it is asked once.
+                if let Some(n) = on_disk.take().and_then(|keys| keys.find(high(tag), &view.map_or(key, by_view))) {
+                    return (n, false);
+                }
                 match slot.compare_exchange(0, tag | SOON, Ordering::AcqRel, Ordering::Acquire) {
                     Ok(_) => {
                         // Views first: a state that is in `all` has one.

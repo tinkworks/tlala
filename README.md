@@ -73,6 +73,7 @@ missed by chance.
 | 4 | a module tlala doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption or a postcondition, deadlock, an invariant, an action or temporal property: TLC's codes |
+| 18 | the checkpoint to [go on from](#more-states-than-memory-holds-and-going-on-later) is of another check |
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
 with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
@@ -323,6 +324,49 @@ Other than there, on purpose:
 - With `--difftrace` the last state is shown as the others are. TLC shows it whole if there are three or more.
 - `--dot` numbers the states as `--dump` does, where TLC has fingerprints, and a step has the name that it has in a counterexample. Two actions that lead from
   one state to the same are two lines, where a `strict` graph, as TLC's, shows one of them. The options `colorize` and `snapshot` aren't there.
+
+### More states than memory holds, and going on later
+
+```bash
+tlala check Spec.tla --metadir states --memory 4000                      # the states take about 4 GB of memory, the rest is on disk
+tlala check Spec.tla --metadir states --checkpoint 30                    # writes a checkpoint every 30 minutes
+tlala check Spec.tla --recover states --checkpoint 30                    # goes on from the last one
+```
+
+| | |
+|---|---|
+| `--metadir DIR` | a folder for the files of this check alone, which is made if it isn't there. Once there is an answer the files are removed, but for an empty `lock` |
+| `--memory MB` | about how much memory the states may take. Past it they go to files in the `--metadir`. 0 keeps as few in memory as it can |
+| `--checkpoint MINUTES` | writes what the search has found every so many minutes, or with 0 after each level of the search |
+| `--recover DIR` | goes on from the checkpoint in what was the `--metadir` of a check that didn't come to its end, also with another `--workers` or `--memory` |
+
+Without these options nothing is written, and the states stay in memory. The answer is the same with them. States on disk are compared whole too, so
+none is taken for another, where TLC compares fingerprints there as well. A checkpoint replaces the last one only once it is on disk whole, so a check can be killed at any time.
+
+- `--memory` is for the states. The values that they are made of stay in memory, each once, and with a temporal property the steps between the states do too: 4 bytes for
+  each and 8 for each state, and more while the property is checked.
+- Go on with the same spec, modules, config, `--no-deadlock` and version of tlala: with any other the exit code is 18. A folder that has a checkpoint
+  isn't written over, and two checks can't use one folder at once (exit code 2).
+- If the disk is full the exit code is 3, and the last checkpoint is still there.
+- Without `--checkpoint`, `--recover` makes no new checkpoint, and the one that it went on from stays until there is an answer.
+- Refused with `--checkpoint`, by name, with exit code 5: a spec that sets a register, writes files, runs programs or asks how much of the check is done; one that uses
+  what is random or the time; one that reads a file; and one that can read `IOEnv`, as its values may be secrets, which would end up in the folder. `--coverage`, `--continue`, `--dump` and `--dot`
+  don't go with it. All of these go with `--memory`.
+
+`tests/checks/Grid.tla` with `N = 39` has 102,400,000 states:
+
+| | Time | Most memory |
+|---|---:|---:|
+| no limit | 21.8 s | 4,107 MB |
+| `--memory 1024` | 72.8 s | 1,144 MB |
+| `--memory 256` | 111.8 s | 375 MB |
+
+With `N = 24`, which is 9,765,625 states, it takes 2.3 s, and TLC 1.7.4 with 4 workers 80.8 s. One run each on 2026-12-31 on a 4-core Linux VM with 15 GB of memory:
+
+```bash
+sed 's/N = 4/N = 39/' tests/checks/Grid.cfg > Grid.39.cfg
+/usr/bin/time -v tlala check tests/checks/Grid.tla --config Grid.39.cfg --metadir states --memory 256
+```
 
 ### TLCGet and TLCSet
 
