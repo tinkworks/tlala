@@ -255,6 +255,8 @@ pub(crate) enum Op {
     Parts(u32, bool),
     /// Whether an action has a step from the state.
     Enabled(ActId),
+    /// Whether the step is one of an action, an [`Act::Compose`].
+    Composed(ActId),
     /// An error to report if this is ever evaluated ([`Program::texts`]).
     Fail(u32),
 }
@@ -397,7 +399,8 @@ pub(crate) struct Program {
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
     /// How many variables of instances stand for something else than a variable. In an `ENABLED` their
-    /// next values are on their own, numbered after the spec's variables.
+    /// next values are on their own, numbered after the spec's variables, and so are those that they have in the state
+    /// between the actions of a `\cdot`.
     pub(crate) mapped: u32,
     /// The names that the config gives a value and the spec doesn't have, each with its line.
     pub(crate) unused: Vec<(String, usize)>,
@@ -457,7 +460,7 @@ impl Program {
             }
         };
         for n in &mut self.nodes {
-            if let Op::Prime(v) = &mut n.op {
+            if let Op::Prime(v) | Op::Var(v) = &mut n.op {
                 number(v);
             }
         }

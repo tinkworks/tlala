@@ -67,7 +67,37 @@ struct Global {
     def: DefId,
 }
 
-const AROUND: &str = "a definition or an argument from around a `\\cdot` that reads variables can't be used in it yet";
+const AROUND: &str = "a value from around a `\\cdot` that reads variables can't be used in it yet";
+const GIVEN: &str = "an argument that reads variables can't be given yet to an operator with a `\\cdot` that is an argument itself";
+
+/// Whether what is compiled is in an `ENABLED`, and the instances (by context) whose variables have values of their own
+/// there, whatever they stand for: next values, in an `ENABLED` or the first action of a `\cdot`, and those of the state
+/// in the middle, in its second action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Own {
+    enabled: bool,
+    next: Option<usize>,
+    now: Option<usize>,
+}
+
+impl Own {
+    /// Whether a variable of an instance may be given a value here.
+    fn gives(self) -> bool {
+        self.enabled || self.next.is_some()
+    }
+}
+
+/// A part whose state isn't the one around it, or that is a function which is used in such a part.
+struct Apart {
+    /// How many nodes there were before it.
+    before: usize,
+    /// Whether it has another state, and not only other next values.
+    second: bool,
+    frame: u32,
+    /// The kept values from around it that are worked out again in it, and the slots that keep those.
+    again: HashMap<NodeId, NodeId>,
+    lets: Vec<u32>,
+}
 
 /// What a parameter stands for that has an operator, or a step, for its value: another one each time that the function is
 /// called. Most operators are written out where they are used; this is for one that gives itself another than it was given.
@@ -79,7 +109,7 @@ struct Passed {
     /// The most that any that it stands for has.
     level: u8,
     primed: bool,
-    enabled: Option<usize>,
+    enabled: Own,
 }
 
 /// What a function is made for whose operators are given at run time: the level of each parameter that is one, and
@@ -97,8 +127,6 @@ struct Recursive<'t> {
     own: bool,
     /// Its parameters that are operators, by their places: `scope` has what they are.
     operators: Vec<(usize, &'t str)>,
-    /// How many nodes there were before it.
-    at: usize,
     made: RefCell<Vec<Rc<Made<'t>>>>,
 }
 
@@ -115,8 +143,8 @@ struct Made<'t> {
     domain: Option<NodeId>,
     /// Whether it is of the next state.
     primed: bool,
-    /// The `ENABLED` that its primes are of.
-    enabled: Option<usize>,
+    /// What its primes, and the variables of instances, are of.
+    enabled: Own,
     level: u8,
     /// The places and names of its parameters that are operators: it is made for one of each.
     operators: Vec<(usize, String)>,
@@ -131,7 +159,7 @@ struct Again<'t> {
     /// Which of [`Program::step_funcs`].
     func: u32,
     frame: u32,
-    enabled: Option<usize>,
+    enabled: Own,
     level: u8,
     /// The places and names of its parameters that are operators.
     operators: Vec<(usize, String)>,
@@ -236,6 +264,8 @@ fn some_part(t: &Temporal, does: &impl Fn(Root) -> bool) -> bool {
 /// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
 /// What reads nothing else is still a constant, which TLC works out once.
 const UNSTEADY: u8 = 32;
+/// It has a `\cdot` in it, whose second action reads another state: an argument that reads variables is no one value there.
+const COMPOSED: u8 = 64;
 
 /// The most levels an operator is copied into another before it becomes a function.
 const COPIES: usize = 5;
@@ -287,9 +317,9 @@ struct Compiler<'t> {
     /// Those made only to know a level, which are the same in each round of it: their definitions' levels
     /// are kept by the context. The scope is kept too, so that its names' addresses stay theirs.
     level_instances: HashMap<(Key, bool, Around<'t>), (usize, Scope<'t>)>,
-    funcs: HashMap<(Key, bool, Option<usize>), u32>,
+    funcs: HashMap<(Key, bool, Own), u32>,
     /// The same for operators that are steps, or with `true` states of an `Init`.
-    step_funcs: HashMap<(Key, bool, Option<usize>), u32>,
+    step_funcs: HashMap<(Key, bool, Own), u32>,
     /// The constant definitions: each is worked out once.
     constants: HashMap<Key, (Op, u32)>,
     /// The context of each standard module.
@@ -320,17 +350,18 @@ struct Compiler<'t> {
     outside: HashSet<(usize, u32)>,
     /// Contexts with names of a `LET` or arguments in them, which can't be used from another frame.
     inner: HashSet<usize>,
-    /// The context where the `ENABLED` is written that what is compiled is in.
-    enabled: Option<usize>,
+    /// What the primes, and the variables of instances, are of in what is compiled.
+    enabled: Own,
     /// The variables, as bits, that the part of `Init` or `Next` before what is compiled gives a value.
     given: Option<Vars>,
     /// Those that it may give one: none stands for all, in the body of a step that uses itself.
     may: Option<Vars>,
-    /// For each action of a `\cdot` that what is compiled is in: how many nodes there were before it, and whether it is
-    /// the second.
-    composing: Vec<(usize, bool)>,
+    /// The actions of a `\cdot` that what is compiled is in, and the functions that use one.
+    composing: Vec<Apart>,
     /// The contexts of instances.
     in_instance: HashSet<usize>,
+    /// Those that have something else than a variable in place of one of their own, or one variable for two.
+    mapping: HashSet<usize>,
     /// Of each node, whether it may say something else, or do something, each time that it is worked out in one state.
     unsteady: Vec<bool>,
     /// How many definitions of a `LET` around an action had no value kept: as a condition the same may say something else.
@@ -346,8 +377,8 @@ struct Compiler<'t> {
     /// The ones of these that a function is being made of.
     making: Vec<Key>,
     /// The functions and steps made of operators that are given operators, or steps, at run time.
-    given_funcs: HashMap<(Key, bool, Option<usize>, Levels), u32>,
-    given_steps: HashMap<(Key, bool, Option<usize>, Levels), u32>,
+    given_funcs: HashMap<(Key, bool, Own, Levels), u32>,
+    given_steps: HashMap<(Key, bool, Own, Levels), u32>,
     /// Those whose body is being compiled so.
     given_in: Vec<Key>,
     /// Whether what is compiled is an argument of an `Init`, to be worked out where it is used.
@@ -464,11 +495,12 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         right: HashSet::new(),
         outside: HashSet::new(),
         inner: HashSet::new(),
-        enabled: None,
+        enabled: Own::default(),
         given: None,
         may: Some(Vars::default()),
         composing: Vec::new(),
         in_instance: HashSet::new(),
+        mapping: HashSet::new(),
         unsteady: Vec::new(),
         again: 0,
         valued: Vec::new(),
@@ -1273,8 +1305,7 @@ impl<'t> Compiler<'t> {
                                 w.taken.borrow_mut().push((name, v));
                                 bind
                             } else {
-                                self.p.mapped += 1;
-                                Bind::Mapped(MAPPED + self.p.mapped - 1, self.instance_of(ctx), Rc::new(bind))
+                                self.mapped(ctx, bind)
                             }
                         } else if self.ctxs[ctx].get(name).is_some_and(|n| matches!(n.bind, Bind::Var(_))) {
                             // Declared twice, here or in a module this one extends, it is still one.
@@ -1372,6 +1403,14 @@ impl<'t> Compiler<'t> {
         self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(with))?;
         Ok(ctx)
+    }
+
+    /// A variable of the instance with this context that stands for `bind`, and has values of its own.
+    fn mapped(&mut self, ctx: usize, bind: Bind<'t>) -> Bind<'t> {
+        self.p.mapped += 1;
+        let of = self.instance_of(ctx);
+        self.mapping.insert(of);
+        Bind::Mapped(MAPPED + self.p.mapped - 1, of, Rc::new(bind))
     }
 
     /// The context of the instance that `ctx` is a part of, or `ctx`.
@@ -1624,6 +1663,7 @@ impl<'t> Compiler<'t> {
             let own = match t[e] {
                 Expr::Prime(_) | Expr::Prefix(Tok::Unchanged, _) => PRIMES | LEVEL_VARS,
                 Expr::BoxAction(..) | Expr::AngleAction(..) => PRIMES,
+                Expr::Infix(Tok::Cdot, ..) => COMPOSED | PRIMES | LEVEL_VARS,
                 Expr::Prefix(Tok::Always | Tok::Eventually, _)
                 | Expr::Infix(Tok::LeadsTo | Tok::PlusArrow, ..)
                 | Expr::Fair(..)
@@ -1840,7 +1880,9 @@ impl<'t> Compiler<'t> {
     /// The node `node` of the frame `frame` as the function being compiled reads it: one of a frame
     /// around it is captured.
     fn reach(&mut self, frame: u32, node: NodeId) -> Out<NodeId> {
-        self.not_from_around(node)?;
+        if self.around(node).is_some() {
+            return fault(AROUND);
+        }
         self.reach_from(self.frames.len() - 1, frame, node)
     }
 
@@ -2101,7 +2143,7 @@ impl<'t> Compiler<'t> {
             Tok::Unchanged => return self.unchanged(a, scope),
             Tok::Enabled if scope.primed => return fault("`ENABLED` in the next state, as in `(ENABLED A)'`, can't be checked yet"),
             Tok::Enabled => {
-                let before = self.enabled.replace(self.instance_of(scope.ctx));
+                let before = self.in_enabled(scope);
                 let first = self.unsteady.len();
                 let act = self.act(a, scope, false, false);
                 self.enabled = before;
@@ -2160,7 +2202,14 @@ impl<'t> Compiler<'t> {
                 return Ok(self.node(Op::Not, &[is]));
             }
             Tok::LeadsTo | Tok::PlusArrow => return fault(format!("`{}` can't be part of a state or a step", op.text())),
-            Tok::Cdot => return fault("`\\cdot` can be checked only as a step of `Next`, not in a property or a constraint yet"),
+            Tok::Cdot => {
+                let first = self.unsteady.len();
+                let act = self.composed(a, b, scope)?;
+                let unsteady = self.unsteady[first..].contains(&true);
+                let node = self.node(Op::Composed(act), &[]);
+                self.unsteady[node as usize] = unsteady;
+                return Ok(node);
+            }
             _ => {
                 let bind = self.symbol(op, scope)?;
                 return self.used(&bind, &[a, b], scope);
@@ -2289,7 +2338,7 @@ impl<'t> Compiler<'t> {
                 self.reach(*frame, *node)?
             }
             Bind::Passed(p) => {
-                let args = self.exprs(args.iter().copied(), scope)?;
+                let args = self.passed_args(p, args, scope)?;
                 self.use_passed(p, args, scope)?
             }
             Bind::Lazy(_, node, c) if self.late && self.reads_variables(*node) => {
@@ -2299,10 +2348,13 @@ impl<'t> Compiler<'t> {
             Bind::Lazy(frame, node, c) => {
                 alone("a value")?;
                 // TLC keeps no value where an `ENABLED` or a prime uses it, which shows where a register is read.
-                let again = self.unsteady[*node as usize] && (self.enabled.is_some() || scope.primed);
+                let again = self.unsteady[*node as usize] && (self.enabled.enabled || scope.primed);
                 if again || scope.primed && !c.scope.primed {
                     let inside = c.scope.primed(scope.primed || c.scope.primed);
                     return self.body(c.body, &inside);
+                }
+                if let Some(i) = self.around(*node) {
+                    return self.worked_out_again(i, *node, c);
                 }
                 self.has_value(*node);
                 self.reach(*frame, *node)?
@@ -2323,9 +2375,14 @@ impl<'t> Compiler<'t> {
             Bind::Recursive(_) | Bind::Itself(_) => {
                 if let Bind::Itself(m) = bind
                     && let Some(of) = &m.of
-                    && (m.levels.is_some() || !self.passes_on(&m.operators, args, scope))
+                    && (m.levels.is_some() || !self.passes_on(&m.operators, args, scope) || self.any_varies(m.level, args, scope)?)
                 {
                     return self.given_used(of, m.levels.is_some().then_some(m), args, scope);
+                }
+                if let Bind::Recursive(r) = bind
+                    && self.any_varies(r.level, args, scope)?
+                {
+                    return self.given_used(r, None, args, scope);
                 }
                 let m = self.made(bind, scope)?;
                 self.recursive_use(&m, &values(&m.operators, args), scope)?
@@ -2347,9 +2404,10 @@ impl<'t> Compiler<'t> {
             },
             Bind::Def(g) => self.def_used(g, args, scope)?,
             Bind::Mapped(next, of, b) => {
-                if scope.primed && self.enabled == Some(*of) {
+                let own = if scope.primed { self.enabled.next } else { self.enabled.now };
+                if own == Some(*of) {
                     alone("a variable")?;
-                    return Ok(self.node(Op::Prime(*next), &[]));
+                    return Ok(self.node(if scope.primed { Op::Prime(*next) } else { Op::Var(*next) }, &[]));
                 }
                 return self.used(b, args, scope);
             }
@@ -2503,7 +2561,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             match self.p.nodes[n as usize].op {
-                Op::Var(_) | Op::Enabled(_) | Op::Pass(_) | Op::Passed => return true,
+                Op::Var(_) | Op::Enabled(_) | Op::Composed(_) | Op::Pass(_) | Op::Passed => return true,
                 Op::Call(f) | Op::CallSelf(f) => todo.push(self.p.funcs[f as usize].body),
                 _ => {}
             }
@@ -2658,26 +2716,27 @@ impl<'t> Compiler<'t> {
         let inside = self.opaque(scope, def);
         let inside = if own { inside.with(name, Bind::Const(FALSE)) } else { inside };
         let level = self.level(def.body, &inside)? | self.bounds_level(def, scope)?;
-        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), at: self.p.nodes.len(), made: RefCell::default() })
+        Ok(Recursive { def: d, scope: scope.clone(), level, own, operators: Vec::new(), made: RefCell::default() })
     }
 
     /// The function made of what uses itself, for where `scope` is.
     fn made(&mut self, bind: &Bind<'t>, scope: &Scope<'t>) -> Out<Rc<Made<'t>>> {
         let r = match bind {
             Bind::Recursive(r) => r,
-            Bind::Itself(m) if m.primed == scope.primed && (m.enabled == self.enabled || !m.primed && m.level & PRIMES == 0) => {
+            Bind::Itself(m) if m.primed == scope.primed && m.enabled == self.own_in(m.primed, m.level) => {
                 return Ok(m.clone());
             }
             _ => return fault("a prime or an `ENABLED` of a recursive definition of a LET in itself can't be checked yet"),
         };
-        // TLC keeps a function of a LET as it was in the first state that asked.
-        let function = !self.tree(r.scope.tree)[r.def].fn_bounds.is_empty();
-        if function && r.level != 0 && self.composing.iter().any(|&(before, second)| second && r.at < before) {
-            return fault(AROUND);
-        }
         let primed = scope.primed || r.scope.primed;
-        let enabled = if primed || r.level & PRIMES != 0 { self.enabled } else { None };
-        let fits = |m: &&Rc<Made<'t>>| m.primed == primed && m.enabled == enabled && self.frames.iter().any(|f| f.id == m.around);
+        let enabled = self.own_in(primed, r.level);
+        let fits = |m: &&Rc<Made<'t>>| {
+            let mut kept = m.captured.iter().flatten().chain(&m.domain);
+            m.primed == primed
+                && m.enabled == enabled
+                && self.frames.iter().any(|f| f.id == m.around)
+                && kept.all(|&n| self.around(n).is_none())
+        };
         if let Some(m) = r.made.borrow().iter().find(fits) {
             return Ok(m.clone());
         }
@@ -2687,14 +2746,7 @@ impl<'t> Compiler<'t> {
     }
 
     /// A function of `r`, which is `of` with the operators that it is given, or with those of `levels` given at run time.
-    fn make(
-        &mut self,
-        r: &Recursive<'t>,
-        of: &Rc<Recursive<'t>>,
-        levels: Option<Levels>,
-        primed: bool,
-        enabled: Option<usize>,
-    ) -> Out<Made<'t>> {
+    fn make(&mut self, r: &Recursive<'t>, of: &Rc<Recursive<'t>>, levels: Option<Levels>, primed: bool, enabled: Own) -> Out<Made<'t>> {
         let scope = &r.scope.primed(primed);
         let t = self.tree(scope.tree);
         let def = &t[r.def];
@@ -2720,19 +2772,22 @@ impl<'t> Compiler<'t> {
             ..made
         }));
         let mut inside = if r.own { scope.with(name, itself) } else { scope.clone() };
-        let body = if let Some(levels) = &made.levels {
-            let inside = self.given_params(def, inside.primed(primed), levels);
-            self.expr(def.body, &inside)
-        } else if def.fn_bounds.is_empty() {
-            for (i, &(p, _)) in params(t, def).iter().filter(|p| p.1 == 0).enumerate() {
-                let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
-                inside = inside.with(p, if primed { Bind::Node(self.frame(), slot) } else { Bind::Held(self.frame(), slot) });
-            }
-            self.expr(def.body, &inside)
-        } else {
-            let inside = self.function_args(def, inside);
-            self.expr(def.body, &inside)
-        };
+        let composes = level & COMPOSED != 0;
+        let body = self.apart(composes, |c| {
+            let inside = if let Some(levels) = &made.levels {
+                c.given_params(def, inside.primed(primed), levels, level)
+            } else if def.fn_bounds.is_empty() {
+                for (i, &(p, _)) in params(t, def).iter().filter(|p| p.1 == 0).enumerate() {
+                    let slot = c.node(Op::Slot(crate::lexer::small(i)), &[]);
+                    inside = inside.with(p, held(c.frame(), slot, !primed && !composes));
+                }
+                inside
+            } else {
+                c.function_args(def, inside)
+            };
+            c.expr(def.body, &inside)
+        });
+        let body = body.map(|(body, lets)| self.let_node(&lets, body));
         let frame = self.frames.pop();
         let body = body?;
         let Some(frame) = frame else { return fault("no frame") };
@@ -2752,15 +2807,8 @@ impl<'t> Compiler<'t> {
         if args.len() != params.len() {
             return fault(format!("{} arguments for `{name}`, which takes {}", args.len(), params.len()));
         }
-        let mut given = Recursive {
-            def: r.def,
-            scope: r.scope.clone(),
-            level: r.level,
-            own: r.own,
-            operators: Vec::new(),
-            at: r.at,
-            made: RefCell::default(),
-        };
+        let mut given =
+            Recursive { def: r.def, scope: r.scope.clone(), level: r.level, own: r.own, operators: Vec::new(), made: RefCell::default() };
         let mut values = Vec::new();
         for (i, (&(p, arity), &e)) in params.iter().zip(args).enumerate() {
             if arity == 0 {
@@ -2784,7 +2832,7 @@ impl<'t> Compiler<'t> {
         }
         let (given, values) = self.given_operators(r, args, scope)?;
         let primed = scope.primed || r.scope.primed;
-        let enabled = if primed || given.level & PRIMES != 0 { self.enabled } else { None };
+        let enabled = self.own_in(primed, given.level);
         self.making.push(r.key());
         let made = self.make(&given, r, None, primed, enabled);
         self.making.pop();
@@ -2807,14 +2855,15 @@ impl<'t> Compiler<'t> {
     // Operators that are given at run time.
 
     /// The scope in a function whose parameters are in its first slots, some of them operators.
-    fn given_params(&mut self, def: &Def, mut inside: Scope<'t>, levels: &Levels) -> Scope<'t> {
+    /// `level` is of what the function is made of.
+    fn given_params(&mut self, def: &Def, mut inside: Scope<'t>, levels: &Levels, level: u8) -> Scope<'t> {
         let (frame, primed, enabled) = (self.frame(), inside.primed, self.enabled);
+        let composes = levels.iter().flatten().fold(level, |all, l| all | l) & COMPOSED != 0;
         for (i, (&(p, arity), level)) in params(self.tree(inside.tree), def).iter().zip(levels).enumerate() {
             let node = self.node(Op::Slot(crate::lexer::small(i)), &[]);
             let bind = match *level {
                 Some(level) => Bind::Passed(Rc::new(Passed { frame, node, arity, level, primed, enabled })),
-                None if primed => Bind::Node(frame, node),
-                None => Bind::Held(frame, node),
+                None => held(frame, node, !primed && !composes),
             };
             inside = inside.with(p, bind);
         }
@@ -2823,19 +2872,28 @@ impl<'t> Compiler<'t> {
 
     /// The arguments of `def` as it is given them at run time, and the levels of those that are operators. For a step, or
     /// with `true` an `Init`, those that may give a variable a value, or read one that has none yet, are passed as well.
-    fn given_args(&mut self, def: &Def, tree: usize, args: &[ExprId], scope: &Scope<'t>, step: Option<bool>) -> Out<(Vec<NodeId>, Levels)> {
+    /// So are those that read variables where `level`, what `def` has, or an argument has a `\cdot`.
+    fn given_args(
+        &mut self,
+        (def, tree, level): (&Def, usize, u8),
+        args: &[ExprId],
+        scope: &Scope<'t>,
+        step: Option<bool>,
+    ) -> Out<(Vec<NodeId>, Levels)> {
         let t = self.tree(tree);
         if args.len() != def.params.len() {
             return fault(format!("{} arguments for `{}`, which takes {}", args.len(), t.name(def.name), def.params.len()));
         }
+        let composes = self.composes(level, args, scope)?;
         let (mut nodes, mut levels) = (Vec::new(), Vec::new());
         for (p, &e) in def.params.iter().zip(args) {
-            if p.arity == 0 && !self.is_late(e, scope, step)? {
+            let varies = composes && self.level(e, scope)? & LEVEL_VARS != 0;
+            if p.arity == 0 && !varies && !self.is_late(e, scope, step)? {
                 nodes.push(self.expr(e, scope)?);
                 levels.push(None);
                 continue;
             }
-            let (node, level) = self.pass(e, p.arity, scope, step)?;
+            let (node, level) = self.pass(e, p.arity, scope, step, composes)?;
             nodes.push(node);
             levels.push(Some(level));
         }
@@ -2857,7 +2915,8 @@ impl<'t> Compiler<'t> {
     }
 
     /// What `e` stands for as a value to pass to a function, which takes so many arguments, and its level.
-    fn pass(&mut self, e: ExprId, arity: u32, scope: &Scope<'t>, step: Option<bool>) -> Out<(NodeId, u8)> {
+    /// `composes` is whether it may be used in a `\cdot` there.
+    fn pass(&mut self, e: ExprId, arity: u32, scope: &Scope<'t>, step: Option<bool>, composes: bool) -> Out<(NodeId, u8)> {
         let t = self.tree(scope.tree);
         let named = if let Expr::Name(_) = t[e] { self.find(t.word(e), scope) } else { None };
         let bind = match named {
@@ -2877,7 +2936,7 @@ impl<'t> Compiler<'t> {
         let gives = level & if init { LEVEL_VARS } else { PRIMES } != 0;
         let late = self.late;
         self.late |= init;
-        let made = self.passed_body(&bind, arity, scope, init, gives);
+        let made = self.passed_body((&bind, level), arity, scope, (init, gives, composes));
         self.late = late;
         let (op, captured) = made?;
         self.p.passed.push(op);
@@ -2886,14 +2945,25 @@ impl<'t> Compiler<'t> {
     }
 
     /// The function and the step made of an operator to pass, and what they capture.
-    fn passed_body(&mut self, bind: &Bind<'t>, arity: u32, scope: &Scope<'t>, init: bool, steps: bool) -> Out<(PassedOp, Vec<NodeId>)> {
+    fn passed_body(
+        &mut self,
+        (bind, level): (&Bind<'t>, u8),
+        arity: u32,
+        scope: &Scope<'t>,
+        (init, steps, composes): (bool, bool, bool),
+    ) -> Out<(PassedOp, Vec<NodeId>)> {
         let around = self.frame();
+        // Its arguments are one value in all of it.
+        let is_held = level & COMPOSED == 0;
         let func = self.new_func("an operator that is an argument", arity as usize);
         let value = |c: &mut Self| {
             c.enter(arity, CAPTURED);
-            let vals: Vec<NodeId> = (0..arity).map(|i| c.node(Op::Slot(i), &[])).collect();
-            let body = c.called(bind, &vals, scope, true);
-            Ok((body?, c.frames.pop()))
+            let body = c.apart(composes, |c| {
+                let vals: Vec<NodeId> = (0..arity).map(|i| c.node(Op::Slot(i), &[])).collect();
+                c.called(bind, &vals, scope, is_held)
+            });
+            let (body, lets) = body?;
+            Ok((c.let_node(&lets, body), c.frames.pop()))
         };
         // As a value it may never be asked for.
         let (body, frame) = if steps { self.attempt(value) } else { value(self) }.or_else(|e| {
@@ -2919,7 +2989,8 @@ impl<'t> Compiler<'t> {
             self.enter(arity, CAPTURED);
             let nothing = self.given.is_some().then(Vars::default);
             let (given, may) = (std::mem::replace(&mut self.given, nothing), self.may.take());
-            let body = self.called_act(bind, arity, scope, init);
+            let body = self.apart(composes, |c| c.called_act(bind, arity, scope, init, is_held));
+            let body = body.map(|(body, lets)| self.let_act(&lets, body));
             (self.given, self.may) = (given, may);
             let frame = self.frames.pop();
             let body = body?;
@@ -2934,16 +3005,16 @@ impl<'t> Compiler<'t> {
     }
 
     /// Uses an operator as a step, with the first slots for arguments.
-    fn called_act(&mut self, bind: &Bind<'t>, arity: u32, scope: &Scope<'t>, init: bool) -> Out<ActId> {
+    fn called_act(&mut self, bind: &Bind<'t>, arity: u32, scope: &Scope<'t>, init: bool, is_held: bool) -> Out<ActId> {
         let vals: Vec<NodeId> = (0..arity).map(|i| self.node(Op::Slot(i), &[])).collect();
         let opened = match bind {
-            Bind::Op(_) | Bind::Def(_) => self.opened_with(bind, &vals, scope, true)?,
+            Bind::Op(_) | Bind::Def(_) => self.opened_with(bind, &vals, scope, is_held)?,
             _ => None,
         };
         if let Some((Body::Expr(e), inside)) = opened {
             return self.act(e, &inside, init, false);
         }
-        let test = self.called(bind, &vals, scope, true)?;
+        let test = self.called(bind, &vals, scope, is_held)?;
         Ok(self.add_act(Act::Guard(test)))
     }
 
@@ -2954,7 +3025,12 @@ impl<'t> Compiler<'t> {
         }
         // Only the variables of instances have other next values in one `ENABLED` than in another.
         if p.enabled != self.enabled && p.level & PRIMES != 0 && self.p.mapped > 0 {
-            return fault("an argument with primes in an `ENABLED`, in a spec with instances, can't be checked yet");
+            return fault("an argument with primes in an `ENABLED` or a `\\cdot`, in a spec with instances, can't be checked yet");
+        }
+        if p.enabled.now != self.enabled.now && p.level & LEVEL_VARS != 0 && self.p.mapped > 0 {
+            return fault(
+                "an argument that reads variables in a `\\cdot` of an instance, in a step that uses itself, can't be checked yet",
+            );
         }
         Ok(())
     }
@@ -2977,7 +3053,7 @@ impl<'t> Compiler<'t> {
             return self.given_def(&g, args, scope);
         }
         let def = &self.tree(r.scope.tree)[r.def];
-        let (nodes, mut levels) = self.given_args(def, r.scope.tree, args, scope, None)?;
+        let (nodes, mut levels) = self.given_args((def, r.scope.tree, r.level), args, scope, None)?;
         if let Some(m) = itself {
             let m = self.made(&Bind::Itself(m.clone()), scope)?;
             if join(&mut levels, m.levels.as_ref()) {
@@ -2986,7 +3062,7 @@ impl<'t> Compiler<'t> {
         }
         let primed = scope.primed || r.scope.primed;
         let all = levels.iter().flatten().fold(r.level, |all, l| all | l);
-        let enabled = if primed || all & PRIMES != 0 { self.enabled } else { None };
+        let enabled = self.own_in(primed, all);
         let made = self.make(r, r, Some(levels), primed, enabled)?;
         self.recursive_call(&made, nodes)
     }
@@ -3001,7 +3077,8 @@ impl<'t> Compiler<'t> {
     fn given_def(&mut self, g: &Global, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
-        let (nodes, levels) = self.given_args(def, g.tree, args, scope, None)?;
+        let level = self.global_level(g)?;
+        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, None)?;
         let known = (key(g), scope.primed, self.enabled, levels);
         if let Some(&func) = self.given_funcs.get(&known) {
             return Ok(self.node(Op::Call(func), &nodes));
@@ -3011,7 +3088,7 @@ impl<'t> Compiler<'t> {
         self.given_funcs.insert(known, func);
         self.enter(crate::lexer::small(nodes.len()), 0);
         let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: scope.primed };
-        let inside = self.given_params(def, inside, &levels);
+        let inside = self.given_params(def, inside, &levels, level);
         let copying = std::mem::take(&mut self.copying);
         self.given_in.push(key(g));
         let body = self.expr(def.body, &inside);
@@ -3027,7 +3104,8 @@ impl<'t> Compiler<'t> {
     fn given_step(&mut self, g: &Global, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<ActId> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
-        let (nodes, levels) = self.given_args(def, g.tree, args, scope, Some(init))?;
+        let level = self.global_level(g)?;
+        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, Some(init))?;
         let known = (key(g), init, self.enabled, levels);
         if let Some(&func) = self.given_steps.get(&known) {
             return Ok(self.add_act(Act::Call(func, nodes, false)));
@@ -3038,7 +3116,7 @@ impl<'t> Compiler<'t> {
         let levels = known.3.clone();
         self.given_steps.insert(known, func);
         self.enter(count, 0);
-        let inside = self.given_params(def, Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false }, &levels);
+        let inside = self.given_params(def, Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false }, &levels, level);
         let copying = std::mem::replace(&mut self.copying, vec![key(g)]);
         let nothing = self.given.is_some().then(Vars::default);
         let (given, may) = (std::mem::replace(&mut self.given, nothing), self.may.take());
@@ -3052,8 +3130,39 @@ impl<'t> Compiler<'t> {
         Ok(self.add_act(Act::Call(func, nodes, false)))
     }
 
-    /// Whether any of these arguments [is late](Self::is_late).
-    fn any_late(&mut self, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<bool> {
+    /// Whether what has this `level`, or one of its arguments, has a `\cdot`.
+    fn composes(&mut self, mut level: u8, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        for &e in args {
+            level |= self.level(e, scope)?;
+        }
+        Ok(level & COMPOSED != 0)
+    }
+
+    /// Whether any of these arguments may be another value in a `\cdot` of what has this `level`.
+    fn any_varies(&mut self, level: u8, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        if self.composes(level, args, scope)? {
+            for &e in args {
+                if !self.is_operator(e, scope) && self.level(e, scope)? & LEVEL_VARS != 0 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The arguments of an operator that is given at run time: values, so none may be another one in a `\cdot`.
+    fn passed_args(&mut self, p: &Passed, args: &[ExprId], scope: &Scope<'t>) -> Out<Vec<NodeId>> {
+        if p.level & COMPOSED != 0 && self.any_varies(p.level, args, scope)? {
+            return fault(GIVEN);
+        }
+        self.exprs(args.iter().copied(), scope)
+    }
+
+    /// Whether any of these arguments [is late](Self::is_late), or [varies](Self::any_varies).
+    fn any_late(&mut self, level: u8, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<bool> {
+        if self.any_varies(level, args, scope)? {
+            return Ok(true);
+        }
         for &e in args {
             // An operator has no value to be late.
             if !self.is_operator(e, scope) && self.is_late(e, scope, Some(init))? {
@@ -3283,7 +3392,7 @@ impl<'t> Compiler<'t> {
         let primes = self.primes_argument(g, args, scope)?;
         let small = self.copying.len() < COPIES && t.at_most(def.body, SMALL);
         // Nor is an argument's value kept in an `ENABLED` or a prime.
-        let again = (self.enabled.is_some() || scope.primed) && self.any_unsteady(args, scope)?;
+        let again = (self.enabled.enabled || scope.primed) && self.any_unsteady(args, scope)?;
         let copy = takes_operators || (!using_itself && !mentions(t, def.body, name) && (inner || primes || again || small));
         if copy {
             if takes_operators && !inner && self.given_in.contains(&key(g)) {
@@ -3308,15 +3417,17 @@ impl<'t> Compiler<'t> {
             self.copying.pop();
             return Ok(self.let_node(&lets, node?));
         }
-        if inner && mentions(t, def.body, name) {
+        let composes = primes && self.global_level(g)? & COMPOSED != 0;
+        if inner && !composes && mentions(t, def.body, name) {
             let made = self.made_inside(g, scope)?;
             return self.recursive_use(&made, args, scope);
         }
         if inner {
-            return fault(format!("the recursive `{name}` of an instance in a LET can't be checked yet"));
+            let said = format!("the recursive `{name}` of an instance in a LET can't be checked yet");
+            return fault(if composes { AROUND.to_owned() } else { said });
         }
         // Where one of its primes may be of a parameter, that one is refused.
-        if primes && !self.primes_only_variables(g) {
+        if composes || primes && !self.primes_only_variables(g) {
             return self.given_def(g, args, scope);
         }
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
@@ -3606,7 +3717,7 @@ impl<'t> Compiler<'t> {
     fn late(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId, again: bool) -> ActId {
         let all = Vars::first(crate::lexer::small(self.p.vars.len()));
         let few = self.may.as_ref().is_some_and(|may| may.both(&all) != all);
-        if self.enabled.is_some() || self.given.is_none() || few || !again && self.one_way(act) {
+        if self.enabled.gives() || self.given.is_none() || few || !again && self.one_way(act) {
             return act;
         }
         let valued = self.valued.len();
@@ -3715,41 +3826,78 @@ impl<'t> Compiler<'t> {
         })
     }
 
+    /// Has what is compiled next be in an `ENABLED` that is written in `scope`; what it was in before.
+    fn in_enabled(&mut self, scope: &Scope<'t>) -> Own {
+        let own = Own { enabled: true, next: self.maps(scope), ..self.enabled };
+        std::mem::replace(&mut self.enabled, own)
+    }
+
+    /// The instance that `scope` is in, if its variables need values of their own.
+    fn maps(&self, scope: &Scope<'t>) -> Option<usize> {
+        Some(self.instance_of(scope.ctx)).filter(|of| self.mapping.contains(of))
+    }
+
+    /// What a function of this level is made for here: without primes it is the same in each `ENABLED`.
+    fn own_in(&self, primed: bool, level: u8) -> Own {
+        if primed || level & PRIMES != 0 { self.enabled } else { Own { now: self.enabled.now, ..Own::default() } }
+    }
+
     /// `A \cdot B`.
     fn composed(&mut self, a: ExprId, b: ExprId, scope: &Scope<'t>) -> Out<ActId> {
-        if self.enabled.is_some() {
-            return fault("`\\cdot` in an `ENABLED` or in the fairness can't be checked yet");
-        }
-        // What an instance has for a variable goes in before the primes do: the two actions share no names then.
-        if self.in_instance.contains(&scope.ctx) {
-            return fault("`\\cdot` in a module that is instantiated can't be checked yet");
-        }
-        // Its parameters hold what they were given in the first state.
-        if self.frames.len() > 1 {
-            return fault("`\\cdot` in a step that uses itself can't be checked yet");
-        }
         let nothing = self.given.is_some().then(Vars::default);
-        let around = (std::mem::replace(&mut self.given, nothing), self.may.replace(Vars::default()));
-        let one = |c: &mut Self, e, second| {
-            c.composing.push((c.p.nodes.len(), second));
-            let act = c.act(e, scope, false, false);
-            c.composing.pop();
-            act
+        let around = (std::mem::replace(&mut self.given, nothing), self.may.replace(Vars::default()), self.enabled);
+        // The state in the middle gives an instance's variables values, and not what they stand for.
+        let of = self.maps(scope);
+        let one = |c: &mut Self, e, second| -> Out<ActId> {
+            c.enabled = if second { Own { now: of, ..around.2 } } else { Own { next: of, ..around.2 } };
+            let (act, lets) = c.apart_in(second, |c| c.act(e, scope, false, false))?;
+            Ok(c.let_act(&lets, act))
         };
         let both = one(self, a, false).and_then(|a| Ok((a, one(self, b, true)?)));
-        (self.given, self.may) = around;
+        (self.given, self.may, self.enabled) = around;
         let (a, b) = both?;
         Ok(self.add_act(Act::Compose(a, b)))
     }
 
-    /// Refuses, in an action of a `\cdot`, a value from around it that is kept: TLC has the one of the state where it
-    /// was first worked out, and the spec says the one of the state where it is used.
-    fn not_from_around(&self, node: NodeId) -> Out<()> {
-        let other = |&(before, second): &(usize, bool)| {
-            let read = if second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) };
-            (node as usize) < before && read
-        };
-        if self.composing.iter().any(other) { fault(AROUND) } else { Ok(()) }
+    /// Compiles a function's body in its frame. If it `composes`, it may be called again in another state than the values
+    /// from around it are of, so it takes none of those with it. The slots are for a `LET` around it.
+    fn apart<T>(&mut self, composes: bool, f: impl FnOnce(&mut Self) -> Out<T>) -> Out<(T, Vec<u32>)> {
+        if composes { self.apart_in(true, f) } else { Ok((f(self)?, Vec::new())) }
+    }
+
+    fn apart_in<T>(&mut self, second: bool, f: impl FnOnce(&mut Self) -> Out<T>) -> Out<(T, Vec<u32>)> {
+        let (before, frame) = (self.p.nodes.len(), self.frame());
+        self.composing.push(Apart { before, second, frame, again: HashMap::new(), lets: Vec::new() });
+        let done = f(self);
+        let lets = self.composing.pop().map_or_else(Vec::new, |a| a.lets);
+        Ok((done?, lets))
+    }
+
+    /// The innermost part with another state, or other next values, than `node` is of.
+    fn around(&self, node: NodeId) -> Option<usize> {
+        self.composing.iter().rposition(|a| {
+            (node as usize) < a.before && if a.second { !recall::is_constant(&self.p, node) } else { recall::is_of_step(&self.p, node) }
+        })
+    }
+
+    /// The value that `node`, which is kept around the part `i`, has in it: what a name stands for is worked out where it
+    /// is used.
+    fn worked_out_again(&mut self, i: usize, node: NodeId, of: &Closure<'t>) -> Out<NodeId> {
+        // From a function in there it is worked out at each use, as is what isn't the same each time.
+        let keeps = self.composing[i].frame == self.frame() && !self.unsteady[node as usize];
+        if keeps && let Some(&known) = self.composing[i].again.get(&node) {
+            return Ok(known);
+        }
+        let mut now = self.body(of.body, &of.scope)?;
+        if keeps {
+            if !matches!(self.p.nodes[now as usize].op, Op::Const(_) | Op::Slot(_) | Op::Lazy(_) | Op::Var(_) | Op::Prime(_)) {
+                let slot = self.slots(1);
+                self.composing[i].lets.push(slot);
+                now = self.node(Op::Lazy(slot), &[now]);
+            }
+            self.composing[i].again.insert(node, now);
+        }
+        Ok(now)
     }
 
     /// The steps `e` describes, or with `init` its states. On the `spine`, from `Next` through what it
@@ -3765,7 +3913,7 @@ impl<'t> Compiler<'t> {
         let at = (crate::lexer::small(scope.tree), self.tree(scope.tree).at(e));
         let before = std::mem::replace(&mut self.at, at);
         // As in TLC, once each variable has a value the rest is one condition: `x' = 1 /\ (A \/ B)` is one step.
-        let done = self.enabled.is_none() && self.given.as_ref().is_some_and(|g| g.len() == self.p.vars.len());
+        let done = !self.enabled.gives() && self.given.as_ref().is_some_and(|g| g.len() == self.p.vars.len());
         let make = |c: &mut Self| if done { c.guard(e, scope) } else { c.act_here(e, scope, init, spine, apart) };
         let act = self.deeper(make).map_err(|mut err| {
             err.at.get_or_insert(at);
@@ -3945,7 +4093,7 @@ impl<'t> Compiler<'t> {
         }
         let mut bind = self.resolve(inside, scope)?;
         while let Bind::Mapped(_, of, b) = bind {
-            if self.enabled == Some(of) {
+            if self.enabled.next == Some(of) {
                 return Ok(true);
             }
             bind = (*b).clone();
@@ -3996,9 +4144,24 @@ impl<'t> Compiler<'t> {
     fn resolved(&mut self, v: ExprId, scope: &Scope<'t>, out: &mut Vec<ActId>) -> Out<Option<Bind<'t>>> {
         let mut bind = self.resolve(v, scope)?;
         while let Bind::Mapped(next, of, b) = bind {
-            if self.enabled == Some(of) {
+            if self.enabled.next == Some(of) {
                 let now = self.expr(v, scope)?;
                 out.push(self.add_act(Act::Set(next, now)));
+                return Ok(None);
+            }
+            // What it stands for gets the value that it has in the middle.
+            if self.enabled.now == Some(of) {
+                let mut to = (*b).clone();
+                let to = loop {
+                    match to {
+                        Bind::Mapped(next, of, _) if self.enabled.next == Some(of) => break Some(next),
+                        Bind::Mapped(_, _, b) => to = (*b).clone(),
+                        Bind::Var(v) => break Some(v),
+                        _ => break None,
+                    }
+                };
+                let act = if let Some(to) = to { Act::Set(to, self.expr(v, scope)?) } else { Act::Guard(self.unchanged(v, scope)?) };
+                out.push(self.add_act(act));
                 return Ok(None);
             }
             bind = (*b).clone();
@@ -4085,7 +4248,7 @@ impl<'t> Compiler<'t> {
                 Ok(self.let_act(&lets, body))
             }
             Bind::Passed(p) if self.is_step(e, scope, init)? => {
-                let args = self.exprs(args.iter().copied(), scope)?;
+                let args = self.passed_args(&p, args, scope)?;
                 if args.len() != p.arity as usize {
                     return fault(format!("{} arguments for an operator that takes {}", args.len(), p.arity));
                 }
@@ -4094,7 +4257,7 @@ impl<'t> Compiler<'t> {
                 Ok(self.add_act(Act::Passed(of, args)))
             }
             Bind::Again(a) if self.is_step(e, scope, init)? => {
-                if a.levels.is_some() || !self.passes_on(&a.operators, args, scope) || self.any_late(args, scope, init)? {
+                if a.levels.is_some() || !self.passes_on(&a.operators, args, scope) || self.any_late(a.level, args, scope, init)? {
                     return self.act_given(&a.of, a.levels.is_some().then_some(&a), args, scope, init);
                 }
                 if a.frame != self.frame() || a.enabled != self.enabled {
@@ -4112,6 +4275,11 @@ impl<'t> Compiler<'t> {
             Bind::Recursive(r) if self.tree(r.scope.tree)[r.def].fn_bounds.is_empty() && self.is_step(e, scope, init)? => {
                 self.act_recursive(&r, args, scope, init)
             }
+            // In a `\cdot` in a function that is made of it: there it is a step after all.
+            Bind::Itself(m) if !self.composing.is_empty() && self.is_step(e, scope, init)? => match &m.of {
+                Some(r) => self.act_itself(r, args, scope, init),
+                None => self.guard(e, scope),
+            },
             // An argument of an `Init` that may give a variable its value.
             Bind::Lazy(_, node, c) if init && self.reads_variables(node) => {
                 let Body::Expr(inner) = c.body else { return self.guard(e, scope) };
@@ -4125,6 +4293,14 @@ impl<'t> Compiler<'t> {
             }
             _ => self.guard(e, scope),
         }
+    }
+
+    /// A step of what uses itself, in a function that is made of it.
+    fn act_itself(&mut self, r: &Rc<Recursive<'t>>, args: &[ExprId], scope: &Scope<'t>, init: bool) -> Out<ActId> {
+        if self.making.iter().filter(|&&k| k == r.key()).count() > WITHIN_ITSELF {
+            return fault("a recursive definition of a LET is both a step and a condition in itself: that can't be checked yet");
+        }
+        self.act_recursive(r, args, scope, init)
     }
 
     /// Whether `e`, an argument, is an operator that takes arguments.
@@ -4166,10 +4342,12 @@ impl<'t> Compiler<'t> {
         if args.len() != params.len() {
             return fault(format!("{} arguments for `{name}`, which takes {}", args.len(), params.len()));
         }
-        if params.iter().any(|p| p.1 > 0) || self.any_late(args, scope, init)? {
+        let level = self.global_level(g)?;
+        if params.iter().any(|p| p.1 > 0) || self.any_late(level, args, scope, init)? {
             return self.given_step(g, args, scope, init);
         }
         let key = (key(g), init, self.enabled);
+        let is_held = level & COMPOSED == 0;
         let func = if let Some(&f) = self.step_funcs.get(&key) {
             f
         } else {
@@ -4181,7 +4359,7 @@ impl<'t> Compiler<'t> {
             let mut inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
             for (i, &(p, _)) in params.iter().enumerate() {
                 let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
-                inside = inside.with(p, Bind::Held(self.frame(), slot));
+                inside = inside.with(p, held(self.frame(), slot, is_held));
             }
             let copying = std::mem::replace(&mut self.copying, vec![crate::compile::key(g)]);
             // It is used with other variables given each time.
@@ -4204,7 +4382,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(r.scope.tree);
         let def = &t[r.def];
         let name = t.name(def.name);
-        if self.goes_on(r) || self.any_late(args, scope, init)? {
+        if self.goes_on(r) || self.any_late(r.level, args, scope, init)? {
             return self.act_given(r, None, args, scope, init);
         }
         let (given, values) = self.given_operators(r, args, scope)?;
@@ -4217,14 +4395,18 @@ impl<'t> Compiler<'t> {
         let (frame, enabled, level) = (self.frame(), self.enabled, given.level);
         let again = Again { func, frame, enabled, level, operators, levels: None, of: r.clone() };
         let mut inside = if r.own { given.scope.with(name, Bind::Again(Rc::new(again))) } else { given.scope };
-        for (i, &(p, _)) in params(t, def).iter().filter(|p| p.1 == 0).enumerate() {
-            let slot = self.node(Op::Slot(crate::lexer::small(i)), &[]);
-            inside = inside.with(p, Bind::Held(self.frame(), slot));
-        }
+        let composes = level & COMPOSED != 0;
         let nothing = self.given.is_some().then(Vars::default);
         let (before, may) = (std::mem::replace(&mut self.given, nothing), self.may.take());
         self.making.push((r.scope.ctx, r.scope.tree, r.def.number().get()));
-        let body = self.act(def.body, &inside, init, false);
+        let body = self.apart(composes, |c| {
+            for (i, &(p, _)) in params(t, def).iter().filter(|p| p.1 == 0).enumerate() {
+                let slot = c.node(Op::Slot(crate::lexer::small(i)), &[]);
+                inside = inside.with(p, held(c.frame(), slot, !composes));
+            }
+            c.act(def.body, &inside, init, false)
+        });
+        let body = body.map(|(body, lets)| self.let_act(&lets, body));
         self.making.pop();
         (self.given, self.may) = (before, may);
         let frame = self.frames.pop();
@@ -4253,7 +4435,7 @@ impl<'t> Compiler<'t> {
         }
         let t = self.tree(r.scope.tree);
         let def = &t[r.def];
-        let (mut nodes, mut levels) = self.given_args(def, r.scope.tree, args, scope, Some(init))?;
+        let (mut nodes, mut levels) = self.given_args((def, r.scope.tree, r.level), args, scope, Some(init))?;
         if let Some(a) = itself {
             if a.frame != self.frame() || a.enabled != self.enabled {
                 return fault("a recursive definition is used inside another one in its LET: that can't be checked yet");
@@ -4272,10 +4454,13 @@ impl<'t> Compiler<'t> {
         let (frame, enabled, of) = (self.frame(), self.enabled, r.clone());
         let again = Again { func, frame, enabled, level, operators: Vec::new(), levels: Some(levels.clone()), of };
         let inside = if r.own { r.scope.with(name, Bind::Again(Rc::new(again))) } else { r.scope.clone() };
-        let inside = self.given_params(def, inside, &levels);
         let nothing = self.given.is_some().then(Vars::default);
         let (given, may) = (std::mem::replace(&mut self.given, nothing), self.may.take());
-        let body = self.act(def.body, &inside, init, false);
+        let body = self.apart(level & COMPOSED != 0, |c| {
+            let inside = c.given_params(def, inside, &levels, level);
+            c.act(def.body, &inside, init, false)
+        });
+        let body = body.map(|(body, lets)| self.let_act(&lets, body));
         (self.given, self.may) = (given, may);
         let frame = self.frames.pop();
         let body = body?;
@@ -4444,7 +4629,7 @@ impl<'t> Compiler<'t> {
             Expr::Fair(strong, v, a) => {
                 let behind = self.behind(a, scope)?;
                 let whole = self.next == Some(behind);
-                let before = self.enabled.replace(self.instance_of(scope.ctx));
+                let before = self.in_enabled(scope);
                 let enabled = self.root(|c| {
                     let a = c.act(a, scope, false, false)?;
                     let same = c.unchanged(v, scope)?;
@@ -4514,6 +4699,11 @@ fn join(levels: &mut Levels, made: Option<&Levels>) -> bool {
         };
     }
     levels == made
+}
+
+/// What a function's parameter stands for: with `is_held`, what may be another value in the next state.
+fn held<'t>(frame: u32, slot: NodeId, is_held: bool) -> Bind<'t> {
+    if is_held { Bind::Held(frame, slot) } else { Bind::Node(frame, slot) }
 }
 
 /// The arguments that aren't at the places of `operators`.

@@ -141,9 +141,8 @@ pub(crate) struct Worker {
     pub(crate) again: bool,
     /// Whether it takes steps for a simulation, in the order that TLC has them in.
     pub(crate) simulates: bool,
-    /// What `TLCGet("level")` is: how deep the state is that a step is from, and 0 before the first step. None where
-    /// that isn't one number, as in a temporal property.
-    pub(crate) level: Option<u32>,
+    /// What `TLCGet("level")` is: how deep the state is that a step is from, and 0 before the first step.
+    pub(crate) level: u32,
     renaming: Option<Box<Renaming>>,
     /// What is noted for [`Memory`] while something is worked out.
     pub(crate) notes: Notes,
@@ -297,7 +296,7 @@ impl Worker {
             quiet: false,
             again: false,
             simulates: false,
-            level: Some(0),
+            level: 0,
             renaming: None,
             notes: Notes::default(),
             memory: None,
@@ -909,6 +908,20 @@ impl Program {
                 w.wanted = wanted;
                 w.notes.next = noted;
                 w.notes.changes = changes;
+                done?;
+                Val::bool(any)
+            }
+            Op::Composed(a) => {
+                let named = w.named;
+                let wanted = std::mem::take(&mut w.wanted);
+                let given = w.next.iter().filter(|&&v| v != UNSET).count();
+                let mut any = false;
+                let done = self.act::<false>(w, a, None, &mut |w| {
+                    any = w.next.iter().filter(|&&v| v != UNSET).count() == given;
+                    if any { Ok(true) } else { fault("a `\\cdot` is a condition here, and the step gives a variable no value before it") }
+                });
+                w.named = named;
+                w.wanted = wanted;
                 done?;
                 Val::bool(any)
             }
@@ -2588,10 +2601,7 @@ impl Program {
             Lib::TlcGet => {
                 if let Some(name) = vals.as_str(a) {
                     if name == "level" {
-                        let Some(level) = w.level else {
-                            return fault("`TLCGet(\"level\")` in the second action of a `\\cdot` can't be checked");
-                        };
-                        return Ok(vals.int(i32::try_from(level).unwrap_or(i32::MAX)));
+                        return Ok(vals.int(i32::try_from(w.level).unwrap_or(i32::MAX)));
                     }
                     // With this property TLC checks `\cdot`, which is always done here.
                     if name == "-Dtlc2.tool.impl.Tool.cdot" {
@@ -2827,7 +2837,7 @@ impl Program {
             // Said twice: it is the same already, whatever it is.
             Act::Same(var) if !INIT && w.notes.on && w.next[*var as usize] == SAME => self.then::<INIT>(w, rest, found),
             Act::Same(var) => {
-                let v = w.state[*var as usize];
+                let v = self.unmoved(w, *var)?;
                 if w.notes.on {
                     w.notes.read(*var, false, Part::Whole, v);
                 }
@@ -2853,6 +2863,14 @@ impl Program {
         }
     }
 
+    /// The value that `UNCHANGED` gives a variable: in the second action of a `\cdot` it may have none.
+    fn unmoved(&self, w: &Worker, var: u32) -> Out<Val> {
+        match w.state[var as usize] {
+            UNSET => fault(format!("the variable `{}` has no value yet", self.variable(var))),
+            v => Ok(v),
+        }
+    }
+
     /// The step that a use of an operator makes that was passed, or what follows if it only tests and holds.
     fn step_passed<const INIT: bool>(
         &self,
@@ -2875,37 +2893,27 @@ impl Program {
         }
     }
 
-    /// Each step of `b` from each state that a step of `a` leads to. As in TLC, all those of `a` come first.
+    /// Each step of `b` from each state that a step of `a` leads to. As in TLC, all those of `a` come first. What has its
+    /// next value already is where `b` has to lead. A variable that `a` doesn't mention has no value for `b` to read.
     fn compose(&self, w: &mut Worker, a: ActId, b: ActId, rest: Option<&Rest>, found: &mut Found) -> Out<bool> {
-        // TLC would ask what follows in a conjunction of the state between too, and that isn't what the spec says.
-        let mut after = rest;
-        while let Some(r) = after {
-            if !matches!(r.act, Todo::Return(_)) {
-                return fault("`A \\cdot B` with more after it in a conjunction can't be checked yet: put that before it, or in B");
-            }
-            after = r.then;
-        }
-        if w.next.iter().any(|&v| v != UNSET) {
-            return fault("`A \\cdot B` after a part of the step that gives a variable its value can't be checked yet: put that in B");
-        }
         let mut between = Vec::new();
         // What is looked for is where `b` leads.
         let wanted = std::mem::take(&mut w.wanted);
+        let given = std::mem::replace(&mut w.next, vec![UNSET; self.vars.len() + self.mapped as usize]);
         let done = self.act::<false>(w, a, None, &mut |w| {
-            self.whole(&w.next, "the first action of a `\\cdot`")?;
             between.push(w.next.clone());
             Ok(false)
         });
-        w.wanted = wanted;
+        (w.wanted, w.next) = (wanted, given);
         done?;
         let (from, level) = (w.state.clone(), w.level);
         for state in between {
-            (w.state, w.level) = (state, None);
+            (w.state, w.level) = (state, level + 1);
             let stop = self.act::<false>(w, b, None, &mut |w| {
                 let state = std::mem::replace(&mut w.state, from.clone());
                 w.level = level;
                 let stop = self.then::<false>(w, rest, found);
-                (w.state, w.level) = (state, None);
+                (w.state, w.level) = (state, level + 1);
                 stop
             });
             w.state.clone_from(&from);

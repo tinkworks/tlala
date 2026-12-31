@@ -337,7 +337,7 @@ impl Search<'_> {
     /// those of the first thread, as in TLC.
     fn postconditions(&self, w: &mut Worker) -> Out<Option<Wrong>> {
         w.registers.pauses = true;
-        w.level = Some(0);
+        w.level = 0;
         w.state.clear();
         w.state.resize(self.p.vars.len(), UNSET);
         w.next.clone_from(&w.state);
@@ -471,7 +471,7 @@ impl Search<'_> {
             let to = self.states.len();
             depth += 1;
             looked.levels.push(from);
-            (w.level, other.level) = (Some(depth), Some(depth));
+            (w.level, other.level) = (depth, depth);
             for n in from..to {
                 if w.registers.exit {
                     looked.until = Some(n);
@@ -541,7 +541,7 @@ impl Search<'_> {
             (at, new) = self.add_one(w, next, n).map_err(Err)?;
             to.push(at);
             if new {
-                let level = u64::from(w.level.unwrap_or(0)) + 1;
+                let level = u64::from(w.level) + 1;
                 count(w, |c| (c.distinct, c.diameter) = (c.distinct + 1, c.diameter.max(level)));
             }
         }
@@ -608,7 +608,7 @@ impl Search<'_> {
 
     /// Takes states of a level until none is left.
     fn level(&self, w: &mut Worker, depth: u32, me: usize, work: &[Work], made: &[Mutex<Vec<(u32, u32)>>]) {
-        w.level = Some(depth);
+        w.level = depth;
         let mut state = Vec::new();
         let mut path = Path::default();
         let mut generated = 0;
@@ -838,7 +838,7 @@ impl Search<'_> {
         let Some(next) = self.next.filter(|_| !self.p.symmetry.is_empty() && self.p.view.is_none()) else { return states };
         let mut out: Vec<Vec<Val>> = Vec::new();
         for (depth, state) in states.into_iter().enumerate() {
-            w.level = Some(small(depth));
+            w.level = small(depth);
             let mut real = state.clone();
             if let (Some(before), Ok(least)) = (out.last(), self.p.stands_for(w, &state)) {
                 w.state.clone_from(before);
@@ -879,13 +879,13 @@ pub(crate) fn explain(p: &Program, w: &mut Worker, states: &[Vec<Val>], depths: 
     for (i, state) in states.iter().enumerate() {
         let action = match (i.checked_sub(1), p.next) {
             (Some(before), Some(next)) => {
-                w.level = Some(depths[before]);
+                w.level = depths[before];
                 action(p, w, next, states[before].clone(), state)
             }
             _ => "Initial predicate".to_owned(),
         };
         let next = states.get(i + 1).unwrap_or(state);
-        w.level = Some(small(i) + 1);
+        w.level = small(i) + 1;
         out.push((action, shown(p, w, state, next)));
     }
     out
