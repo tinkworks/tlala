@@ -198,6 +198,17 @@ fn a_composition_is_a_step_to_a_state_and_one_from_it() {
             middle("m = (x + 1) % 4 /\\ n = y", "x' = (m * m + m) % 4 /\\ y' = n"),
         ),
         ("(ENABLED (Up \\cdot (x = 3 /\\ Up))) /\\ Turn", "(x = 2 /\\ W(x, y, x', y'))".to_owned()),
+        // A function that is first used in the second action has its domain of this state again after it, and in what is beside it.
+        (
+            "LET d == 0..x f[i \\in d] == IF i = 0 THEN 0 ELSE f[i - 1] + 1 \
+             IN (Up \\cdot (f[0] = 0 /\\ x' = x)) /\\ y' = IF x + 1 \\in DOMAIN f THEN 1 ELSE 0",
+            "(x' = (x + 1) % 4 /\\ y' = 0)".to_owned(),
+        ),
+        (
+            "LET d == 0..x f[i \\in d] == IF i = 0 THEN 0 ELSE f[i - 1] + 1 \
+             IN (Up \\cdot (f[0] = 0 /\\ Up)) \\/ (x' = x /\\ y' = IF x + 1 \\in DOMAIN f THEN 1 ELSE 0)",
+            "((x' = (x + 2) % 4 /\\ y' = y) \\/ (x' = x /\\ y' = 0))".to_owned(),
+        ),
     ] {
         let module = format!(
             "---- MODULE M ----\nEXTENDS Integers\nVARIABLES x, y\n\

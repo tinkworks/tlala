@@ -89,6 +89,7 @@ impl Own {
 
 /// A part whose state isn't the one around it, or that is a function which is used in such a part.
 struct Apart {
+    id: u32,
     /// How many nodes there were before it.
     before: usize,
     /// Whether it has another state, and not only other next values.
@@ -139,6 +140,8 @@ struct Made<'t> {
     captured: Option<Vec<NodeId>>,
     /// The frame that what it captures and its domain are nodes of.
     around: u32,
+    /// The innermost part of a `\cdot` that those were worked out in: after it, they may be of its state.
+    part: Option<u32>,
     /// For a function, the node of its domain.
     domain: Option<NodeId>,
     /// Whether it is of the next state.
@@ -2743,6 +2746,7 @@ impl<'t> Compiler<'t> {
             m.primed == primed
                 && m.enabled == enabled
                 && self.frames.iter().any(|f| f.id == m.around)
+                && m.part.is_none_or(|part| self.composing.iter().any(|a| a.id == part))
                 && kept.all(|&n| self.around(n).is_none())
         };
         if let Some(m) = r.made.borrow().iter().find(fits) {
@@ -2765,11 +2769,11 @@ impl<'t> Compiler<'t> {
         let level = in_scope(r.level | levels.iter().flatten().flatten().fold(0, |all, l| all | l), scope);
         let func = self.new_func(name, if def.fn_bounds.is_empty() { def.params.len() - r.operators.len() } else { 1 });
         let domain = if def.fn_bounds.is_empty() { None } else { Some(self.domain(def, scope)?) };
-        let around = self.frame();
+        let (around, part) = (self.frame(), self.composing.last().map(|a| a.id));
         self.enter(self.p.funcs[func as usize].params, CAPTURED);
         let operators: Vec<_> = r.operators.iter().map(|&(i, p)| (i, p.to_owned())).collect();
         let (frame, of) = (self.frame(), Some(of.clone()));
-        let made = Made { func, frame, captured: None, around, domain, primed, enabled, level, operators, levels, of };
+        let made = Made { func, frame, captured: None, around, part, domain, primed, enabled, level, operators, levels, of };
         // Inside, the function's domain is worked out again where it is asked for.
         let itself = Bind::Itself(Rc::new(Made {
             domain: None,
@@ -3342,6 +3346,7 @@ impl<'t> Compiler<'t> {
             frame: around,
             captured: Some(Vec::new()),
             around,
+            part: None,
             domain,
             primed,
             enabled,
@@ -3875,7 +3880,9 @@ impl<'t> Compiler<'t> {
 
     fn apart_in<T>(&mut self, second: bool, f: impl FnOnce(&mut Self) -> Out<T>) -> Out<(T, Vec<u32>)> {
         let (before, frame) = (self.p.nodes.len(), self.frame());
-        self.composing.push(Apart { before, second, frame, again: HashMap::new(), lets: Vec::new() });
+        // No frame has the same number.
+        self.frame_ids += 1;
+        self.composing.push(Apart { id: self.frame_ids, before, second, frame, again: HashMap::new(), lets: Vec::new() });
         let done = f(self);
         let lets = self.composing.pop().map_or_else(Vec::new, |a| a.lets);
         Ok((done?, lets))
