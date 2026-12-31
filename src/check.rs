@@ -115,8 +115,8 @@ struct Batch {
     steps: Vec<Step>,
     /// The keys of the states the steps lead to.
     keys: Vec<Key>,
-    /// Their tags in the table of states.
-    tags: Vec<u64>,
+    /// Their hashes.
+    hashes: Vec<u64>,
     /// The values of those that something is asked of before they are looked up, one after the other.
     vals: Vec<Val>,
     /// Steps to new states, and the numbers of these.
@@ -244,7 +244,7 @@ fn run(p: &Program, options: &Options, tell: &mut Tell) -> Report {
         p,
         next: p.next,
         deadlock: options.deadlock,
-        states: States::new(&order, p.view.is_some()),
+        states: States::new(&order, p.view.is_some(), threads),
         generated: AtomicU64::new(0),
         stop: AtomicBool::new(false),
         found: Mutex::new(None),
@@ -902,7 +902,7 @@ impl Search<'_> {
         let vars = self.p.vars.len();
         let matters = memory.matters(&[Kind::Invariant]);
         let keys = self.states.room(batch.keys.len());
-        std::hint::black_box(self.states.touch(&keys, &batch.keys, &mut batch.tags));
+        std::hint::black_box(self.states.touch(&keys, &batch.keys, &mut batch.hashes));
         let mut known = 0;
         let mut path = Path::default();
         for f in 0..batch.from.len() {
@@ -914,7 +914,7 @@ impl Search<'_> {
                 let (at, new) = if step.in_model {
                     let (key, block) = (batch.keys[i], Some(&mut batch.block));
                     let (at, new) = match step.view {
-                        None => self.states.add_tagged(&keys, (key, batch.tags[i]), n, None, block),
+                        None => self.states.add_hashed(&keys, (key, batch.hashes[i]), n, None, block),
                         view => self.states.add(&keys, key, n, view, block),
                     };
                     if self.steps.is_some() {
