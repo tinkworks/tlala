@@ -1255,23 +1255,37 @@ fn modules_are_found_in_a_library() {
     assert!(none.0 == Some(3) && none.1.contains("three: `--library` takes a folder"), "{}", none.1);
 }
 
-/// TLC's answer depends there on which of the states with one view it found first, or is wrong.
+/// The search goes on from one state of those with one view, so what only the others reach is never seen: TLC passes
+/// the properties here that the specs break.
 #[test]
-fn a_view_that_hides_what_a_property_reads_is_refused() {
-    for (init, next, property, says) in [
-        ("x = 0", "x' = 1 - x", "[]<>(x = 1)", "makes one state of two that"),
-        // No step leads to the initial state that isn't kept.
-        ("x \\in {0, 1}", "x' = x", "<>(x = 0)", "makes one state of two that"),
-        ("x = 1 \\/ x = 0", "x' = x", "<>(x = 0)", "makes one state of two that"),
-        ("x = 0", "x' \\in 0..2", "[]<><<x' = 1>>_x", "makes one step of two that"),
-        ("x = 0", "x' = 1 - x", "[]<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
+fn a_view_that_makes_one_state_of_two_is_refused_with_a_temporal_property() {
+    for (init, next, view, property) in [
+        ("x = 0 /\\ y = 0", "x' = 1 - x /\\ y' = y", "0", "[]<>(x = 1)"),
+        // No step leads to the initial state that isn't kept, though the property says the same of both.
+        ("x = 0 /\\ y \\in 0..2", "x' = 1 - x /\\ y' = y", "x", "<>(x = 0)"),
+        // The two states say the same, and only what comes after the one that isn't kept breaks it.
+        ("x = 0 /\\ y = 0", "x' = x /\\ y < 3 /\\ y' = y + 1", "x", "[]<>(y < 2)"),
+        ("x = 0 /\\ y = 0", "x' = (IF x < 3 THEN x + 1 ELSE 3) /\\ y' = 1 - y", "y", "<>[](x < 3)"),
     ] {
-        let spec =
-            format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == {init}\nNext == {next}\nV == 0\nP == {property}\n====\n");
-        let out = check_text("view", &spec, "INIT Init\nNEXT Next\nVIEW V\nPROPERTY P\n");
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == {init}\nNext == {next}\nV == {view}\nP == {property}\n====\n"
+        );
+        let out = check_text("view", &spec, "INIT Init\nNEXT Next\nVIEW V\nPROPERTY P\nCHECK_DEADLOCK FALSE\n");
         let said = text(&out);
-        assert_eq!(out.status.code(), Some(5), "{init}, {property}: {said}");
-        assert!(said.contains(says), "{init}, {property}: {said}");
+        assert_eq!(out.status.code(), Some(5), "{property}: {said}");
+        assert!(said.contains("the `VIEW` makes one state of two"), "{property}: {said}");
+    }
+}
+
+/// A `VIEW` with which no two states are one is checked as without it.
+#[test]
+fn a_view_that_tells_all_states_apart_is_checked_with_a_temporal_property() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nNext == x' = 1 - x /\\ y' = y\n\
+                V == <<y, x>>\nP == []<>(x = 1)\nQ == <>[](x = 1)\n====\n";
+    for property in ["P", "Q"] {
+        let config = format!("INIT Init\nNEXT Next\nVIEW V\nPROPERTY {property}\n");
+        let out = check_text("view-apart", spec, &config);
+        assert_eq!(out.status.code(), Some(13), "{property}: {}", text(&out));
     }
 }
 
@@ -1285,15 +1299,6 @@ fn a_view_with_a_symmetry_needs_to_know_every_name() {
     let said = text(&out);
     assert_eq!(out.status.code(), Some(5), "{said}");
     assert!(said.contains("in a spec that uses `TLAPS`"), "{said}");
-}
-
-/// Two initial states with one view are fine where nothing that is checked tells them apart.
-#[test]
-fn a_view_may_make_one_of_initial_states_that_say_the_same() {
-    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y \\in 0..2\nNext == x' = 1 - x /\\ y' = y\nV == x\nP == <>(x = 0)\n====\n";
-    let out = check_text("view-initial", spec, "INIT Init\nNEXT Next\nVIEW V\nPROPERTY P\n");
-    let said = text(&out);
-    assert_eq!((out.status.code(), distinct(&said).as_deref()), (Some(0), Some("2")), "{said}");
 }
 
 /// The steps are worked out again for a temporal property with a `VIEW`.
