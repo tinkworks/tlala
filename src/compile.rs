@@ -13,7 +13,7 @@ use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::{Tok, small};
 use crate::modules::{Builtin, Source, coded, in_code, in_order, names_changers, standard};
-use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, StepFunc, Temporal};
+use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
 use crate::vars::Vars;
@@ -522,6 +522,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         tests: HashMap::new(),
         acts: Vec::new(),
         apart: HashSet::new(),
+        starts: HashMap::new(),
+        defined: HashMap::new(),
         memos: Vec::new(),
         kept_as: Vec::new(),
         once: Vec::new(),
@@ -631,6 +633,7 @@ impl<'t> Compiler<'t> {
         &self.sources[tree].tree
     }
 
+    #[expect(clippy::too_many_lines, reason = "one part of the config after the other")]
     fn all(&mut self) -> Out<()> {
         let config = self.config;
         let main = self.tree(0);
@@ -692,7 +695,14 @@ impl<'t> Compiler<'t> {
         self.p.init = self.root(|c| c.one_by_one(&init, true))?;
         if let Some((e, s)) = next.first() {
             self.next = Some(self.behind(*e, s)?);
-            self.p.next = Some(self.root(|c| c.act_in(*e, s, false, true, Some(Vec::new())))?);
+            let named = match &config.next {
+                Some((name, line)) => Some(self.asked_for(name, *line, &scope)?),
+                None => None,
+            };
+            self.p.next = Some(self.root(|c| {
+                let act = c.act_in(*e, s, false, true, Some(Vec::new()))?;
+                Ok(named.map_or(act, |g| c.named_act(&g, Vec::new(), act, true)))
+            })?);
         }
 
         self.given = None;
@@ -859,6 +869,13 @@ impl<'t> Compiler<'t> {
 
     /// The body of a definition without parameters that the config names, and where it is.
     fn asked(&mut self, name: &'t str, line: usize, scope: &Scope<'t>) -> Out<(ExprId, Scope<'t>)> {
+        let g = self.asked_for(name, line, scope)?;
+        let body = self.tree(g.tree)[g.def].body;
+        Ok((body, Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false }))
+    }
+
+    /// The same definition itself.
+    fn asked_for(&mut self, name: &'t str, line: usize, scope: &Scope<'t>) -> Out<Rc<Global>> {
         // As in TLC, a line that names a module says nothing of what the config asks for.
         let own = |name: &str| self.ctxs[scope.ctx].get(name).map(|n| (&n.own, n.bind.clone()));
         let bind = match own(name) {
@@ -873,7 +890,7 @@ impl<'t> Compiler<'t> {
             Some(Bind::Def(g)) => {
                 let def = &self.tree(g.tree)[g.def];
                 if def.params.is_empty() && def.fn_bounds.is_empty() {
-                    return Ok((def.body, Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false }));
+                    return Ok(g);
                 }
                 fault(format!("the config's line {line} names `{name}`, which takes arguments"))
             }
@@ -3985,6 +4002,24 @@ impl<'t> Compiler<'t> {
         crate::lexer::small(self.p.acts.len() - 1)
     }
 
+    fn start(&self, e: ExprId, tree: usize) -> Start {
+        let t = self.tree(tree);
+        Start { tree: crate::lexer::small(tree), from: t.start(e), at: t.at(e) }
+    }
+
+    /// `body` as an action that has the name of the definition `g`; whether TLC goes into it where it takes `Next` apart.
+    fn named_act(&mut self, g: &Global, shown: Vec<(String, NodeId)>, body: ActId, is_apart: bool) -> ActId {
+        let t = self.tree(g.tree);
+        let def = &t[g.def];
+        let places = ((crate::lexer::small(g.tree), def.at), self.start(def.body, g.tree));
+        let act = self.add_act(Act::Named(t.name(def.name).to_owned(), shown, body));
+        self.p.defined.insert(act, places);
+        if is_apart {
+            self.p.apart.insert(act);
+        }
+        act
+    }
+
     fn all_of(&mut self, all: Vec<ActId>) -> ActId {
         if let [one] = all[..] { one } else { self.add_act(Act::All(all)) }
     }
@@ -4262,6 +4297,11 @@ impl<'t> Compiler<'t> {
             err
         })?;
         self.at = before;
+        if spine {
+            let start = self.start(e, scope.tree);
+            // A definition's use, a `LET` or a label may be no action of its own: then the one inside it has its own start.
+            self.p.starts.entry(act).or_insert(start);
+        }
         Ok(act)
     }
 
@@ -4301,10 +4341,13 @@ impl<'t> Compiler<'t> {
                     }
                 }
                 let is_apart = apart.is_some();
+                let start = self.start(body, scope.tree);
                 let body = self.act_in(body, &inside, init, spine, apart)?;
                 let body = self.guarded(&bounds, first, scope, body);
                 let act = self.add_act(Act::Exists(first, sets, body));
                 if is_apart {
+                    // With a tuple to take apart, the body is behind a guard.
+                    self.p.starts.entry(body).or_insert(start);
                     self.p.apart.insert(act);
                 }
                 Ok(act)
@@ -4521,6 +4564,7 @@ impl<'t> Compiler<'t> {
     }
 
     /// The use `e` of what `of` is, with these arguments.
+    #[expect(clippy::too_many_lines, reason = "an arm for each kind of name")]
     fn act_used(
         &mut self,
         e: ExprId,
@@ -4550,7 +4594,7 @@ impl<'t> Compiler<'t> {
                     let around = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
                     let r = Rc::new(self.recursive(g.def, &around, self.is_its_name(&g))?);
                     let body = self.act_recursive(&r, args, scope, init)?;
-                    return Ok(if spine { self.add_act(Act::Named(name.to_owned(), Vec::new(), body)) } else { body });
+                    return Ok(if spine { self.named_act(&g, Vec::new(), body, false) } else { body });
                 }
                 let c = Closure {
                     params: params(of, def),
@@ -4559,6 +4603,7 @@ impl<'t> Compiler<'t> {
                 };
                 let mut apart = self.constants_apart(apart, args, scope)?;
                 let (inside, lets) = self.arguments(&c, args, scope, init, apart.as_deref())?;
+                let is_apart = apart.is_some();
                 // TLC takes nothing apart in an instance that puts something in place of its module's names.
                 if g.ctx != scope.ctx && self.in_instance.contains(&g.ctx) {
                     apart = None;
@@ -4578,7 +4623,9 @@ impl<'t> Compiler<'t> {
                 self.copying.pop();
                 let mut body = body?;
                 if spine {
-                    body = self.add_act(Act::Named(name.to_owned(), shown, body));
+                    body = self.named_act(&g, shown, body, is_apart);
+                    let start = self.start(e, scope.tree);
+                    self.p.starts.insert(body, start);
                 }
                 Ok(self.let_act(&lets, body))
             }

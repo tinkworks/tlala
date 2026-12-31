@@ -63,7 +63,7 @@ missed by chance.
 | 0 | no error |
 | 1 | a syntax error in the spec or the config, a name that is used twice or isn't known, a wrong number of arguments, or a level error (`x''`, `[](x' = 0)`) |
 | 2 | a wrong command line |
-| 3 | a file that can't be read |
+| 3 | a file that can't be read, or written |
 | 4 | a module tlala doesn't have, or two modules with one name in a file |
 | 5 | something that has no value (`1 \div 0`, `1 = "a"`), or that tlala can't check, which it names |
 | 10, 11, 12, 13 | an assumption or a postcondition, deadlock, an invariant, an action or temporal property: TLC's codes |
@@ -173,7 +173,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 627 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 635 small
 configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 1,045 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
@@ -269,6 +269,50 @@ Refused, by name:
 - An operator with a `\cdot` that is passed to one that uses itself, and is given something there that reads variables.
 - A definition with a `\cdot` that uses itself, of an instance with arguments or in a `LET`, where an argument reads variables and it is used as a
   condition.
+
+### Coverage, state graph, going on
+
+| | |
+|---|---|
+| `--coverage` | how often each action was taken, how many new states it found, and which actions never were: an action that is never taken is often a mistake |
+| `--dump FILE` | each state that is found, in a file |
+| `--dot FILE` | the graph of the states and the steps between them, for [Graphviz](https://graphviz.org/) (`dot -Tsvg FILE`) |
+| `--continue` | goes on after an invariant or an action property that doesn't hold, and shows each state or step that breaks one |
+| `--difftrace` | shows only what has changed of each state of a counterexample but the first |
+
+Of `tests/checks/Reports.cfg`, with some lines left out:
+
+```
+How often each action was taken, and how many new states it found:
+         taken          new  action
+             2            2  Initial states
+            48            8  Up, Reports.tla:9:1
+             0            0  Dead, Reports.tla:14:1
+            15           13  a part of Both, Reports.tla:15:12
+             8            2  a part of Next, Reports.tla:26:12
+             8            2    Set, Reports.tla:18:1
+             0            0    Lost, Reports.tla:19:1
+Never taken: Dead, Lost.
+```
+
+The actions are those that TLC takes `Next` apart into. All but `--difftrace` search on one thread, in the order of TLC with one worker, so that the answer is
+the same each time. `--coverage` and `--difftrace` go with `--simulate` too, the others don't. A file is replaced, but never one that the check reads; if it
+can't be written, the exit code is 3. If something is wrong the files have what was found up to there, and the coverage says so.
+
+`cargo t` holds it to TLC 1.7.4's `-coverage`, `-dump dot,actionlabels`, `-continue` and `-difftrace` on 292 configs (`tests/checks/reports/`).
+Other than there, on purpose:
+
+- `--coverage` counts the steps of actions. TLC also says how often it worked out each expression, which is how TLC goes about it: tlala remembers what it
+  has worked out and doesn't do it again. Where TLC has one action for several definitions, as in `\E m \in msgs : Receive(m) \/ Lose(m)`, the lines below it count each of
+  them. A definition in a `LET` is a part of the one around it.
+- Each step is counted once, so the numbers add up to the states that were generated and found. TLC counts some again: those that it looks for again to show a
+  counterexample, and all with a temporal property. It counts initial states that are the same but for the names (`SYMMETRY`) as new. An action of an instance
+  has the place of its definition, where TLC has that of the `INSTANCE`.
+- The exit code of `--continue` is that of the first error, or of what ended the check: a deadlock, an error, or a property of the first state, which it doesn't go on after, as
+  TLC doesn't. TLC exits 0 after errors that it went on from, and says that there is none.
+- With `--difftrace` the last state is shown as the others are. TLC shows it whole if there are three or more.
+- `--dot` numbers the states as `--dump` does, where TLC has fingerprints, and a step has the name that it has in a counterexample. Two actions that lead from
+  one state to the same are two lines, where a `strict` graph, as TLC's, shows one of them. The options `colorize` and `snapshot` aren't there.
 
 ### TLCGet and TLCSet
 

@@ -6,6 +6,7 @@
 //! one of them is the next. The temporal properties are asked of the states and steps of each behavior once it ends.
 
 use crate::check::{self, Lasso, STACK, Shown, Wrong, broken};
+use crate::coverage::Coverage;
 use crate::eval::{Choice, Counts, Worker};
 use crate::lexer::small;
 use crate::live::{self, Looked, Steps};
@@ -24,6 +25,8 @@ pub(crate) struct Options {
     pub(crate) seed: i64,
     pub(crate) workers: usize,
     pub(crate) deadlock: bool,
+    /// Whether to count how often each action is taken.
+    pub(crate) coverage: bool,
 }
 
 /// The answer to a simulation.
@@ -39,6 +42,7 @@ pub(crate) struct Report {
     pub(crate) behaviors: u64,
     /// Whether `TLCSet("exit", TRUE)` stopped it.
     pub(crate) stopped: bool,
+    pub(crate) coverage: Option<Coverage>,
 }
 
 /// Why a worker stops before it has looked at all of its behaviors.
@@ -107,6 +111,7 @@ struct Simulation<'p> {
     initial: Vec<Vec<Val>>,
     /// `Next` and the actions that it is taken apart into, if the spec has one.
     next: Option<(Root, Vec<Choice>)>,
+    coverage: Option<Coverage>,
     primes: Vec<usize>,
     generated: AtomicU64,
     behaviors: AtomicU64,
@@ -129,6 +134,7 @@ fn run(p: &Program, options: &Options) -> Report {
         options,
         initial: Vec::new(),
         next: None,
+        coverage: None,
         primes: primes(),
         generated: AtomicU64::new(0),
         behaviors: AtomicU64::new(0),
@@ -146,6 +152,7 @@ fn run(p: &Program, options: &Options) -> Report {
         generated: s.generated.load(Ordering::Relaxed),
         behaviors: s.behaviors.load(Ordering::Relaxed),
         stopped: false,
+        coverage: s.coverage.take(),
     };
     let Some((end, states)) = ended else { return report };
     match end {
@@ -206,6 +213,13 @@ impl Simulation<'_> {
         }
         self.initial = all;
         self.next = p.next.map(|next| (next, p.choices(next)));
+        if self.options.coverage {
+            let mut coverage = Coverage::new(p, self.next.as_ref().map_or(&[], |n| &n.1));
+            // Each is the start of a behavior or may be: none is looked for twice.
+            let found = self.initial.len() as u64;
+            coverage.initial = (found, found);
+            self.coverage = Some(coverage);
+        }
         Ok(())
     }
 
@@ -314,6 +328,9 @@ impl Simulation<'_> {
             w.state.extend_from_slice(state);
             self.p.steps_of_choice(w, next, &choices[at], &mut |w| {
                 steps.push(w.next.clone());
+                if let Some(coverage) = &self.coverage {
+                    coverage.count((at, w.named), false);
+                }
                 Ok(false)
             })?;
             if !steps.is_empty() {

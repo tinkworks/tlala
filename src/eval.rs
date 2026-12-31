@@ -166,8 +166,8 @@ pub(crate) struct Registers {
 /// One of the actions of `Next`, with the values of the `\E`s around it by their slots.
 #[derive(Clone)]
 pub(crate) struct Choice {
-    act: ActId,
-    named: ActId,
+    pub(crate) act: ActId,
+    pub(crate) named: ActId,
     slots: Vec<(u32, Val)>,
 }
 
@@ -467,7 +467,7 @@ impl Program {
                 w.put(*slot, UNSET);
                 self.take_apart(w, *body, around, all);
             }
-            Act::Named(_, _, body) => self.take_apart(w, *body, &Choice { named: a, ..around.clone() }, all),
+            Act::Named(_, _, body) if self.apart.contains(&a) => self.take_apart(w, *body, &Choice { named: a, ..around.clone() }, all),
             _ => all.push(Choice { act: a, ..around.clone() }),
         }
     }

@@ -1,0 +1,6 @@
+config	shown
+Reports.bad.cfg	x y z; y
+Reports.live.cfg	x y z; x; x y z
+Reports.loop.cfg	x y z; x; x
+Clock.early.cfg	days hour; hour; hour; days hour
+Clock.settles.cfg	days hour; hour; hour; hour; days hour; hour; hour; hour; days hour; hour; hour; hour

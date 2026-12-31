@@ -6,7 +6,9 @@ mod cbor;
 mod check;
 mod compile;
 mod config;
+mod coverage;
 mod drawn;
+mod dump;
 mod eval;
 mod files;
 mod inputs;
@@ -113,6 +115,8 @@ enum Cmd {
         /// Let the spec run programs with the community modules' `IOExec` and the like. Without it that is an error.
         #[arg(long)]
         allow_exec: bool,
+        #[command(flatten)]
+        reports: Reports,
     },
     /// Check that runs of a program keep to a spec: the first state is one that `Init` allows, and each next one a step of `Next`.
     Trace {
@@ -139,19 +143,69 @@ enum Cmd {
     },
 }
 
+/// What a check says besides its answer: TLC's options of the same names. All but `--difftrace` have it search on one thread, in
+/// TLC's order, so that what they say is the same each time.
+#[derive(clap::Args)]
+struct Reports {
+    /// Say how often each action was taken and how many new states it found, and name those that never were.
+    #[arg(long)]
+    coverage: bool,
+    /// Go on after an invariant or an action property that doesn't hold, and show each state or step that breaks one.
+    #[arg(long = "continue", conflicts_with = "simulate")]
+    goes_on: bool,
+    /// Of each state of a counterexample but the first, show only what has changed.
+    #[arg(long)]
+    difftrace: bool,
+    /// Write each state that is found to a file, which is replaced.
+    #[arg(long, value_name = "FILE", conflicts_with = "simulate")]
+    dump: Option<PathBuf>,
+    /// Write the graph of the states and the steps between them to a file, which is replaced, in the language of Graphviz.
+    #[arg(long, value_name = "FILE", conflicts_with = "simulate")]
+    dot: Option<PathBuf>,
+}
+
+impl Reports {
+    /// Makes the files that are asked for, or says why not and gives the exit code. None may be a file that the check reads.
+    fn files(&self, loaded: &Loaded, config: &Path) -> Result<dump::Dump, u8> {
+        let mut read: Vec<PathBuf> = loaded.sources.iter().map(|s| s.path.clone()).chain([config.to_owned()]).collect();
+        let mut make = |path: &Option<PathBuf>| -> Result<Option<(PathBuf, std::io::BufWriter<std::fs::File>)>, u8> {
+            let Some(path) = path else { return Ok(None) };
+            let same = |other: &PathBuf| std::fs::canonicalize(path).is_ok_and(|p| std::fs::canonicalize(other).is_ok_and(|o| o == p));
+            if read.iter().any(same) {
+                eprintln!("{}: not written over: the check reads it, or it is asked for twice", path.display());
+                return Err(USAGE);
+            }
+            let file = std::fs::File::create(path).map_err(|e| {
+                eprintln!("{}: {e}", path.display());
+                UNREADABLE
+            })?;
+            read.push(path.clone());
+            Ok(Some((path.clone(), std::io::BufWriter::new(file))))
+        };
+        Ok(dump::Dump::new(make(&self.dump)?, make(&self.dot)?))
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
         Cmd::Translate { spec } => translate_one(&spec),
-        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec } => {
+        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec, reports } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             if let Some(behaviors) = simulate {
                 let seed = seed.unwrap_or_else(any_seed);
-                let options = simulate::Options { behaviors, depth, seed, workers: workers.unwrap_or(1).max(1), deadlock: !no_deadlock };
-                return ExitCode::from(simulate_one(&spec, &config, options, &library, allow_exec));
+                let options = simulate::Options {
+                    behaviors,
+                    depth,
+                    seed,
+                    workers: workers.unwrap_or(1).max(1),
+                    deadlock: !no_deadlock,
+                    coverage: reports.coverage,
+                };
+                return ExitCode::from(simulate_one(&spec, &config, options, &library, allow_exec, reports.difftrace));
             }
-            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec)
+            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec, &reports)
         }
         Cmd::Trace { spec, runs, config, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
@@ -448,7 +502,15 @@ fn hidden(mut vars: Vec<(String, String)>, msg: &str) -> String {
 }
 
 /// Checks one spec and prints the answer as TLC does; returns its exit code.
-fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, library: &[PathBuf], allow_exec: bool) -> u8 {
+fn check_one(
+    spec: &Path,
+    config: &Path,
+    workers: usize,
+    no_deadlock: bool,
+    library: &[PathBuf],
+    allow_exec: bool,
+    reports: &Reports,
+) -> u8 {
     let started = std::time::Instant::now();
     let mut deadlock = true;
     let loaded = Loaded::new(spec, config, library, |c| {
@@ -467,16 +529,36 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
         let why = if p.temporal.is_empty() { "the specification has a `\\EE`" } else { "there is a temporal property" };
         eprintln!("{}:{line}: note: `{name}` isn't used, as {why}", config.display());
     }
-    let report = check::check(p, &check::Options { workers, deadlock });
+    if p.no_behavior && (reports.coverage || reports.goes_on || reports.dump.is_some() || reports.dot.is_some()) {
+        eprintln!("{}: it names no behavior, so there is no state or action to report on", config.display());
+        return EVALUATION;
+    }
+    let dump = match reports.files(&loaded, config) {
+        Ok(dump) => dump,
+        Err(code) => return code,
+    };
+    let options = check::Options { workers, deadlock, coverage: reports.coverage, goes_on: reports.goes_on, dump: dump.into() };
+    let report = check::check(p, &options, &mut |wrong, trace| {
+        answer(Some(wrong));
+        print_trace(trace, None, reports.difftrace);
+    });
+    if let Some((path, e)) = &report.unwritten {
+        eprintln!("{}: {e}", path.display());
+        return UNREADABLE;
+    }
     let code = if let Some(fault) = &report.fault {
         println!("Error: {}", loaded.show(fault));
         EVALUATION
     } else if let (None, Some(left)) = (&report.wrong, report.left) {
         println!(
-            "Model checking stopped by TLCSet(\"exit\", TRUE). No error has been found up to there: {} of the states found {} left on the queue.",
+            "Model checking stopped by TLCSet(\"exit\", TRUE). {}: {} of the states found {} left on the queue.",
+            if report.passed_over.is_empty() { "No error has been found up to there" } else { "It didn't come to the end" },
             check::grouped(left),
             if left == 1 { "was" } else { "were" }
         );
+        0
+    } else if report.wrong.is_none() && !report.passed_over.is_empty() {
+        println!("Model checking completed.");
         0
     } else {
         answer(report.wrong.as_ref())
@@ -484,8 +566,20 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     if code == 0 {
         println!("{}", checked(p));
     }
-    print_rest(&report);
-    let workers = if recall::is_in_order(p) { 1 } else { workers };
+    print_rest(&report, reports.difftrace);
+    if let Some(coverage) = &report.coverage {
+        let whole = report.wrong.is_none() && report.fault.is_none() && report.left.is_none();
+        print_coverage(&loaded, coverage, true, whole);
+    }
+    // What stopped the check says how it ends, and else the first thing that was wrong.
+    let code = match report.passed_over.first() {
+        Some(first) => {
+            println!("{}", passed_over(&report.passed_over));
+            if code == 0 { said_of(first).0 } else { code }
+        }
+        None => code,
+    };
+    let workers = if options.is_in_order() || recall::is_in_order(p) { 1 } else { workers };
     println!("Finished in {:.2} s with {workers} workers.", started.elapsed().as_secs_f64());
     code
 }
@@ -497,7 +591,14 @@ fn any_seed() -> i64 {
 }
 
 /// Looks at random behaviors of one spec and prints the answer; returns its exit code.
-fn simulate_one(spec: &Path, config: &Path, mut options: simulate::Options, library: &[PathBuf], allow_exec: bool) -> u8 {
+fn simulate_one(
+    spec: &Path,
+    config: &Path,
+    mut options: simulate::Options,
+    library: &[PathBuf],
+    allow_exec: bool,
+    only_changes: bool,
+) -> u8 {
     let started = std::time::Instant::now();
     let mut unasked = Vec::new();
     let loaded = Loaded::new(spec, config, library, |c| {
@@ -527,7 +628,10 @@ fn simulate_one(spec: &Path, config: &Path, mut options: simulate::Options, libr
         println!("{}", checked(&loaded.p));
         0
     };
-    print_trace(&report.trace, report.lasso);
+    print_trace(&report.trace, report.lasso, only_changes);
+    if let Some(coverage) = &report.coverage {
+        print_coverage(&loaded, coverage, false, true);
+    }
     let s = |n: u64| if n == 1 { "" } else { "s" };
     println!(
         "{} state{} generated, {} random behavior{} of at most {} state{} looked at to the end.",
@@ -670,16 +774,76 @@ fn trace_one(loaded: &Loaded, run: &Path) -> u8 {
 fn answer(wrong: Option<&check::Wrong>) -> u8 {
     let (code, text) = match wrong {
         None => (0, "Model checking completed. No error has been found.".to_owned()),
-        Some(check::Wrong::Assumption(i)) => (10, format!("Error: assumption {} is false.", i + 1)),
-        Some(check::Wrong::Postcondition(name)) => (10, format!("Error: Postcondition {name} is false.")),
-        Some(check::Wrong::Deadlock) => (11, "Error: Deadlock reached.".to_owned()),
-        Some(check::Wrong::Invariant(name)) => (12, format!("Error: Invariant {name} is violated.")),
-        Some(check::Wrong::First(name)) => (13, format!("Error: Property {name} is violated by the initial state.")),
-        Some(check::Wrong::Temporal(name)) => (13, format!("Error: Temporal property {name} is violated.")),
-        Some(check::Wrong::Step(name)) => (13, format!("Error: Action property {name} is violated.")),
+        Some(wrong) => said_of(wrong),
     };
     println!("{text}");
     code
+}
+
+/// The exit code for what is wrong, and what is said of it.
+fn said_of(wrong: &check::Wrong) -> (u8, String) {
+    match wrong {
+        check::Wrong::Assumption(i) => (10, format!("Error: assumption {} is false.", i + 1)),
+        check::Wrong::Postcondition(name) => (10, format!("Error: Postcondition {name} is false.")),
+        check::Wrong::Deadlock => (11, "Error: Deadlock reached.".to_owned()),
+        check::Wrong::Invariant(name) => (12, format!("Error: Invariant {name} is violated.")),
+        check::Wrong::First(name) => (13, format!("Error: Property {name} is violated by the initial state.")),
+        check::Wrong::Temporal(name) => (13, format!("Error: Temporal property {name} is violated.")),
+        check::Wrong::Step(name) => (13, format!("Error: Action property {name} is violated.")),
+    }
+}
+
+/// How often each thing was wrong that the check went on after, in the order in which they were found.
+fn passed_over(all: &[check::Wrong]) -> String {
+    let mut each: Vec<(&check::Wrong, u64)> = Vec::new();
+    for wrong in all {
+        match each.iter_mut().find(|e| e.0 == wrong) {
+            Some(known) => known.1 += 1,
+            None => each.push((wrong, 1)),
+        }
+    }
+    let times = |n: u64| if n == 1 { "once".to_owned() } else { format!("{} times", check::grouped(n)) };
+    let said: Vec<String> = each
+        .into_iter()
+        .filter_map(|(wrong, n)| match wrong {
+            check::Wrong::Invariant(name) | check::Wrong::Step(name) => Some(format!("{name} {}", times(n))),
+            _ => None,
+        })
+        .collect();
+    format!("The check went on after errors. Violated: {}.", said.join(", "))
+}
+
+/// Prints how often each action was taken, and which never were.
+fn print_coverage(loaded: &Loaded, coverage: &coverage::Coverage, new: bool, whole: bool) {
+    let place = |row: &coverage::Row| {
+        row.at.map(|(source, at)| {
+            let s = &loaded.sources[source as usize];
+            let (line, col) = s.tree.place(at);
+            format!("{}:{line}:{col}", s.path.display())
+        })
+    };
+    let line = |taken: u64, found: u64, what: &str| {
+        let found = if new { format!(" {:>12}", check::grouped(found)) } else { String::new() };
+        println!("{:>14}{found}  {what}", check::grouped(taken));
+    };
+    println!("How often each action was taken{}:", if new { ", and how many new states it found" } else { "" });
+    println!("{:>14}{}  action", "taken", if new { format!(" {:>12}", "new") } else { String::new() });
+    line(coverage.initial.0, coverage.initial.1, "Initial states");
+    for (depth, row) in coverage.in_order() {
+        let part = if row.is_part { "a part of " } else { "" };
+        let at = place(row).map_or_else(String::new, |at| format!(", {at}"));
+        line(row.taken(), row.found(), &format!("{}{part}{}{at}", "  ".repeat(depth), row.name));
+    }
+    let never: Vec<String> = coverage
+        .never()
+        .map(|row| match place(row) {
+            Some(at) if row.is_part => format!("a part of {} ({at})", row.name),
+            _ => row.name.clone(),
+        })
+        .collect();
+    if !never.is_empty() {
+        println!("{}: {}.", if whole { "Never taken" } else { "Not taken up to there" }, never.join(", "));
+    }
 }
 
 /// How many of the config's names were checked, by kind, so that a run that checked nothing can be told from one that
@@ -697,12 +861,14 @@ fn checked(p: &program::Program) -> String {
     if said.is_empty() { "Checked no invariant and no property.".to_owned() } else { format!("Checked {}.", said.join(", ")) }
 }
 
-/// Prints the behavior that shows what is wrong.
-fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>) {
+/// Prints the behavior that shows what is wrong:
+/// with `only_changes`, a state after the first without what is as before.
+fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>, only_changes: bool) {
     for (i, (action, state)) in trace.iter().enumerate() {
         println!("State {}: <{action}>", i + 1);
-        for (name, value) in state {
-            println!("/\\ {name} = {value}");
+        let before = i.checked_sub(1).filter(|_| only_changes).map(|before| &trace[before].1);
+        for shown in state.iter().filter(|s| before.is_none_or(|b| !b.contains(s))) {
+            println!("/\\ {} = {}", shown.0, shown.1);
         }
         println!();
     }
@@ -714,8 +880,8 @@ fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>) {
 }
 
 /// Prints the behavior that shows what is wrong, and how much was looked at.
-fn print_rest(report: &check::Report) {
-    print_trace(&report.trace, report.lasso);
+fn print_rest(report: &check::Report, only_changes: bool) {
+    print_trace(&report.trace, report.lasso, only_changes);
     println!(
         "{} states generated, {} distinct states found.",
         check::grouped(report.generated),

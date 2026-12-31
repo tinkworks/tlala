@@ -228,6 +228,14 @@ impl Tree {
         self.nodes[index(e.0)].at
     }
 
+    /// The byte an expression starts at, but for parentheses around it, which the tree doesn't have.
+    pub(crate) fn start(&self, mut e: ExprId) -> u32 {
+        while let Expr::Infix(_, first, _) | Expr::Postfix(_, first) | Expr::Prime(first) = self[e] {
+            e = first;
+        }
+        self.at(e)
+    }
+
     pub(crate) fn text(&self, span: Span) -> &str {
         span.of(&self.src)
     }
