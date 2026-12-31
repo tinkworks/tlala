@@ -52,8 +52,8 @@ enum Bind<'t> {
     /// An operator of the language, given as an argument: `F(\cup)`.
     Symbol(Tok),
     Def(Rc<Global>),
-    /// `I == INSTANCE M WITH ...`.
-    Instance(Rc<Closure<'t>>),
+    /// `I == INSTANCE M WITH ...`, and what unnamed instances have of the same name.
+    Instance(Rc<[Part<'t>]>),
     /// What a config has in place of a definition: a name of the spec's module.
     Other(&'t str),
     /// What a `LET` defines, before that is read.
@@ -186,6 +186,24 @@ struct Closure<'t> {
     scope: Scope<'t>,
 }
 
+/// One of the instances that share a name. SANY has the names `I!Op` of each, not `I`, and the first of two counts.
+#[derive(Clone)]
+struct Part<'t> {
+    of: Rc<Closure<'t>>,
+    /// Those of its names that none before it has, or nothing where it has them all.
+    names: Option<Rc<HashSet<&'t str>>>,
+    /// Whether it is from the module of an unnamed instance: any other definition may have its name.
+    unnamed: bool,
+    /// Whether only this module has it.
+    local: bool,
+}
+
+impl<'t> Bind<'t> {
+    fn instance(of: Closure<'t>, local: bool) -> Self {
+        Bind::Instance(Rc::new([Part { of: Rc::new(of), names: None, unnamed: false, local }]))
+    }
+}
+
 /// Where an expression is: the names around it, its module, and whether it is primed.
 #[derive(Clone)]
 struct Scope<'t> {
@@ -218,7 +236,7 @@ impl<'t> Scope<'t> {
             let plain = match &l.bind {
                 Bind::Const(_) => true,
                 // A `LET`'s: the place says which instance it is, and the names after it what is around that.
-                Bind::Instance(c) => match (&c.scope.names, &l.next) {
+                Bind::Instance(parts) => match (parts.last().and_then(|p| p.of.scope.names.as_ref()), &l.next) {
                     (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                     (None, None) => true,
                     _ => false,
@@ -1207,10 +1225,88 @@ impl<'t> Compiler<'t> {
     }
 
     /// Names something in `ctx`, unless it has the name: the first counts. What is around a nested module is not in it.
-    fn put(&mut self, ctx: usize, name: &'t str, entry: Entry<'t>) {
-        let has = &mut self.ctxs[ctx];
-        if has.get(name).is_none_or(|n| n.of == Of::Around) {
-            has.insert(name, entry);
+    /// Instances share a name, and one that an unnamed instance has leaves it to any other definition.
+    fn put(&mut self, ctx: usize, name: &'t str, mut entry: Entry<'t>) {
+        let unnamed = |parts: &[Part<'t>]| parts.iter().all(|p| p.unnamed);
+        if let Some(old) = self.ctxs[ctx].get(name) {
+            match (&old.own, &entry.own) {
+                (Bind::Instance(a), Bind::Instance(b)) => entry = Entry::instances(self.merged(a, b)),
+                (Bind::Instance(a), _) if unnamed(a) => entry.under = Some(a.clone()),
+                (_, Bind::Instance(b)) if unnamed(b) => {
+                    let under = old.under.as_ref().map_or_else(|| b.clone(), |a| self.merged(a, b));
+                    entry = Entry { under: Some(under), ..old.clone() };
+                }
+                _ if old.of != Of::Around => return,
+                _ => {}
+            }
+        }
+        self.ctxs[ctx].insert(name, entry);
+    }
+
+    /// The instances `a` and then those of `b`, each with the names that none before it has.
+    fn merged(&self, a: &Rc<[Part<'t>]>, b: &[Part<'t>]) -> Rc<[Part<'t>]> {
+        let whole = |p: &Part<'t>| a.iter().any(|q| q.names.is_none() && Rc::ptr_eq(&p.of, &q.of));
+        if b.iter().all(whole) {
+            return a.clone();
+        }
+        let names = |p: &Part<'t>| p.names.clone().unwrap_or_else(|| Rc::new(self.names_in(&p.of)));
+        let mut all: Vec<_> = a.iter().map(|p| Part { names: Some(names(p)), ..p.clone() }).collect();
+        for p in b {
+            let taken = |n: &&str| all.iter().any(|q| q.names.as_ref().is_some_and(|has| has.contains(n)));
+            let left: HashSet<_> = names(p).iter().copied().filter(|n| !taken(n)).collect();
+            if !left.is_empty() {
+                all.push(Part { names: Some(Rc::new(left)), ..p.clone() });
+            }
+        }
+        all.into()
+    }
+
+    /// The names that an instance has from its module.
+    fn names_in(&self, of: &Closure<'t>) -> HashSet<&'t str> {
+        let Body::Instance(i) = of.body else { return HashSet::new() };
+        let t = self.tree(of.scope.tree);
+        let mut all = HashMap::new();
+        self.module_names(t.text(t[i].module), of.scope.tree, &mut all);
+        all.into_iter().filter(|&(_, given)| given).map(|(n, _)| n).collect()
+    }
+
+    /// Adds the names that the module `name` has, as `tree` sees it, and whether others have them of it.
+    fn module_names(&self, name: &str, tree: usize, all: &mut HashMap<&'t str, bool>) {
+        if let Some(lists) = standard(name) {
+            lists.iter().copied().flatten().for_each(|&(op, _)| _ = all.entry(op).or_insert(true));
+            return;
+        }
+        let Some((tree, module)) = self.module(name, tree) else { return };
+        let t = self.tree(tree);
+        let mut own = HashMap::new();
+        for &e in &t[module].extends {
+            self.module_names(t.text(e), tree, &mut own);
+        }
+        for unit in &t[module].units {
+            match unit {
+                // `LOCAL I == INSTANCE M` leaves the name to other instances.
+                Unit::Def(d) if t[*d].local && matches!(t[t[*d].body], Expr::Instance(_)) => {}
+                Unit::Def(d) => _ = own.entry(t.name(t[*d].name)).or_insert(!t[*d].local),
+                Unit::Assume(Some(n), _) => _ = own.entry(t.text(*n)).or_insert(true),
+                Unit::Theorem(th) => _ = th.name.map(|n| own.entry(t.text(n)).or_insert(true)),
+                Unit::Instance { instance, local } => {
+                    let mut of = HashMap::new();
+                    self.module_names(t.text(t[*instance].module), tree, &mut of);
+                    of.into_iter().filter(|n| n.1).for_each(|(n, _)| _ = own.entry(n).or_insert(!local));
+                }
+                _ => {}
+            }
+        }
+        own.into_iter().filter(|n| n.1).for_each(|(n, _)| _ = all.entry(n).or_insert(true));
+    }
+
+    /// The instance that a `LET` names, beside those that the module has under this name from unnamed ones.
+    fn let_instance(&self, name: &str, of: Closure<'t>) -> Bind<'t> {
+        let around = self.find(name, &of.scope);
+        let own = Bind::instance(of, true);
+        match (around, &own) {
+            (Some(Bind::Instance(a)), Bind::Instance(b)) if a.iter().all(|p| p.unnamed) => Bind::Instance(self.merged(&a, b)),
+            _ => own,
         }
     }
 
@@ -1219,15 +1315,21 @@ impl<'t> Compiler<'t> {
         let rewritten = self.rewritten.get(&id).cloned();
         let odd = rewritten.is_some() || matches!(id, Which::Standard(_)) || matches!(bind, Bind::Builtin(Builtin::Env));
         let plain = rewritten.unwrap_or_else(|| bind.clone());
-        Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None }
+        Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None, under: None }
     }
 
     /// Gives `ctx`, of the module, the names that an unnamed instance in it has.
     fn import(&mut self, ctx: usize, (tree, module): (usize, ModuleId), from: usize, local: bool) {
         let known = self.known(tree, module);
         let of = if local { Of::Local } else { Of::Defined };
-        let all: Vec<_> = self.ctxs[from].iter().filter(|(_, n)| n.of == Of::Defined).map(|(&n, b)| (n, b.clone())).collect();
+        let all = self.ctxs[from].iter().filter_map(|(&n, b)| Some((n, b.given()?)));
+        let all: Vec<_> = all.filter(|(_, n)| n.of == Of::Defined).collect();
         for (name, named) in all {
+            if let Bind::Instance(parts) = &named.own {
+                let parts = parts.iter().map(|p| Part { unnamed: true, local, ..p.clone() }).collect();
+                self.put(ctx, name, Entry::instances(parts));
+                continue;
+            }
             let named = match known.get(name).map(|k| k.id) {
                 Some(id @ Which::Copy(..)) => {
                     let copy = self.define(id, named.plain, of);
@@ -1275,7 +1377,7 @@ impl<'t> Compiler<'t> {
                 Some(w) if w.scope.tree == tree => w.scope.ctx,
                 _ => self.module_ctx(tree, t.main_module())?,
             };
-            let around: Vec<_> = self.ctxs[outer].iter().map(|(&n, b)| (n, Entry { of: Of::Around, ..b.clone() })).collect();
+            let around: Vec<_> = self.ctxs[outer].iter().map(|(&n, b)| (n, b.around())).collect();
             self.ctxs[ctx].extend(around);
         }
         for &extended in &m.extends {
@@ -1334,7 +1436,7 @@ impl<'t> Compiler<'t> {
                     let bind = if let Expr::Instance(i) = t[def.body] {
                         let scope = Scope { names: None, ctx, tree, primed: false };
                         self.outside.insert((tree, i.number().get()));
-                        Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope }))
+                        Bind::instance(Closure { params: params(t, def), body: Body::Instance(i), scope }, def.local)
                     } else {
                         self.defined(ctx, tree, *d)?
                     };
@@ -1385,8 +1487,7 @@ impl<'t> Compiler<'t> {
             let Some((other, module)) = self.module(name, tree) else { return fault(format!("no module `{name}`")) };
             if let Some(w) = with { self.part_ctx(ctx, other, module, w)? } else { self.module_ctx(other, module)? }
         };
-        let all = self.ctxs[from].iter().filter(|(_, n)| matches!(n.of, Of::Defined | Of::Declared));
-        let all: Vec<_> = all.map(|(&n, b)| (n, b.clone())).collect();
+        let all: Vec<_> = self.ctxs[from].iter().filter_map(|(&n, b)| Some((n, b.given()?))).collect();
         for (name, named) in all {
             let twice = |n: &Entry<'t>| n.of == Of::Declared && named.of == Of::Declared && n.site != named.site;
             if self.ctxs[ctx].get(name).is_some_and(twice) {
@@ -1558,8 +1659,12 @@ impl<'t> Compiler<'t> {
             Expr::Call(h, args) => (h, t.list(args).collect()),
             _ => (head, Vec::new()),
         };
+        let name = t.word(part);
         let c = match self.resolve(head, scope)? {
-            Bind::Instance(c) => c,
+            Bind::Instance(parts) => match parts.iter().find(|p| p.names.as_ref().is_none_or(|n| n.contains(name))) {
+                Some(p) => p.of.clone(),
+                None => return fault(format!("the module of `{}` has no `{name}`", t.word(head))),
+            },
             bind => {
                 let named = if let Expr::Member(_, name) = t[head] { t.word(name) } else { t.word(head) };
                 if let Bind::Def(g) = &bind
@@ -1597,9 +1702,8 @@ impl<'t> Compiler<'t> {
         };
         let ctx = self.instance_ctx(i, &inside)?;
         self.instance_lets = keep;
-        let name = t.word(part);
         // As in TLC, `Op` as it is written, whatever the config has in place of it in the spec's module.
-        let named = self.ctxs[ctx].get(name).filter(|n| n.of == Of::Defined).cloned();
+        let named = self.ctxs[ctx].get(name).and_then(Entry::given).filter(|n| n.of == Of::Defined);
         let takes = |b: &Bind<'t>| matches!(b, Bind::Def(g) if !self.tree(g.tree)[g.def].params.is_empty());
         if named.as_ref().is_some_and(|n| n.odd && !takes(&n.own)) && !self.outside.contains(&(c.scope.tree, i.number().get())) {
             return fault(format!(
@@ -1692,7 +1796,10 @@ impl<'t> Compiler<'t> {
                     for d in t.let_defs(defs) {
                         let def = &t[d];
                         let bind = if let Expr::Instance(i) = t[def.body] {
-                            Bind::Instance(Rc::new(Closure { params: params(t, def), body: Body::Instance(i), scope: inside.clone() }))
+                            c.let_instance(
+                                t.name(def.name),
+                                Closure { params: params(t, def), body: Body::Instance(i), scope: inside.clone() },
+                            )
                         } else {
                             let recursive = inside.with(t.name(def.name), Bind::Const(FALSE));
                             all |= c.def_level(def, &inside, &recursive)?;
@@ -2698,13 +2805,13 @@ impl<'t> Compiler<'t> {
             _ if def.fn_bounds.is_empty() => Body::Expr(def.body),
             _ => Body::Function(d),
         };
-        let of = Rc::new(Closure { params: params(t, def), body, scope: scope.clone() });
+        let of = Closure { params: params(t, def), body, scope: scope.clone() };
         Ok((
             body,
             match body {
-                Body::Instance(_) => Bind::Instance(of),
+                Body::Instance(_) => self.let_instance(t.name(def.name), of),
                 _ if mentions(t, def.body, t.name(def.name)) => Bind::Recursive(Rc::new(self.recursive(d, scope, true)?)),
-                _ => Bind::Op(of),
+                _ => Bind::Op(Rc::new(of)),
             },
         ))
     }
@@ -4756,11 +4863,40 @@ struct Entry<'t> {
     odd: bool,
     /// Where a constant or a variable is declared: the tree and the place.
     site: Option<(usize, u32)>,
+    /// What unnamed instances have under this name, where it is another definition's here. If that is `LOCAL`, others
+    /// have these.
+    under: Option<Rc<[Part<'t>]>>,
 }
 
 impl<'t> Entry<'t> {
     fn new(bind: Bind<'t>, of: Of) -> Self {
-        Entry { plain: bind.clone(), own: bind.clone(), bind, of, odd: false, site: None }
+        Entry { plain: bind.clone(), own: bind.clone(), bind, of, odd: false, site: None, under: None }
+    }
+
+    fn instances(parts: Rc<[Part<'t>]>) -> Self {
+        let of = if parts.iter().all(|p| p.local) { Of::Local } else { Of::Defined };
+        Entry::new(Bind::Instance(parts), of)
+    }
+
+    /// What those that use the module have of it.
+    fn given(&self) -> Option<Self> {
+        let parts = match (&self.own, self.of) {
+            (Bind::Instance(parts), _) => parts,
+            (_, Of::Defined | Of::Declared) => return Some(Entry { under: None, ..self.clone() }),
+            _ => self.under.as_ref()?,
+        };
+        let parts: Rc<[_]> = parts.iter().filter(|p| !p.local).cloned().collect();
+        (!parts.is_empty()).then(|| Entry::instances(parts))
+    }
+
+    /// What a nested module sees of it.
+    fn around(&self) -> Self {
+        let mut all = Entry { of: Of::Around, under: None, ..self.clone() };
+        if let Bind::Instance(parts) = &self.own {
+            let parts = Bind::Instance(parts.iter().map(|p| Part { local: true, ..p.clone() }).collect());
+            (all.bind, all.plain, all.own) = (parts.clone(), parts.clone(), parts);
+        }
+        all
     }
 
     fn declared(bind: Bind<'t>, tree: usize, at: u32) -> Self {

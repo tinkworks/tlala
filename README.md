@@ -156,19 +156,19 @@ Refused by name, as TLC's answer there isn't what the spec says:
 - A constant or variable that two extended modules both declare: only one of them has a value in TLC.
 - `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
 
-Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, and lines `[M]` and `[N]` about
-one definition that both modules have.
+Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, lines `[M]` and `[N]` about
+one definition that both modules have, and `I!K!Op` where the modules of two unnamed instances each have an `I` with an
+instance `K` in it, and only the second `K` has `Op`.
 
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
-**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; in a part that a spec takes with
-`Op!1` or a label, whether there is one, and its level; a label outside a definition, given twice, with other parameters than the names bound around it, or
-in an `EXCEPT`; two instances that give one name with different numbers of arguments; and modules that extend each other in a circle.
+**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; and in a part that a
+spec takes with `Op!1` or a label, whether there is one, and its level.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 600 small
-configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 617 small
+configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a

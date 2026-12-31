@@ -925,6 +925,34 @@ fn levels_are_refused_where_tlc_refuses_them() {
     assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
 }
 
+/// SANY loads no module that needs itself, directly or by way of others.
+#[test]
+fn modules_that_need_each_other_in_a_circle_are_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-circle");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    let module = |name: &str, units: &str| {
+        std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+    };
+    let init = "VARIABLE x\nInit == x = 0\nNext == UNCHANGED x";
+    for (uses, a, b) in [
+        ("EXTENDS A", "EXTENDS T", ""),
+        ("EXTENDS A", "I == INSTANCE T", ""),
+        ("I == INSTANCE A", "EXTENDS T", ""),
+        ("EXTENDS A", "EXTENDS B", "EXTENDS A"),
+        ("EXTENDS T", "", ""),
+        ("D == LET I == INSTANCE A IN 1", "EXTENDS T", ""),
+    ] {
+        module("T", &format!("{uses}\n{init}"));
+        module("A", a);
+        module("B", b);
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(1), "{uses} {a} {b}: {}", text(&out));
+        assert!(text(&out).contains("in a circle"), "{uses} {a} {b}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// TLC goes through all subsets, so it doesn't finish this one.
