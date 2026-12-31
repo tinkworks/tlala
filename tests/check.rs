@@ -458,6 +458,29 @@ fn a_composition_that_is_not_checked_is_an_error() {
     }
 }
 
+/// An argument with primes that an operator given at run time asks about with an `ENABLED` is an error that says so, and not an
+/// answer. So is one that is asked for a next value that nothing has given yet.
+#[test]
+fn an_argument_that_an_enabled_can_not_ask_about_is_an_error() {
+    for (holds, says) in [
+        ("Give(Can, x' = 5, 2)", "can't be given yet to an operator with a `\\cdot` or an `ENABLED`"),
+        ("Give(LAMBDA A : ENABLED (A /\\ x' = 6), x' = 5, 2)", "can't be given yet to an operator with a `\\cdot` or an `ENABLED`"),
+        ("Give(LAMBDA A : ~A, x' = 5, 2)", ""),
+        ("Give(Can, x < 2, 2)", ""),
+        ("Is(x', 2)", "`x'` has no value yet"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nCan(A) == ENABLED A\n\
+             RECURSIVE Give(_, _, _), Is(_, _)\nGive(Op(_), A, n) == IF n = 0 THEN Op(A) ELSE Give(Op, A, n - 1)\n\
+             Is(v, n) == IF n = 0 THEN ENABLED (v = 5) ELSE Is(v, n - 1)\nHolds == [][{holds}]_x\n====\n"
+        );
+        let out = check_texts("asked", &spec, "INIT Init\nNEXT Next\nPROPERTY Holds\n", &[]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(if says.is_empty() { 0 } else { 5 }), "{holds}: {said}");
+        assert!(said.contains(says), "{holds}: {said}");
+    }
+}
+
 /// The modules of `tests/checks/newer/` that a spec can be given.
 fn community(names: &[&str]) -> Vec<(String, String)> {
     let read = |name: &&str| std::fs::read_to_string(checks().join(format!("newer/{name}.tla"))).expect("read the module");
