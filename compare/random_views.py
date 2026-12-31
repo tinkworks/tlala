@@ -7,7 +7,8 @@
 
 symmetry: with a `SYMMETRY`, and as many names as move the variables in TLC's order.
 hidden: one that hides what `[]<>`, `<>[]`, `WF` and `SF` read.
-followed: one that hides what `<>` and `~>` read: tlala refuses most of these, and may not say anything else than TLC.
+followed: one that hides what `<>` and `~>` read.
+tlala refuses a `VIEW` that hides what is read, and elsewhere may not say anything else than TLC.
 
 By hand: it needs Java. TLC fails to write some behaviors after it says that a property is violated: that counts as violated.
 """
@@ -227,7 +228,7 @@ def main():
             return cfg, theirs, said(r.stdout + r.stderr, r.returncode), r.stdout + r.stderr
 
         for cfg, theirs, ours, text in pool.map(one, sorted(out.glob("*.cfg"))):
-            refused = a.mode == "followed" and "can't be checked" in text
+            refused = a.mode != "symmetry" and "can't be checked" in text
             same = theirs[:2] == ours[:2] and (theirs[2] == ours[2] or theirs[0] == "property")
             count[theirs[0], "refused" if refused else ours[0]] += 1
             if not same and not refused:

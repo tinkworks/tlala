@@ -563,12 +563,6 @@ Unbuilt.cfg	255	error		0
 Unlike.stays.cfg	255	error		0
 Unlike.turned.cfg	75	error		0
 Unlike.turns.cfg	75	error		0
-Unseen.moves.cfg	0	pass	1	0
-Unseen.one.cfg	13	temporal property		2
-Unseen.sees.cfg	13	temporal property		3
-Unseen.turns.cfg	13	temporal property		3
-Unseen.two.cfg	13	temporal property		2
-Unseen.zero.cfg	0	pass	1	0
 Unused.always.cfg	13	temporal property		3
 Unused.can.cfg	0	pass	2	0
 Unused.let.cfg	13	temporal property		3

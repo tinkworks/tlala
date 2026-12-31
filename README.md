@@ -68,8 +68,7 @@ missed by chance.
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
 with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
-a variable in it, as TLC does; one that hides what a temporal property or the fairness reads, if a property says more than what holds again and again
-or from some point on (`[]<>`, `<>[]`, `WF`, `SF`), as TLC's answer then depends on a hash that it picks at random for each run; one with
+a variable in it, as TLC does; one that hides what a temporal property or the fairness reads, as TLC can then pass a property that the spec breaks; one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
 no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; `\AA` and
@@ -103,9 +102,6 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   states and the depth are the same, but `TLCGet("stats").generated` may be lower.
 - A `LAMBDA` that a recursive operator gives itself (`R(LAMBDA a : a + n, n - 1)`) has the `n` of where it is written. TLC has the one of where it
   is used, and runs out of stack where the `LAMBDA` uses the operator that it takes the place of (`R(LAMBDA a : T(a), n - 1)`).
-- With a `VIEW` that hides what `[]<>`, `<>[]`, `WF` or `SF` reads, it has the steps that TLC has in its graph, and so its verdict, which may not be
-  what the spec says. A counterexample then may have a step that isn't one from the very state before it, only from one with the same view: there
-  TLC says that the property is violated and then fails to write the behavior.
 - `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
 - A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
   and refuses some that always hold.
