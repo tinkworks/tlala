@@ -133,6 +133,8 @@ pub(crate) struct Worker {
     kept: HashMap<u32, Option<Held>>,
     /// The innermost named action being tried.
     pub(crate) named: ActId,
+    /// The [`Act::Named`]s and [`Act::Inside`]s that are gone through, with [`Program::coverage`].
+    pub(crate) inside_of: Vec<ActId>,
     pub(crate) registers: Registers,
     random: u64,
     /// Whether `Print` and `PrintT` write nothing: what is worked out again has said it before.
@@ -291,6 +293,7 @@ impl Worker {
             constants: HashMap::new(),
             kept: HashMap::new(),
             named: ActId::MAX,
+            inside_of: Vec::new(),
             registers: Registers::default(),
             random: 0x9E37_79B9_7F4A_7C15,
             quiet: false,
@@ -480,6 +483,7 @@ impl Program {
             w.put(slot, v);
         }
         w.named = choice.named;
+        w.inside_of.clear();
         self.act::<false>(w, choice.act, None, &mut |w| {
             self.whole(&w.next, "a step of Next")?;
             found(w)
@@ -2757,6 +2761,17 @@ impl Program {
         self.then::<INIT>(w, then, found)
     }
 
+    /// Does the `body` of `a`, which is noted for as long as that and the rest take.
+    fn through<const INIT: bool>(&self, w: &mut Worker, a: ActId, body: ActId, rest: Option<&Rest>, found: &mut Found) -> Out<bool> {
+        if !self.coverage {
+            return self.act::<INIT>(w, body, rest, found);
+        }
+        w.inside_of.push(a);
+        let stop = self.act::<INIT>(w, body, rest, found);
+        w.inside_of.pop();
+        stop
+    }
+
     /// Does `a` in every way it can be done, each followed by the rest; whether to stop.
     fn act<const INIT: bool>(&self, w: &mut Worker, a: ActId, rest: Option<&Rest>, found: &mut Found) -> Out<bool> {
         match &self.acts[a as usize] {
@@ -2845,8 +2860,9 @@ impl Program {
             }
             Act::Named(_, _, body) => {
                 w.named = a;
-                self.act::<INIT>(w, *body, rest, found)
+                self.through::<INIT>(w, a, *body, rest, found)
             }
+            Act::Inside(_, _, body) => self.through::<INIT>(w, a, *body, rest, found),
             Act::Call(f, args, own) => {
                 let func = &self.step_funcs[*f as usize];
                 let captured = if *own { func.params..func.params + func.captured } else { 0..0 };

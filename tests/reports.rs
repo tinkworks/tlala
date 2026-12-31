@@ -233,21 +233,90 @@ fn what_is_never_taken_is_named_inside_an_action_too() {
     assert!(said.contains("\nNot taken up to there: ") && !said.contains("Never taken"), "{said}");
 }
 
+/// Checks a spec of `x` and `y` with `--coverage`: its definitions, a line each from line 5 on, and more of its config.
+fn covered(test: &str, definitions: &str, config: &str, more: &[&str]) -> Output {
+    let dir = folder(test);
+    let spec = format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n{definitions}\n====\n");
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    std::fs::write(dir.join("T.cfg"), format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{config}\n")).expect("write the config");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    let out = run.current_dir(&dir).args(["check", "T.tla", "--coverage"]).args(more).output().expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    out
+}
+
+/// Wherever an action is, it is named if it is never taken: TLC's counts of expressions show it there.
+#[test]
+fn what_is_never_taken_is_named_in_every_part_of_an_action() {
+    let actions = "Up == x' = x + 1 /\\ y' = y\nRst == x = 3 /\\ x' = 0 /\\ y' = y\nGhost == x = 9 /\\ x' = 0 /\\ y' = y";
+    let forms = [
+        ("and", "Next == x < 4 /\\ (Up \\/ Rst \\/ Ghost)"),
+        ("if", "Next == IF x < 3 THEN Up ELSE (Rst \\/ Ghost)"),
+        ("case", "Next == CASE x < 3 -> Up [] x = 3 -> Rst [] OTHER -> Ghost"),
+        ("exists", "Next == \\E v \\in {x} : IF v < 3 THEN Up ELSE (Rst \\/ Ghost)"),
+        ("let", "Next == x < 4 /\\ LET n == 3 IN (x < n /\\ Up) \\/ Rst \\/ Ghost"),
+        ("deep", "Both == Rst \\/ Ghost\nNext == x < 4 /\\ (Up \\/ (y = 0 /\\ Both))"),
+        ("recursive", "RECURSIVE Do(_)\nDo(n) == IF n = 0 THEN Up \\/ Rst \\/ Ghost ELSE Do(n - 1)\nNext == x < 4 /\\ Do(2)"),
+    ];
+    for (test, next) in forms {
+        let said = text(&covered(test, &format!("{actions}\n{next}\nSmall == x < 5"), "CONSTRAINT Small", &[]));
+        let row = |name: &str| {
+            let line =
+                said.lines().find(|l| l.contains(&format!(" {name}, T.tla:"))).unwrap_or_else(|| panic!("{test}: no {name}: {said}"));
+            line.split_whitespace().next().expect("a number").to_owned()
+        };
+        assert_ne!(row("Up"), "0", "{test}: {said}");
+        assert_eq!((row("Rst"), row("Ghost")), ("1".to_owned(), "0".to_owned()), "{test}: {said}");
+        let never = said.lines().find(|l| l.starts_with("Never taken: ")).unwrap_or_else(|| panic!("{test}: {said}"));
+        assert!(never.contains("Ghost") && !never.contains("Up") && !never.contains("Rst"), "{test}: {said}");
+    }
+    // A definition that uses itself has its parts once, however deep a step is in it.
+    let next = forms[6].1;
+    let said = text(&covered("once", &format!("{actions}\n{next}\nSmall == x < 5"), "CONSTRAINT Small", &[]));
+    assert!(said.contains("\nNever taken: Ghost.\n") && said.matches(" Up, T.tla:").count() == 1, "{said}");
+    // What has no name is told by its place.
+    let next = "Next == x < 4 /\\ (\\/ x' = x + 1 /\\ y' = y\n                  \\/ x = 9 /\\ x' = 0 /\\ y' = y)";
+    let said = text(&covered("unnamed", next, "", &[]));
+    assert!(said.contains("\nNever taken: a part of Next (T.tla:6:22).\n"), "{said}");
+}
+
+/// Two definitions that one step goes through are both taken, and one that is gone through twice once.
+#[test]
+fn a_step_counts_for_all_that_it_goes_through() {
+    let spec = "A == x < 2 /\\ x' = x + 1\nB == y' = 1 - y\nC == x = 7 /\\ y' = 0\nNext == A /\\ (B \\/ C)";
+    let said = text(&covered("through", spec, "", &[]));
+    for line in [
+        " 2            2  Next, T.tla:8:1",
+        " 2            2    A, T.tla:5:1",
+        " 2            2    B, T.tla:6:1",
+        " 0            0    C, T.tla:7:1",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(said.contains("\nNever taken: C.\n"), "{said}");
+}
+
+/// "Never" is said only where nothing was left to look at.
+#[test]
+fn what_was_not_taken_is_said_by_how_far_the_check_came() {
+    let spec = "Up == x < 3 /\\ x' = x + 1 /\\ y' = y\nGhost == x = 9 /\\ x' = 0 /\\ y' = y\nNext == Up \\/ Ghost\nLow == x < 2\nEver == <>(x = 7)";
+    let cut = text(&covered("cut", spec, "INVARIANT Low", &["--simulate", "5", "--seed", "1"]));
+    assert!(cut.contains("\nNot taken up to there: Ghost.\n"), "{cut}");
+    let whole = text(&covered("whole", spec, "", &["--simulate", "5", "--seed", "1"]));
+    assert!(whole.contains("\nNever taken: Ghost.\n"), "{whole}");
+    // A temporal property is asked once all states are there.
+    let temporal = text(&covered("temporal", spec, "PROPERTY Ever", &[]));
+    assert!(temporal.contains("Error: Temporal property Ever") && temporal.contains("\nNever taken: Ghost.\n"), "{temporal}");
+}
+
 #[test]
 fn a_step_that_ends_the_check_with_an_error_was_taken() {
-    let dir = folder("fault");
-    let spec =
-        "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nWrong == x' = \"a\"\nNext == Wrong\nSmall == x < 3\n====\n";
-    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
-    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\nCONSTRAINT Small\n").expect("write the config");
-    let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
-    let out = run.current_dir(&dir).args(["check", "T.tla", "--coverage"]).output().expect("run tlala");
+    let out = covered("fault", "Wrong == x' = \"a\" /\\ y' = 0\nNext == Wrong\nSmall == x < 3", "CONSTRAINT Small", &[]);
     let said = text(&out);
     assert_eq!(out.status.code(), Some(5), "{said}");
     let line = said.lines().find(|l| l.ends_with("  Wrong, T.tla:5:1")).unwrap_or_else(|| panic!("{said}"));
     assert_eq!(line.split_whitespace().take(2).collect::<Vec<_>>(), ["1", "0"], "{said}");
     assert!(!said.contains("Not taken up to there") && !said.contains("Never taken"), "{said}");
-    std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
 #[test]
@@ -301,6 +370,11 @@ fn a_file_that_is_read_or_cannot_be_written_is_an_error() {
     }
     assert_eq!(std::fs::read(at("Reports.tla")).expect("read the spec"), before);
     assert_eq!(run(&["--dump", &at("both"), "--dot", &at("both")]).status.code(), Some(2));
+    // A command line that is refused leaves the other file as it was.
+    std::fs::write(at("keep"), "kept").expect("write a file");
+    assert_eq!(run(&["--dump", &at("keep"), "--dot", &at("Reports.tla")]).status.code(), Some(2));
+    assert_eq!(std::fs::read(at("keep")).expect("read the file"), b"kept");
+    assert_eq!(run(&["--dump", &at("both"), "--dot", &at("./both")]).status.code(), Some(2));
     assert_eq!(run(&["--dump", &at("none/states")]).status.code(), Some(3));
     // A disk that is full.
     if Path::new("/dev/full").exists() {

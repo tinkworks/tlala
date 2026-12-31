@@ -329,7 +329,7 @@ impl Simulation<'_> {
             self.p.steps_of_choice(w, next, &choices[at], &mut |w| {
                 steps.push(w.next.clone());
                 if let Some(coverage) = &self.coverage {
-                    coverage.take((at, w.named));
+                    coverage.take((at, &w.inside_of));
                 }
                 Ok(false)
             })?;

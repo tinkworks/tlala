@@ -62,6 +62,8 @@ pub(crate) struct Report {
     /// With [`Options::goes_on`], what was wrong and didn't stop the search.
     pub(crate) passed_over: Vec<Wrong>,
     pub(crate) coverage: Option<Coverage>,
+    /// Whether all states were found and gone on from.
+    pub(crate) is_whole: bool,
     /// The file that couldn't be written, which stopped the search.
     pub(crate) unwritten: Option<(std::path::PathBuf, std::io::Error)>,
 }
@@ -298,6 +300,7 @@ fn run(p: &Program, options: &Options, tell: &mut Tell) -> Report {
         left,
         passed_over: Vec::new(),
         coverage: s.coverage.take().map(|c| c.0),
+        is_whole: found.is_none() && left.is_none(),
         unwritten: s.dump.and_then(|dump| lock(dump).end(s.states.len()).err()),
     };
     if report.unwritten.is_some() {
@@ -614,7 +617,7 @@ impl Search<'_> {
                 self.generated.fetch_add(1, Ordering::Relaxed);
                 count(w, |c| c.generated += 1);
                 std::mem::swap(&mut w.registers, &mut other.registers);
-                let checked = self.step(other, (n, &state), &w.next, (choice, w.named), &mut to);
+                let checked = self.step(other, (n, &state), &w.next, (choice, w.named, &w.inside_of), &mut to);
                 std::mem::swap(&mut w.registers, &mut other.registers);
                 let Err(stop) = checked else { return Ok(false) };
                 self.stopped(stop, n, Some(w.next.clone()));
@@ -645,11 +648,18 @@ impl Search<'_> {
     }
 
     /// Adds the state that a step leads to, and checks it and the step, in TLC's order. The step is given with the choice of
-    /// `Next` that it is of, and its name.
-    fn step(&self, w: &mut Worker, (n, state): (u32, &[Val]), next: &[Val], by: (usize, ActId), to: &mut Vec<u32>) -> Result<(), Stop> {
+    /// `Next` that it is of, its name, and what it goes through.
+    fn step(
+        &self,
+        w: &mut Worker,
+        (n, state): (u32, &[Val]),
+        next: &[Val],
+        by: (usize, ActId, &[ActId]),
+        to: &mut Vec<u32>,
+    ) -> Result<(), Stop> {
         let p = self.p;
         if let Some((coverage, _)) = &self.coverage {
-            coverage.take(by);
+            coverage.take((by.0, by.2));
         }
         put(&mut w.state, next);
         let mut in_model = self.broken(w, &p.constraints).map_err(Err)?.is_none();
@@ -665,7 +675,7 @@ impl Search<'_> {
                 let level = u64::from(w.level) + 1;
                 count(w, |c| (c.distinct, c.diameter) = (c.distinct + 1, c.diameter.max(level)));
                 if let Some((coverage, _)) = &self.coverage {
-                    coverage.find(by);
+                    coverage.find((by.0, by.2));
                 }
                 self.dump_state(at, next, false);
             }

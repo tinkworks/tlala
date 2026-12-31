@@ -320,6 +320,9 @@ pub(crate) enum Act {
     Same(u32),
     /// A named part of `Next`, for the steps of a counterexample; its arguments with their names.
     Named(String, Vec<(String, NodeId)>, ActId),
+    /// A definition inside an action that is counted on its own, or without a name an alternative there, with the place where it
+    /// starts. Only for `--coverage`: it does what its part does.
+    Inside(Option<String>, (u32, u32), ActId),
     /// The body of an operator that uses itself, in a frame of its own: which of [`Program::step_funcs`], and its
     /// arguments. `true` in that body itself: what it captured is passed on.
     Call(u32, Vec<NodeId>, bool),
@@ -402,6 +405,8 @@ pub(crate) struct Program {
     pub(crate) apart: HashSet<ActId>,
     /// Where the parts of `Next` are that are between it and its steps.
     pub(crate) starts: HashMap<ActId, Start>,
+    /// Whether each [`Act::Named`] and [`Act::Inside`] that a step goes through is noted.
+    pub(crate) coverage: bool,
     /// For each [`Act::Named`], where its definition starts, by the module's number and the byte, and where what that says is.
     pub(crate) defined: HashMap<ActId, ((u32, u32), Start)>,
     pub(crate) memos: Vec<Memo>,

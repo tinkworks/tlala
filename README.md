@@ -303,8 +303,10 @@ can't be written, the exit code is 3. If something is wrong the files have what 
 Other than there, on purpose:
 
 - `--coverage` counts the steps of actions. TLC also says how often it worked out each expression, which is how TLC goes about it: tlala remembers what it
-  has worked out and doesn't do it again. Where TLC has one action for several definitions, as in `\E m \in msgs : Receive(m) \/ Lose(m)`, the lines below it count each of
-  them. A definition in a `LET` is a part of the one around it.
+  has worked out and doesn't do it again. Where TLC has one action for
+  several, as for `x < 4 /\ (A \/ B)`, an `IF`, a `CASE` or `\E m \in msgs : Receive(m) \/ Lose(m)`, the lines below it count each definition and each alternative without
+  a name, and a step counts for all that it goes through. What only tests isn't counted, nor is what is inside an operator that is given as an argument. A definition
+  in a `LET` is a part of the one around it.
 - Each step is counted once, so the numbers add up to the states that were generated and found. TLC counts some again: those that it looks for again to show a
   counterexample, and all with a temporal property. It counts initial states that are the same but for the names (`SYMMETRY`) as new. An action of an instance
   has the place of its definition, where TLC has that of the `INSTANCE`.

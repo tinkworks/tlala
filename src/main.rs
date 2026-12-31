@@ -168,18 +168,27 @@ impl Reports {
     /// Makes the files that are asked for, or says why not and gives the exit code. None may be a file that the check reads.
     fn files(&self, loaded: &Loaded, config: &Path) -> Result<dump::Dump, u8> {
         let mut read: Vec<PathBuf> = loaded.sources.iter().map(|s| s.path.clone()).chain([config.to_owned()]).collect();
-        let mut make = |path: &Option<PathBuf>| -> Result<Option<(PathBuf, std::io::BufWriter<std::fs::File>)>, u8> {
-            let Some(path) = path else { return Ok(None) };
-            let same = |other: &PathBuf| std::fs::canonicalize(path).is_ok_and(|p| std::fs::canonicalize(other).is_ok_and(|o| o == p));
+        // One that isn't there yet is known by its folder.
+        let whole = |path: &Path| {
+            let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let named = || Some(std::fs::canonicalize(folder).ok()?.join(path.file_name()?));
+            std::fs::canonicalize(path).ok().or_else(named).unwrap_or_else(|| path.to_owned())
+        };
+        // Nothing is written over before it is certain that both may be.
+        for path in [&self.dump, &self.dot].into_iter().flatten() {
+            let same = |other: &PathBuf| whole(other) == whole(path);
             if read.iter().any(same) {
                 eprintln!("{}: not written over: the check reads it, or it is asked for twice", path.display());
                 return Err(USAGE);
             }
+            read.push(path.clone());
+        }
+        let make = |path: &Option<PathBuf>| -> Result<Option<(PathBuf, std::io::BufWriter<std::fs::File>)>, u8> {
+            let Some(path) = path else { return Ok(None) };
             let file = std::fs::File::create(path).map_err(|e| {
                 eprintln!("{}: {e}", path.display());
                 UNREADABLE
             })?;
-            read.push(path.clone());
             Ok(Some((path.clone(), std::io::BufWriter::new(file))))
         };
         Ok(dump::Dump::new(make(&self.dump)?, make(&self.dot)?))
@@ -517,6 +526,7 @@ fn check_one(
         deadlock = !no_deadlock && c.check_deadlock.unwrap_or(true);
         c.run = Some((workers, deadlock));
         c.may_run = allow_exec;
+        c.coverage = reports.coverage;
     });
     let loaded = match loaded {
         Ok(l) => l,
@@ -568,8 +578,7 @@ fn check_one(
     }
     print_rest(&report, reports.difftrace);
     if let Some(coverage) = &report.coverage {
-        let whole = report.wrong.is_none() && report.fault.is_none() && report.left.is_none();
-        print_coverage(&loaded, coverage, true, whole);
+        print_coverage(&loaded, coverage, true, report.is_whole);
     }
     // What stopped the check says how it ends, and else the first thing that was wrong.
     let code = match report.passed_over.first() {
@@ -605,6 +614,7 @@ fn simulate_one(
         options.deadlock = options.deadlock && c.check_deadlock.unwrap_or(true);
         (c.run, c.simulates) = (Some((options.workers, options.deadlock)), true);
         c.may_run = allow_exec;
+        c.coverage = options.coverage;
         // These say which states are the same, and no state is left out here for being like another.
         (c.symmetry, c.view) = (None, None);
         unasked = std::mem::take(&mut c.postconditions);
@@ -630,7 +640,7 @@ fn simulate_one(
     };
     print_trace(&report.trace, report.lasso, only_changes);
     if let Some(coverage) = &report.coverage {
-        print_coverage(&loaded, coverage, false, true);
+        print_coverage(&loaded, coverage, false, report.wrong.is_none() && report.fault.is_none() && !report.stopped);
     }
     let s = |n: u64| if n == 1 { "" } else { "s" };
     println!(

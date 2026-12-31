@@ -523,6 +523,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         acts: Vec::new(),
         apart: HashSet::new(),
         starts: HashMap::new(),
+        coverage: config.coverage,
         defined: HashMap::new(),
         memos: Vec::new(),
         kept_as: Vec::new(),
@@ -4020,6 +4021,30 @@ impl<'t> Compiler<'t> {
         act
     }
 
+    /// `body` as one that is counted for the definition `g`, if steps are. What only tests is no action.
+    fn inside(&mut self, g: &Global, body: ActId, init: bool) -> ActId {
+        if init || !self.p.coverage || self.only_guards(body) {
+            return body;
+        }
+        let def = &self.tree(g.tree)[g.def];
+        let name = self.tree(g.tree).name(def.name).to_owned();
+        self.add_act(Act::Inside(Some(name), (crate::lexer::small(g.tree), def.at), body))
+    }
+
+    /// The same for `e`, one of several ways to go on, unless it is a definition, which is counted already.
+    fn alternative(&mut self, e: ExprId, scope: &Scope<'t>, act: ActId, init: bool) -> ActId {
+        let mut of = act;
+        while let Act::Let(_, a) = self.p.acts[of as usize] {
+            of = a;
+        }
+        let is_counted = matches!(self.p.acts[of as usize], Act::Inside(..) | Act::Named(..));
+        if init || !self.p.coverage || is_counted || self.only_guards(act) {
+            return act;
+        }
+        let start = self.start(e, scope.tree);
+        self.add_act(Act::Inside(None, (start.tree, start.from), act))
+    }
+
     fn all_of(&mut self, all: Vec<ActId>) -> ActId {
         if let [one] = all[..] { one } else { self.add_act(Act::All(all)) }
     }
@@ -4048,7 +4073,9 @@ impl<'t> Compiler<'t> {
             Act::Any(any) => each(any),
             Act::If(_, a, b) => self.gives(*a).both(&self.gives(*b)),
             Act::Case(arms, other) => each(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>()),
-            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => self.gives(*a),
+            Act::Exists(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => {
+                self.gives(*a)
+            }
             // What a call gives isn't known before its body is there.
             Act::Forall(..) | Act::Guard(_) | Act::Call(..) | Act::Passed(..) => Vars::default(),
         }
@@ -4067,9 +4094,13 @@ impl<'t> Compiler<'t> {
             Act::All(all) | Act::Any(all) => any(all, sum),
             Act::If(_, a, b) => any(&[*a, *b], sum),
             Act::Case(arms, other) => any(&arms.iter().map(|a| a.1).chain(*other).collect::<Vec<_>>(), sum),
-            Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Named(_, _, a) | Act::Late(_, a) | Act::Compose(_, a) => {
-                self.may_give(*a, sum)
-            }
+            Act::Exists(_, _, a)
+            | Act::Forall(_, _, a)
+            | Act::Let(_, a)
+            | Act::Named(_, _, a)
+            | Act::Inside(_, _, a)
+            | Act::Late(_, a)
+            | Act::Compose(_, a) => self.may_give(*a, sum),
             Act::Guard(_) => sum,
             Act::Call(..) | Act::Passed(..) => None,
         }
@@ -4082,7 +4113,7 @@ impl<'t> Compiler<'t> {
             Act::All(all) => all.iter().all(|&a| self.one_way(a)),
             Act::If(_, a, b) => self.one_way(*a) && self.one_way(*b),
             Act::Case(arms, other) => arms.iter().map(|a| a.1).chain(*other).all(|a| self.one_way(a)),
-            Act::Let(_, a) | Act::Named(_, _, a) => self.one_way(*a),
+            Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => self.one_way(*a),
             Act::Any(_) | Act::Exists(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) | Act::Passed(..) | Act::Compose(..) => false,
         }
     }
@@ -4151,7 +4182,7 @@ impl<'t> Compiler<'t> {
         match &self.p.acts[a as usize] {
             Act::Guard(_) => true,
             Act::All(all) => all.iter().all(|&a| self.only_guards(a)),
-            Act::Let(_, a) | Act::Named(_, _, a) => self.only_guards(*a),
+            Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => self.only_guards(*a),
             _ => false,
         }
     }
@@ -4315,7 +4346,12 @@ impl<'t> Compiler<'t> {
             }
             Expr::Or(_) | Expr::Infix(Tok::Or, ..) => {
                 let any = self.chain(Tok::Or, e, scope.tree);
-                let any = any.into_iter().map(|e| self.act_in(e, scope, init, spine, apart.clone())).collect::<Out<Vec<_>>>()?;
+                let mut one = |e| {
+                    let act = self.act_in(e, scope, init, spine, apart.clone())?;
+                    // What is taken apart is counted already.
+                    Ok(if apart.is_some() { act } else { self.alternative(e, scope, act, init) })
+                };
+                let any = any.into_iter().map(&mut one).collect::<Out<Vec<_>>>()?;
                 let act = self.add_act(Act::Any(any));
                 if apart.is_some() {
                     self.p.apart.insert(act);
@@ -4376,14 +4412,16 @@ impl<'t> Compiler<'t> {
                 let parts: Vec<ExprId> = t.list(parts).collect();
                 let c = self.expr(parts[0], scope)?;
                 let (a, b) = (self.act(parts[1], scope, init, false)?, self.act(parts[2], scope, init, false)?);
+                let (a, b) = (self.alternative(parts[1], scope, a, init), self.alternative(parts[2], scope, b, init));
                 Ok(self.add_act(Act::If(c, a, b)))
             }
             Expr::Case(arms, other) => {
                 let mut all = Vec::new();
                 for (c, a) in t.pairs(arms) {
-                    all.push((self.expr(c, scope)?, self.act(a, scope, init, false)?));
+                    let (c, act) = (self.expr(c, scope)?, self.act(a, scope, init, false)?);
+                    all.push((c, self.alternative(a, scope, act, init)));
                 }
-                let other = other.map(|o| self.act(o, scope, init, false)).transpose()?;
+                let other = other.map(|o| self.act(o, scope, init, false).map(|act| self.alternative(o, scope, act, init))).transpose()?;
                 Ok(self.add_act(Act::Case(all, other)))
             }
             Expr::Let(defs, body) => {
@@ -4594,7 +4632,7 @@ impl<'t> Compiler<'t> {
                     let around = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
                     let r = Rc::new(self.recursive(g.def, &around, self.is_its_name(&g))?);
                     let body = self.act_recursive(&r, args, scope, init)?;
-                    return Ok(if spine { self.named_act(&g, Vec::new(), body, false) } else { body });
+                    return Ok(if spine { self.named_act(&g, Vec::new(), body, false) } else { self.inside(&g, body, init) });
                 }
                 let c = Closure {
                     params: params(of, def),
@@ -4626,6 +4664,8 @@ impl<'t> Compiler<'t> {
                     body = self.named_act(&g, shown, body, is_apart);
                     let start = self.start(e, scope.tree);
                     self.p.starts.insert(body, start);
+                } else {
+                    body = self.inside(&g, body, init);
                 }
                 Ok(self.let_act(&lets, body))
             }
