@@ -381,6 +381,44 @@ impl Tree {
         true
     }
 
+    /// The first decimal number that isn't in a proof, a `USE`, a `HIDE` or an `ASSUME ... PROVE`, in any module, whether or
+    /// not something uses it.
+    pub(crate) fn decimal(&self) -> Option<ExprId> {
+        // Few specs have one, and only then is it worth asking where.
+        if !self.nodes.iter().any(|n| matches!(n.expr, Expr::Decimal(..))) {
+            return None;
+        }
+        let replaced = |i: InstanceId| self[i].with.iter().map(|w| w.1);
+        let mut todo = Vec::new();
+        for unit in self.modules.iter().flat_map(|m| &m.units) {
+            match unit {
+                Unit::Assume(_, e) => todo.push(*e),
+                Unit::Theorem(t) => {
+                    if let Stmt::Expr(e) = t.stmt {
+                        todo.push(e);
+                    }
+                }
+                Unit::Def(d) => todo.extend(self.inside(*d)),
+                Unit::Instance { instance, .. } => todo.extend(replaced(*instance)),
+                Unit::Constants(_) | Unit::Variables(_) | Unit::Recursive(_) | Unit::Use(_) | Unit::Module(_) => {}
+            }
+        }
+        let mut first: Option<ExprId> = None;
+        while let Some(e) = todo.pop() {
+            self.parts(e, &mut |p| todo.push(p));
+            match self[e] {
+                Expr::Decimal(..) if first.is_none_or(|f| self.at(e) < self.at(f)) => first = Some(e),
+                Expr::Let(parts, _) => todo.extend(self.let_defs(parts).flat_map(|d| self.inside(d))),
+                Expr::Instance(i) => todo.extend(replaced(i)),
+                // An instance has its arguments in what is called: `I(1.5)!Op(a)`.
+                Expr::Call(called, _) => todo.push(called),
+                Expr::Member(instance, _) => todo.push(instance),
+                _ => {}
+            }
+        }
+        first
+    }
+
     /// The module that holds all else.
     pub(crate) fn module(&self) -> &Module {
         &self.modules[self.modules.len() - 1]

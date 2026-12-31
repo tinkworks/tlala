@@ -66,6 +66,8 @@ Couples.none.cfg	77	error		0
 Couples.small.cfg	77	error		0
 Couples.two.cfg	0	pass	6	0
 Couples.unfair.cfg	13	temporal property		4
+Decimal.cfg	151	error		0
+DecimalProof.cfg	0	pass	1	0
 Deeper.cfg	12	invariant JL		2
 Deeper.plain.cfg	151	error		0
 Depth.action.cfg	0	pass	14	0
@@ -357,6 +359,15 @@ Progress.shallow.cfg	12	invariant Shallow		4
 Progress.short.cfg	0	pass	19	0
 Progress.six.cfg	12	invariant NotSix		3
 Progress.unknown.cfg	76	error		2
+Quotient.bounded.cfg	0	pass	4	0
+Quotient.cfg	0	pass	4	0
+Quotient.halve.cfg	75	error		1
+Quotient.halvefew.cfg	0	pass	3	0
+Quotient.halvein.cfg	0	pass	3	0
+Quotient.halvevalue.cfg	0	pass	3	0
+Quotient.infinite.cfg	75	error		0
+Quotient.low.cfg	12	invariant Low		1
+Quotient.typed.cfg	75	error		0
 RandomOnce.among.cfg	0	pass	5	0
 RandomOnce.argument.cfg	0	pass	5	0
 RandomOnce.behind.cfg	12	invariant One		3
