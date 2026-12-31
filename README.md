@@ -7,6 +7,29 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
 `file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
 
+## PlusCal
+
+```bash
+tlala translate Spec.tla     # then: tlala check Spec.tla
+```
+
+It writes the TLA+ of the module's algorithm into the file, between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`,
+where `pcal.trans` puts it. It reads both the P and the C syntax: processes and sets of them, `fair` and `fair+` with
+`:+` and `:-` on labels, `--fair`, `define`, `macro`, and every statement but `call` and `return`. The actions and
+their disjunctions are those of `pcal.trans` 1.7.4, so a check finds and generates the same states
+(`tests/pluscal/`). It writes no config: one that `pcal.trans` would add `defaultInitValue` to has to name it.
+
+Not yet translated, each an error that says so: procedures; an algorithm without any label, for which `pcal.trans`
+adds them; an algorithm without variables; `options`, in the algorithm or as `PlusCal options` in the module; two
+variables, processes or labels with one name, which `pcal.trans` renames; a name that the translation uses itself (`pc`,
+`Init`, `Next` and so on); a `\in` of a process's variable that reads another one; `self` in a process declared with `=`,
+where `pcal.trans` writes a translation that TLC refuses; a macro argument that is a junction list over several lines;
+`+` or `-` on the label of a fair process that is one `while TRUE`, in an algorithm that needs no `pc`.
+
+It exits 0 when the translation is in the file, 1 for a mistake in the algorithm, 3 for a file that can't be read or
+written, 4 for something not translated and 17 for a module without an algorithm. The file is left as it was on
+each but 0.
+
 ## Check
 
 ```bash
@@ -44,20 +67,26 @@ missed by chance.
 | 10, 11, 12, 13 | an assumption or a postcondition, deadlock, an invariant, an action or temporal property: TLC's codes |
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
-with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` with
-`SYMMETRY`, one without a variable in it, or one that hides what a temporal property or the fairness reads; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
+with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
+a variable in it, as TLC does; one that hides what a temporal property or the fairness reads, if a property says more than what holds again and again
+or from some point on (`[]<>`, `<>[]`, `WF`, `SF`), as TLC's answer then depends on a hash that it picks at random for each run; one with
+`SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
-no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; `TLCGet` of a name other than
-`"level"`, of `"config"` other than `.mode`, `.worker` and `.deadlock`, and before a `POSTCONDITION` of how much was checked; `TLCSet` of a name (`"exit"`, `"pause"`); in a spec that uses `TLCSet` and with a temporal property, `TLCGet` and `TLCSet` in one or in the fairness; and the level in a temporal property or the fairness, or with one and a `VIEW`; `\AA` and
+no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; `\AA` and
 `\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
 has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
-PlusCal is read as a comment: translate it first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
+`check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
+algorithm: [translate](#pluscal) first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
 here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is what `--workers`
 says: one for each core unless `--workers` says, where TLC has one.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
 
+- What is wrong with the state at which `TLCSet("exit", TRUE)` is done, or with a step from it, is reported, as newer TLCs do. TLC 1.7.4 finds it
+  and says that there is no error.
+- With the level in the `VIEW`, temporal properties are checked, as by newer TLCs. TLC 1.7.4 has another view of a state when it looks at its steps than
+  when it found it, so it has no behavior to check, and every property holds.
 - A set that can't be listed equals itself (`(Nat \cup {1}) = (Nat \cup {1})`), where TLC fails. `[{} -> {}]` and
   `[{} -> {1}]` are the same set, as in TLA+; TLC says they aren't.
 - A file of JSON is looked for from the folder that the check runs in, as in TLC. It must be JSON in UTF-8, at most 1000 levels deep, with integers of 32 bits
@@ -72,6 +101,9 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   cut. TLC takes only records for points, tlala functions too.
 - A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
   states and the depth are the same, but `TLCGet("stats").generated` may be lower.
+- With a `VIEW` that hides what `[]<>`, `<>[]`, `WF` or `SF` reads, it has the steps that TLC has in its graph, and so its verdict, which may not be
+  what the spec says. A counterexample then may have a step that isn't one from the very state before it, only from one with the same view: there
+  TLC says that the property is violated and then fails to write the behavior.
 - `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
 - A property with a part that has no variable in it means what it says: `<>TRUE` holds. TLC takes it for violated,
   and refuses some that always hold.
@@ -116,13 +148,37 @@ spec takes with `Op!1` or a label, whether there is one, and its level.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 668 expressions, 304 of them errors, 479 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 558 small
 configs in `tests/checks`, which of 180 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
 check, with random modules and with real specs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+### TLCGet and TLCSet
+
+| | |
+|---|---|
+| `TLCGet(1)`, `TLCSet(1, v)`; `"s:name"` for `1` | a register: a natural number or, as in newer TLCs, a name that starts with `s:` |
+| `TLCGet("level")` | how deep the state is that a step is from |
+| `TLCGet("distinct")`, `"queue"`, `"diameter"`, `"generated"`, `"duration"`, `"stats"` | how much of the check is done, at that moment; `"generated"` and `"stats"` as in newer TLCs |
+| `TLCGet("config").mode`, `.worker`, `.deadlock` | this run, also through a name: `LET c == TLCGet("config") IN c.mode` |
+| `TLCSet("exit", TRUE)` | stops the check once all steps from the state it is at are found. The answer says so, and how many states were left; the exit code is 0 if nothing was wrong up to there, as TLC's |
+| `TLCSet("pause", TRUE)` | waits for a key |
+
+What says how much is done, and a register, depends on what was worked out before. A spec that reads the former before a `POSTCONDITION`, or sets
+a register, is checked on one thread, in the order of TLC with one worker. The level and the duration need no such order.
+
+A temporal property and the fairness can use `TLCGet` in what is asked of a loop (`[]<>P`, `<>[]P`, `WF_v(A)`). It has what
+it has once the steps of the state are found, as in TLC. Refused, by name:
+
+- `TLCGet` in any other part of a property, such as `<>(TLCGet("level") > 2)` or `P ~> Q`: TLC asks that of a state once for each step that leads there, at the
+  level of the state before, so it has more than one answer.
+- A register, or how much is done, in a property or the fairness together with a `VIEW`: the steps are worked out once more then. So is
+  how much is done in `Next`, a constraint or the `VIEW`, with both a `VIEW` and a temporal property.
+- `TLCSet` in a property or the fairness, also in the `A` of `WF_v(A)`: how often TLC does it depends on which steps it compares.
+- `TLCGet("config")` without a field and its other fields, `"spec"`, `"action"`, `"revision"`, `"all"` and `"-D..."`: they are about TLC itself.
 
 ## Trace
 
@@ -373,7 +429,7 @@ things are wrong at the same depth, it names a deadlock first, then the invarian
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
 thread, and of the states with one view it keeps the one that TLC with one worker comes to first. It works on one thread too
-if the spec uses `TLCSet`, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
+if the spec uses `TLCSet` or asks how much of the check is done, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
 name another action for a step that two of them make; with a `SYMMETRY`, a register that keeps a state or a model value may have another of those that
 are the same but for the names.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a

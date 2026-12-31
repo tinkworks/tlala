@@ -57,6 +57,69 @@ fn shown(said: &str) -> usize {
     said.lines().filter(|l| l.starts_with("State ")).count()
 }
 
+/// How much of the check is done, on levels large enough for several threads: with each `--workers` as with one, as only
+/// one works then. What reads only the level or the time still has them all.
+#[test]
+fn how_much_is_done_does_not_depend_on_the_threads() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..999\nNext == x < 3000 /\\ x' = x + 1000\n\
+                Under == TLCGet(\"distinct\") < 2500\nEnough == TLCGet(\"distinct\") >= 1700 => TLCSet(\"exit\", TRUE)\n\
+                Deep == TLCGet(\"level\") < 9 /\\ TLCGet(\"duration\") < 1000\nLeft == TLCGet(\"queue\") = 1000\n====\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("progress");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    for (config, says, one) in [
+        ("CONSTRAINT Under\n", "2,500 distinct states found", true),
+        ("INVARIANT Enough\nPOSTCONDITION Left\n", "No error has been found up to there: 1,000 of the states found were left", true),
+        ("INVARIANT Deep\n", "4,000 distinct states found", false),
+    ] {
+        for workers in ["1", "4"] {
+            let config = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{config}");
+            std::fs::write(dir.join("T.cfg"), &config).expect("write the config");
+            let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+                .arg("check")
+                .arg(dir.join("T.tla"))
+                .args(["--workers", workers])
+                .output()
+                .expect("run tlala");
+            let said = text(&out);
+            assert_eq!(out.status.code(), Some(0), "{config} {workers}: {said}");
+            assert!(said.contains(says), "{config} {workers}: {said}");
+            assert_eq!(said.contains("Model checking stopped by TLCSet(\"exit\", TRUE)"), config.contains("Enough"), "{said}");
+            assert!(said.contains(&format!("with {} workers", if one { "1" } else { workers })), "{config} {workers}: {said}");
+        }
+    }
+}
+
+/// `TLCSet("pause", TRUE)` waits for a key each time that the search comes to it, and not where it shows what it found.
+#[test]
+fn a_check_waits_for_a_key() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pause");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\n\
+                Next == x' = x + 1 /\\ TLCSet(\"pause\", TRUE)\nSmall == x < 2\n====\n";
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\nINVARIANT Small\n").expect("write the config");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tlala"))
+        .arg("check")
+        .arg(dir.join("T.tla"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run tlala");
+    let mut keys = child.stdin.take().expect("its input");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().expect("its output")));
+    let mut line = || lines.next().expect("a line").expect("text");
+    for _ in 0..2 {
+        assert_eq!(line(), "Press enter to resume model checking.");
+        assert!(child.try_wait().expect("ask for its end").is_none(), "it waits");
+        std::io::Write::write_all(&mut keys, b"\n").expect("press a key");
+    }
+    assert_eq!(line(), "Error: Invariant Small is violated.");
+    let rest: Vec<String> = lines.map(|l| l.expect("text")).collect();
+    assert!(!rest.iter().any(|l| l.starts_with("Press")), "{rest:?}");
+    assert_eq!(child.wait().expect("wait for its end").code(), Some(12));
+}
+
 /// Every small spec: TLC's verdict and exit code, the distinct states of a pass, and the states of a
 /// counterexample: to a temporal property at most TLC's, as several are as good.
 #[test]
@@ -81,7 +144,7 @@ fn the_config_of_the_run_is_what_the_command_line_says() {
     for (is, workers, exit, says) in [
         ("One", "1", 0, "1 distinct states found"),
         ("One", "2", 12, "One is violated"),
-        ("Where", "1", 5, "TLCGet(\"config\").install can't be checked yet"),
+        ("Where", "1", 5, "TLCGet(\"config\").install can't be checked"),
     ] {
         let cfg = dir.join("T.cfg");
         std::fs::write(&cfg, format!("INIT Init\nNEXT Next\nINVARIANT {is}\n")).expect("write the config");
@@ -663,23 +726,11 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
-        ("set-pause", format!("{HEAD}ASSUME TLCSet(\"pause\", TRUE)\n====\n"), "", 5, "TLCSet(\"pause\", ..) can't be checked yet"),
+        ("set-name", format!("{HEAD}ASSUME TLCSet(\"paws\", TRUE)\n====\n"), "", 5, "TLCSet of \"paws\", which isn't"),
+        ("get-spec", format!("{HEAD}ASSUME TLCGet(\"spec\") = 1\n====\n"), "", 5, "TLCGet(\"spec\") can't be checked: it is about TLC"),
+        ("get-config", format!("{HEAD}ASSUME TLCGet(\"config\") = 1\n====\n"), "", 5, "only be checked with one of its fields"),
         ("post-alone", SPEC.to_owned(), "POSTCONDITION OK\n", 5, "no behavior to check it after"),
         ("post-reads", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION OK\n", 5, "T.tla:6:7: "),
-        (
-            "early",
-            SPEC.replace("x < 2", "TLCGet(\"distinct\") < x").replace("Naturals", "Naturals, TLC"),
-            CONFIG,
-            5,
-            "only be checked in a `POSTCONDITION`",
-        ),
-        (
-            "exit",
-            SPEC.replace("x < 2", "x < 1 \\/ TLCSet(\"exit\", TRUE)").replace("Naturals", "Naturals, TLC"),
-            CONFIG,
-            5,
-            "TLCSet(\"exit\", ..) can't",
-        ),
     ] {
         let out = check_text(test, &spec, config);
         let all = text(&out);
@@ -876,7 +927,7 @@ fn registers_do_not_depend_on_the_threads() {
          Spec == Init /\\ [][Next]_x\nMark == TLCSet(1, TLCGet(1) + 1) /\\ IF x = 1999 THEN TLCSet(2, TRUE) ELSE TRUE\n\
          Seen == TLCGet(2) /\\ TLCGet(1) = 2000\nNotSeen == ~TLCGet(2)\n\
          Steps == x < 1000 /\\ x' = x + 1000 /\\ TLCSet(1, TLCGet(1) + 1)\nTimes == Init /\\ [][Steps]_x\nStepped == TLCGet(1) = 1000\n\
-         Stays == <>[](x >= 0)\nShown == x\nFair == Times /\\ WF_x(Steps)\nReads == <>[](x < TLCGet(1))\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
+         Stays == <>[](x >= 0)\nShown == x\nFair == Times /\\ WF_x(Steps)\nReads == <>[](x < TLCGet(1) + 1000)\nSets == <>[](x >= 0 /\\ TLCSet(1, 0))\n====\n"
     );
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("registers");
     std::fs::create_dir_all(&dir).expect("make the test directory");
@@ -887,9 +938,12 @@ fn registers_do_not_depend_on_the_threads() {
         ("SPECIFICATION Times\nPOSTCONDITION Stepped\n", 0, "No error"),
         // The view has the steps worked out once more for the property.
         ("SPECIFICATION Times\nVIEW Shown\nPROPERTY Stays\nPOSTCONDITION Stepped\n", 0, "No error"),
-        ("SPECIFICATION Fair\nPROPERTY Stays\n", 5, "`TLCGet` or `TLCSet` in a temporal property or the fairness"),
-        ("SPECIFICATION Spec\nPROPERTY Sets\nPOSTCONDITION Seen\n", 5, "`TLCGet` or `TLCSet` in a temporal property"),
-        ("SPECIFICATION Spec\nINVARIANT Mark\nPROPERTY Reads\n", 5, "`TLCGet` or `TLCSet` in a temporal property"),
+        // TLC does it again for each step that it compares.
+        ("SPECIFICATION Fair\nPROPERTY Stays\n", 5, "`TLCSet` in a temporal property or the fairness"),
+        ("SPECIFICATION Spec\nPROPERTY Sets\nPOSTCONDITION Seen\n", 5, "`TLCSet` in a temporal property"),
+        // It reads what was there once the steps of each state were found, and leaves the registers as they were.
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPROPERTY Reads\nPOSTCONDITION Seen\n", 0, "No error"),
+        ("SPECIFICATION Spec\nINVARIANT Mark\nPROPERTY Reads\nVIEW Shown\n", 5, "with a `VIEW`"),
     ] {
         std::fs::write(dir.join("T.cfg"), format!("{config}CHECK_DEADLOCK FALSE\n")).expect("write the config");
         for workers in ["1", "4"] {
@@ -1112,16 +1166,15 @@ fn modules_are_found_in_a_library() {
     assert!(none.0 == Some(3) && none.1.contains("three: `--library` takes a folder"), "{}", none.1);
 }
 
-/// TLC's answer depends there on which of the states with one view it found first, or is wrong.
+/// Where a property has to be followed along the way, what TLC says depends on what it found first, and that on the hash that it
+/// picks at random for each run: of the last of these it says with `-fp 3` that it is violated, and with `-fp 0` that it isn't.
 #[test]
-fn a_view_that_hides_what_a_property_reads_is_refused() {
+fn a_view_that_hides_what_a_followed_property_reads_is_refused() {
     for (init, next, property, says) in [
-        ("x = 0", "x' = 1 - x", "[]<>(x = 1)", "makes one state of two that"),
-        // No step leads to the initial state that isn't kept.
-        ("x \\in {0, 1}", "x' = x", "<>(x = 0)", "makes one state of two that"),
-        ("x = 1 \\/ x = 0", "x' = x", "<>(x = 0)", "makes one state of two that"),
-        ("x = 0", "x' \\in 0..2", "[]<><<x' = 1>>_x", "makes one step of two that"),
-        ("x = 0", "x' = 1 - x", "[]<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
+        ("x \\in {0, 1}", "x' = x", "<>(x = 0)", "makes one of states or steps that the property `P`"),
+        ("x = 1 \\/ x = 0", "x' = x", "<>(x = 0)", "makes one of states or steps that the property `P`"),
+        ("x = 0", "x' \\in 0..2", "(x = 0) ~> (x = 1)", "makes one of states or steps that the property `P`"),
+        ("x = 0", "x' = 1 - x", "<>(x = 5) \\/ []<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
     ] {
         let spec =
             format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == {init}\nNext == {next}\nV == 0\nP == {property}\n====\n");
@@ -1130,6 +1183,25 @@ fn a_view_that_hides_what_a_property_reads_is_refused() {
         assert_eq!(out.status.code(), Some(5), "{init}, {property}: {said}");
         assert!(said.contains(says), "{init}, {property}: {said}");
     }
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y, z\nInit == x \\in 0..1 /\\ y = 0 /\\ z \\in BOOLEAN\n\
+                A == x' = x /\\ y' \\in 0..2 /\\ z' \\in BOOLEAN\nB == y = 0 /\\ x' = x /\\ y' = x % 2 /\\ z' \\in BOOLEAN\n\
+                V == x\nF == Init /\\ [][A \\/ B]_<<x, y, z>> /\\ WF_<<x, y, z>>(A \\/ B)\nP == <>(x = 0)\n====\n";
+    let out = check_text("view-hash", spec, "SPECIFICATION F\nVIEW V\nPROPERTY P\n");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("makes one of states or steps that the property `P`"), "{said}");
+}
+
+/// The order that TLC has the variables in follows from how many names there are, and tlala doesn't know those of `TLAPS`.
+#[test]
+fn a_view_with_a_symmetry_needs_to_know_every_name() {
+    let spec = "---- MODULE T ----\nEXTENDS TLC, TLAPS\nCONSTANT P\nVARIABLES x, y\nInit == x \\in P /\\ y \\in P\nNext == UNCHANGED <<x, y>>\n\
+                V == x\nS == Permutations(P)\n====\n";
+    let config = "CONSTANT P = {a, b}\nINIT Init\nNEXT Next\nVIEW V\nSYMMETRY S\n";
+    let out = check_text("view-names", spec, config);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("in a spec that uses `TLAPS`"), "{said}");
 }
 
 /// Two initial states with one view are fine where nothing that is checked tells them apart.
@@ -1194,17 +1266,28 @@ fn a_step_that_uses_itself_in_a_way_that_is_not_checked_is_refused() {
 }
 
 #[test]
-fn the_level_is_refused_where_it_is_not_one_number() {
+fn tlcget_is_refused_where_it_has_no_one_answer() {
     let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\n\
                 Late == <>(TLCGet(\"level\") > 2)\nSteps == [][TLCGet(\"level\") = x + 1]_x\nEnds == <>(x = 3)\nSeen == <<x, TLCGet(\"level\")>>\n\
-                Fair == Init /\\ [][Next]_x /\\ WF_x(TLCGet(\"level\") < 9 /\\ Next)\nCount == TLCGet(\"distinct\") > 0\n====\n";
+                Fair == Init /\\ [][Next]_x /\\ WF_x(TLCGet(\"level\") < 9 /\\ Next)\nCount == TLCGet(\"distinct\") > 0\n\
+                Leads == x = 0 ~> TLCGet(\"queue\") = 0\nStill == <>[](TLCGet(\"queue\") = 0)\nFew == TLCGet(\"distinct\") < 3\n\
+                Reads == Next /\\ Few\nPlain == x\n====\n";
+    let along = "it isn't in a `[]<>` or `<>[]` alone";
     for (config, code, says) in [
-        ("INIT Init\nNEXT Next\nPROPERTY Late\n", 5, "`TLCGet(\"level\")` in a temporal property"),
-        ("SPECIFICATION Fair\nPROPERTY Ends\n", 5, "`TLCGet(\"level\")` in a temporal property"),
+        ("INIT Init\nNEXT Next\nPROPERTY Late\n", 5, along),
+        ("INIT Init\nNEXT Next\nPROPERTY Leads\n", 5, along),
+        ("SPECIFICATION Fair\nPROPERTY Ends\n", 0, "No error has been found"),
         ("INIT Init\nNEXT Next\nPROPERTY Steps\n", 0, "No error has been found"),
-        ("INIT Init\nNEXT Next\nVIEW Seen\nPROPERTY Ends\n", 5, "`TLCGet(\"level\")` in a temporal property"),
+        ("SPECIFICATION Fair\nVIEW Seen\nPROPERTY Ends\n", 0, "No error has been found"),
+        ("SPECIFICATION Fair\nVIEW Seen\nPROPERTY Still\n", 5, "with a `VIEW`, can't be checked"),
+        // The search ends within `Few`, and the steps are worked out again after it.
+        ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nCONSTRAINT Few\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nACTION_CONSTRAINT Few\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Reads\nVIEW Plain\nPROPERTY Ends\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nCONSTRAINT Few\n", 0, "No error has been found"),
+        ("INIT Init\nNEXT Next\nPROPERTY Ends\nCONSTRAINT Few\n", 13, "Ends is violated"),
         ("INIT Init\nNEXT Next\nVIEW Seen\n", 0, "No error has been found"),
-        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 5, "TLCGet(\"distinct\") can only be checked in a `POSTCONDITION`"),
+        ("INIT Init\nNEXT Next\nINVARIANT Count\n", 0, "No error has been found"),
     ] {
         let out = check_text("level", spec, &format!("{config}CHECK_DEADLOCK FALSE\n"));
         let said = text(&out);
