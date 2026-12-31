@@ -20,9 +20,11 @@ their disjunctions are those of `pcal.trans` 1.7.4, so a check finds and generat
 (`tests/pluscal/`). It writes no config: one that `pcal.trans` would add `defaultInitValue` to has to name it.
 
 Not yet translated, each an error that says so: procedures; an algorithm without any label, for which `pcal.trans`
-adds them; `options`; two variables, processes or labels with one name, which `pcal.trans` renames; a name that the
-translation uses itself (`pc`, `Init`, `Next` and so on); a `\in` of a process's variable that reads another one;
-`self` in a process declared with `=`, where `pcal.trans` writes a translation that TLC refuses.
+adds them; an algorithm without variables; `options`, in the algorithm or as `PlusCal options` in the module; two
+variables, processes or labels with one name, which `pcal.trans` renames; a name that the translation uses itself (`pc`,
+`Init`, `Next` and so on); a `\in` of a process's variable that reads another one; `self` in a process declared with `=`,
+where `pcal.trans` writes a translation that TLC refuses; a macro argument that is a junction list over several lines;
+`+` or `-` on the label of a fair process that is one `while TRUE`, in an algorithm that needs no `pc`.
 
 It exits 0 when the translation is in the file, 1 for a mistake in the algorithm, 3 for a file that can't be read or
 written, 4 for something not translated and 17 for a module without an algorithm. The file is left as it was on

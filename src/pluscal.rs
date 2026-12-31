@@ -878,6 +878,10 @@ fn substitute(e: &[Tk], of: &dyn Fn(&str) -> Option<Expr>) -> Result<Expr> {
                 a.newline = false;
             }
         }
+        // On one line and in parentheses, it has no bullet that a line of what is around it could be under.
+        for a in &mut new {
+            a.bullet = false;
+        }
         if new.len() > 1 {
             let paren = |tok: Tok| Tk { tok, text: tok.text().to_owned(), newline: false, space: false, bullet: false, ..t.clone() };
             new.insert(0, paren(Tok::LParen));
@@ -1000,16 +1004,29 @@ struct Action<'a> {
 #[derive(Default)]
 struct Cut<'a> {
     actions: Vec<Action<'a>>,
+    /// The actions still to cut: the label, the statements from it on, and where control is after them.
+    left: Vec<(&'a Label, &'a [Stmt], &'a str)>,
 }
 
 impl<'a> Cut<'a> {
-    /// An action for the statements from a labeled one, and control then at `next`.
+    /// The actions of a body, in the order of the text.
+    fn all(body: &'a [Stmt]) -> Result<Vec<Action<'a>>> {
+        let mut cut = Self::default();
+        cut.action(body, "Done")?;
+        while let Some((label, stmts, next)) = cut.left.pop() {
+            let steps = cut.steps(stmts, Some(next), true)?;
+            cut.actions.push(Action { label, steps });
+        }
+        cut.actions.sort_by_key(|a| (a.label.name.line, a.label.name.col));
+        Ok(cut.actions)
+    }
+
+    /// Leaves an action to cut for the statements from a labeled one, and control then at `next`.
     fn action(&mut self, stmts: &'a [Stmt], next: &'a str) -> Result<()> {
         let Some(label) = &stmts[0].label else {
             return Err(wrong(&stmts[0].at, "a label is missing here".into()));
         };
-        let steps = self.steps(stmts, Some(next), true)?;
-        self.actions.push(Action { label, steps });
+        self.left.push((label, stmts, next));
         Ok(())
     }
 
@@ -1117,18 +1134,23 @@ fn conj(items: Vec<Doc>) -> Doc {
     list("/\\ ", items)
 }
 
-/// An expression's lines, its first token at column 0: each line that starts with a bullet stays under the bullet it
-/// was under, and the others move with the nearest bullet at or left of them.
+/// An expression's lines: each that starts with a bullet stays under the bullet it was under, and the others move with
+/// the nearest bullet at or left of them. The leftmost line is at column 0 if there are bullets, as a line left of a
+/// bullet ends its list; else the first line is.
 fn layout(e: &[Tk]) -> Doc {
-    let mut lines = vec![String::new()];
-    // The column of each bullet so far, as written and as it is now.
+    let listed = e.iter().any(|t| t.bullet);
+    let starts = e.iter().skip(1).filter(|t| listed && t.newline).map(|t| t.col);
+    let left = starts.fold(e[0].col, usize::min);
+    let mut lines = vec![" ".repeat(e[0].col - left)];
+    // The column of each bullet whose list may still go on, as written and as it is now.
     let mut bullets: Vec<(usize, usize)> = Vec::new();
     for t in e {
         if t.newline {
-            let under = bullets.iter().filter(|b| b.0 <= t.col).max_by_key(|b| b.0);
-            let col = match under {
+            bullets.retain(|b| b.0 <= t.col);
+            let col = match bullets.iter().max_by_key(|b| b.0) {
                 Some(&(was, is)) => is + (t.col - was),
-                None => t.col.saturating_sub(e[0].col).max(1),
+                None if listed => t.col - left,
+                None => t.col.saturating_sub(left).max(1),
             };
             lines.push(" ".repeat(col));
         }
@@ -1447,11 +1469,7 @@ fn generate(a: &Algorithm) -> Result<String> {
         if all.is_empty() {
             return Err(unsupported(&p.body[0].at, "an algorithm without labels, for which `pcal.trans` adds them,"));
         }
-        let mut cut = Cut::default();
-        cut.action(&p.body, "Done")?;
-        // In the order of the text.
-        cut.actions.sort_by_key(|a| (a.label.name.line, a.label.name.col));
-        cuts.push(cut.actions);
+        cuts.push(Cut::all(&p.body)?);
     }
     // Where each process is one loop for ever, there is nothing for `pc` to say.
     let pc = !a.processes.iter().all(|p| {
@@ -1914,6 +1932,27 @@ mod tests {
         let by_macro = format!("--algorithm a {{ variables x = 0; {macros} {{ A: m3() }} }}");
         assert!(refused(&module(&by_macro)).contains("nest more than"));
         translated(&deep(900));
+    }
+
+    /// An argument's infix `/\` at the column of the macro's list, and a line left of a list's bullets.
+    #[test]
+    fn a_list_keeps_its_items() {
+        let of = |body: &str| {
+            let said = translated(&format!("--algorithm a variables x = 0, a = TRUE, b = TRUE, on = FALSE;\n{body}\nend algorithm"));
+            let from = said.find("\nL ==").expect("the action") + 1;
+            said[from..].lines().take_while(|l| !l.contains("pc' =")).skip(1).collect::<Vec<_>>().join("\n")
+        };
+        let argument = "macro put(p) begin\n    await /\\ on => p\n          /\\ x < 3;\nend macro;\nbegin\nL:\n    put(a /\\ b);";
+        assert_eq!(of(argument), "     /\\ (/\\ on => (a /\\ b)\n         /\\ x < 3)");
+        let left = "begin\nL:\n    await /\\ a\n          /\\ b\n      \\/ on;";
+        assert_eq!(of(left), "     /\\ (    /\\ a\n             /\\ b\n         \\/ on)");
+    }
+
+    /// Labels one after the other aren't in each other.
+    #[test]
+    fn an_algorithm_may_have_many_labels() {
+        let labels = (0..100_000).map(|i| format!("L{i}: x := 1; ")).collect::<Vec<_>>().concat();
+        assert!(translate(&module(&format!("--algorithm a variables x = 0; begin {labels}end algorithm"))).is_ok());
     }
 
     #[test]
