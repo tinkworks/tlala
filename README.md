@@ -14,20 +14,26 @@ tlala translate Spec.tla     # then: tlala check Spec.tla
 ```
 
 It writes the TLA+ of the module's algorithm into the file, between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`,
-where `pcal.trans` puts it. It reads both the P and the C syntax: processes and sets of them, `fair` and `fair+` with
-`:+` and `:-` on labels, `--fair`, `define`, `macro`, and every statement but `call` and `return`. The actions and
-their disjunctions are those of `pcal.trans` 1.7.4, so a check finds and generates the same states
-(`tests/pluscal/`). It writes no config: one that `pcal.trans` would add `defaultInitValue` to has to name it.
+where `pcal.trans` puts it. It reads all of PlusCal, in both the P and the C syntax: processes and sets of them, procedures,
+macros, `define`, `fair` and `fair+` with `:+` and `:-` on labels, `--fair`, and every statement. The translation is that of
+`pcal.trans` 1.7.4 but for its layout, so a check finds and generates the same states (`tests/pluscal/`). As there:
 
-Not yet translated, each an error that says so: procedures; an algorithm without any label, for which `pcal.trans`
-adds them; an algorithm without variables; `options`, in the algorithm or as `PlusCal options` in the module; two
-variables, processes or labels with one name, which `pcal.trans` renames; a name that the translation uses itself (`pc`,
-`Init`, `Next` and so on); a `\in` of a process's variable that reads another one; `self` in a process declared with `=`,
-where `pcal.trans` writes a translation that TLC refuses; a macro argument that is a junction list over several lines;
-`+` or `-` on the label of a fair process that is one `while TRUE`, in an algorithm that needs no `pc`.
+- An algorithm without processes and without any label gets them: `Lbl_1` and on. Elsewhere a missing label is an error.
+- Two variables, labels or procedures with one name get two (`x` and `x_`), and a comment in the translation says which.
+- `PlusCal options (...)`, anywhere in the file, says what fairness there is (`wf`, `sf`, `wfNext`, `nof`, `termination`), that
+  labels may be added (`label`, `labelRoot`), or that there is no `Terminating` (`noDoneDisjunct`). `lineWidth` and `nocfg` change
+  nothing.
+
+It writes no config: one that `pcal.trans` would add `defaultInitValue` to has to name it.
+
+It isn't `pcal.trans`'s where that would be wrong. These are errors that say so, where `pcal.trans` writes a translation that TLC
+refuses or that says something else: `self` in a process declared with `=`; a name that the translation defines itself (`Init`,
+`Next` and so on); a `with` that binds the name of a variable; a macro that assigns to an argument like `x + 1`; and an option it
+doesn't know, which `version` and `spec` are too. A macro's argument may be a junction list over several lines, whose lines
+`pcal.trans` puts out of place, and a procedure without parameters may end with a call of itself.
 
 It exits 0 when the translation is in the file, 1 for a mistake in the algorithm, 3 for a file that can't be read or
-written, 4 for something not translated and 17 for a module without an algorithm. The file is left as it was on
+written, 4 for an option it doesn't have and 17 for a module without an algorithm. The file is left as it was on
 each but 0.
 
 ## Check
@@ -76,8 +82,10 @@ in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does,
 `\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
 instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
-`check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
-algorithm: [translate](#pluscal) first. `TLCGet("config").worker` is what `--workers`
+`check` checks the [translation](#pluscal) of a PlusCal algorithm, and warns if there is none, or if it isn't the algorithm's, as one of
+the two has changed. One that `pcal.trans` wrote is fine too: what it says is compared, not the text or its checksums. TLC warns of a change by
+the checksums, and says nothing of a translation that isn't there. As with TLC, nothing is said of one whose first line has
+`(chksum(pcal) \in STRING /\ chksum(tla) \in STRING)`: it is changed by hand. `TLCGet("config").worker` is what `--workers`
 says: one for each core unless `--workers` says, where TLC has one.
 
 Where its answer isn't TLC 1.7.4's, on purpose:

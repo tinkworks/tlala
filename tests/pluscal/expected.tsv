@@ -2,6 +2,12 @@ config	exit	verdict	generated	distinct	trace
 Bank.cfg	13	temporal property			24
 Bank.locked.cfg	12	invariant Locked			2
 Bank.safe.cfg	0	pass	74414	21316	0
+Bare.cfg	0	pass	103	85	0
+Bare.lower.cfg	12	invariant Lower			13
+Calls.cfg	0	pass	200	190	0
+Calls.deep.cfg	12	invariant Shallow			6
+Chosen.cfg	0	pass	1548	662	0
+Chosen.few.cfg	12	invariant Few			6
 Guards.cfg	0	pass	38	36	0
 Guards.four.cfg	12	invariant Three			5
 Line.assert.cfg	14	assert			5
@@ -11,6 +17,9 @@ Line.short.cfg	12	invariant Short			3
 MCPublishCrates.cfg	0	pass	17274	10052	0
 Peterson.cfg	0	pass	78	42	0
 Peterson.idle.cfg	13	temporal property			2
+Serve.cfg	13	temporal property			23
+Serve.never.cfg	12	invariant Never			25
+Serve.taken.cfg	0	pass	4493	1866	0
 Spin.bounded.cfg	0	pass	26	5	0
 Spin.cfg	13	temporal property			4
 Steps.bad.cfg	12	invariant Never			7
