@@ -5,8 +5,8 @@
 //! for the numbers of their slots ([`Shapes`]): these share what they remember.
 
 use crate::lexer::small;
-use crate::program::{Act, ActId, INPUTS, Input, Memo, Node, NodeId, Op, Program, VARS};
-use crate::value::{Out, fault};
+use crate::program::{Act, ActId, INPUTS, Input, Memo, Node, NodeId, Op, Program};
+use crate::vars::Vars;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -16,8 +16,8 @@ use std::sync::OnceLock;
 struct Needs {
     /// The slots it reads that aren't set inside it, sorted.
     slots: Vec<u32>,
-    vars: u128,
-    primes: u128,
+    vars: Vars,
+    primes: Vars,
     /// It doesn't have the same value each time: `RandomElement(S)`, or prints.
     impure: bool,
     cost: u32,
@@ -28,8 +28,8 @@ impl Needs {
         self.slots.extend(&other.slots);
         self.slots.sort_unstable();
         self.slots.dedup();
-        self.vars |= other.vars;
-        self.primes |= other.primes;
+        self.vars.add_all(&other.vars);
+        self.primes.add_all(&other.primes);
         self.impure |= other.impure;
         self.cost = self.cost.saturating_add(other.cost);
     }
@@ -39,14 +39,13 @@ impl Needs {
     }
 
     fn is_constant(&self) -> bool {
-        self.slots.is_empty() && self.vars == 0 && self.primes == 0 && !self.impure
+        self.slots.is_empty() && self.vars.is_empty() && self.primes.is_empty() && !self.impure
     }
 
     fn inputs(&self) -> Option<Vec<Input>> {
-        let of = |set: u128| (0..128).filter(move |i| set >> i & 1 == 1);
         let all: Vec<Input> = (self.slots.iter().map(|&s| Input::Slot(s)))
-            .chain(of(self.vars).map(Input::Var))
-            .chain(of(self.primes).map(Input::Prime))
+            .chain(self.vars.iter().map(Input::Var))
+            .chain(self.primes.iter().map(Input::Prime))
             .collect();
         (!self.impure && all.len() <= INPUTS).then_some(all)
     }
@@ -95,8 +94,8 @@ impl Finder<'_> {
         all.cost = all.cost.saturating_add(1);
         match op {
             Op::Slot(s) => all.add(&Needs { slots: vec![s], ..Needs::default() }),
-            Op::Var(v) => all.vars |= 1 << v,
-            Op::Prime(v) => all.primes |= 1 << v,
+            Op::Var(v) => all.vars.add(v),
+            Op::Prime(v) => all.primes.add(v),
             Op::Let(s) | Op::Except(s) => all.without(s, 1),
             Op::Call(f) => all.add(&self.funcs[f as usize].clone()),
             Op::CallSelf(f) => {
@@ -105,11 +104,12 @@ impl Finder<'_> {
                 all.add(&Needs { slots: (func.params..func.params + func.captured).collect(), cost: WORTH, ..Needs::default() });
             }
             Op::Lib(l) if !l.is_steady() => all.impure = true,
-            Op::Fail(_) => all.impure = true,
+            // What an operator does that is given at run time isn't known here.
+            Op::Fail(_) | Op::Passed => all.impure = true,
             Op::Subsets | Op::Functions | Op::Records(_) | Op::Product | Op::Union | Op::Range => all.cost = all.cost.saturating_add(8),
             Op::Enabled(a) => {
                 let mut act = self.act(a);
-                act.primes = 0;
+                act.primes = Vars::default();
                 all.add(&act);
             }
             _ => {}
@@ -157,11 +157,17 @@ impl Finder<'_> {
                 all = self.act(*a);
                 all.add(&self.node(*n));
             }
-            Act::Same(v) => all.vars |= 1 << v,
+            Act::Same(v) => all.vars.add(*v),
             // The second reads another state than the one around it.
             Act::Compose(a, b) => {
                 all = self.act(*a);
                 all.add(&self.act(*b));
+                all.impure = true;
+            }
+            Act::Passed(_, args) => {
+                for &n in args {
+                    all.add(&self.node(n));
+                }
                 all.impure = true;
             }
             Act::Named(_, args, a) => {
@@ -186,10 +192,7 @@ impl Finder<'_> {
 }
 
 /// Puts an [`Op::Once`] or an [`Op::Memo`] around the parts of `p` that are worth it.
-pub(crate) fn remember(p: &mut Program) -> Out<()> {
-    if p.vars.len() + p.mapped as usize > VARS {
-        return fault(format!("the spec has {} variables: tlala checks up to {VARS}", p.vars.len() + p.mapped as usize));
-    }
+pub(crate) fn remember(p: &mut Program) {
     // What a function needs may be what it needs itself: go round until nothing is new.
     let mut funcs = vec![Needs::default(); p.funcs.len()];
     let mut steps = vec![Needs::default(); p.step_funcs.len()];
@@ -247,7 +250,7 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
             Act::Case(arms, _) => arms.iter_mut().for_each(|(n, _)| *n = w.wrap(p, *n)),
             Act::Exists(_, sets, _) | Act::Forall(_, sets, _) => sets.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::Named(_, args, _) => args.iter_mut().for_each(|(_, n)| *n = w.wrap(p, *n)),
-            Act::Call(_, args, _) => args.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
+            Act::Call(_, args, _) | Act::Passed(_, args) => args.iter_mut().for_each(|n| *n = w.wrap(p, *n)),
             Act::All(_) | Act::Any(_) | Act::Let(..) | Act::Same(_) | Act::Compose(..) => {}
         }
     }
@@ -258,7 +261,6 @@ pub(crate) fn remember(p: &mut Program) -> Out<()> {
         root.id = w.wrap(p, root.id);
     }
     p.invariants = roots;
-    Ok(())
 }
 
 /// Adds the actions of [`Program::tests`].

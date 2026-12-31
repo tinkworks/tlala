@@ -8,7 +8,6 @@
 //! between batches of states, when no thread is in it.
 
 use crate::lexer::small;
-use crate::program::VARS;
 use crate::table::{Index, Rows, hash};
 use crate::value::Val;
 use std::collections::HashMap;
@@ -19,8 +18,6 @@ use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 const WIDTH: usize = 4;
 /// The state that an initial state came from.
 pub(crate) const NONE: u32 = u32::MAX;
-/// The most rows of values there can be.
-pub(crate) const ROWS: usize = VARS / WIDTH;
 
 /// What a state is known by.
 pub(crate) type Key = [u32; WIDTH];
@@ -75,8 +72,9 @@ const SOON: u64 = 0xFFFF_FFFF;
 pub(crate) struct Path {
     /// The numbers of the rows of values.
     pub(crate) rows: Vec<u32>,
-    /// For each part of the key with more than four rows, the numbers of the rows of those.
-    above: [Vec<u32>; WIDTH],
+    /// For each part of the key with more than four rows, the numbers of the rows of those, then the numbers of the rows
+    /// of these, until there are no more than four.
+    above: [Vec<Vec<u32>>; WIDTH],
     pub(crate) key: Key,
 }
 
@@ -193,7 +191,7 @@ impl States {
     /// The key of a state.
     pub(crate) fn key(&self, lately: &mut Lately, vals: &[Val]) -> Key {
         let rows: Vec<u32> = (0..self.order.len()).map(|r| self.row_of(lately, r, vals)).collect();
-        std::array::from_fn(|i| self.part(lately, &rows[self.parts[i].clone()], u32::MAX, &[]))
+        std::array::from_fn(|i| self.part(lately, &rows[self.parts[i].clone()], &[], &[]))
     }
 
     /// The key of the state that `near` is of with other rows in some places, each with its place.
@@ -206,13 +204,8 @@ impl States {
             }
             return key;
         }
-        let mut changed = 0_u32;
-        for &(at, _) in new {
-            changed |= 1 << at;
-        }
         for (i, part) in self.parts.iter().enumerate() {
-            let changed = changed >> part.start & ((1 << part.len()) - 1);
-            if changed == 0 {
+            if !new.iter().any(|&(at, _)| part.contains(&(at as usize))) {
                 continue;
             }
             let put = |rows: &mut [u32]| {
@@ -228,31 +221,44 @@ impl States {
                 put(&mut four);
                 key[i] = if part.len() == 1 { four[0] } else { self.row(lately, four) };
             } else {
-                let mut rows = [0; ROWS];
-                rows[..part.len()].copy_from_slice(&near.rows[part.clone()]);
-                put(&mut rows);
-                key[i] = self.part(lately, &rows[..part.len()], changed, &near.above[i]);
+                let near_rows = &near.rows[part.clone()];
+                let (mut few, mut many) = ([0; WIDTH * WIDTH], Vec::new());
+                let rows = if let Some(few) = few.get_mut(..part.len()) {
+                    few
+                } else {
+                    many.resize(part.len(), 0);
+                    &mut many[..]
+                };
+                rows.copy_from_slice(near_rows);
+                put(rows);
+                key[i] = self.part(lately, rows, near_rows, &near.above[i]);
             }
         }
         key
     }
 
-    /// The number that stands for these rows of values, of which some have `changed`.
-    fn part(&self, lately: &mut Lately, rows: &[u32], changed: u32, near: &[u32]) -> u32 {
+    /// The number that stands for these rows of values: `near` are those of a state whose rows of rows are `above`.
+    fn part(&self, lately: &mut Lately, rows: &[u32], near: &[u32], above: &[Vec<u32>]) -> u32 {
         let four = |rows: &[u32]| std::array::from_fn(|i| rows.get(i).copied().unwrap_or(0));
         match rows.len() {
             0 => 0,
             1 => rows[0],
             2..=WIDTH => self.row(lately, four(rows)),
             _ => {
-                let mut above = [0; WIDTH];
-                for (i, rows) in rows.chunks(WIDTH).enumerate() {
-                    above[i] = match near.get(i) {
-                        Some(&row) if (changed >> (i * WIDTH)).trailing_zeros() >= 4 => row,
-                        _ => self.row(lately, four(rows)),
-                    };
+                let known = above.first().map_or(&[][..], Vec::as_slice);
+                let mut had = near.chunks(WIDTH).zip(known);
+                let up = rows.chunks(WIDTH).map(|rows| match had.next() {
+                    Some((same, &row)) if same == rows => row,
+                    _ => self.row(lately, four(rows)),
+                });
+                // Most often these are the last: nothing is put aside for a step then.
+                if rows.len() <= WIDTH * WIDTH {
+                    let mut last = [0; WIDTH];
+                    last.iter_mut().zip(up).for_each(|(to, row)| *to = row);
+                    return self.row(lately, last);
                 }
-                self.row(lately, above)
+                let up: Vec<u32> = up.collect();
+                self.part(lately, &up, known, above.get(1..).unwrap_or(&[]))
             }
         }
     }
@@ -431,16 +437,25 @@ impl States {
         path.rows.clear();
         for (i, part) in self.parts.iter().enumerate() {
             let above = &mut path.above[i];
-            above.clear();
             let end = path.rows.len() + part.len();
             match part.len() {
                 0 => {}
                 1 => path.rows.push(path.key[i]),
                 2..=WIDTH => path.rows.extend(self.rows.get(path.key[i])),
                 len => {
-                    above.extend(self.rows.get(path.key[i]));
-                    above.truncate(len.div_ceil(WIDTH));
-                    for &row in &*above {
+                    let counts: Vec<usize> =
+                        std::iter::successors(Some(len.div_ceil(WIDTH)), |n| (*n > WIDTH).then(|| n.div_ceil(WIDTH))).collect();
+                    above.resize_with(counts.len(), Vec::new);
+                    let mut over = vec![path.key[i]];
+                    for (rows, count) in above.iter_mut().zip(counts).rev() {
+                        rows.clear();
+                        for &row in &over {
+                            rows.extend(self.rows.get(row));
+                        }
+                        rows.truncate(count);
+                        over.clone_from(rows);
+                    }
+                    for &row in &over {
                         path.rows.extend(self.rows.get(row));
                     }
                 }
@@ -474,22 +489,32 @@ impl States {
                         self.near_row(at, rows[j], vals, path);
                     }
                 }
-                len => {
-                    let above = self.rows.get(key[i]);
-                    for a in 0..len.div_ceil(WIDTH) {
-                        if path.above[i][a] == above[a] {
-                            continue;
-                        }
-                        path.above[i][a] = above[a];
-                        let rows = self.rows.get(above[a]);
-                        for (j, at) in (part.start + a * WIDTH..part.end.min(part.start + (a + 1) * WIDTH)).enumerate() {
-                            self.near_row(at, rows[j], vals, path);
-                        }
+                _ => {
+                    let top = path.above[i].len();
+                    for (j, row) in self.rows.get(key[i]).into_iter().enumerate() {
+                        self.near_above(i, top, j, row, vals, path);
                     }
                 }
             }
         }
         path.key = key;
+    }
+
+    /// Puts what is under the number `row`, the one at `at` in part `i` so many levels above the rows of values.
+    fn near_above(&self, i: usize, level: usize, at: usize, row: u32, vals: &mut [Val], path: &mut Path) {
+        let part = &self.parts[i];
+        let Some(below) = level.checked_sub(1) else {
+            return if at < part.len() {
+                self.near_row(part.start + at, row, vals, path);
+            };
+        };
+        match path.above[i][below].get_mut(at) {
+            Some(had) if *had != row => *had = row,
+            _ => return,
+        }
+        for (j, row) in self.rows.get(row).into_iter().enumerate() {
+            self.near_above(i, below, at * WIDTH + j, row, vals, path);
+        }
     }
 
     fn near_row(&self, at: usize, row: u32, vals: &mut [Val], path: &mut Path) {
@@ -537,12 +562,13 @@ mod tests {
     /// in, whatever state it was near, and one that differs in any single variable is another.
     #[test]
     fn a_state_has_one_number_and_is_read_back() {
-        for vars in (1..=20).chain([31, 32, 33, 63, 64, 65, 80, 81, 127, VARS]) {
+        for vars in (1..=20).chain([31, 32, 33, 63, 64, 65, 80, 81, 127, 128, 129, 255, 256, 257, 300, 1023, 1025]) {
             let s = States::new(&(0..small(vars)).rev().collect::<Vec<_>>(), false);
             let lately = &mut Lately::new();
             let base: Vec<Val> = (0..vars).map(|i| Val(small(i) * 7 + 1)).collect();
             let mut all = vec![base.clone()];
-            for i in 0..vars {
+            // Of many variables, some in each part of the key.
+            for i in (0..vars).filter(|i| i % vars.div_ceil(130) == 0 || i + 1 == vars) {
                 let mut v = base.clone();
                 v[i] = Val(5);
                 all.push(v);
@@ -557,13 +583,22 @@ mod tests {
                     assert_eq!(s.key_near(lately, &near, &new), key, "{vars} variables");
                 }
                 assert_eq!(add(&s, key, from, None), (small(i), true), "{vars} variables");
-                s.get(small(i), &mut read, &mut near);
+                // What is shared with the state before it stays.
+                if i % 2 == 0 {
+                    s.get(small(i), &mut read, &mut near);
+                } else {
+                    s.get_near(small(i), &mut read, &mut near);
+                }
                 assert_eq!(read, *v, "{vars} variables");
+                let mut anew = Path::default();
+                s.get(small(i), &mut Vec::new(), &mut anew);
+                assert_eq!((&near.rows, &near.above, near.key), (&anew.rows, &anew.above, anew.key), "{vars} variables");
             }
             for (i, v) in all.iter().enumerate() {
                 assert_eq!(add(&s, s.key(lately, v), NONE, None), (small(i), false));
             }
-            assert_eq!(s.trace(small(vars)), (0..=small(vars)).collect::<Vec<_>>());
+            let last = small(all.len()) - 1;
+            assert_eq!(s.trace(last), (0..=last).collect::<Vec<_>>());
         }
     }
 
