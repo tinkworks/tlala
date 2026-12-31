@@ -50,7 +50,7 @@ const UNPROVED: u8 = 14;
 const STRAYS: u8 = 15;
 /// For `trace`: a run without a state in it.
 const EMPTY: u8 = 16;
-/// For `translate`: a module without a PlusCal algorithm.
+/// For `translate`: a module without a `PlusCal` algorithm.
 const NO_ALGORITHM: u8 = 17;
 
 #[derive(Parser)]
@@ -72,7 +72,7 @@ enum Cmd {
         #[arg(long)]
         table: bool,
     },
-    /// Write the TLA+ of a module's PlusCal algorithm into it, between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`.
+    /// Write the TLA+ of a module's `PlusCal` algorithm into it, between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`.
     Translate {
         /// The `.tla` file, which is changed.
         spec: PathBuf,

@@ -1,5 +1,5 @@
-//! `tlala translate`: the PlusCal algorithm in a module's comment as TLA+, between `\* BEGIN TRANSLATION` and
-//! `\* END TRANSLATION`, both of PlusCal's syntaxes.
+//! `tlala translate`: the `PlusCal` algorithm in a module's comment as TLA+, between `\* BEGIN TRANSLATION` and
+//! `\* END TRANSLATION`, both of `PlusCal`'s syntaxes.
 //!
 //! The reference is `pcal.trans` of tla2tools 1.7.4: the same variables, actions and disjunctions, so that a check of
 //! either translation generates and finds the same states. `tests/pluscal.rs` holds it to that on the algorithms of
@@ -281,7 +281,7 @@ impl Parser {
         if self.peek().tok == Tok::Ident { Ok(self.next()) } else { self.error("a name") }
     }
 
-    /// An expression: all up to what ends it, which PlusCal's words and `;`, `:=`, `||`, a `,` that no quantifier
+    /// An expression: all up to what ends it, which `PlusCal`'s words and `;`, `:=`, `||`, a `,` that no quantifier
     /// waits for and an unmatched bracket do.
     fn expr(&mut self) -> Result<Expr> {
         let from = self.i;
@@ -862,8 +862,8 @@ fn expand(stmts: Vec<Stmt>, macros: &[Macro]) -> Result<Vec<Stmt>> {
 
 /// A statement of a macro's body with the call's arguments for the macro's parameters.
 fn instance(s: &Stmt, of: &BTreeMap<&str, &Expr>) -> Result<Stmt> {
-    let e = |e: &Expr| substitute(e, &|n| of.get(n).map(|&a| a.clone()));
-    let list = |l: &[Stmt]| l.iter().map(|s| instance(s, of)).collect::<Result<Vec<_>>>();
+    let put = |expr: &Expr| substitute(expr, &|name| of.get(name).map(|&arg| arg.clone()));
+    let list = |all: &[Stmt]| all.iter().map(|one| instance(one, of)).collect::<Result<Vec<_>>>();
     let kind = match &s.kind {
         Kind::Assign(all) => Kind::Assign(
             all.iter()
@@ -873,7 +873,7 @@ fn instance(s: &Stmt, of: &BTreeMap<&str, &Expr>) -> Result<Stmt> {
                         .iter()
                         .map(|x| {
                             Ok(match x {
-                                Suffix::Index(i) => Suffix::Index(e(i)?),
+                                Suffix::Index(i) => Suffix::Index(put(i)?),
                                 Suffix::Field(f) => Suffix::Field(f.clone()),
                             })
                         })
@@ -891,20 +891,20 @@ fn instance(s: &Stmt, of: &BTreeMap<&str, &Expr>) -> Result<Stmt> {
                         var = given.var;
                         suffix.splice(0..0, given.suffix);
                     }
-                    Ok(Lhs { var, suffix, rhs: e(&l.rhs)? })
+                    Ok(Lhs { var, suffix, rhs: put(&l.rhs)? })
                 })
                 .collect::<Result<_>>()?,
         ),
-        Kind::If(c, a, b) => Kind::If(e(c)?, list(a)?, list(b)?),
-        Kind::While(c, b) => Kind::While(e(c)?, list(b)?),
-        Kind::With(x, b) => Kind::With(
-            x.iter().map(|x| Ok(Binder { name: x.name.clone(), among: x.among, of: e(&x.of)? })).collect::<Result<_>>()?,
-            list(b)?,
+        Kind::If(cond, then, other) => Kind::If(put(cond)?, list(then)?, list(other)?),
+        Kind::While(cond, body) => Kind::While(put(cond)?, list(body)?),
+        Kind::With(binders, body) => Kind::With(
+            binders.iter().map(|b| Ok(Binder { name: b.name.clone(), among: b.among, of: put(&b.of)? })).collect::<Result<_>>()?,
+            list(body)?,
         ),
         Kind::Either(arms) => Kind::Either(arms.iter().map(|a| list(a)).collect::<Result<_>>()?),
-        Kind::Await(c) => Kind::Await(e(c)?),
-        Kind::Assert(c) => Kind::Assert(e(c)?),
-        Kind::Print(c) => Kind::Print(e(c)?),
+        Kind::Await(cond) => Kind::Await(put(cond)?),
+        Kind::Assert(cond) => Kind::Assert(put(cond)?),
+        Kind::Print(what) => Kind::Print(put(what)?),
         Kind::Skip => Kind::Skip,
         Kind::Goto(l) => Kind::Goto(l.clone()),
         Kind::Call(..) => return Err(wrong(&s.at, "a macro call that isn't expanded".into())),
@@ -927,7 +927,7 @@ struct Action<'a> {
     steps: Vec<Step<'a>>,
 }
 
-/// Cuts a body into its actions at the labels, as PlusCal's rules say where labels must be.
+/// Cuts a body into its actions at the labels, as `PlusCal`'s rules say where labels must be.
 #[derive(Default)]
 struct Cut<'a> {
     actions: Vec<Action<'a>>,
