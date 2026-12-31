@@ -192,3 +192,8 @@ Naturals	I(a) == INSTANCE NamesTwo ;; D == I(k :: 1)!Op(2)	ok
 Naturals	I(a) == INSTANCE NamesTwo ;; D == I(k(v) :: 1)!Op(2)	refused
 Naturals	I(a) == INSTANCE NamesTwo ;; D == I(\A x \in {1} : TRUE)!Op(2)	refused
 NamesInstance	I == 2	refused
+Naturals	INSTANCE NamesInstance ;; I == 2 ;; D == I + 1	ok
+Naturals	INSTANCE NamesInstance ;; I == 2 ;; D == I!Two	refused
+Naturals	INSTANCE NamesInstance ;; I(p) == INSTANCE NamesTwo	refused
+Naturals	INSTANCE NamesInstance ;; LOCAL I == 2 ;; D == I + 1	ok
+Naturals	INSTANCE NamesInstance ;; D == LET I == INSTANCE NamesTwo IN I!Two	ok
