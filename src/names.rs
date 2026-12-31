@@ -407,7 +407,8 @@ impl<'t> Walk<'t> {
 
     /// What follows `BY`, `USE` or `HIDE`.
     fn used(&mut self, facts: &Use, named: bool) -> Result<(), Wrong> {
-        let mut steps = facts.facts.iter().filter_map(|f| if let Fact::Expr(e) = f { Some(Do::Look(*e)) } else { None }).collect();
+        let mut steps =
+            facts.facts.iter().filter_map(|f| if let Fact::Expr(e) | Fact::Grouped(e) = f { Some(Do::Look(*e)) } else { None }).collect();
         scoped(named, &mut steps);
         self.run(steps)
     }

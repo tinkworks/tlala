@@ -926,8 +926,8 @@ THEOREM TRUE ;; <1>1 x' = x' ;; <1>2 @ = 3 ;; <1> QED BY <1>2'	refused
 THEOREM TRUE ;; <1>1 SUFFICES C = 2 ;; <1>2 @ = 3 ;; <1> QED	refused
 THEOREM TRUE ;; <1>1 C = 2 ;; <1>2 SUFFICES @ = 3 ;; <1> QED	refused
 THEOREM TRUE ;; <1>1 ~(C = 2) ;; <1>2 @ = 3 ;; <1> QED	refused
-THEOREM TRUE ;; <1> HIDE Init ;; <1> QED	refused
-THEOREM TRUE ;; <1> HIDE DEF Init ;; <1> QED	refused
+D == 1 ;; THEOREM TRUE ;; <1> HIDE D ;; <1> QED	refused
+D == 1 ;; THEOREM TRUE ;; <1> HIDE DEF D ;; <1> QED	ok
 THEOREM TT == TRUE ;; HIDE TT	ok
 THEOREM TT == TRUE ;; HIDE TT!:	refused
 THEOREM TT == C = 1 ;; HIDE TT!1	refused
@@ -977,29 +977,36 @@ USE	refused
 THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT	ok
 THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT, TRUE	ok
 THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY (TT)	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY ((TT))	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY ( (* c *) TT)	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY \* see ( ;; TT	ok
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY (* see ( *) TT	ok
+D == 1 ;; THEOREM TRUE BY DEF (D)	refused
 THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT /\ TRUE	refused
 THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT = 1	refused
 THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY DEF TT	ok
-THEOREM []Init ;; <1> TAKE a \in {x} ;; <1> QED	refused
-THEOREM []Init ;; <1> TAKE a \in {C} ;; <1> QED	refused
-THEOREM Init ;; <1> TAKE a \in {x} ;; <1> QED	refused
-THEOREM []Init ;; <1> HAVE x = 1 ;; <1> QED	refused
-THEOREM []Init ;; <1> HAVE C = 1 ;; <1> QED	refused
-THEOREM []Init ;; <1> WITNESS x ;; <1> QED	refused
-THEOREM []Init ;; <1> CASE x = 1 ;; <1> QED	refused
-THEOREM []Init ;; <1> CASE C = 1 ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
-THEOREM []Init ;; <1> C = 1 ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
-THEOREM []Init ;; <1> <>Init ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
-THEOREM TRUE ;; <1> <>Init ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
-THEOREM []Init ;; <1> QED ;; <2> HAVE x = 1 ;; <2> QED	refused
-THEOREM ASSUME []Init PROVE x = 1 ;; <1> HAVE x = 1 ;; <1> QED	refused
-THEOREM TRUE ;; <1> CASE []Init ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
-THEOREM TRUE ;; <1> PICK a \in {x} : []Init ;; <1> QED	refused
-THEOREM TRUE ;; <1> PICK a \in {C} : []Init ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> TAKE a \in {x} ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> TAKE a \in {C} ;; <1> QED	ok
+THEOREM x = 1 ;; <1> TAKE a \in {x} ;; <1> QED	ok
+THEOREM [](x = 1) ;; <1> HAVE x = 1 ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> HAVE C = 1 ;; <1> QED	ok
+THEOREM [](x = 1) ;; <1> WITNESS x ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> CASE x = 1 ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> CASE C = 1 ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> C = 1 ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	ok
+THEOREM [](x = 1) ;; <1> <>(x = 1) ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM TRUE ;; <1> <>(x = 1) ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM [](x = 1) ;; <1> QED ;; <2> HAVE x = 1 ;; <2> QED	refused
+THEOREM [](x = 1) ;; <1> QED ;; <2> HAVE C = 1 ;; <2> QED	ok
+THEOREM x = 1 ;; <1> QED ;; <2> HAVE x = 1 ;; <2> QED	ok
+THEOREM ASSUME [](x = 1) PROVE x = 1 ;; <1> HAVE x = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1> CASE [](x = 1) ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {x} : [](x = 1) ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {C} : [](x = 1) ;; <1> QED	ok
 THEOREM TRUE ;; <1> PICK a \in {x} : x = 1 ;; <1> QED	ok
-THEOREM TRUE ;; <1> TAKE a \in {[]Init} ;; <1> QED	refused
-THEOREM TRUE ;; <1> TAKE a \in []Init ;; <1> QED	refused
-THEOREM TRUE ;; <1> WITNESS []Init ;; <1> QED	refused
+THEOREM TRUE ;; <1> TAKE a \in {[](x = 1)} ;; <1> QED	refused
+THEOREM TRUE ;; <1> TAKE a \in [](x = 1) ;; <1> QED	refused
+THEOREM TRUE ;; <1> WITNESS [](x = 1) ;; <1> QED	refused
 THEOREM TRUE ;; <1> DEFINE d == x'' ;; <1> QED	refused
 THEOREM TRUE ;; <1> DEFINE d == x' e == d' ;; <1> QED	refused
 THEOREM TRUE ;; <1> DEFINE d == x' ;; <1> d' ;; <1> QED	refused

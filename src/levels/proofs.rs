@@ -301,17 +301,16 @@ impl<'t> Checker<'t> {
         let t = self.t();
         let mut whole = Info::default();
         for &f in &facts.facts {
-            let e = match f {
+            let (e, grouped) = match f {
                 Fact::Module(m) => {
                     self.is_loaded(m)?;
                     continue;
                 }
                 Fact::Op(op) => return self.wrong(facts.at, format!("`{}` is an operator, not a fact", op.text())),
-                Fact::Expr(e) => e,
+                Fact::Expr(e) => (e, false),
+                Fact::Grouped(e) => (e, true),
             };
             let mut fact = false;
-            // The tree has no parentheses, and a name in them is an expression: nothing else in the list ends with one.
-            let grouped = t.source()[..t.at(e) as usize].trim_end().ends_with('(');
             let known = grouped || matches!(t.word(e), "BOOLEAN" | "STRING" | "TRUE" | "FALSE");
             let info = match t[e] {
                 Expr::Name(_) | Expr::Step(_) | Expr::Member(..) if !known => match self.select(e, Want::Fact)? {
@@ -353,6 +352,7 @@ impl<'t> Checker<'t> {
                     Expr::Name(_) | Expr::Step(_) | Expr::Member(..) => _ = self.select(e, Want::Definition)?,
                     _ => return self.wrong(t.at(e), "only the name of a definition belongs after `DEF`".to_owned()),
                 },
+                Fact::Grouped(e) => return self.wrong(t.at(e), "a name in parentheses is no definition for `DEF`".to_owned()),
             }
         }
         if facts.facts.is_empty() && facts.defs.is_empty() {

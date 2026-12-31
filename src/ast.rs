@@ -9,7 +9,7 @@
 //! [`Expr::Infix`], from a parser that doesn't recurse to read it. So a walk over the tree keeps a stack
 //! of its own, or stays in what the parser's limit on nesting bounds (#36).
 //!
-//! The tree has no node for parentheses: what they group is its shape. So text written from a tree
+//! The tree has no node for parentheses: what they group is its shape, but for [`Fact::Grouped`]. So text written from a tree
 //! needs them wherever a part would read differently without, which is `src/print.rs`'s work.
 
 use crate::lexer::{Span, Tok, place, small, step_level, unescaped};
@@ -558,6 +558,8 @@ pub(crate) struct Use {
 #[derive(Clone, Copy)]
 pub(crate) enum Fact {
     Expr(ExprId),
+    /// A name, a step or a part in parentheses, `(TT)`: SANY takes it for an expression, not for what it names.
+    Grouped(ExprId),
     /// `MODULE Name`.
     Module(Span),
     /// An operator by its symbol: `DEF +`.

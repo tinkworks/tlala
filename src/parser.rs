@@ -1150,8 +1150,13 @@ impl<'a> Parser<'a> {
         }
         // An infix or postfix operator's symbol is an expression of its own; a prefix one (`-`, `~`,
         // `SUBSET`), a bullet or a quantifier starts one, as in SANY, so `DEF -` is an error.
+        let grouped = self.is(Tok::LParen);
         let e = self.expr()?;
-        Ok(if let Expr::Op(op) = self.tree[e] { Fact::Op(op) } else { Fact::Expr(e) })
+        Ok(match self.tree[e] {
+            Expr::Op(op) => Fact::Op(op),
+            Expr::Name(_) | Expr::Step(_) | Expr::Member(..) if grouped => Fact::Grouped(e),
+            _ => Fact::Expr(e),
+        })
     }
 
     /// The arguments in parentheses after a name or an operator's symbol, or none.
