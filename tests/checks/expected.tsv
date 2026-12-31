@@ -291,6 +291,7 @@ Merged.first.cfg	12	invariant NotTheFirst		1
 MergedExtends.cfg	0	pass	2	0
 MergedLet.cfg	0	pass	2	0
 MergedLet.second.cfg	12	invariant Second		1
+MergedNested.cfg	0	pass	2	0
 MessageSets.cfg	0	pass	10	0
 MessageSets.fails.cfg	12	invariant Allowed		1
 Messages.cfg	0	pass	12	0

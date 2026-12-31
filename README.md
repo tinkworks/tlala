@@ -169,8 +169,8 @@ spec takes with `Op!1` or a label, whether there is one, and its level.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 616 small
-configs in `tests/checks`, which of 197 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 617 small
+configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a

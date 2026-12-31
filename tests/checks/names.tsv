@@ -197,3 +197,4 @@ Naturals	INSTANCE NamesInstance ;; I == 2 ;; D == I!Two	refused
 Naturals	INSTANCE NamesInstance ;; I(p) == INSTANCE NamesTwo	refused
 Naturals	INSTANCE NamesInstance ;; LOCAL I == 2 ;; D == I + 1	ok
 Naturals	INSTANCE NamesInstance ;; D == LET I == INSTANCE NamesTwo IN I!Two	ok
+Naturals	INSTANCE NamesInstance ;; D == LET I(p) == INSTANCE NamesTwo IN 1	refused
