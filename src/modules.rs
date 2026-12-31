@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
     pub(crate) tree: Tree,
-    /// Whether it is one of tlala's own ([`bundled`]), and not a file.
+    /// Whether it is one of tlala's own, for what TLC has in Java, and not a file or a module whose text is all that TLC
+    /// has too ([`bundled`]).
     pub(crate) own: bool,
     /// The one with tlala's code for some of its definitions ([`code_for`]).
     code: Option<usize>,
@@ -112,11 +113,14 @@ pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, 
     })
 }
 
-/// The text of a standard module that is written in TLA+. A file of that name beside the spec comes first.
-fn bundled(name: &str) -> Option<&'static str> {
+/// The text of a standard module that is written in TLA+, and whether TLC has it in Java. A file of that name beside the
+/// spec comes first.
+fn bundled(name: &str) -> Option<(&'static str, bool)> {
     match name {
-        "Bags" => Some(include_str!("modules/Bags.tla")),
-        "Randomization" => Some(include_str!("modules/Randomization.tla")),
+        "Bags" => Some((include_str!("modules/Bags.tla"), true)),
+        "Randomization" => Some((include_str!("modules/Randomization.tla"), true)),
+        // What the config says of `Real` counts inside it too, and its names are met in the order of its text.
+        "Reals" => Some((include_str!("modules/Reals.tla"), false)),
         _ => None,
     }
 }
@@ -443,10 +447,10 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
             let source = if let Some(file) = files.find(|f| f.exists()) {
                 let tree = read(&file, Some(&name), bytes(&file)?)?;
                 Source { path: file, tree, own: false, code: None }
-            } else if let Some(text) = bundled(&name) {
+            } else if let Some((text, own)) = bundled(&name) {
                 let path = PathBuf::from(format!("tlala's {name}.tla"));
                 let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
-                Source { path, tree, own: true, code: None }
+                Source { path, tree, own, code: None }
             } else if let Some(text) = later(&main, &name) {
                 Source { path: path.to_owned(), tree: read(path, Some(&name), text)?, own: false, code: None }
             } else {
