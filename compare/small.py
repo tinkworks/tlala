@@ -15,6 +15,9 @@ tests/checks/levels.tsv: the same, for names that aren't known, numbers of argum
 tests/checks/expected.tsv and tests/specs/expected.tsv: each config there (`Spec.cfg`, or `Spec.what.cfg`
 of the same module), TLC's exit code, its verdict, the distinct states of a pass and the states of a counterexample. One worker, so that
 a counterexample is a shortest one. To add a case, add a line with the expression alone, or a config.
+tests/checks/simulate.tsv: a config, how many random behaviors `-simulate` looks at for each worker, `-depth`, `-seed`, the workers, and
+what TLC says: its exit code, its verdict, the states of the behavior it shows, and the states it generated in a pass. TLC leaves out of a behavior a step
+that changes nothing, and goes on counting after an error. To add a case, add a line with the first five.
 """
 
 import re
@@ -47,14 +50,14 @@ Next == UNCHANGED <<x, y>>
 NAMES_CONFIG = "INIT Init\nNEXT Next\n"
 
 
-def tlc(jar, spec, cfg, cwd, more=()):
+def tlc(jar, spec, cfg, cwd, more=(), workers=1):
     with tempfile.TemporaryDirectory() as meta:
         # TLC unpacks its modules into the temporary folder: runs at the same time must not share one.
         cmd = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", f"-Djava.io.tmpdir={meta}"]
         # A newer TLC checks `\cdot` only with this.
         cmd += ["-Dtlc2.tool.impl.Tool.cdot=true", "-cp", jar]
         # TLC picks a hash at random for each run, and with it the loop it shows for a temporal property.
-        cmd += ["tlc2.TLC", "-workers", "1", "-fp", "0"]
+        cmd += ["tlc2.TLC", "-workers", str(workers), "-fp", "0"]
         r = subprocess.run(cmd + [*more, "-metadir", meta, "-config", str(cfg), str(spec)], cwd=cwd, capture_output=True, text=True)
     return r.stdout + r.stderr, r.returncode
 
@@ -122,6 +125,28 @@ def answer(jar, cfg, more=()):
     return [cfg.name, code, r["verdict"], r.get("distinct", "") if r["verdict"] == "pass" else "", r["trace"]]
 
 
+def simulated(jar, row):
+    """What TLC says of the random behaviors that a line of simulate.tsv asks for."""
+    config, behaviors, depth, seed, workers = row
+    cfg = (CHECKS / config).resolve()
+    more = ["-simulate", f"num={behaviors}", "-depth", depth, "-seed", seed]
+    # TLC now and then ends before it has said how many states there were.
+    for _ in range(10):
+        text, code = tlc(jar, cfg.name.split(".")[0] + ".tla", cfg.name, cfg.parent, more, workers)
+        generated = re.search(r"Progress: (\d+) states checked", text)
+        if code or generated:
+            break
+    else:
+        sys.exit(f"TLC doesn't say how many states it generated for {config}")
+    r = parse(text, code)
+    if code == 0:
+        return [*row, code, "pass", 0, generated[1]]
+    if r["verdict"].startswith("error"):
+        sys.exit(f"{config} is no simulation: {text}")
+    # TLC doesn't number a state that is initial.
+    return [*row, code, r["verdict"], 1 if "violated by the initial state" in text else r["trace"], ""]
+
+
 def table(rows):
     rows = [["config", "exit", "verdict", "distinct", "trace"], *rows]
     return "".join("\t".join(map(str, r)) + "\n" for r in rows)
@@ -164,12 +189,14 @@ def main():
     units = [ln.split("\t")[0] for ln in lines if not ln.startswith("# ")]
     about_levels = [ln for ln in lines if ln.startswith("# ")]
     configs = sorted(CHECKS.glob("*.cfg")) + sorted(SPECS.glob("*.cfg"))
+    simulations = (CHECKS / "simulate.tsv").read_text().splitlines()
     run = Run(jar, None)
     with ThreadPoolExecutor(6) as pool:
         refused = pool.submit(levels, jar, units)
         answers = pool.map(lambda c: answer(jar, c), configs)
         shares = [exprs[i::3] for i in range(3)]
         found = list(pool.map(lambda e: dict(zip(e, values(run, e))), shares))
+        behaviors = list(pool.map(lambda ln: simulated(jar, ln.split("\t")[:5]), simulations[1:]))
         answers = list(zip(configs, answers))
         taken = list(pool.map(lambda m: names(jar, m), modules))
     by = {k: v for f in found for k, v in f.items()}
@@ -178,6 +205,7 @@ def main():
     files[CHECKS / "names.tsv"] = "\n".join(about + ["\t".join([*m, t]) for m, t in zip(modules, taken)]) + "\n"
     rows = [f"{u}\t{a}" for u, a in zip(units, refused.result())]
     files[CHECKS / "levels.tsv"] = "\n".join(about_levels + rows) + "\n"
+    files[CHECKS / "simulate.tsv"] = "".join("\t".join(map(str, r)) + "\n" for r in [simulations[0].split("\t"), *behaviors])
     if "--check" in sys.argv:
         old = {f: dict((ln.split("\t")[0], ln.split("\t")) for ln in (f / "expected.tsv").read_text().splitlines()) for f in (CHECKS, SPECS)}
         answers = [(c, again(a, old[c.parent].get(c.name, []), lambda c=c: answer(jar, c))) for c, a in answers]

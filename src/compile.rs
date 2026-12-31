@@ -382,6 +382,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         passed: Vec::new(),
         tests: HashMap::new(),
         acts: Vec::new(),
+        apart: HashSet::new(),
         memos: Vec::new(),
         kept_as: Vec::new(),
         once: Vec::new(),
@@ -3644,7 +3645,7 @@ impl<'t> Compiler<'t> {
             return Ok(None);
         }
         Ok(match (name, self.config.run) {
-            ("mode", _) => Some(self.p.values.str("bfs")),
+            ("mode", _) => Some(self.p.values.str(if self.config.simulates { "simulate" } else { "bfs" })),
             ("deadlock", Some((_, deadlock))) => Some(Val::bool(deadlock)),
             ("worker", Some((workers, _))) => Some(self.p.values.int(i32::try_from(workers).unwrap_or(i32::MAX))),
             _ => return fault(format!("TLCGet(\"config\").{name} can't be checked: it is about TLC itself, or no field that it has")),
@@ -3722,7 +3723,11 @@ impl<'t> Compiler<'t> {
             Expr::Or(_) | Expr::Infix(Tok::Or, ..) => {
                 let any = self.chain(Tok::Or, e, scope.tree);
                 let any = any.into_iter().map(|e| self.act_in(e, scope, init, spine, apart.clone())).collect::<Out<Vec<_>>>()?;
-                Ok(self.add_act(Act::Any(any)))
+                let act = self.add_act(Act::Any(any));
+                if apart.is_some() {
+                    self.p.apart.insert(act);
+                }
+                Ok(act)
             }
             Expr::Exists(bounds, body) => {
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
@@ -3742,9 +3747,14 @@ impl<'t> Compiler<'t> {
                         around.push(self.node(Op::Slot(first + crate::lexer::small(i)), &[]));
                     }
                 }
+                let is_apart = apart.is_some();
                 let body = self.act_in(body, &inside, init, spine, apart)?;
                 let body = self.guarded(&bounds, first, scope, body);
-                Ok(self.add_act(Act::Exists(first, sets, body)))
+                let act = self.add_act(Act::Exists(first, sets, body));
+                if is_apart {
+                    self.p.apart.insert(act);
+                }
+                Ok(act)
             }
             Expr::Forall(bounds, body) => {
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();

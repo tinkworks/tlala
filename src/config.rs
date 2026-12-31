@@ -36,6 +36,8 @@ pub(crate) struct Config {
     pub(crate) check_deadlock: Option<bool>,
     /// How many threads the check has and whether it looks for deadlocks, which the command line says too.
     pub(crate) run: Option<(usize, bool)>,
+    /// Whether random behaviors are looked at, and not every state.
+    pub(crate) simulates: bool,
 }
 
 #[derive(Debug, PartialEq)]
