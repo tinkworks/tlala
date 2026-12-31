@@ -1651,6 +1651,13 @@ fn goes_through(p: &Program, a: ActId) -> bool {
     }
 }
 
+/// Whether working out `root` can change a file or run a program, or read what that may change.
+pub(crate) fn goes_outside(p: &Program, root: Root) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(root.id);
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(l) if l.is_outside()))
+}
+
 /// Whether working out `root` can set a register.
 pub(crate) fn sets_registers(p: &Program, root: Root) -> bool {
     let mut reach = Reach::new(p);
@@ -1689,10 +1696,10 @@ pub(crate) fn steps_ask_how_much(p: &Program) -> bool {
     reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)) && how_much(n))
 }
 
-/// Whether what the search works out depends on the order in which it does so: it sets registers, or asks how much is
-/// done. The assumptions come before it, and the postconditions after it.
+/// Whether what the search works out depends on the order in which it does so: it sets registers, changes
+/// files or runs programs, or asks how much is done. The assumptions come before it, and the postconditions after it.
 pub(crate) fn is_in_order(p: &Program) -> bool {
-    if p.sets_registers() {
+    if p.sets_registers() || p.goes_outside() {
         return true;
     }
     let mut reach = Reach::new(p);
@@ -1955,7 +1962,9 @@ impl<'p> Reach<'p> {
             return;
         }
         match self.p.nodes[n as usize].op {
-            Op::Var(v) => self.vars.add(v),
+            Op::Var(v) if self.has(v) => self.vars.add(v),
+            // An instance's, in the state between the actions of a `\cdot`.
+            Op::Var(_) => self.unsteady = true,
             // What is read of a next value inside an action may be the variable's own.
             Op::Prime(v) => {
                 if self.has(v) {
@@ -1970,7 +1979,7 @@ impl<'p> Reach<'p> {
             }
             Op::Passed => self.passed(),
             Op::Lib(l) if !l.is_steady() => self.unsteady = true,
-            Op::Enabled(a) => self.act(a),
+            Op::Enabled(a) | Op::Composed(a) => self.act(a),
             _ => {}
         }
         for &k in self.p.kids(n) {

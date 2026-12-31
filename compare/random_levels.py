@@ -76,6 +76,8 @@ class Maker:
             return self.expr(at, depth - 1, scope)
 
         v = min(level, 2)
+        if self.r.random() < 0.03:
+            return self.labeled(level, depth, scope)
         forms = [
             *[lambda: self.used(level, depth, scope)] * 3,
             *[lambda: self.let(level, depth, scope)] * 2,
@@ -112,6 +114,16 @@ class Maker:
                 lambda: self.hiding(level, depth, scope),
             ]
         return self.r.choice(forms)()
+
+    def labeled(self, level, depth, scope):
+        """A label, mostly with the last of the names that are bound here as its arguments, which may be right."""
+        bound = [n[0] for n in scope if n[0][0] in "bl" and n[0][1:].isdigit()]
+        args = bound[self.r.randrange(len(bound) + 1) :]
+        if self.r.random() < 0.1:
+            args = [*args, self.simple(level, scope)] if self.r.random() < 0.5 else args[1:]
+        name = self.pick("k1", "k2", "k3", self.name("k"), self.name("k"), self.name("k"))
+        of = f"({', '.join(args)})" if args else ""
+        return f"({name}{of} :: ({self.expr(level, depth - 1, scope)}))"
 
     def used(self, level, depth, scope):
         names = [n for n in scope if n[2] and n[1] <= level]

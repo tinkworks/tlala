@@ -223,6 +223,8 @@ impl Simulation<'_> {
             })
             .collect();
         let ends = Mutex::new(Vec::new());
+        // What is in a file depends on the order in which they write: then each waits for the one before it.
+        let in_turn = self.p.goes_outside();
         std::thread::scope(|s| {
             for (me, (w, random)) in workers.iter_mut().enumerate() {
                 let ends = &ends;
@@ -232,8 +234,10 @@ impl Simulation<'_> {
                         ends.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((me, ended));
                     }
                 };
-                if let Err(e) = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work) {
-                    panic!("start a thread to simulate on: {e}");
+                match std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work) {
+                    Err(e) => panic!("start a thread to simulate on: {e}"),
+                    Ok(thread) if in_turn => thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                    Ok(_) => {}
                 }
             }
         });
@@ -258,7 +262,7 @@ impl Simulation<'_> {
     fn behavior(&self, w: &mut Worker, random: &mut Random, me: usize, states: &mut Vec<Vec<Val>>) -> Result<bool, End> {
         let p = self.p;
         let mut state = self.initial[random.below(self.initial.len())].clone();
-        w.level = Some(1);
+        w.level = 1;
         w.state.clone_from(&state);
         let mut in_model = broken(p, w, &p.constraints)?.is_none();
         for depth in 1..=self.options.depth {
@@ -267,7 +271,7 @@ impl Simulation<'_> {
             }
             states.push(state.clone());
             let Some((next, choices)) = self.next.as_ref().filter(|_| in_model) else { break };
-            w.level = Some(depth);
+            w.level = depth;
             let mut steps = self.steps(w, random, (*next, choices), &state)?;
             if steps.is_empty() {
                 if self.options.deadlock {

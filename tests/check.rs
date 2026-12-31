@@ -170,83 +170,384 @@ fn a_composition_whose_second_action_never_applies_is_a_deadlock() {
     assert_eq!(out.status.code(), Some(11), "{}", text(&out));
 }
 
-/// Where `\cdot` isn't checked, or where TLC's answer isn't what the spec says, it is an error and not an answer.
+/// Each formula with a `\cdot` against the same with its state in the middle written out: as a condition, in an `ENABLED` and
+/// as the steps of `Next`, which must be those that the other allows. In the first ones, TLC (rev. 209da27) has too few steps
+/// or fails: it asks what follows a `\cdot`, or a variable that has its next value before it, of the state in the middle, and
+/// can't have a state in the middle for what an instance puts in place of its variables.
+#[test]
+fn a_composition_is_a_step_to_a_state_and_one_from_it() {
+    let middle = |a: &str, b: &str| format!("(\\E m \\in 0..3, n \\in 0..1 : {a} /\\ {b})");
+    let two = middle("W(x, y, m, n)", "W(m, n, x', y')");
+    let odd = |is: &str| format!("({} /\\ {is})", middle("m = (x + 1) % 4 /\\ n = y", "x' = (m * m) % 4 /\\ y' = n"));
+    for (is, means) in [
+        ("(Turn \\cdot Turn) /\\ x < 2", format!("({two} /\\ x < 2)")),
+        ("x' = 1 /\\ (Up \\cdot Square)", odd("x' = 1")),
+        ("(Turn \\cdot Turn) /\\ (Turn \\cdot Turn)", two.clone()),
+        ("\\A i \\in {1, 2} : Turn \\cdot Turn", two.clone()),
+        ("(Turn \\cdot Turn) /\\ ~(Up \\cdot Square)", format!("({two} /\\ ~{})", odd("TRUE"))),
+        ("LET d == x + y IN d < 9 /\\ (Turn \\cdot (d < 3 /\\ Turn)) /\\ d > 0", {
+            format!("(x + y > 0 /\\ {})", middle("W(x, y, m, n)", "m + n < 3 /\\ W(m, n, x', y')"))
+        }),
+        // One that is a condition and a step in what uses itself.
+        (
+            "LET RECURSIVE R(_) R(k) == IF k = 0 THEN Up ELSE R(k - 1) \\cdot Square IN Turn /\\ ~R(1)",
+            format!("(W(x, y, x', y') /\\ ~{})", odd("TRUE")),
+        ),
+        (
+            "LET RECURSIVE R(_, _) R(k, e) == IF k = 0 THEN x' = e % 4 /\\ y' = y ELSE Up \\cdot R(k - 1, e + x) IN R(1, x * x)",
+            middle("m = (x + 1) % 4 /\\ n = y", "x' = (m * m + m) % 4 /\\ y' = n"),
+        ),
+        ("(ENABLED (Up \\cdot (x = 3 /\\ Up))) /\\ Turn", "(x = 2 /\\ W(x, y, x', y'))".to_owned()),
+        // A function that is first used in the second action has its domain of this state again after it, and in what is beside it.
+        (
+            "LET d == 0..x f[i \\in d] == IF i = 0 THEN 0 ELSE f[i - 1] + 1 \
+             IN (Up \\cdot (f[0] = 0 /\\ x' = x)) /\\ y' = IF x + 1 \\in DOMAIN f THEN 1 ELSE 0",
+            "(x' = (x + 1) % 4 /\\ y' = 0)".to_owned(),
+        ),
+        (
+            "LET d == 0..x f[i \\in d] == IF i = 0 THEN 0 ELSE f[i - 1] + 1 \
+             IN (Up \\cdot (f[0] = 0 /\\ Up)) \\/ (x' = x /\\ y' = IF x + 1 \\in DOMAIN f THEN 1 ELSE 0)",
+            "((x' = (x + 2) % 4 /\\ y' = y) \\/ (x' = x /\\ y' = 0))".to_owned(),
+        ),
+    ] {
+        let module = format!(
+            "---- MODULE M ----\nEXTENDS Integers\nVARIABLES x, y\n\
+             W(a, b, c, d) == c = (a + 1) % 4 /\\ d = b \\/ c = (a + 2) % 4 /\\ d = 1 - b\n\
+             Turn == \\/ x' = (x + 1) % 4 /\\ y' = y\n        \\/ x' = (x + 2) % 4 /\\ y' = 1 - y\n\
+             Up == x' = (x + 1) % 4 /\\ y' = y\nSquare == x' = (x * x) % 4 /\\ y' = y\n\
+             Is == {is}\nMeans == {means}\nCan == ENABLED Is <=> ENABLED Means\n====\n"
+        );
+        let module = module.replace(
+            "c = (a + 1) % 4 /\\ d = b \\/ c = (a + 2) % 4 /\\ d = 1 - b",
+            "(c = (a + 1) % 4 /\\ d = b) \\/ (c = (a + 2) % 4 /\\ d = 1 - b)",
+        );
+        let alone = "EXTENDS M\nInit == x \\in 0..3 /\\ y \\in 0..1\nAny == x' \\in 0..3 /\\ y' \\in 0..1\n\
+                     Same == [][Is <=> Means]_<<x, y>>\nSteps == [][Is]_<<x, y>>\nMeant == [][Means]_<<x, y>>\n";
+        let instance = |with: &str| {
+            format!(
+                "EXTENDS Integers\nVARIABLES a, b\nI == INSTANCE M WITH {with}\nInit == a \\in 0..3 /\\ b \\in 0..1\n\
+                 Any == a' \\in 0..3 /\\ b' \\in 0..1\nSame == [][I!Is <=> I!Means]_<<a, b>>\nCan == I!Can\n"
+            )
+        };
+        for (spec, next, property) in [
+            (alone.to_owned(), "Any", "Same"),
+            (alone.to_owned(), "Is", "Meant"),
+            (alone.to_owned(), "Means", "Steps"),
+            (instance("x <- a, y <- b"), "Any", "Same"),
+            (instance("x <- 3 - a, y <- b"), "Any", "Same"),
+            (instance("x <- (a + b) % 4, y <- 1 - b"), "Any", "Same"),
+            (instance("x <- a, y <- a % 2"), "Any", "Same"),
+        ] {
+            // An instance with expressions for its variables, in a step that uses itself: see below.
+            if spec.contains("INSTANCE") && is.contains("RECURSIVE") {
+                continue;
+            }
+            let config = format!("INIT Init\nNEXT {next}\nPROPERTY {property}\nINVARIANT Can\nCHECK_DEADLOCK FALSE\n");
+            let out = check_texts("compose-means", &format!("---- MODULE T ----\n{spec}====\n"), &config, &[("M", &module)]);
+            assert_eq!(out.status.code(), Some(0), "{is}, {next}: {spec}{}", text(&out));
+        }
+    }
+}
+
+/// What a `\cdot` can't be checked with is an error that names it, and not an answer.
 #[test]
 fn a_composition_that_is_not_checked_is_an_error() {
-    for (next, more, says) in [
-        ("A \\cdot B", "", ""),
-        ("x < 5 /\\ (A \\cdot B)", "", ""),
-        ("(A \\cdot B) /\\ x' < 5", "", "with more after it in a conjunction"),
-        ("y' = 0 /\\ (A \\cdot B)", "", "after a part of the step that gives a variable its value"),
-        ("(x' = 1) \\cdot B", "", "the first action of a `\\cdot` says nothing about the variable `y`"),
-        ("LET d == x + 1 IN A \\cdot (x' = d /\\ y' = 0)", "", "from around a `\\cdot`"),
-        ("F(x + 1)", "", "from around a `\\cdot`"),
-        ("F(x)", "", "from around a `\\cdot`"),
-        ("x < 20 /\\ R(1, 0)", "", "in a step that uses itself"),
-        ("LET e == x + 1 IN e < 50 /\\ (C \\cdot ((x' = e /\\ y' = y) \\cdot A))", "", "from around a `\\cdot`"),
-        ("LET e == x + 1 IN C \\cdot ((x' = e /\\ y' = y) \\cdot A)", "", "from around a `\\cdot`"),
-        ("LET d == x + 1 G IN f[0] < 50 /\\ (C \\cdot (x' = f[1] /\\ y' = y))", "", "from around a `\\cdot`"),
-        ("LET d == x G IN C \\cdot (x' = f[1] /\\ y' = y)", "", "from around a `\\cdot`"),
-        ("LET d == 1 G IN C \\cdot (x' = f[1] /\\ y' = y)", "", ""),
-        ("C \\cdot (LET d == x G IN x' = f[1] % 3 /\\ y' = y)", "", ""),
-        ("\\E n \\in {1, 2} : C \\cdot (A \\cdot (x' = n /\\ y' = y))", "", ""),
-        ("LET t == TLCGet(1) IN C \\cdot (x' = t /\\ y' = y)", "", "from around a `\\cdot`"),
-        ("F(3)", "", ""),
-        ("A \\cdot (TLCGet(\"level\") < 9 /\\ B)", "", "second action of a `\\cdot`"),
-        ("B", "INVARIANT Can\n", "in an `ENABLED`"),
-        ("B", "PROPERTY Is\n", "only as a step of `Next`"),
+    for (next, says) in [
+        ("A \\cdot B", ""),
+        ("(x' = 1) \\cdot (x' = 2 /\\ y' = 0)", ""),
+        ("(x' = 1) \\cdot B", "the variable `y` has no value yet"),
+        ("(x' = 1) \\cdot (x' = 2 /\\ UNCHANGED y)", "the variable `y` has no value yet"),
+        ("A \\cdot (x' = 1)", "a step of Next says nothing about the variable `y`"),
+        ("~(A \\cdot B) /\\ B", "the step gives a variable no value before it"),
+        ("Do(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1, 2)", ""),
+        ("Do(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1, x)", "can't be given yet to an operator with a `\\cdot`"),
+        ("Give(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1)", "can't be given yet to an operator with a `\\cdot`"),
+        ("LET J(c) == INSTANCE N WITH v <- x IN J(1)!Two /\\ y' = y", ""),
+        ("K!Up(1, x) /\\ x < 9 /\\ y' = y", ""),
+        ("x' = 1 /\\ y' = y /\\ I!Up(1, x)", "in a `\\cdot` of an instance, in a step that uses itself"),
+        ("x' = 1 /\\ y' = y /\\ (LET J(c) == INSTANCE N WITH v <- x IN ~J(1)!Up(1, x))", "a value from around a `\\cdot`"),
+        ("x' = 1 /\\ y' = y /\\ I!Loop(1)", ""),
+        ("I!Loop(1)", "used inside another one in its LET"),
     ] {
         let spec = format!(
             "---- MODULE T ----\nEXTENDS Integers, TLC\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nA == x' = x + 1 /\\ y' = y\n\
-             B == x' = x % 3 /\\ y' = y\nF(n) == A \\cdot (x' = n % 3 /\\ y' = y)\nC == x' = 10 /\\ y' = y\n\
-             RECURSIVE R(_, _)\nR(k, n) == IF k > 0 THEN R(k - 1, x + 1) ELSE C \\cdot (x' = n /\\ y' = y)\nCan == ENABLED (A \\cdot B)\nIs == [][A \\cdot B]_x\n\
+             B == x' = x % 3 /\\ y' = y\nI == INSTANCE N WITH v <- x + 1, c <- 0\nK == INSTANCE N WITH v <- x, c <- 0\n\
+             RECURSIVE Do(_, _, _)\nDo(Op(_), k, n) == IF k > 0 THEN Do(Op, k - 1, n) ELSE Op(n)\n\
+             RECURSIVE Give(_, _)\nGive(Op(_), k) == IF k > 0 THEN Give(LAMBDA n : Op(n + x), k - 1) ELSE Op(x)\n\
              Next == {next}\n====\n"
         );
-        let spec = spec.replace(" G IN ", " f[i \\in 0..3] == IF i = 0 THEN d ELSE f[i - 1] + 1 IN ");
-        let out = check_texts("compose", &spec, &format!("INIT Init\nNEXT Next\n{more}"), &[]);
+        let module = "---- MODULE N ----\nEXTENDS Integers\nVARIABLE v\nCONSTANT c\n\
+                      Two == (v' = v + 1) \\cdot (v' = (v + c) % 3)\n\
+                      RECURSIVE Up(_, _)\nUp(k, n) == IF k = 0 THEN v' = n ELSE (v' = v + 1) \\cdot Up(k - 1, n)\n\
+                      Loop(k) == LET RECURSIVE G(_) G(j) == IF j = 0 THEN v' = v ELSE (v' = v + 1) \\cdot G(j - 1) IN G(k)\n====\n";
+        let out = check_texts("compose", &spec, "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", &[("N", module)]);
         let said = text(&out);
         assert_eq!(out.status.success(), says.is_empty(), "{next}: {said}");
         assert!(said.contains(says), "{next}: {said}");
     }
 }
 
-/// The `CommunityModules` define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
-/// a check comes to one that is an error. What the environment has is there.
-#[test]
-fn what_works_with_files_and_programs_is_an_error() {
-    let modules = [
-        ("IOUtils", "LOCAL INSTANCE Integers\nIOSerialize(val, absoluteFilename, compress) == TRUE\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE"),
-        ("CSV", "LOCAL INSTANCE Integers\nCSVRecords(file) ==\n  CHOOSE n : n \\in Nat\n\nCSVWrite(template, val, file) ==\n  TRUE"),
-        ("Json", "JsonSerialize(absoluteFilename, value) ==\n  TRUE\n\nLOCAL IsAny(x) == x\nToJsonArrayString(F, D) == \"\"\n\
-             ToJsonArray(value) ==\n  IF DOMAIN value = {} THEN\n    \"[]\"\n  ELSE\n    ToJsonArrayString(value, DOMAIN value)"),
-        ("Statistics", "ChiSquare(expected, actual, alpha) ==\n    TRUE"),
-        ("GraphViz", "DotDiGraph(G, VL(_), EL(_)) ==\n\tTRUE"),
-        ("SVG", "SVGElemToString(elem) == \n    TRUE    \nNodeOfRingNetwork(cx, cy, r, n, m) ==\n    [ x |-> 0, y |-> 0 ]"),
-    ]
-    .map(|(name, text)| (name, format!("---- MODULE {name} ----\n{text}\n====\n")));
-    let modules: Vec<_> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
-    for (is, exit, says) in [
-        ("x = 0 \\/ FALSE", 0, "1 distinct states found"),
-        ("x = 1 /\\ CSVWrite(\"\", <<>>, \"f\")", 12, "Is is violated"),
-        ("CSVWrite(\"\", <<>>, \"f\")", 5, "CSVWrite reads or writes a file"),
-        ("CSVRecords(\"f\") >= 0", 5, "CSVRecords reads or writes a file"),
-        ("JsonSerialize(\"f\", <<>>)", 5, "JsonSerialize reads or writes a file"),
-        ("IOSerialize(1, \"f\", FALSE)", 5, "IOSerialize reads or writes a file"),
-        ("ToJsonArray(<<1, 2>>) # \"[1,2]\"", 5, "ToJsonArray is worked out by code of TLC's own"),
-        ("ChiSquare(<<1>>, <<2>>, <<1, 2>>)", 5, "ChiSquare is worked out"),
-        ("DotDiGraph(x, LAMBDA v : v, LAMBDA e : e) = TRUE", 5, "DotDiGraph is worked out"),
-        ("SVGElemToString(<<>>) = TRUE", 5, "SVGElemToString is worked out"),
-        ("NodeOfRingNetwork(1, 1, 1, 1, 1).x = 0", 5, "NodeOfRingNetwork is worked out"),
-        ("IOEnv.CARGO_PKG_NAME = \"tlala\"", 0, "1 distinct states found"),
-    ] {
-        let spec = format!(
-            "---- MODULE T ----\nEXTENDS Integers, IOUtils, CSV, Json, Statistics, GraphViz, SVG\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n"
-        );
-        let out = check_texts("files", &spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &modules);
-        let said = text(&out);
-        assert_eq!(out.status.code(), Some(exit), "{is}: {said}");
-        assert!(said.contains(says), "{is}: {said}");
+/// The modules of `tests/checks/newer/` that a spec can be given.
+fn community(names: &[&str]) -> Vec<(String, String)> {
+    let read = |name: &&str| std::fs::read_to_string(checks().join(format!("newer/{name}.tla"))).expect("read the module");
+    names.iter().map(|name| ((*name).to_owned(), read(name))).collect()
+}
+
+const JAVAS: [&str; 7] = ["CBOR", "CSV", "GraphViz", "IOUtils", "Json", "Statistics", "SVG"];
+
+/// Checks `spec` in an empty folder with the modules that have to do with files and what else TLC works out in Java, and gives
+/// what is said and the files that are left, each with its bytes.
+fn leaves(test: &str, spec: (&str, &str), config: &str, more: &[&str]) -> (Output, Vec<(String, Vec<u8>)>) {
+    fn files(dir: &Path, all: &mut Vec<PathBuf>) {
+        for f in std::fs::read_dir(dir).expect("list the folder") {
+            let f = f.expect("list the folder").path();
+            if f.is_dir() { files(&f, all) } else { all.push(f) }
+        }
     }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("leaves-{test}"));
+    // One that failed left its files.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join(format!("{}.tla", spec.0)), dir.join("T.cfg"));
+    std::fs::write(&tla, spec.1).expect("write the spec");
+    std::fs::write(&cfg, config).expect("write the config");
+    for (name, module) in community(&JAVAS) {
+        std::fs::write(dir.join(format!("{name}.tla")), module).expect("write a module");
+    }
+    let mut given = Vec::new();
+    files(&dir, &mut given);
+    let out = check(&tla, &cfg, more);
+    let mut left = Vec::new();
+    files(&dir, &mut left);
+    left.retain(|f| !given.contains(f));
+    left.sort();
+    let named = |f: &PathBuf| f.strip_prefix(&dir).expect("it is in the folder").to_string_lossy().replace('\\', "/");
+    let left = left.iter().map(|f| (named(f), std::fs::read(f).expect("read a file"))).collect();
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    (out, left)
+}
+
+/// A spec that only works out `e`.
+fn only(e: &str) -> String {
+    format!(
+        "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC, {}\nCONSTANT m1\nASSUME PrintT(\"=\" \\o ToString({e}))\n====\n",
+        JAVAS.join(", ")
+    )
+}
+
+const ONE_MODEL_VALUE: &str = "CONSTANT m1 = m1\n";
+
+/// What TLC works out in Java, and does with files and programs: each expression has its value, or is an error where it is one.
+#[test]
+fn what_only_java_works_out_has_tlcs_values() {
+    let table = std::fs::read_to_string(checks().join("newer/values.tsv")).expect("read the values");
+    let rows: Vec<(&str, &str)> = table.lines().filter(|l| !l.starts_with("# ")).filter_map(|l| l.split_once('\t')).collect();
+    assert!(rows.len() > 150);
+    std::thread::scope(|s| {
+        for part in 0..4 {
+            let rows = &rows;
+            s.spawn(move || {
+                for (e, v) in rows.iter().skip(part).step_by(4) {
+                    let (out, _) = leaves(&format!("value{part}"), ("T", &only(e)), ONE_MODEL_VALUE, &["--allow-exec"]);
+                    let said = text(&out);
+                    if *v == "error" {
+                        assert_eq!(out.status.code(), Some(5), "{e}: {said}");
+                    } else {
+                        let is = said.lines().find_map(|l| l.strip_prefix("\"=")?.strip_suffix('"'));
+                        assert_eq!(is, Some(*v), "{e}: {said}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// What a spec writes is written as often and in the order as by TLC with one worker, and what runs a program runs it as often.
+#[test]
+fn a_check_leaves_tlcs_files() {
+    let folder = checks().join("newer/writes");
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).expect("read a file of the test");
+    let (spec, table) = (read("Writes.tla"), read("expected.tsv"));
+    let rows: Vec<Vec<&str>> = table.lines().skip(1).map(|l| l.split('\t').collect()).collect();
+    let mut seen = 0;
+    for f in std::fs::read_dir(&folder).expect("list the configs") {
+        let f = f.expect("list the configs").path();
+        if f.extension().is_none_or(|e| e != "cfg") {
+            continue;
+        }
+        let name = f.file_name().expect("a name").to_string_lossy().into_owned();
+        let (out, left) = leaves(&format!("files-{name}"), ("Writes", &spec), &read(&name), &["--allow-exec"]);
+        let code = out.status.code().expect("an exit code").to_string();
+        // Only what isn't ASCII, or ends a line, is written with a `\`.
+        let shown = |bytes: &[u8]| {
+            let each = |&b: &u8| match b {
+                b'\n' => "\\n".to_owned(),
+                b' '..=b'~' => char::from(b).to_string(),
+                b => format!("\\x{b:02x}"),
+            };
+            bytes.iter().map(each).collect::<String>()
+        };
+        let is: Vec<_> = left.iter().map(|(f, bytes)| [name.clone(), code.clone(), f.clone(), shown(bytes)]).collect();
+        let expected: Vec<_> = rows.iter().filter(|r| r[0] == name).collect();
+        assert!(!expected.is_empty(), "{name} has no line in expected.tsv");
+        assert_eq!(is, expected.iter().map(|r| r.as_slice()).collect::<Vec<_>>(), "{}", text(&out));
+        seen += expected.len();
+    }
+    assert_eq!(seen, rows.len());
+}
+
+/// Where the answer isn't TLC's, as README says.
+#[test]
+fn what_java_works_out_otherwise_is_as_the_readme_says() {
+    for (e, code, says) in [
+        // The order of fields is that of `ToString`, and a value has one form however it is written.
+        (r#"ToJson("b" :> 1 @@ "a" :> 2)"#, 0, r#"{"a":2,"b":1}"#),
+        (r"ToJsonObject([i \in 1..2 |-> i])", 0, r#"{"0":1,"1":2}"#),
+        (r#"ToJsonArray([i \in {"a"} |-> 1])"#, 5, "ToJsonArray of [a |-> 1]"),
+        (
+            "DotDiGraph([node |-> {7, 5}, edge |-> {<<7, 5>>}], LAMBDA v : v, LAMBDA e : <<e>>)",
+            0,
+            "digraph MyGraph {1[label=5];2[label=7];2->1[label=<<<<7, 5>>>>];}",
+        ),
+        ("NodesOfDirectedMultiGraph({1}, {}, <<>>)", 5, "a library of Java's"),
+        (r#"IOSerialize(1, "f", FALSE)"#, 5, "IOSerialize writes a form of values that is TLC's own"),
+        (r#"IODeserialize("f", FALSE)"#, 5, "IODeserialize reads a form of values that is TLC's own"),
+        (r#"<<CSVWrite("a|b", <<>>, "f"), CSVRead(<<"a", "b">>, "|", "f")>>"#, 5, "a regular expression"),
+        (r#"<<CSVWrite("ab", <<>>, "f"), CSVRead(<<"a", "b">>, "", "f")>>"#, 5, "an empty separator"),
+        (r#"<<CSVWrite("a,b", <<>>, "f"), CSVRead(<<"c", "c">>, ",", "f")>>"#, 5, "two columns named \"c\""),
+        (r#"Serialize(5, "f", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<>>])"#, 5, "5 isn't a string"),
+        (
+            r#"Serialize("a", "f", [format |-> "TXT", charset |-> "UTF-16", openOptions |-> <<>>])"#,
+            5,
+            "the charset UTF-16 can't be used yet",
+        ),
+        (r#"IOExec([i \in 1..2 |-> "echo"]).stdout"#, 0, r#""echo\n""#),
+    ] {
+        let (out, _) = leaves("otherwise", ("T", &only(e)), ONE_MODEL_VALUE, &["--allow-exec"]);
+        // A string in a string has more of these.
+        let said = text(&out).replace("\\\\\\", "\\").replace("\\\"", "\"").replace("\\\\", "\\");
+        assert_eq!(out.status.code(), Some(code), "{e}: {said}");
+        assert!(said.contains(says), "{e}: {said}");
+    }
+}
+
+const WRITES: &str = "---- MODULE T ----\nEXTENDS Integers, TLC, CSV, IOUtils, Json\nVARIABLE x\nInit == x = 0\n\
+    Next == x < 3 /\\ x' = x + 1 /\\ CSVWrite(\"%s\", <<x>>, \"f\")\nSpec == Init /\\ [][Next]_x\nFair == Spec /\\ WF_x(Next)\n\
+    View == x\nBelow == x < 2\nUp == <>(x > 0)\nLogged == []<>(CSVRecords(\"f\") >= 0)\nUnused == CSVWrite(\"u\", <<>>, \"u\")\n\
+    Run == IOExec(<<\"touch\", \"ran\">>).exitValue = 0\nEnv == IOExec(<<\"sh\", \"-c\", \"echo $CARGO_PKG_NAME\">>).stdout = 1\n====\n";
+
+/// A program is run only if the command line says so.
+#[test]
+fn a_program_is_run_only_if_it_may_be() {
+    let config = "SPECIFICATION Spec\nINVARIANT Run\nCHECK_DEADLOCK FALSE\n";
+    let (out, left) = leaves("exec", ("T", WRITES), config, &[]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("may do so only with `--allow-exec`"), "{}", text(&out));
+    assert!(left.is_empty(), "{left:?}");
+    let (out, left) = leaves("exec", ("T", WRITES), config, &["--allow-exec"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["f", "ran"]);
+    // It has the environment, which may hold secrets: an error doesn't show what it says of that.
+    let config = config.replace("Run", "Env");
+    let (out, _) = leaves("exec", ("T", WRITES), &config, &["--allow-exec"]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("(hidden IOEnv.") && !text(&out).contains("tlala\\n"), "{}", text(&out));
+}
+
+/// TLC writes once more what the steps of a counterexample write, and what a constant that nothing uses does. tlala doesn't.
+#[test]
+fn a_counterexample_writes_nothing_more() {
+    let (out, left) = leaves("again", ("T", WRITES), "SPECIFICATION Spec\nINVARIANT Below\n", &[]);
+    assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+    assert!(text(&out).contains("State 3: <Next>"), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n".to_vec())]);
+}
+
+/// A simulation writes and runs what its behaviors do, one worker after the other, and nothing more for the steps it shows.
+#[test]
+fn a_simulation_writes_what_its_behaviors_do() {
+    let config = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n";
+    let simulated = ["--simulate", "20", "--seed", "1", "--workers", "4"];
+    let (out, left) = leaves("simulated", ("T", WRITES), config, &simulated);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n2\n".repeat(4 * 20))]);
+    let (out, left) = leaves("simulated", ("T", WRITES), &format!("{config}INVARIANT Below\n"), &["--simulate", "20"]);
+    assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+    assert!(text(&out).contains("State 3: <Next>"), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n".to_vec())]);
+    // A program is run only if the command line says so here too.
+    let config = format!("{config}INVARIANT Run\n");
+    let (out, left) = leaves("simulated", ("T", WRITES), &config, &simulated);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("may do so only with `--allow-exec`"), "{}", text(&out));
+    assert!(left.is_empty(), "{left:?}");
+    let (out, left) = leaves("simulated", ("T", WRITES), &config, &["--simulate", "2", "--allow-exec"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["f", "ran"]);
+}
+
+/// What TLC asks more often than it says, or in an order that it doesn't say.
+#[test]
+fn files_where_the_order_is_not_said_are_refused() {
+    for (config, says) in [
+        ("SPECIFICATION Fair\nPROPERTY Up\n", "fairness that writes files"),
+        ("SPECIFICATION Spec\nPROPERTY Logged\n", "a temporal property or fairness that writes files, runs programs, or reads"),
+        ("SPECIFICATION Spec\nVIEW View\nPROPERTY Up\n", "a temporal property and a `VIEW` in a spec that writes files"),
+    ] {
+        let (out, left) = leaves("refused", ("T", WRITES), config, &["--allow-exec"]);
+        assert_eq!(out.status.code(), Some(5), "{config}: {}", text(&out));
+        assert!(text(&out).contains(says), "{config}: {}", text(&out));
+        assert!(left.is_empty(), "{config}: {left:?}");
+    }
+}
+
+/// Only what is used counts: a spec that names what writes, or has an operator of its own with such a name, isn't one that writes.
+#[test]
+fn a_writer_that_nothing_uses_changes_nothing() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, TLC, CSV, Json\nVARIABLE x\nSerialize(a) == a\nUnused == JsonSerialize(\"u\", <<x>>)\n\
+        Lines == CSVRecords(\"none\")\nInit == x = Lines\nNext == x < Lines + 3 /\\ x' = Serialize(x) + 1\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\nUp == <>(x > Lines)\nShown == PrintT(\"once\")\n====\n";
+    for config in ["SPECIFICATION Spec\nPROPERTY Up\n", "SPECIFICATION Spec\nVIEW x\nINVARIANT Shown\n"] {
+        // A line of a config names a definition.
+        let (spec, config) = (spec.replace("Up ==", "View == x\nUp =="), config.replace("VIEW x", "VIEW View"));
+        let (out, left) = leaves("unused", ("T", &spec), &format!("{config}CHECK_DEADLOCK FALSE\n"), &[]);
+        assert_eq!(out.status.code(), Some(0), "{config}: {}", text(&out));
+        assert!(left.is_empty(), "{config}: {left:?}");
+        // What is worked out to see what is used says nothing.
+        let without = spec.replace("Unused == JsonSerialize(\"u\", <<x>>)\n", "").replace("Serialize", "Same");
+        let (plain, _) = leaves("unused", ("T", &without), &format!("{config}CHECK_DEADLOCK FALSE\n"), &[]);
+        let shown = |out: &Output| text(out).matches("once").count();
+        assert_eq!(shown(&out), shown(&plain), "{}", text(&out));
+    }
+}
+
+/// The steps of a counterexample have their names and are steps, and what they run isn't run once more.
+#[test]
+fn a_counterexample_knows_what_its_programs_said() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, Sequences, TLC, IOUtils\nCONSTANT P\nVARIABLES at, n\n\
+        Runs(what) == IOExec(<<\"sh\", \"-c\", \"echo \" \\o what \\o \" >> ran\">>).exitValue = 0\nInit == at \\in P /\\ n = 0\n\
+        Never == Runs(\"never\") /\\ n > 9 /\\ UNCHANGED <<at, n>>\nMove == Runs(\"move\") /\\ at' \\in P \\ {at} /\\ n' = n + 1\n\
+        Next == Never \\/ Move\nLow == n < 2\nSame == Permutations(P)\n====\n";
+    let config = "INIT Init\nNEXT Next\nINVARIANT Low\nCONSTANTS\n a = a\n b = b\n P = {a, b}\n";
+    for (more, runs) in [("", 3), ("SYMMETRY Same\n", 2)] {
+        let (out, left) = leaves("said", ("T", spec), &format!("{config}{more}"), &["--allow-exec"]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(12), "{said}");
+        assert_eq!(said.matches(": <Move>").count(), 2, "{said}");
+        let at: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("/\\ at = ")).collect();
+        assert!(at.len() == 3 && at[0] != at[1] && at[1] != at[2], "{said}");
+        // Once for each state that a step is looked for from, up to the one that breaks the invariant.
+        let ran = String::from_utf8_lossy(&left[0].1).lines().filter(|l| *l == "move").count();
+        assert_eq!(ran, runs, "{said}");
+    }
+}
+
+/// Where the text of a definition is another than that of the `CommunityModules`, it is what counts.
+#[test]
+fn a_json_module_with_another_text_is_what_it_says() {
+    let module = "---- MODULE Json ----\nToJson(value) == \"mine\"\n====\n";
+    let out = check_texts("own-json", &format!("{HEAD}INSTANCE Json\nASSUME ToJson(1) = \"mine\"\n====\n"), "", &[("Json", module)]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
 /// TLC prints the whole environment in such an error, and with it any secret there. `CARGO_PKG_NAME` is `tlala` here.
@@ -624,6 +925,34 @@ fn levels_are_refused_where_tlc_refuses_them() {
     assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
 }
 
+/// SANY loads no module that needs itself, directly or by way of others.
+#[test]
+fn modules_that_need_each_other_in_a_circle_are_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-circle");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    let module = |name: &str, units: &str| {
+        std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+    };
+    let init = "VARIABLE x\nInit == x = 0\nNext == UNCHANGED x";
+    for (uses, a, b) in [
+        ("EXTENDS A", "EXTENDS T", ""),
+        ("EXTENDS A", "I == INSTANCE T", ""),
+        ("I == INSTANCE A", "EXTENDS T", ""),
+        ("EXTENDS A", "EXTENDS B", "EXTENDS A"),
+        ("EXTENDS T", "", ""),
+        ("D == LET I == INSTANCE A IN 1", "EXTENDS T", ""),
+    ] {
+        module("T", &format!("{uses}\n{init}"));
+        module("A", a);
+        module("B", b);
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(1), "{uses} {a} {b}: {}", text(&out));
+        assert!(text(&out).contains("in a circle"), "{uses} {a} {b}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// TLC goes through all subsets, so it doesn't finish this one.
@@ -826,6 +1155,51 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 }
 
+/// TLC 1.7.4 refuses a decimal number in each of these places, before it works anything out. What it takes is in
+/// `DecimalProof.tla`.
+#[test]
+fn a_decimal_number_is_refused_wherever_tlc_refuses_it() {
+    let refused = |test: &str, units: &str, more: &[(&str, &str)], place: &str| {
+        let spec = format!("---- MODULE T ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x' = x\n{units}\n====\n");
+        let out = check_texts(&format!("decimal-{test}"), &spec, "INIT Init\nNEXT Next\n", more);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains(&format!("{place}: decimal numbers can't be checked")), "{test}: {said}");
+        assert!(!said.contains("No error has been found"), "{test}: {said}");
+    };
+    for (test, units, place) in [
+        ("whole", "D == 1.0", "T.tla:6:6"),
+        ("spaced", "D == 1 . 5", "T.tla:6:6"),
+        ("first", "D == <<x, 2.5>>\nE == 1.5", "T.tla:6:11"),
+        ("argument", "D(a) == <<a, 1.5>>", "T.tla:6:14"),
+        ("local", "LOCAL D == 1.5", "T.tla:6:12"),
+        ("function", "f[i \\in {1.5}] == 1", "T.tla:6:10"),
+        ("let", "D == LET a(b) == 1.5 IN 1", "T.tla:6:18"),
+        ("lambda", "F(G(_)) == 1\nD == F(LAMBDA a : 1.5)", "T.tla:7:19"),
+        ("bound", "D == \\A i \\in {1.5} : TRUE", "T.tla:6:16"),
+        ("except", "D == [[a |-> 1] EXCEPT !.a = 1.5]", "T.tla:6:30"),
+        ("index", "D == [[a \\in {1} |-> 1] EXCEPT ![1.5] = 1]", "T.tla:6:34"),
+        ("case", "D == CASE TRUE -> 1 [] OTHER -> 1.5", "T.tla:6:33"),
+        ("label", "D == a:: 1.5", "T.tla:6:10"),
+        ("theorem", "THEOREM P == 1.5 = 1", "T.tla:6:14"),
+        // It isn't the assumption that is false which is told.
+        ("assumed", "ASSUME FALSE\nD == 1.5", "T.tla:7:6"),
+        ("nested", "---- MODULE M ----\nD == 1.5\n====", "T.tla:7:6"),
+        ("instance-argument", "---- MODULE M ----\nE == 1\n====\nI(a) == INSTANCE M\nD == I(1.5)!E", "T.tla:10:8"),
+    ] {
+        refused(test, units, &[], place);
+    }
+    let other = |body: &str| format!("---- MODULE M ----\n{body}\n====\n");
+    refused("file", "I == INSTANCE M", &[("M", &other("D == 1.5"))], "M.tla:2:6");
+    let takes = other("CONSTANT c\nE == 1");
+    refused("replaced", "INSTANCE M WITH c <- 1.5", &[("M", &takes)], "T.tla:6:22");
+    refused("replaced-named", "I == INSTANCE M WITH c <- 1.5", &[("M", &takes)], "T.tla:6:27");
+    refused("replaced-let", "D == LET I == INSTANCE M WITH c <- 1.5 IN 1", &[("M", &takes)], "T.tla:6:36");
+    // The module that a proof names is read too.
+    let proof = "THEOREM P == TRUE\n<1> I == INSTANCE M\n<1> QED OBVIOUS";
+    refused("proof-file", proof, &[("M", &other("D == 1.5"))], "M.tla:2:6");
+}
+
 /// Instances and lines of a config where TLC's answer isn't what the spec says are refused by name. Of each, TLC's
 /// answer is in the comment.
 #[test]
@@ -977,6 +1351,8 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
+        // TLC doesn't read what an instance replaces in a module that defines nothing.
+        ("decimal-for-nothing", "---- MODULE M ----\nCONSTANT c\n====\nINSTANCE M WITH c <- 1.5\n", "", 5),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
         let out =

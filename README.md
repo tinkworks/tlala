@@ -44,12 +44,14 @@ deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties
 properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included, and then what `POSTCONDITION` names,
 where `TLCGet("stats")` has the numbers of the check. It reads all of TLC's config: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
-Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
-beside the spec, or in a folder that `--library` names, `Reals` and those of
+Integers, Reals, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
+beside the spec, or in a folder that `--library` names, those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
-reads it. Of what those read, write or run, only the environment (`IOEnv`) and files of JSON
-(`JsonDeserialize` and `ndJsonDeserialize`) are there: the rest is an error where a check comes to it, and so is what only TLC's Java works out, like `ToJson`, `ChiSquare` and `SVGElemToString`.
-Where a spec can read `IOEnv`, an error shows `(hidden)` for a value of the environment of four or more characters,
+reads it. `Reals` is TLC's, which has no real numbers: `Real` is a string, and `/` and `Infinity` have no value, unless the config says
+what `Real` or `Infinity` is. What the CommunityModules have in Java is there: `Json`, `CBOR` and `CSV`, `ChiSquare`, `DotDiGraph`, `SVG`'s but for `NodesOfDirectedMultiGraph`,
+and `IOUtils` but for `IOSerialize` and `IODeserialize`. A spec writes files as in TLC, from the folder that the check runs in. It runs programs
+(`IOExec`, `IOEnvExec`, `IOExecTemplate`, `IOEnvExecTemplate`) only with `--allow-exec`: without it that is an error where a check comes to it.
+Where a spec can read `IOEnv` or run a program, an error shows `(hidden)` for a value of the environment of four or more characters,
 which may be a secret, and names its variable; TLC prints it. A part that the spec cut out of one is shown, and
 a counterexample and `PrintT` show what the spec made of it.
 
@@ -69,15 +71,13 @@ missed by chance.
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
 with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
 a variable in it, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
-`SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
-step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
-no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; `\AA` and
+`SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
+in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
 instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
-algorithm: [translate](#pluscal) first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
-here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is what `--workers`
+algorithm: [translate](#pluscal) first. `TLCGet("config").worker` is what `--workers`
 says: one for each core unless `--workers` says, where TLC has one.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
@@ -91,6 +91,22 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - A file of JSON is looked for from the folder that the check runs in, as in TLC. It must be JSON in UTF-8, at most 1000 levels deep, with integers of 32 bits
   and no half of a surrogate pair: TLC 1.8 takes `[a, 'b']` too, and reads `1.5` as 1 and `2147483648` as
   a negative number.
+- What the `CommunityModules` have in Java:
+  - The names in an object of `ToJson`, `JsonSerialize` and the like are in the order that `ToString` has them in. TLC's are too where it has compared
+    the value before, as one of a variable, and else as the spec wrote them. A function is written the same however it was made: `ToJsonObject([i \in 1..2 |-> i])`
+    has the names `0` and `1`, as for `<<1, 2>>`, where TLC writes an array, and `ToJsonArray([i \in {"a"} |-> 1])` is an error, as for `[a |-> 1]`.
+  - `DotDiGraph` names a node by its place in the order of all nodes. TLC names it by a hash that it picks at random for each run.
+  - `NodesOfDirectedMultiGraph` is an error, as its places are what a library of Java's for drawing graphs finds. So are `IOSerialize` and `IODeserialize`,
+    whose files hold TLC's own classes, with the numbers that its strings had in that run.
+  - `CSVRead` takes a separator that stands for one text (`,`, `::`, `\\|`). To TLC it is any regular expression of Java's. A line with fewer fields than
+    there are columns, and two columns with one name, are errors, where TLC makes a record that fails later.
+  - `Serialize` and `Deserialize` know UTF-8, US-ASCII and ISO-8859-1. Arguments that are wrong are an error, where TLC gives a record with the words
+    of a Java exception. What they say of the file itself is TLC's.
+  - A program that is run has nothing to read. In TLC one that reads waits for ever.
+  - What a step writes is written once, where TLC writes it again for the steps of a counterexample. A program isn't run again for those either: what it
+    said the last time that it was given the same is used. If that, or a file that a step reads, says something else by then, the step may be shown
+    without its action's name, as `<Next>`, and with a `SYMMETRY` its state may be another that is the same but for the names.
+  - A definition that is a constant and that nothing uses writes nothing, where TLC works it out before the first state.
 - `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
   hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,
   or with a gap. Two equal clocks are in no order, so they are an error, where TLC keeps both or leaves out events. So is a clock whose sum
@@ -136,19 +152,19 @@ Refused by name, as TLC's answer there isn't what the spec says:
 - A constant or variable that two extended modules both declare: only one of them has a value in TLC.
 - `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
 
-Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, and lines `[M]` and `[N]` about
-one definition that both modules have.
+Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, lines `[M]` and `[N]` about
+one definition that both modules have, and `I!K!Op` where the modules of two unnamed instances each have an `I` with an
+instance `K` in it, and only the second `K` has `Op`.
 
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
-**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; in a part that a spec takes with
-`Op!1` or a label, whether there is one, and its level; a label outside a definition, given twice, with other parameters than the names bound around it, or
-in an `EXCEPT`; two instances that give one name with different numbers of arguments; and modules that extend each other in a circle.
+**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; and in a part that a
+spec takes with `Op!1` or a label, whether there is one, and its level.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 600 small
-configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 617 small
+configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
@@ -189,6 +205,7 @@ Other than in TLC 1.7.4, on purpose:
 - `VIEW` isn't used: TLC takes states with one view for the same in a temporal property, and leaves them out of the behavior it shows.
 - A step that changes nothing is shown, where TLC leaves it out.
 - `TLCSet("exit", TRUE)` stops it once the steps from the state are checked, as in newer TLCs. TLC 1.7.4 fails.
+- In a spec that writes files or runs programs, the workers go one after the other, so that the files are the same each time. Programs need `--allow-exec` here too.
 - What `RandomElement` picks isn't what TLC picks. A step that is [generated once where TLC counts two](#check), and
   `\E <<a, b>> \in S` with several actions in it, make for other behaviors with the same seed.
 
@@ -196,12 +213,36 @@ Other than in TLC 1.7.4, on purpose:
 in a temporal property or the fairness is refused. A `POSTCONDITION` isn't checked, which is said. `TLCGet("config").mode` is `"simulate"`, as in newer TLCs.
 TLC's `-simulate file=...` and `-aril` aren't there.
 
+### Two steps as one
+
+`A \cdot B` is a step of `A` to a state in the middle, and one of `B` from there. It is checked wherever a step can be: in `Next` with
+anything before and after it, as a condition, in `ENABLED`, the fairness, a property or an action constraint, in what uses itself and in
+instances. In `B`, a name from around it (a `LET`, an argument) stands for what it says of the state in the middle. If `A` says nothing about a
+variable, `B` can't read it.
+
+TLC 1.7.4 can't check it. Newer TLCs do with `-Dtlc2.tool.impl.Tool.cdot=true`, and tlala has their answers, but where they aren't what
+the spec says (rev. 209da27):
+
+- What comes after it in a conjunction (`(A \cdot B) /\ x < 2`) is of the state that the step is from. TLC asks it of the one in the middle.
+- `x' = 1 /\ (A \cdot B)` has the steps of `A \cdot B` with that `x'`. TLC wants it of the state in the middle as well.
+- Where an instance has an expression in place of a variable, or one variable for two, the state in the middle has values for the instance's
+  variables. TLC fails for the expression.
+- A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock. TLC takes the steps of `A` for the state's own, and finds none.
+
+Refused, by name:
+
+- In an instance that has an expression in place of a variable, or one variable for two: a step that uses itself around a `\cdot`, if an
+  argument reads variables or if it is defined in a `LET`.
+- An operator with a `\cdot` that is passed to one that uses itself, and is given something there that reads variables.
+- A definition with a `\cdot` that uses itself, of an instance with arguments or in a `LET`, where an argument reads variables and it is used as a
+  condition.
+
 ### TLCGet and TLCSet
 
 | | |
 |---|---|
 | `TLCGet(1)`, `TLCSet(1, v)`; `"s:name"` for `1` | a register: a natural number or, as in newer TLCs, a name that starts with `s:` |
-| `TLCGet("level")` | how deep the state is that a step is from |
+| `TLCGet("level")` | how deep the state is that a step is from; in the second action of a `\cdot`, one more |
 | `TLCGet("distinct")`, `"queue"`, `"diameter"`, `"generated"`, `"duration"`, `"stats"` | how much of the check is done, at that moment; `"generated"` and `"stats"` as in newer TLCs |
 | `TLCGet("config").mode`, `.worker`, `.deadlock` | this run, also through a name: `LET c == TLCGet("config") IN c.mode` |
 | `TLCSet("exit", TRUE)` | stops the check once all steps from the state it is at are found. The answer says so, and how many states were left; the exit code is 0 if nothing was wrong up to there, as TLC's |
@@ -276,7 +317,7 @@ All but `#model` are written as in Apalache's [Informal Trace Format](https://ap
   `POSTCONDITION`s are about a search and aren't used. Temporal properties and fairness aren't checked, as a run ends; each property with such a part is named.
 - `x' \in S` may have a set that can't be listed (`Nat`), as the run says which element it is; `check` and TLC refuse that.
 - One line is one step. A program that writes a line only after several steps of the spec strays from it.
-- A spec that uses `TLCGet`, `TLCSet` or the time, or picks values at random, is refused by name.
+- A spec that uses `TLCGet`, `TLCSet` or the time, picks values at random, writes files or runs programs is refused by name.
 
 Exit codes: 0 every run keeps to the spec; 15 a run has a state that the spec doesn't allow; 16 a run without a state; 10, 12 and 13 an
 assumption, an invariant or a property, as for `check`; 1 a line that isn't a state of the spec's variables (each line has the same ones, each once), or an
@@ -469,7 +510,7 @@ things are wrong at the same depth, it names a deadlock first, then the invarian
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
 thread, and of the states with one view it keeps the one that TLC with one worker comes to first. It works on one thread too
-if the spec uses `TLCSet` or asks how much of the check is done, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
+if the spec uses `TLCSet`, writes files or runs programs, or asks how much of the check is done, whatever `--workers` says: it then works everything out in the order of TLC with one worker, and stops where that does. If `Next` reads a register, the trace may
 name another action for a step that two of them make; with a `SYMMETRY`, a register that keeps a state or a model value may have another of those that
 are the same but for the names.
 Three uses of a register are read once where TLC reads it each time, which shows only if `TLCSet` changes it in between: a

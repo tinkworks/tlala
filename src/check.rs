@@ -193,7 +193,8 @@ fn run(p: &Program, options: &Options) -> Report {
         (w.registers.counts, w.registers.pauses) = (Some(Counts::new(started)), true);
         w
     };
-    // Each thread has registers of its own, and what they hold depends on the order in which all is worked out.
+    // Each thread has registers of its own, and what they hold depends on the order in which all is worked out, as does what is
+    // in a file.
     let mut in_order = recall::is_in_order(p).then(worker);
     let threads = if in_order.is_some() { 1 } else { options.workers.max(1) };
     let mut workers: Vec<Worker> = (0..threads).map(|_| worker()).collect();
@@ -315,6 +316,10 @@ pub(crate) fn assumed(p: &Program, w: &mut Worker) -> Out<Option<Wrong>> {
             return Err(e);
         }
     }
+    for &e in &p.early {
+        // As in TLC, one that fails is worked out where it is used.
+        let _ = p.value(w, e);
+    }
     for (i, &a) in p.assumes.iter().enumerate() {
         if !p.holds(w, a)? {
             return Ok(Some(Wrong::Assumption(i)));
@@ -332,7 +337,7 @@ impl Search<'_> {
     /// those of the first thread, as in TLC.
     fn postconditions(&self, w: &mut Worker) -> Out<Option<Wrong>> {
         w.registers.pauses = true;
-        w.level = Some(0);
+        w.level = 0;
         w.state.clear();
         w.state.resize(self.p.vars.len(), UNSET);
         w.next.clone_from(&w.state);
@@ -455,7 +460,7 @@ impl Search<'_> {
         Ok(())
     }
 
-    /// The same as [`Search::levels`] in the order of TLC with one worker, for a spec that sets registers: each step is
+    /// The same as [`Search::levels`] in the order of TLC with one worker, for a spec that sets registers or changes files: each step is
     /// checked, by the other worker, before the next is made, everything is worked out once, and the first that is wrong is
     /// the last. `TLCSet("exit", TRUE)` stops it before the next state.
     fn levels_in_order(&self, w: &mut Worker, other: &mut Worker, looked: &mut Looked) -> u32 {
@@ -466,7 +471,7 @@ impl Search<'_> {
             let to = self.states.len();
             depth += 1;
             looked.levels.push(from);
-            (w.level, other.level) = (Some(depth), Some(depth));
+            (w.level, other.level) = (depth, depth);
             for n in from..to {
                 if w.registers.exit {
                     looked.until = Some(n);
@@ -536,7 +541,7 @@ impl Search<'_> {
             (at, new) = self.add_one(w, next, n).map_err(Err)?;
             to.push(at);
             if new {
-                let level = u64::from(w.level.unwrap_or(0)) + 1;
+                let level = u64::from(w.level) + 1;
                 count(w, |c| (c.distinct, c.diameter) = (c.distinct + 1, c.diameter.max(level)));
             }
         }
@@ -603,7 +608,7 @@ impl Search<'_> {
 
     /// Takes states of a level until none is left.
     fn level(&self, w: &mut Worker, depth: u32, me: usize, work: &[Work], made: &[Mutex<Vec<(u32, u32)>>]) {
-        w.level = Some(depth);
+        w.level = depth;
         let mut state = Vec::new();
         let mut path = Path::default();
         let mut generated = 0;
@@ -833,10 +838,11 @@ impl Search<'_> {
         let Some(next) = self.next.filter(|_| !self.p.symmetry.is_empty() && self.p.view.is_none()) else { return states };
         let mut out: Vec<Vec<Val>> = Vec::new();
         for (depth, state) in states.into_iter().enumerate() {
-            w.level = Some(small(depth));
+            w.level = small(depth);
             let mut real = state.clone();
             if let (Some(before), Ok(least)) = (out.last(), self.p.stands_for(w, &state)) {
                 w.state.clone_from(before);
+                w.again = true;
                 let found = self.p.steps(w, next, &mut |w| {
                     let to = w.next.clone();
                     let same = self.p.stands_for(w, &to)? == least;
@@ -845,7 +851,9 @@ impl Search<'_> {
                     }
                     Ok(same)
                 });
-                // Each step was made before: an error is of one that comes before the one that is asked for.
+                w.again = false;
+                // Each step was made before, with what its programs said: an error is of one that comes before the one that is
+                // asked for, or of a program that is given another name of the same.
                 drop(found);
             }
             out.push(real);
@@ -871,13 +879,13 @@ pub(crate) fn explain(p: &Program, w: &mut Worker, states: &[Vec<Val>], depths: 
     for (i, state) in states.iter().enumerate() {
         let action = match (i.checked_sub(1), p.next) {
             (Some(before), Some(next)) => {
-                w.level = Some(depths[before]);
+                w.level = depths[before];
                 action(p, w, next, states[before].clone(), state)
             }
             _ => "Initial predicate".to_owned(),
         };
         let next = states.get(i + 1).unwrap_or(state);
-        w.level = Some(small(i) + 1);
+        w.level = small(i) + 1;
         out.push((action, shown(p, w, state, next)));
     }
     out
@@ -904,6 +912,7 @@ fn shown(p: &Program, w: &mut Worker, state: &[Val], next: &[Val]) -> Shown {
 fn action(p: &Program, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -> String {
     w.state = from;
     let mut said = "Next".to_owned();
+    w.again = true;
     let named = p.steps(w, next, &mut |w| {
         if w.next != to {
             return Ok(false);
@@ -914,7 +923,8 @@ fn action(p: &Program, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -
         }
         Ok(true)
     });
-    // The step was found before, so an error can only come from a way that wasn't it.
+    w.again = false;
+    // The step was found before, with what its programs said, so an error can only come from a way that wasn't it.
     drop(named);
     said
 }
