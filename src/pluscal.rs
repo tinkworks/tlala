@@ -2231,6 +2231,8 @@ fn generate(a: &mut Algorithm, options: &Options) -> Result<String> {
         || goes(&|k| matches!(k, Kind::Goto(_)))
         || all.len() > a.processes.len()
         || !a.processes.iter().all(endless);
+    // Not a `goto Done` that is one step with a `call`: `pcal.trans` doesn't count it, so beside a loop for ever there is no
+    // `Terminating` then.
     let ends = goes(&|k| matches!(k, Kind::Goto(to) if to.text == "Done")) || !a.processes.iter().any(endless);
     no_own_names(a, ends)?;
     let mut globals: Vec<String> = a.vars.iter().map(|v| v.name.text.clone()).collect();

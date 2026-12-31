@@ -142,7 +142,13 @@ fn check_says_when_the_translation_is_old_or_missing() {
     // It is said of a module that the spec extends too, and changes no answer.
     let spec = "MCPublishCrates.tla";
     let out = tlala(&dir, &["check", spec, "--config", "Nothing.cfg"]);
-    assert!(text(&out).contains("PublishCrates.tla:"), "{}", text(&out));
+    let said = text(&out);
+    // The spec's own name ends the same way.
+    assert!(
+        said.lines().any(|l| l.starts_with("PublishCrates.tla:") && l.contains("warning: the PlusCal algorithm isn't translated")),
+        "{said}"
+    );
+    assert!(said.contains("`tlala translate PublishCrates.tla` first"), "{said}");
     std::fs::copy(algorithms().join("translated/Peterson.tla"), dir.join("Peterson.tla")).expect("copy");
     let module = std::fs::read_to_string(dir.join("Peterson.tla")).expect("read it");
     std::fs::write(dir.join("Peterson.tla"), module.replacen("Terminating == ", "Terminating == TRUE /\\ ", 1)).expect("write it");
