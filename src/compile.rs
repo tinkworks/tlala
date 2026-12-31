@@ -402,6 +402,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         action_constraints: Vec::new(),
         postconditions: Vec::new(),
         symmetry: Vec::new(),
+        order: Vec::new(),
         view: None,
         alias: None,
         fairness: Vec::new(),
@@ -571,12 +572,27 @@ impl<'t> Compiler<'t> {
         }
         self.p.view = one(self, &config.view)?;
         self.p.alias = one(self, &config.alias)?;
-        // TLC takes the view of the least of the states that are the same but for the names. Which is the least depends on
-        // the order that it has the variables in, and that on how many names it has read.
-        if self.p.view.is_some() && !self.p.symmetry.is_empty() {
-            return fault("a `VIEW` with a `SYMMETRY` can't be checked: what it hides depends on the order that TLC has the variables in");
-        }
+        self.order_variables()?;
         self.postconditions(&scope)
+    }
+
+    /// Notes TLC's order of the variables where that matters: it takes the view of the least of the states that are the same but
+    /// for the names, and which that is depends on it.
+    fn order_variables(&mut self) -> Out<()> {
+        if self.p.view.is_some() && !self.p.symmetry.is_empty() {
+            self.p.order = if let [_] = self.p.vars[..] {
+                vec![0]
+            } else {
+                let names = crate::order::of_variables(self.sources, self.by_name)?;
+                names.iter().filter_map(|n| self.p.vars.iter().position(|v| v == n)).map(crate::lexer::small).collect()
+            };
+            if self.p.order.len() != self.p.vars.len() {
+                return fault(
+                    "tlala doesn't know TLC's order of all variables, which a `VIEW` with a `SYMMETRY` needs: this is a bug in tlala",
+                );
+            }
+        }
+        Ok(())
     }
 
     fn postconditions(&mut self, scope: &Scope<'t>) -> Out<()> {

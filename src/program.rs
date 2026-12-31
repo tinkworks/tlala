@@ -322,6 +322,8 @@ pub(crate) struct Program {
     pub(crate) postconditions: Vec<Named>,
     /// Each model value and what it becomes, for each way to rename them that keeps the spec the same.
     pub(crate) symmetry: Vec<Vec<(Val, Val)>>,
+    /// The variables in TLC's order, where it matters which state stands for the others: with a symmetry and a `VIEW`.
+    pub(crate) order: Vec<u32>,
     pub(crate) view: Option<Named>,
     pub(crate) alias: Option<Named>,
     /// What the spec assumes of its infinite runs (`WF_v(A)`), and the properties of those.

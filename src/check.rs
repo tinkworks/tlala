@@ -376,8 +376,11 @@ impl Search<'_> {
     /// The key of a state, and its view.
     fn key(&self, w: &mut Worker, lately: &mut Lately, state: &[Val]) -> Out<(Key, Option<Val>)> {
         if let Some((_, view)) = &self.p.view {
+            // With a symmetry, that of the least of the states that are the same. The state that is kept is the one that was
+            // found, as in TLC: which of those with one view comes next follows from it.
+            let least = if self.p.symmetry.is_empty() { None } else { Some(self.p.stands_for(w, state)?) };
             w.state.clear();
-            w.state.extend(state);
+            w.state.extend(least.as_deref().unwrap_or(state));
             let view = self.p.value(w, *view)?;
             return Ok((self.states.key(lately, state), Some(view)));
         }
@@ -800,7 +803,7 @@ impl Search<'_> {
     /// A behavior through `states`, where each may stand for others: with a `SYMMETRY`, a step leads to
     /// a state that is the same but for the names.
     fn real(&self, w: &mut Worker, states: Vec<Vec<Val>>) -> Vec<Vec<Val>> {
-        let Some(next) = self.next.filter(|_| !self.p.symmetry.is_empty()) else { return states };
+        let Some(next) = self.next.filter(|_| !self.p.symmetry.is_empty() && self.p.view.is_none()) else { return states };
         let mut out: Vec<Vec<Val>> = Vec::new();
         for (depth, state) in states.into_iter().enumerate() {
             w.level = Some(small(depth));
