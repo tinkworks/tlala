@@ -21,6 +21,29 @@ Both == D!Under
 EXTENDS AroundGiven
 Within == <<Two, Nine, Plus(1, 1), Later, Named>>
 ====
+\* A module beside the nested one has the instance and extends other definitions of the names around both: the nested
+\* module reads those around it, not those beside it.
+---- MODULE Beside ----
+EXTENDS AroundMore
+M == INSTANCE Nested
+Got == <<M!Within, M!Both, Two>>
+====
+B == INSTANCE Beside
+\* The same further in, in a module that is instanced with a variable of its own.
+---- MODULE Holder ----
+VARIABLE u
+---- MODULE Inner ----
+Seen == <<u, Two>>
+====
+---- MODULE Other ----
+EXTENDS AroundMore
+I == INSTANCE Inner
+Got == <<I!Seen, Two>>
+====
+O == INSTANCE Other
+Got == O!Got
+====
+H == INSTANCE Holder WITH u <- x + 10
 \* What is only after the nested module is not around it, and neither is an instance that the module around it has
 \* from another, where a definition takes its place.
 Later == 5
@@ -32,4 +55,6 @@ Next == x' = 1 - x
 Kept == x \in {0, 1} /\ N!Within = <<5, 9, 0, 2, 2>>
 Deeper == N!Both = <<5, 3>>
 Extended == E!Within = <<2, 2, 2, 2, 2>>
+Sibling == B!Got = <<<<5, 9, 0, 2, 2>>, <<5, 3>>, 7>>
+Further == H!Got = <<<<x + 10, 5>>, 7>>
 ====
