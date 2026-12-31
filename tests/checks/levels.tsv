@@ -590,3 +590,459 @@ I(n) == INSTANCE LevelsState WITH c <- 1, k <- K, v <- n ;; D == \EE w : I(w)!AA
 I(n) == INSTANCE LevelsState WITH c <- n, k <- K, v <- x ;; D == \EE w : I(w)!AA	ok
 F(n) == n' ;; D == \EE w : F(w)	ok
 D == (\EE v : v = x) ~> (\AA v : v = x)	ok
+E == x = 1 /\ y = 1 ;; D == E!3	refused
+E == x = 1 /\ y = 1 ;; D == E!0	refused
+E == x = 1 /\ y = 1 ;; D == E!1!2	ok
+E == x = 1 /\ y = 1 ;; D == E!1!2!1	refused
+E == x = 1 /\ y = 1 ;; D == E!>>	ok
+E == x = 1 /\ y = 1 ;; D == E!<<!<<	ok
+E == x' = 1 ;; D == E!1'	refused
+E == x' = 1 ;; D == E!2'	ok
+E == x' = 1 ;; D == E!1!1'	ok
+E == /\ x = 1 /\ y = 1 /\ x = 2 ;; D == E!3	refused
+E == /\ x = 1 /\ y = 1 /\ x = 2 ;; D == E!4	refused
+E == /\ x = 1 /\ y = 1 /\ x = 2 ;; D == E!>>	refused
+E == /\ x = 1 /\ y = 1 ;; D == E!>>	refused
+E == \A a \in {1} : a = x ;; D == E!1	ok
+E == \A a \in {1} : a = x ;; D == E!2	refused
+E == \A a \in {1} : a = x ;; D == E!(x')	ok
+E == \A a \in {1} : a' = x ;; D == E!(x')	refused
+E == \A a \in {1} : a' = x ;; D == E!(x)	ok
+E == \A a \in {1} : a = x ;; D == E!(1, 2)	refused
+E == \A a, b \in {1} : a = x ;; D == E!(1, 2)!1	ok
+E == \A a, b \in {1} : a = x ;; D == E!(1, 2)!3	refused
+E == \A a, b \in {1} : a = x ;; D == E!@	refused
+E == \A a \in {1} : a = x ;; D(F(_)) == F(1) ;; G == D(E!@)	ok
+E == \A a \in {1} : a = x ;; D(F(_, _)) == F(1, 2) ;; G == D(E!@)	refused
+E == \A a \in {1} : a = x ;; D(F(_)) == F(x') ;; G == D(E!@)	ok
+E == \A a \in {1} : a' = x ;; D(F(_)) == F(x') ;; G == D(E!@)	refused
+E == \A a \in {1} : a = x ;; D(F(_)) == F(1) ;; G == D(E!@!1)	ok
+E == \A a \in {1} : a = x ;; D(F(_)) == F(1) ;; G == D(E!1)	refused
+E == \E a : a = x ;; D == E!1	refused
+E == \E a : a = x ;; D == E!(1)	ok
+E == CHOOSE a \in {1} : a = x ;; D == E!1	ok
+E == CHOOSE a \in {1} : a = x ;; D == E!(1)	ok
+E == CHOOSE a : a = x ;; D == E!1	refused
+E == {a \in {1} : a = x} ;; D == E!1	ok
+E == {a \in {1} : a = x} ;; D == E!(1)!2	ok
+E == {a + x : a \in {1}} ;; D == E!(1)!2	ok
+E == {a + x : a \in {1}, b \in {2}} ;; D == E!2	ok
+E == {a + x : a \in {1}, b \in {2}} ;; D == E!3	refused
+E == [a \in {1} |-> a = x] ;; D == E!(1)!1	ok
+E[a \in {1}] == a = x ;; D == E!(1)!1	ok
+E[a \in {1}] == a = x ;; D == E!1	ok
+E[a \in {1}] == a = x ;; D == E!2	refused
+E[a \in {1}] == a = x ;; D == E!:	ok
+E == IF x = 1 THEN 2 ELSE 3 ;; D == E!3	ok
+E == IF x = 1 THEN 2 ELSE 3 ;; D == E!4	refused
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!1	refused
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!1!1	ok
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!1!2	ok
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!2!2	ok
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!2!1	refused
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!3!1	refused
+E == CASE x = 1 -> 2 [] OTHER -> 3 ;; D == E!1!3	refused
+E == [y EXCEPT ![1] = 2] ;; D == E!1	ok
+E == [y EXCEPT ![1] = 2] ;; D == E!2	refused
+E == [a |-> x, b |-> 2] ;; D == E!2	ok
+E == [a |-> x, b |-> 2] ;; D == E!3	refused
+E == [a : {x}, b : {2}] ;; D == E!1!1	ok
+E == x.a ;; D == E!1	ok
+E == x.a ;; D == E!2	ok
+E == x.a ;; D == E!2!1	refused
+E == y[1] ;; D == E!2	ok
+E == y[1, 2] ;; D == E!2!2	ok
+E == y[1, 2] ;; D == E!2!3	refused
+E == <<1, 2>> ;; D == E!>>	ok
+E == {1, 2, 3} ;; D == E!>>	refused
+E == 1 ;; D == E!1	refused
+E == "a" ;; D == E!1	refused
+E == TRUE ;; D == E!1	refused
+E == BOOLEAN ;; D == E!1	refused
+E == x ;; D == E!1	refused
+E == C ;; D == E!1	refused
+E == K(x) ;; D == E!1	ok
+E == K(x) ;; D == E!2	refused
+E == {} \X {} \X {} ;; D == E!3	ok
+E == ~(x = 1) ;; D == E!1!1	ok
+E == -(1) ;; D == E!1	ok
+E == [][x' = 1]_x ;; D == E!1!1	ok
+E == [][x' = 1]_x ;; D == E!1!2'	ok
+E == [][x' = 1]_x ;; D == [](E!1)	refused
+E == [][x' = 1]_x ;; D == E!1	ok
+E == WF_x(x' = 1) ;; D == E!1'	ok
+E == WF_x(x' = 1) ;; D == E!2'	refused
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!1	ok
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!2	refused
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!1!2	ok
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!:!a	ok
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!:!b(2)	ok
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!:!b	refused
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!:!c	refused
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!:!x	refused
+E == LET a == x b(z) == z IN a + b(1) ;; D == E!:!a!1	refused
+E == LET a == x = 1 b(z) == z IN a + b(1) ;; D == E!:!a!1'	ok
+E == LET a == x b(z) == z = x IN a ;; D == E!:!b(2)!1	ok
+E == LET a == x b(z) == z = x IN a ;; D == E!a	refused
+E(p) == LET a == x b(z) == z = p IN a ;; D == E(1)!:!b(2)	ok
+E(p) == LET a == x b(z) == z' = p IN a ;; D == E(1)!:!b(x')	refused
+E(p) == LET a == x b(z) == z = p IN a ;; D == E!:!b(2)	refused
+E(p) == LET a == x b(z) == z = p IN a ;; D(F(_, _)) == F(1, 2) ;; G == D(E!:!b)	ok
+E == \A a \in {1} : LET b == a = x IN b ;; D == E!(1)!b	ok
+E == \A a \in {1} : LET b == a = x IN b ;; D == E!(1)!b!2'	ok
+E == 1 ;; D == E!:	ok
+E == 1 ;; D == E!:!:	refused
+E == x = 1 ;; D == E!1!:	refused
+E == LET a == 1 IN a ;; D == E!:!a!:	ok
+E(p) == p = x ;; D == E!1	refused
+E(p) == p = x ;; D == E(1)!1	ok
+E(p) == p = x ;; D == E(x)!1'	ok
+E(p) == p = x ;; D == E(x')!1'	refused
+E(p) == p' = x ;; D == E(x')!2	ok
+E(p) == p' = x ;; D == E(x')!1	refused
+E(F(_)) == F(1) = x ;; D == E(LAMBDA z : z)!1	ok
+E(F(_)) == F(1) = x ;; D == E(1)!1	refused
+E == l :: x = 1 ;; D == E!l	ok
+E == l :: x = 1 ;; D == E!l!1	ok
+E == l :: x = 1 ;; D == E!1	ok
+E == l :: x = 1 ;; D == E!l!3	refused
+E == l :: x = 1 ;; D == E!m	refused
+E == l :: m :: x = 1 ;; D == E!m	refused
+E == l :: m :: x = 1 ;; D == E!l!m	ok
+E == l :: m :: x = 1 ;; D == E!l!m!1	ok
+E == \A a \in {1} : l(a) :: a = x ;; D == E!l(2)	ok
+E == \A a \in {1} : l(a) :: a = x ;; D == E!l	refused
+E == \A a \in {1} : l(a) :: a = x ;; D == E!l(1, 2)	refused
+E == \A a \in {1} : l(a) :: a = x ;; D == E!l(x')!1	ok
+E == \A a \in {1} : l(a) :: a' = x ;; D == E!l(x')	refused
+E == \A a \in {1} : \A b \in {1} : l(b, a) :: a' = b ;; D == E!l(x', x)	ok
+E == \A a \in {1} : \A b \in {1} : l(b, a) :: a' = b ;; D == E!l(x, x')	refused
+E == \A a \in {1} : \A b \in {1} : l(b, a) :: a' = b ;; D(F(_, _)) == F(x', x) ;; G == D(E!l)	ok
+E == \A a \in {1} : \A b \in {1} : l(b, a) :: a' = b ;; D(F(_, _)) == F(x, x') ;; G == D(E!l)	refused
+E == LET a == l :: x IN a ;; D == E!l	refused
+E == LET a == l :: x IN a ;; D == E!:!a!l	ok
+E == l :: LET a == x IN a ;; D == E!l!:!a	ok
+E == l :: LET a == x IN a ;; D == E!:!a	ok
+E == l :: LET a == x IN a ;; D == E!l!a	refused
+E == K(LAMBDA z : z)	refused
+E(F(_)) == F(1) ;; D == E(LAMBDA z : z = x) ;; G == D!1	refused
+E(F(_)) == F(1) ;; D == E(LAMBDA z : z = x) ;; G == D!1!(2)	ok
+E(F(_)) == F(1) ;; D == E(LAMBDA z : z = x) ;; G == D!1!(2)!2'	ok
+E(F(_)) == F(1) ;; D == E(LAMBDA z : z = x) ;; G == D!1!1	refused
+E(F(_)) == F(1) ;; D == E(LAMBDA z : z = x) ;; G == E(D!1)	ok
+E(F(_)) == F(1) ;; D == E(LAMBDA z : z = x) ;; G == E(D!1!@)	ok
+E(F(_)) == F(1) ;; D == E(K) ;; G == E(D!1)	ok
+E(F(_)) == F(1) ;; D == E(K) ;; G == D!1!(1)	refused
+E == x = 1 ;; F == E!1 ;; G == F!1	ok
+E == x = 1 ;; F == E!1 ;; G == F!1!1	refused
+E == x + 1 = 1 ;; F == E!1 ;; G == F!1!2	ok
+E == \A a \in {1} : a = x ;; F == E!(y) ;; G == F!1	ok
+E == \A a \in {1} : a = x ;; F == E!(y) ;; G == F!2	refused
+RECURSIVE R(_) ;; R(n) == IF n = 0 THEN 0 ELSE R(n - 1) ;; D == R(3)!3	ok
+RECURSIVE R(_) ;; R(n) == IF n = 0 THEN R(1)!1 ELSE R(n - 1)	refused
+RECURSIVE R(_) ;; Q == R(1)!1 ;; R(n) == IF n = 0 THEN 1 ELSE R(n - 1)	refused
+RECURSIVE R(_) ;; Q == x = 1 ;; R(n) == IF Q!1 THEN 1 ELSE R(n - 1)	ok
+D == Zz!1	refused
+D == Zz!1!Init	refused
+D == E!1 ;; E == 1 + 1	refused
+THEOREM TT == x = 1 ;; D == TT!1	ok
+THEOREM TT == x = 1 ;; D == TT!3	refused
+THEOREM TT == x = 1 ;; D == TT	ok
+THEOREM TT == ASSUME C = 1 PROVE x = 1 ;; D == TT	refused
+THEOREM TT == ASSUME C = 1 PROVE x = 1 ;; D == TT!1	ok
+THEOREM TT == ASSUME C = 1 PROVE x = 1 ;; D == TT!2!1	ok
+THEOREM TT == ASSUME C = 1 PROVE x = 1 ;; D == TT!3	refused
+THEOREM TT == ASSUME C = 1 PROVE x = 1 ;; D == TT!:	refused
+THEOREM TT == ASSUME NEW s, s = 1 PROVE x = s ;; D == TT!2	refused
+THEOREM TT == ASSUME C = 1, NEW s, s = 1 PROVE x = s ;; D == TT!1	ok
+THEOREM TT == ASSUME C = 1, NEW s, s = 1 PROVE x = s ;; D == TT!2	refused
+THEOREM TT == ASSUME C = 1, NEW s, l :: s = 1 PROVE x = s ;; D == TT!l	refused
+THEOREM TT == ASSUME l :: C = 1, NEW s, s = 1 PROVE x = s ;; D == TT!l	ok
+THEOREM TT == ASSUME NEW s, s = 1 PROVE x = s BY TT!2, TT!3	ok
+THEOREM TT == ASSUME NEW s, s = 1 PROVE x = s BY TT!1	ok
+THEOREM TT == ASSUME NEW s \in {1}, s = 1 PROVE x = s BY TT!1!1	refused
+THEOREM TT == ASSUME NEW s, l :: s = 1 PROVE x = s BY TT!l	ok
+THEOREM TT == ASSUME NEW s, ASSUME NEW u, u = 1 PROVE x = 1 PROVE x = s BY TT!2!1	ok
+THEOREM TT == ASSUME NEW s, ASSUME NEW u, u = 1 PROVE x = 1 PROVE x = s BY TT!2!2	refused
+THEOREM TT == ASSUME NEW s, ASSUME NEW u, u = 1 PROVE x = 1 PROVE x = s BY TT!2	ok
+THEOREM TT == ASSUME NEW s, ASSUME s = 1 PROVE x = 1 PROVE x = s BY TT!2!1	ok
+ASSUME TT == C = 1 ;; D == TT!1	ok
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; ASSUME I(x, y)!VV	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; ASSUME I(x, y)!VO	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; ASSUME I(x, y)!VV!1	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; D == I(x, y)!VV'	ok
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; D == I(x', y)!VV	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; F(z) == I(z, 1)!VV ;; D == F(x)'	ok
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; F(z) == I(z, 1)!VV ;; D == F(x')	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; F(z) == I(z, 1)!VV ;; J == INSTANCE LevelsState WITH c <- 1, k <- F, v <- x	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; F(z) == I(1, z)!VV ;; J == INSTANCE LevelsState WITH c <- 1, k <- F, v <- x	refused
+I(p, q) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- q ;; F(z) == I(z, 1)!VO ;; J == INSTANCE LevelsState WITH c <- 1, k <- F, v <- x	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(x)!VO	ok
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(x)!CC	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(x)!PP	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(x)!PP!1	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; THEOREM TRUE BY I(x)!PP	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!PP	ok
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!PP!l	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!PP!2	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!VV!1!1	ok
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!VV!1 ;; F == D!1	ok
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!VV!1 ;; F == D!1!1	refused
+I(p) == INSTANCE LevelsFacts WITH c <- p, v <- x, w <- x ;; D == I(1)!VV!1 ;; F == D!2	refused
+INSTANCE LevelsFacts WITH c <- 1, v <- x, w <- y ;; D == PP	ok
+INSTANCE LevelsFacts WITH c <- 1, v <- x, w <- y ;; D == PP!1	ok
+INSTANCE LevelsFacts WITH c <- 1, v <- x, w <- y ;; THEOREM TRUE BY PP, PP!1, VV DEF VO	ok
+INSTANCE LevelsFacts WITH c <- 1, v <- x, w <- y ;; HIDE PP	ok
+INSTANCE LevelsFacts WITH c <- 1, v <- x, w <- y ;; HIDE VO	refused
+I(p) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- x ;; HIDE I(x)!VV	ok
+I(p) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- x ;; HIDE I(x)!PP!1	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; ASSUME I(x)!CT	ok
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; ASSUME I(x)!B = 1	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; ASSUME I(x)!CT!1	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; ASSUME I(x)!CP	ok
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; ASSUME I(x)!CP!1	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; D == I(x')!CT'	ok
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; D == I(x')!CP	ok
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; D == I([]x)!CT	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; D == I([]x)!CP	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; D == I([]x)!CP!1	refused
+I(p, q) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; F(z) == I(z, 1)!CT ;; J == INSTANCE LevelsConstant WITH c <- 1, k <- F	refused
+I(p, q) == INSTANCE LevelsConstant WITH c <- q, k <- K ;; F(z) == I(1, z)!CT ;; J == INSTANCE LevelsConstant WITH c <- 1, k <- F	ok
+I(p, q) == INSTANCE LevelsConstant WITH c <- q, k <- K ;; F(z) == I(z, 1)!CT ;; J == INSTANCE LevelsConstant WITH c <- 1, k <- F	refused
+I(p, q) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; F(z) == I(z, 1)!W(1) ;; J == INSTANCE LevelsConstant WITH c <- 1, k <- F	ok
+I(p, q) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; F(z) == I(z, 1)!CT!1 ;; J == INSTANCE LevelsConstant WITH c <- 1, k <- F	ok
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; F(z) == I(z)!CT ;; ASSUME F(x)	ok
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; F(z) == I(z)!B ;; ASSUME F(x) = 1	refused
+I(p, q) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; J == INSTANCE LevelsState WITH c <- 1, k <- LAMBDA z : I(z, 1)!CT, v <- x	refused
+I(p) == INSTANCE LevelsConstant WITH c <- p, k <- K ;; J == INSTANCE LevelsState WITH c <- 1, k <- I!CT, v <- x	ok
+I(p) == INSTANCE LevelsFacts WITH c <- 1, v <- p, w <- 1 ;; J == INSTANCE LevelsConstant WITH c <- 1, k <- I!VV	ok
+THEOREM ASSUME C = 1 PROVE x = 1 ;; <1>1 C = 1 ;; <1> QED BY <1>1	ok
+THEOREM TRUE ;; <1>1 zz = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 x'' = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 1 BY <1>1 ;; <1> QED	ok
+THEOREM TRUE ;; <1>1 C = 1 ;; <1>1 C = 2 ;; <1> QED	ok
+THEOREM TRUE ;; <1>1 C = 1 ;; <1>1 USE C=1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 USE C=1 ;; <1>1 USE C=1 ;; <1> QED	ok
+THEOREM TRUE ;; <1>1 USE C=1 ;; <1> QED BY <1>1	refused
+THEOREM TRUE ;; <1>1 USE C=1 ;; <1> QED BY DEF <1>1	refused
+THEOREM TRUE ;; <1>1 DEFINE d == 1 ;; <1> QED BY DEF <1>1	ok
+THEOREM TRUE ;; <1>1 DEFINE d == 1 ;; <1> QED BY DEF d	ok
+THEOREM TRUE ;; <1>1 C = 1 ;; <1> QED BY DEF <1>1	refused
+THEOREM TRUE ;; <1>1. C = 1 ;; <1> QED BY <1>1	ok
+THEOREM TRUE ;; <1>1. C = 1 ;; <1> QED BY <*>1	ok
+THEOREM TRUE ;; <*>1. C = 1 ;; <*> QED BY <1>1	refused
+THEOREM TRUE ;; <*>1 C = 1 ;; <*> QED BY <*>1	refused
+THEOREM TRUE ;; <*> C = 1 ;; <*> QED	ok
+THEOREM TRUE ;; <+> C = 1 ;; <*> QED	ok
+THEOREM TRUE ;; <*>. C = 1 ;; <*> QED	ok
+THEOREM TRUE ;; <+>1. C = 1 ;; <*> QED	refused
+THEOREM TRUE ;; <01>1 C = 1 ;; <1> QED BY <1>1	ok
+THEOREM TRUE ;; <01>1 C = 1 ;; <1> QED BY <01>1	refused
+THEOREM TRUE ;; <1>1 C = 1 ;; <1> QED BY <01>1	refused
+THEOREM TRUE ;; <1>1 C = 1 ;; <2>1 C=2 ;; <2> QED BY <2>1 ;; <1> QED BY <2>1	refused
+THEOREM TRUE ;; <1>1 C = 1 ;; <1>2 C = 2 ;; <2>1 C=2 BY <1>1 ;; <2> QED BY <1>2 ;; <1> QED	ok
+THEOREM TRUE ;; <1> TAKE a \in {1} ;; <1> QED BY a = 1	ok
+THEOREM TRUE ;; <1> TAKE x \in {1} ;; <1> QED	refused
+THEOREM TRUE ;; <1> TAKE a \in {1} ;; <1> TAKE a \in {1} ;; <1> QED	refused
+THEOREM TRUE ;; <1> TAKE a \in {a} ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {1} : a = 1 ;; <1> QED BY a = 1	ok
+THEOREM TRUE ;; <1> PICK a \in {1} : a = 1 BY a = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {1} : a = 1 ;; <1> PICK a \in {1} : a = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 PICK a \in {1} : l(a) :: a = 1 ;; <1> QED BY <1>1!l(2)	ok
+THEOREM TRUE ;; <1>1 PICK a \in {1} : l :: a = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 l :: C = 1 ;; <1> QED BY <1>1!l	ok
+THEOREM TRUE ;; <1> l :: C = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 l :: C = 1 ;; <2>1 l :: C = 1 ;; <2> l :: C = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM TRUE BY l :: C = 1	refused
+THEOREM TRUE ;; <1>1 USE l :: C = 1 ;; <1> QED	ok
+THEOREM TRUE ;; <1>1 C = 1 BY l :: C = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 HAVE l :: C = 1 ;; <1> QED	ok
+THEOREM TRUE ;; <1> SUFFICES ASSUME NEW s PROVE s = 1 ;; <1> QED BY s = 1	ok
+THEOREM TRUE ;; <1> SUFFICES ASSUME NEW s PROVE s = 1 BY s = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1> ASSUME NEW s PROVE s = 1 BY s = 1 ;; <1> QED	ok
+THEOREM TRUE ;; <1> ASSUME NEW s PROVE s = 1 ;; <1> QED BY s = 1	refused
+THEOREM ASSUME NEW s PROVE s = 1 BY s = 1	ok
+THEOREM ASSUME NEW s PROVE s = 1 ;; <1> TAKE s ;; <1> QED	refused
+THEOREM ASSUME NEW s PROVE s = 1 ;; <1> ASSUME NEW s PROVE s = 1 ;; <1> TAKE s ;; <1> QED	refused
+THEOREM ASSUME NEW s PROVE s = 1 ;; <1> ASSUME NEW s PROVE s = 1 ;; <1> QED BY s = 1	ok
+THEOREM ASSUME NEW s, NEW s PROVE s = 1	ok
+THEOREM ASSUME NEW s, NEW s(_) PROVE TRUE	refused
+THEOREM ASSUME NEW s, NEW VARIABLE s PROVE TRUE	refused
+THEOREM ASSUME NEW s, NEW STATE s PROVE TRUE	refused
+THEOREM ASSUME NEW C PROVE TRUE	refused
+THEOREM T == ASSUME NEW T PROVE TRUE	ok
+THEOREM T == ASSUME NEW T PROVE TRUE BY T	ok
+THEOREM T == TRUE BY T	ok
+THEOREM T == TRUE ;; <1> TAKE T ;; <1> QED	refused
+THEOREM []ASSUME C = 1 PROVE TRUE	refused
+THEOREM []ASSUME C = 1 []PROVE TRUE	ok
+THEOREM ASSUME C = 1 []PROVE TRUE	refused
+THEOREM ASSUME []ASSUME C = 1 []PROVE TRUE PROVE TRUE	refused
+THEOREM []ASSUME ASSUME C = 1 PROVE TRUE []PROVE TRUE	ok
+THEOREM []ASSUME ASSUME C = 1 PROVE TRUE, []ASSUME C = 1 []PROVE TRUE []PROVE TRUE	ok
+THEOREM ASSUME C = 1 PROVE TRUE ;; <1> []ASSUME C = 1 []PROVE TRUE ;; <1> QED	refused
+THEOREM []ASSUME C = 1 []PROVE TRUE ;; <1> []ASSUME C = 1 []PROVE TRUE ;; <1> QED	ok
+THEOREM TRUE ;; <1> SUFFICES ASSUME C = 1 PROVE TRUE ;; <1> []ASSUME C = 1 []PROVE TRUE ;; <1> QED	refused
+THEOREM TRUE ;; <1> ASSUME C = 1 PROVE TRUE ;; <1> []ASSUME C = 1 []PROVE TRUE ;; <1> QED	ok
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE TRUE PROVE TRUE	ok
+THEOREM ASSUME l :: ASSUME C = 1 PROVE TRUE PROVE TRUE	refused
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE TRUE, l :: C = 1 PROVE TRUE	refused
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE TRUE, C = 1 PROVE TRUE BY TT!l	ok
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE TRUE, C = 1 PROVE TRUE BY TT!l!1	ok
+THEOREM TRUE ;; <1>1 HAVE C = 1 ;; <1> QED BY <1>1!1	ok
+THEOREM TRUE ;; <1>1 HAVE C = 1 ;; <1> QED BY <1>1!1!1	ok
+THEOREM TRUE ;; <1>1 HAVE C = 1 ;; <1> QED BY <1>1 = 1	refused
+THEOREM TRUE ;; <1>1 C = 1 ;; <1> QED BY <1>1 = TRUE	ok
+THEOREM TRUE ;; <1>1 CASE C = 1 ;; <1> QED BY <1>1, <1>1!1	ok
+THEOREM TRUE ;; <1>1 CASE C = 1 ;; <1> QED BY ~<1>1	refused
+THEOREM TRUE ;; <1>1 WITNESS C, C ;; <1> QED BY <1>1!2	ok
+THEOREM TRUE ;; <1>1 WITNESS C, C ;; <1> QED BY <1>1!3	refused
+THEOREM TRUE ;; <1>1 PICK a \in {1} : a = 1 ;; <1> QED BY <1>1!1	ok
+THEOREM TRUE ;; <1>1 PICK a \in {1} : a = 1 ;; <1> QED BY <1>1!2	refused
+THEOREM TRUE ;; <1>1 PICK a \in {1} : a = 1 ;; <1> QED BY <1>1!(C)	ok
+THEOREM TRUE ;; <1>1 PICK a \in {1} : a = 1 ;; <1> QED BY <1>1!(C)!1	ok
+THEOREM TRUE ;; <1>1 TAKE a \in {1} ;; <1> QED BY <1>1!1	ok
+THEOREM TRUE ;; <1>1 SUFFICES C = 1 ;; <1> QED BY <1>1!1	ok
+THEOREM TRUE ;; <1>1 SUFFICES C = 1 ;; <1> QED BY <1>1!1!1	ok
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME C = 1 PROVE C = 2 ;; <1> QED BY <1>1	ok
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME C = 1 PROVE C = 2 ;; <1> QED BY <1>1!1	ok
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME C = 1 PROVE C = 2 ;; <1> QED BY <1>1!2	refused
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME C = 1 PROVE C = 2 ;; <1> QED BY <1>1!1!2	ok
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME NEW s, s = 1 PROVE C = 2 ;; <1> QED BY <1>1!1!2	ok
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME NEW s, s = 1 PROVE C = 2 BY <1>1!1!2 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 ASSUME NEW s, s = 1 PROVE C = 2 BY <1>1!2 ;; <1> QED	ok
+THEOREM TRUE ;; <1>1 ASSUME NEW s, s = 1 PROVE C = 2 ;; <1> QED BY <1>1!2	refused
+THEOREM TRUE ;; <1>1 ASSUME NEW s, l :: s = 1 PROVE C = 2 ;; <1> QED BY <1>1!l	refused
+THEOREM TRUE ;; <1>1 SUFFICES ASSUME NEW s, l :: s = 1 PROVE C = 2 ;; <1> QED BY <1>1!l	ok
+THEOREM TRUE ;; <1>1 QED BY <1>1	ok
+THEOREM TRUE ;; <1>1 C = 2 ;; <1>2 @ = 3 ;; <1>3 @ = 4 ;; <1> QED	ok
+THEOREM TRUE ;; <1>2 @ = 3 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 2 ;; <1>5 USE C = 2 ;; <1>2 @ = 3 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 2 ;; <1>2 @ + 1 = 3 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 2 ;; <1>2 3 = @ ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 2 ;; <1>2 @ = @ ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 2 BY C = 2 ;; <1>2 @ < 3 ;; <1> QED	ok
+THEOREM TRUE ;; <1>1 x' = x' ;; <1>2 @ = 3 ;; <1> QED BY <1>2'	refused
+THEOREM TRUE ;; <1>1 SUFFICES C = 2 ;; <1>2 @ = 3 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 C = 2 ;; <1>2 SUFFICES @ = 3 ;; <1> QED	refused
+THEOREM TRUE ;; <1>1 ~(C = 2) ;; <1>2 @ = 3 ;; <1> QED	refused
+THEOREM TRUE ;; <1> HIDE Init ;; <1> QED	refused
+THEOREM TRUE ;; <1> HIDE DEF Init ;; <1> QED	refused
+THEOREM TT == TRUE ;; HIDE TT	ok
+THEOREM TT == TRUE ;; HIDE TT!:	refused
+THEOREM TT == C = 1 ;; HIDE TT!1	refused
+HIDE 1	ok
+HIDE x	refused
+HIDE C = 1	refused
+HIDE LET a == 1 IN a	ok
+HIDE TRUE	refused
+USE TRUE	ok
+USE BOOLEAN	ok
+USE x'	ok
+USE zz	refused
+USE DEF zz	refused
+USE DEF x	refused
+USE DEF C	refused
+USE DEF +	ok
+USE DEF \in	refused
+USE DEF ++	refused
+D == 1 ;; USE DEF D	ok
+D == 1 ;; USE DEF D, D	ok
+D(a) == 1 ;; USE DEF D	ok
+D(a) == 1 ;; USE D	refused
+D(a) == 1 ;; USE D(1)	ok
+D(a) == 1 ;; USE DEF D(1)	refused
+USE DEF C = 1	refused
+D == 1 + 1 ;; USE DEF D!1	refused
+D == LET a == 1 IN a ;; USE DEF D!:!a	ok
+USE MODULE T	ok
+USE MODULE Naturals	ok
+USE MODULE Integers	ok
+USE MODULE Bags	refused
+USE MODULE Zork	refused
+USE DEF MODULE T	ok
+USE DEF MODULE Zork	refused
+USE +	refused
+THEOREM TRUE BY +	refused
+THEOREM TRUE BY MODULE LevelsState	refused
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; THEOREM TRUE BY MODULE LevelsState	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; THEOREM TRUE BY I	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; THEOREM TRUE BY DEF I	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; HIDE I	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; HIDE DEF I	ok
+I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; D == I!1	refused
+THEOREM TRUE BY	refused
+THEOREM TRUE ;; <1> USE ;; <1> QED	refused
+USE	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT	ok
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT, TRUE	ok
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY (TT)	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT /\ TRUE	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY TT = 1	refused
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; THEOREM TRUE BY DEF TT	ok
+THEOREM []Init ;; <1> TAKE a \in {x} ;; <1> QED	refused
+THEOREM []Init ;; <1> TAKE a \in {C} ;; <1> QED	refused
+THEOREM Init ;; <1> TAKE a \in {x} ;; <1> QED	refused
+THEOREM []Init ;; <1> HAVE x = 1 ;; <1> QED	refused
+THEOREM []Init ;; <1> HAVE C = 1 ;; <1> QED	refused
+THEOREM []Init ;; <1> WITNESS x ;; <1> QED	refused
+THEOREM []Init ;; <1> CASE x = 1 ;; <1> QED	refused
+THEOREM []Init ;; <1> CASE C = 1 ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM []Init ;; <1> C = 1 ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM []Init ;; <1> <>Init ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM TRUE ;; <1> <>Init ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM []Init ;; <1> QED ;; <2> HAVE x = 1 ;; <2> QED	refused
+THEOREM ASSUME []Init PROVE x = 1 ;; <1> HAVE x = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1> CASE []Init ;; <2> HAVE x = 1 ;; <2> QED ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {x} : []Init ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {C} : []Init ;; <1> QED	refused
+THEOREM TRUE ;; <1> PICK a \in {x} : x = 1 ;; <1> QED	ok
+THEOREM TRUE ;; <1> TAKE a \in {[]Init} ;; <1> QED	refused
+THEOREM TRUE ;; <1> TAKE a \in []Init ;; <1> QED	refused
+THEOREM TRUE ;; <1> WITNESS []Init ;; <1> QED	refused
+THEOREM TRUE ;; <1> DEFINE d == x'' ;; <1> QED	refused
+THEOREM TRUE ;; <1> DEFINE d == x' e == d' ;; <1> QED	refused
+THEOREM TRUE ;; <1> DEFINE d == x' ;; <1> d' ;; <1> QED	refused
+THEOREM TRUE ;; <1> DEFINE d == 1 ;; <1> DEFINE d == 2 ;; <1> QED	refused
+THEOREM TRUE ;; <1> DEFINE Init == 1 ;; <1> QED	ok
+THEOREM TRUE ;; <1> DEFINE d == 1 ;; <1> QED ;; THEOREM d	refused
+THEOREM TRUE ;; <1> TRUE ;; <2> DEFINE d == 1 ;; <2> QED ;; <1> QED BY DEF d	refused
+THEOREM TRUE ;; <1> DEFINE f[a \in {1}] == f[a] ;; <1> QED BY f[1] DEF f	ok
+THEOREM TRUE ;; <1> DEFINE I == INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; <1> QED BY I!AA	ok
+THEOREM TRUE ;; <1> DEFINE I == INSTANCE LevelsState WITH c <- x, k <- K, v <- x ;; <1> QED	refused
+THEOREM TRUE ;; <1> INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; <1> QED BY AA	ok
+THEOREM TRUE ;; <1> INSTANCE LevelsState WITH c <- x, k <- K, v <- x ;; <1> QED BY AA	refused
+THEOREM TRUE ;; <1>1 INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; <1> QED BY <1>1	refused
+THEOREM TRUE ;; <1>1 INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; <1> QED BY DEF <1>1	refused
+THEOREM TRUE ;; <1> INSTANCE LevelsState WITH c <- 1, k <- K, v <- x ;; <1> QED ;; D == AA	refused
+THEOREM TRUE BY K(1, 2)	refused
+THEOREM TRUE BY K(x)'	ok
+THEOREM TRUE ;; <1>1 TRUE ;; <2>1 TRUE ;; <2> QED BY <*>1 ;; <1> QED BY <*>1	ok
+THEOREM TRUE ;; <1>7 TRUE ;; <2>1 TRUE ;; <2> QED BY <*>7 ;; <1> QED	refused
+THEOREM TRUE ;; <1>7 TRUE ;; <2>1 TRUE BY <*>1, <1>7 ;; <2> QED ;; <1> QED	ok
+THEOREM TRUE ;; <1>7 TRUE ;; <+>1 TRUE ;; <*> QED ;; <1> QED	refused
+THEOREM TRUE ;; <3>7 TRUE ;; <+> TRUE ;; <4> QED ;; <3> QED	ok
+THEOREM TRUE ;; <1>7 <*>7 = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1>7 TRUE ;; <1>8 <*>7 = 1 ;; <1> QED	ok
+f[a \in l :: {1}] == 1	refused
+E == LET f[a \in l :: {1}] == a IN 1 ;; D == E!l	ok
+E == LET f[a \in {1}] == l(a) :: a IN 1 ;; D == E!:!f!l(1)	ok
+THEOREM TRUE ;; <1>1 PICK a \in l :: {1} : TRUE ;; <1> QED BY <1>1!l	ok
+THEOREM TRUE ;; <1>1 PICK a, b : l(a,b) :: a = b ;; <1> QED BY <1>1!l(1, 2)!1	ok
+THEOREM TRUE ;; <1>1 PICK a, b : l(a,b) :: a = b ;; <1> QED BY <1>1!l(1)	refused
+THEOREM ASSUME NEW s, NEW F(_), NEW CONSTANT k2 \in {1} PROVE F(s) = k2 BY F(1), k2	ok
+THEOREM ASSUME NEW s, NEW F(_) PROVE F(s) = 1 BY F	refused
+THEOREM TRUE ;; <1> CASE zz = 1 ;; <1> QED	refused
+THEOREM TRUE ;; <1> \A a \in {1} : a = x ;; <2> TAKE a \in {1} ;; <2> a = 1 ;; <2> QED ;; <1> QED BY a	refused
+E == x'' ;; THEOREM TRUE	refused
+THEOREM TRUE OBVIOUS	ok
+THEOREM TRUE OMITTED	ok
+THEOREM TT == ASSUME C = 1 PROVE TRUE ;; D == ~TT	refused
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE C = 3, C = 1 PROVE TRUE ;; D == TT!l!1	ok
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE C = 3, C = 1 PROVE TRUE ;; D == TT!l	refused
+THEOREM TT == ASSUME l :: ASSUME m :: C = 1 PROVE C = 3, C = 1 PROVE TRUE ;; D == TT!l!m	ok
+THEOREM TT == ASSUME l :: ASSUME m :: C = 1 PROVE C = 3, C = 1 PROVE TRUE ;; D == TT!m	refused
+THEOREM TT == ASSUME ASSUME m :: C = 1 PROVE C = 3, C = 1 PROVE TRUE ;; D == TT!m	ok
+THEOREM TT == ASSUME l :: C = 1 PROVE TRUE ;; HIDE TT!l	refused
+THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE C = 3 PROVE TRUE ;; HIDE TT!l	refused
+THEOREM TT == ASSUME ASSUME C = 1 PROVE C = 3 PROVE TRUE ;; HIDE TT!1	ok

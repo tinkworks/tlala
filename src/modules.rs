@@ -233,7 +233,7 @@ fn said(tree: &Tree, name: &str) -> Option<Vec<String>> {
 }
 
 /// The names in the standard modules, in the order they are in TLC's: it meets these too.
-fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
+pub(crate) fn standard_names(name: &str) -> (&'static str, &'static [&'static str]) {
     match name {
         "Naturals" => ("Naturals Nat a b n", &[]),
         "Integers" => ("Integers Naturals Int a 0", &["Naturals"]),
