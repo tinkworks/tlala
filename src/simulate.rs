@@ -209,7 +209,7 @@ impl Simulation<'_> {
         Ok(())
     }
 
-    /// Has each worker look at its behaviors. Of what they find the first worker's is reported, whichever was quicker.
+    /// Has each worker look at its behaviors, and gives the end to report.
     fn workers(&self, first: &mut Worker) -> Option<Ended> {
         let mut seeds = Random::new(self.options.seed);
         let mut workers: Vec<(Worker, Random)> = (0..self.options.workers.max(1))
@@ -237,8 +237,7 @@ impl Simulation<'_> {
                 }
             }
         });
-        let ends = ends.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-        ends.into_iter().min_by_key(|e| e.0).map(|e| e.1)
+        reported(ends.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Looks at the behaviors of the worker `me`, up to the first with something wrong.
@@ -374,9 +373,25 @@ impl Simulation<'_> {
     }
 }
 
+/// Of the ends of the workers, each with its number, the one to report: the first worker's, whichever was quicker. That one was
+/// told to stop hides nothing that another found.
+fn reported(ends: Vec<(usize, Ended)>) -> Option<Ended> {
+    ends.into_iter().min_by_key(|(me, (end, _))| (matches!(end, End::Exit), *me)).map(|e| e.1)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Random, primes};
+    use super::{End, Random, primes, reported};
+    use crate::check::Wrong;
+
+    #[test]
+    fn an_exit_does_not_hide_what_a_later_worker_found() {
+        let (exit, wrong) = (|me| (me, (End::Exit, Vec::new())), |me| (me, (End::Wrong(Wrong::Deadlock), vec![Vec::new(); me])));
+        let found = |ends| reported(ends).map(|(end, states)| (matches!(end, End::Exit), states.len()));
+        assert_eq!(found(vec![exit(0), wrong(3), wrong(2), exit(1)]), Some((false, 2)));
+        assert_eq!(found(vec![exit(1), exit(0)]), Some((true, 0)));
+        assert_eq!(found(Vec::new()), None);
+    }
 
     /// What Java says: `new Random(1)` gives these.
     #[test]

@@ -169,6 +169,8 @@ For a spec with too many states to look at all, `--simulate N` looks at `N` rand
 checks the states that each step can lead to, the action properties, and the temporal properties on the ways to go round for ever in what the
 behavior went through. **A pass says only that nothing is wrong in these behaviors.** It takes one thread unless `--workers` says otherwise, and each
 worker looks at `N`. The last lines have the `--seed` that does the same again.
+With several workers the first one's error is reported, so that it is the same each time: what a later worker found is only shown once those before it
+are done. If `TLCSet("exit", TRUE)` stops one of them, what the others had found by then is reported, which may differ.
 
 It draws as TLC 1.7.4 does: with the same seed, depth and workers it goes through the behaviors of `-simulate num=N -depth D -seed S`. `cargo t` holds
 it to 64 of those that `compare/small.py` records in `tests/checks/simulate.tsv`, those of the target specs included. 2,000 behaviors with seed 1, on one thread:
