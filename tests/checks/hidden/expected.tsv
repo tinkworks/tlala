@@ -1,0 +1,20 @@
+config	exit	verdict	distinct	trace
+Before.cfg	12	Invariant Prop	0	3
+Guess.cfg	0	pass	5	0
+Twice.cfg	13	temporal property	0	4
+Fair.cfg	0	pass	2	0
+Unfair.cfg	13	temporal property	0	3
+Flips.cfg	13	temporal property	0	3
+Stops.cfg	13	temporal property	0	4
+EventuallyBreaks.cfg	13	temporal property	0	13
+NeverBreaks.cfg	12	Invariant Prop	0	1
+OftenBreaks.cfg	13	temporal property	0	5
+StaysBreaks.cfg	13	temporal property	0	3
+StepsHolds.cfg	0	pass	3	0
+OftenHolds.cfg	0	pass	4	0
+LeadsHolds.cfg	0	pass	3	0
+LeadsBreaks.cfg	13	temporal property	0	2
+EventuallyHolds.cfg	0	pass	3	0
+NeverHolds.cfg	0	pass	1	0
+StepsBreaks.cfg	13	action property	0	2
+StaysHolds.cfg	0	pass	1	0

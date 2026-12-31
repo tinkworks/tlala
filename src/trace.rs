@@ -89,6 +89,11 @@ pub(crate) fn refused(p: &Program) -> Option<&'static str> {
     if p.no_behavior {
         return Some("the config names no behavior: a run is checked against its `SPECIFICATION`, or its `INIT` and `NEXT`");
     }
+    if !p.hidden.is_empty() {
+        return Some(
+            "a run of a spec with `\\EE` can't be checked yet: a step that changes only what is hidden can come between two lines",
+        );
+    }
     let uses = |is: fn(Lib) -> bool| p.nodes.iter().any(|n| matches!(n.op, Op::Lib(l) if is(l)));
     if uses(|l| matches!(l, Lib::TlcGet | Lib::TlcSet)) {
         return Some("a run of a spec that uses `TLCGet` or `TLCSet` can't be checked: what they say is about a search");

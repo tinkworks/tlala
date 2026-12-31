@@ -462,9 +462,10 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     };
     let p = &loaded.p;
     if let Some((name, line)) = &loaded.config.symmetry
-        && !p.temporal.is_empty()
+        && (!p.temporal.is_empty() || !p.hidden.is_empty())
     {
-        eprintln!("{}:{line}: note: `{name}` isn't used, as there is a temporal property", config.display());
+        let why = if p.temporal.is_empty() { "the specification has a `\\EE`" } else { "there is a temporal property" };
+        eprintln!("{}:{line}: note: `{name}` isn't used, as {why}", config.display());
     }
     let report = check::check(p, &check::Options { workers, deadlock });
     let code = if let Some(fault) = &report.fault {

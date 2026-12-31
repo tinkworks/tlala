@@ -398,6 +398,8 @@ pub(crate) struct Program {
     pub(crate) ran: Mutex<HashMap<(Run, Vec<Val>), Val>>,
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
+    /// Those of them that the specification's `\EE` hides. To the search they are variables like the others.
+    pub(crate) hidden: Vec<u32>,
     /// How many variables of instances stand for something else than a variable. In an `ENABLED` their
     /// next values are on their own, numbered after the spec's variables, and so are those that they have in the state
     /// between the actions of a `\cdot`.
