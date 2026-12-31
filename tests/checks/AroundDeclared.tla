@@ -11,10 +11,10 @@ I == INSTANCE Leaf
 Got == I!Seen
 ---- MODULE Within ----
 K == INSTANCE Leaf
-Got == K!Seen
+Inward == K!Seen
 ====
 W == INSTANCE Within
-Deeper == W!Got
+Deeper == W!Inward
 ====
 J == INSTANCE Mid WITH x <- 4, C <- 5
 \* The same where the module that both are written in is instanced too.
