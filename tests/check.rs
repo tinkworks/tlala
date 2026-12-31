@@ -1325,6 +1325,26 @@ fn a_pass_says_what_was_checked() {
     assert!(!text(&out).contains("Checked "), "{}", text(&out));
 }
 
+/// One of an instance with arguments that passes itself on is refused by name, whether it uses a name from around it or not:
+/// it was opened without end.
+#[test]
+fn an_operator_of_an_instance_with_arguments_that_passes_itself_on_is_refused() {
+    let module = "---- MODULE In ----\nEXTENDS Integers\nVARIABLE x\nCONSTANT c\nRECURSIVE R(_, _), S(_)\n\
+                  R(T(_), n) == IF n > 0 THEN R(S, n - 1) ELSE T(0)\nS(a) == IF a = 0 THEN x ELSE R(S, a - 1)\n\
+                  RECURSIVE Q(_, _), P(_)\nQ(T(_), n) == IF n > 0 THEN Q(P, n - 1) ELSE T(0)\n\
+                  P(a) == IF a = 0 THEN x' = (x + 1) % 3 ELSE Q(P, a - 1)\n====\n";
+    let spec = "---- MODULE T ----\nEXTENDS Integers\nVARIABLE x\nI(k) == INSTANCE In WITH c <- k\nInit == x = 0\n\
+                Next == x' = (x + 1) % 3\nStep == I(1)!P(2)\nInv == I(1)!S(2) = x\n====\n";
+    for (config, name) in [("INIT Init\nNEXT Step\n", "P"), ("INIT Init\nNEXT Next\nINVARIANT Inv\n", "S")] {
+        for module in [module.to_owned(), module.replace("THEN x ", "THEN x + c - 1 ").replace("x + 1", "x + c")] {
+            let out = check_texts("passes-itself-on", spec, config, &[("In", &module)]);
+            assert_eq!(out.status.code(), Some(5), "{name}: {}", text(&out));
+            let says = format!("`{name}`, of an instance in a LET or with arguments, is passed on in its own body");
+            assert!(text(&out).contains(&says), "{name}: {}", text(&out));
+        }
+    }
+}
+
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
 #[test]
 fn what_cannot_be_checked_has_its_own_exit_code() {
