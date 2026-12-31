@@ -627,18 +627,17 @@ compare/run.sh run --tools tlala,tlx --workers 8
 compare/run.sh mutants --tools tlala
 ```
 
-The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.10 GHz Linux VM (time, and most memory):
+The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.30 GHz Linux VM (time, and most memory):
 
 | | tlala | tlx 0.3.2 (`-tlc`) | TLC 1.7.4 |
 |---|---:|---:|---:|
-| `Provenance.deep.cfg` | 2.1 s, 225 MB | 3.7 s, 502 MB | 126 s, 2.3 GB |
-| `WhatIfAtomicCrash2.cfg` | 7.1 s, 1.0 GB | 6.2 s, 1.5 GB | 196 s, 1.6 GB |
-| `MkdirLock_round2.cfg` | 10.2 s, 1.2 GB | 8.7 s, 1.2 GB | 347 s, 3.2 GB |
-| `MkdirLock_round2_fix.cfg` | 4.1 s, 598 MB | 3.5 s, 427 MB | 141 s, 2.2 GB |
+| `Provenance.deep.cfg` | 1.9 s, 205 MB | 3.2 s, 490 MB | 117 s, 2.3 GB |
+| `WhatIfAtomicCrash2.cfg` | 6.1 s, 793 MB | 5.3 s, 1.5 GB | 189 s, 1.6 GB |
+| `MkdirLock_round2.cfg` | 8.2 s, 997 MB | 7.5 s, 1.2 GB | 313 s, 3.2 GB |
+| `MkdirLock_round2_fix.cfg` | 3.2 s, 477 MB | 3.0 s, 423 MB | 128 s, 2.2 GB |
 
-On the last three, where an invariant is violated, tlala takes 14 to 17% longer than tlx: it does the level that has the violation to its
-end, and so finds 4 to 7% more states. On `MkdirLock_round2_fix.cfg` tlx takes 71% of its memory. Until the table of states grew in
-place, tlala took 905 MB there. The median of three runs, one for TLC, for each of the four names:
+On the last three, where an invariant is violated, tlala takes 8 to 14% longer than tlx: it does the level that has the violation to its
+end, and so finds 4 to 7% more states. The median of three runs, one for TLC, for each of the four names:
 
 ```bash
 compare/run.sh run --tools tlc,tlala,tlx --workers 4 --cfg MkdirLock_round2_fix

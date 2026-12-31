@@ -48,11 +48,18 @@ impl<T> Items<T> {
 pub(crate) struct Rows<const W: usize> {
     chunks: Vec<OnceLock<Box<[[AtomicU32; W]]>>>,
     len: AtomicU32,
+    /// What each number of a row is until the row is put in place.
+    empty: u32,
 }
 
 impl<const W: usize> Rows<W> {
     pub(crate) fn new() -> Self {
-        Self { chunks: (0..1 << 15).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0) }
+        Self::of(0)
+    }
+
+    /// The same where each number of a row that isn't there yet is `empty`.
+    pub(crate) fn of(empty: u32) -> Self {
+        Self { chunks: (0..1 << 15).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0), empty }
     }
 
     pub(crate) fn len(&self) -> u32 {
@@ -61,7 +68,7 @@ impl<const W: usize> Rows<W> {
 
     pub(crate) fn push(&self, row: [u32; W]) -> u32 {
         let n = self.len.fetch_add(1, Ordering::Relaxed);
-        let new = || (0..ROWS).map(|_| [const { AtomicU32::new(0) }; W]).collect();
+        let new = || (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect();
         let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
         for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
             to.store(from, Ordering::Relaxed);
@@ -80,11 +87,16 @@ impl<const W: usize> Rows<W> {
     }
 
     pub(crate) fn put(&self, n: u32, row: [u32; W]) {
-        let new = || (0..ROWS).map(|_| [const { AtomicU32::new(0) }; W]).collect();
+        let new = || (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect();
         let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
         for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
             to.store(from, Ordering::Relaxed);
         }
+    }
+
+    /// Whether no row was put in place for the number `n`, or one that is all `empty`.
+    pub(crate) fn is_new(&self, n: u32) -> bool {
+        self.chunks[n as usize / ROWS].get().is_none() || self.get(n) == [self.empty; W]
     }
 
     pub(crate) fn get(&self, n: u32) -> [u32; W] {
