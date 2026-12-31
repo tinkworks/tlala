@@ -303,7 +303,15 @@ impl Parser {
                 Tok::Comma if depth == 0 && quantifiers == 0 => break,
                 Tok::Forall | Tok::Exists | Tok::Choose if depth == 0 => quantifiers += 1,
                 Tok::Colon if depth == 0 => quantifiers = quantifiers.saturating_sub(1),
-                Tok::Ident if depth == 0 && matches!(t.text.as_str(), "then" | "do" | "end" | "else" | "elsif" | "or" | "begin") => break,
+                Tok::Ident
+                    if depth == 0
+                        && matches!(
+                            t.text.as_str(),
+                            "then" | "do" | "end" | "else" | "elsif" | "or" | "begin" | "variable" | "variables"
+                        ) =>
+                {
+                    break;
+                }
                 _ => {}
             }
             self.next();
@@ -1088,7 +1096,7 @@ fn operand(e: &[Tk]) -> Doc {
     doc
 }
 
-/// `a` with `b` right after its last line.
+/// `a` with `b`, which has a line, right after its last line.
 fn join(mut a: Doc, b: Doc) -> Doc {
     let last = a.pop().unwrap_or_default();
     a.extend(after(&last, b));
@@ -1503,7 +1511,7 @@ fn generate(a: &Algorithm) -> Result<String> {
         }
         match &p.name {
             Some(name) if p.among => {
-                sets.push(join(join(after("(\\E self \\in ", operand(&p.id)), vec![format!(": {}(self))", name.text)]), Doc::new()));
+                sets.push(join(after("(\\E self \\in ", operand(&p.id)), vec![format!(": {}(self))", name.text)]));
             }
             Some(name) => next.push(text(&name.text)),
             None => next.extend(defined.iter().map(|d| text(d))),
@@ -1691,7 +1699,7 @@ mod tests {
     #[test]
     fn statements_that_look_like_something_else() {
         let printed = translated("--algorithm a variables x = 0; begin L: print [a |-> x]; end algorithm");
-        assert!(printed.contains("PrintT(([a |-> x]))"), "{printed}");
+        assert!(printed.contains("PrintT([a |-> x])"), "{printed}");
         let branch = translated("--algorithm a variables x = 0; begin L: either M: x := 1 or skip end either; N: skip; end algorithm");
         assert!(branch.contains("\nM == /\\ pc = \"M\""), "{branch}");
         let looping = translated(

@@ -88,7 +88,7 @@ fn what_cannot_be_translated_leaves_the_module_as_it_was() {
     std::fs::create_dir_all(&dir).expect("make the test directory");
     for (name, body, code, says) in [
         ("None", "x == 1", 17, "no `--algorithm`"),
-        ("Calls", "(* --algorithm C variables x = 0; begin L: call p(); end algorithm *)", 4, "T.tla:3:43: `call`"),
+        ("Calls", "(* --algorithm C variables x = 0; begin L: call p(); end algorithm *)", 4, "T.tla:3:44: `call`"),
         ("Twice", "(* --algorithm C variables x = 0; begin L: x := 1; x := 2; end algorithm *)", 1, "assigned twice"),
         ("Expression", "(* --algorithm C variables x = 0; begin L: x := 1 + ; end algorithm *)", 1, "doesn't parse"),
     ] {
