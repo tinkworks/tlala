@@ -452,7 +452,7 @@ impl Real<'_> {
             self.same(w, memory, &next, &first)?;
             set(w, &state, &next);
             let mut said = row.to_vec();
-            let changed = state.iter().zip(&next).enumerate().filter(|(_, (a, b))| a != b).fold(0, |all, (v, _)| all | 1 << v);
+            let changed = crate::vars::changed(&state, &next);
             // Only this is asked for the first time.
             w.quiet = false;
             memory.ask(p, w, &of_step, changed, &mut said)?;
@@ -533,7 +533,7 @@ fn ask(
                     states.get_near(to, &mut next, &mut other);
                     w.state.clone_from(&state);
                     w.next.clone_from(&next);
-                    let changed = state.iter().zip(&next).enumerate().filter(|(_, (a, b))| a != b).fold(0, |all, (v, _)| all | 1 << v);
+                    let changed = crate::vars::changed(&state, &next);
                     if let Err(e) = memory.ask(p, w, &of_step, changed, &mut step) {
                         told.failed(e);
                     }

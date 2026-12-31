@@ -25,6 +25,7 @@ mod symmetry;
 mod table;
 mod trace;
 mod value;
+mod vars;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

@@ -962,32 +962,9 @@ fn what_would_be_read_wrong_is_refused() {
             "`f` is used in its LET before",
         ),
         (
-            "RECURSIVE R(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(LAMBDA a : a, n - 1)\nInv == R(LAMBDA a : a + 1, 2) = x",
+            "Inv == LET RECURSIVE R(_, _)\n R(T(_), n) == IF n = 0 THEN T(x) ELSE R(LAMBDA a : R(T, n - 1) + a, 0)\n IN R(LAMBDA a : a, 1) = x",
             "",
-            "the recursive `R` gives itself another operator for `T`",
-        ),
-        (
-            "RECURSIVE R(_, _)\nAp(T(_), a) == T(a)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE Ap(LAMBDA a : R(LAMBDA b : T(b), a), n - 1)\n\
-             Inv == R(LAMBDA a : a, 2) = x",
-            "",
-            "the recursive `R` gives itself another operator for `T`",
-        ),
-        (
-            "RECURSIVE F(_, _)\nF(a, n) == IF n = 0 THEN a = (x + 1)' ELSE F(a, n - 1)\nP == [][F(x, 2)]_x\nInv == TRUE",
-            "PROPERTY P\n",
-            "the recursive `F` has primes and an argument that reads variables",
-        ),
-        (
-            "RECURSIVE R(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\nS(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\n\
-             Inv == R(LAMBDA a : a, 2) = x",
-            "CONSTANT R <- S\n",
-            "`S` takes an operator, and what it uses uses it",
-        ),
-        (
-            "RECURSIVE R(_, _), S(_, _)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\n\
-             S(T(_), n) == IF n = 0 THEN T(x) ELSE IF n = 1 THEN S(T, n - 1) ELSE R(T, n - 1)\nInv == R(LAMBDA a : a, 2) = x",
-            "CONSTANT R <- S\n",
-            "the recursive `S` takes an operator, and others that it uses use it",
+            "a recursive definition is used inside another one in its LET",
         ),
         (
             "RECURSIVE R(_, _)\nUse == R(1, 2)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE R(T, n - 1)\nInv == Use = x",
@@ -1002,6 +979,36 @@ fn what_would_be_read_wrong_is_refused() {
         let said = text(&out);
         assert_eq!(out.status.code(), Some(5), "{defs}: {said}");
         assert!(said.contains(says), "{defs}: {said}");
+    }
+}
+
+/// Named in the README: a `LAMBDA` that a recursive operator gives itself says what it says where it is written. TLC 1.7.4
+/// reads its names where it is used, `n` as the last call has it, and doesn't come to an end where it uses the operator that it
+/// takes the place of.
+#[test]
+fn a_lambda_that_a_recursive_operator_gives_itself_has_the_names_around_it() {
+    for (defs, states) in [
+        // TLC says 0 for both.
+        (
+            "R(T(_), n) == IF n = 0 THEN T(x) ELSE R(LAMBDA a : a + n, n - 1)\nInv == R(LAMBDA a : 9, 1) = x + 1 /\\ R(LAMBDA a : 9, 2) = x + 1",
+            2,
+        ),
+        // TLC finds a step to 2 where the spec has one to 3 and to 6, and one that isn't there: `n` is 0 or 1 in it.
+        ("To(k) == x' = k\nR(T(_), n) == IF n = 0 THEN T(5) ELSE T(n) \\/ R(LAMBDA a : x' = a + n, n - 1)\nNext == x < 2 /\\ R(To, 2)", 4),
+        // TLC runs out of stack.
+        ("R(T(_), n) == IF n = 0 THEN T(x) ELSE R(LAMBDA a : T(a) + n, n - 1)\nInv == R(LAMBDA a : a * 2, 3) = x * 2 + 6", 2),
+        (
+            "Ap(T(_), a) == T(a)\nR(T(_), n) == IF n = 0 THEN T(x) ELSE Ap(LAMBDA a : R(LAMBDA b : T(b), a), n - 1)\nInv == R(LAMBDA a : a, 2) = x",
+            2,
+        ),
+        ("To(k) == x' = k % 5\nR(T(_), n) == IF n = 0 THEN T(0) ELSE T(n) \\/ R(LAMBDA a : T(a + 1), n - 1)\nNext == R(To, 2)", 2),
+    ] {
+        let next = if defs.contains("Next ==") { "" } else { "Next == x' = 1 - x\n" };
+        let spec = format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nRECURSIVE R(_, _)\n{defs}\nInit == x = 0\n{next}====\n");
+        let invariant = if defs.contains("Inv ==") { "INVARIANT Inv\n" } else { "" };
+        let out = check_text("lambda", &spec, &format!("INIT Init\nNEXT Next\n{invariant}CHECK_DEADLOCK FALSE\n"));
+        let said = text(&out);
+        assert_eq!((out.status.code(), distinct(&said)), (Some(0), Some(states.to_string())), "{defs}: {said}");
     }
 }
 
@@ -1128,20 +1135,12 @@ fn what_next_prints_is_printed_once_with_a_view() {
 #[test]
 fn a_step_that_uses_itself_in_a_way_that_is_not_checked_is_refused() {
     for (defs, config, says) in [
-        ("RECURSIVE R(_, _)\nR(A, n) == IF n = 0 THEN A ELSE R(A, n - 1)\nNext == R(x' = 1 - x, 1)", "", "`x'` has no value yet"),
-        ("RECURSIVE R(_, _)\nR(n, v) == IF n = 0 THEN x' = 1 /\\ v = 1 ELSE R(n - 1, v)\nNext == R(1, x')", "", "`x'` has no value yet"),
         // Each of its steps is found on the way: with a walk back through all the calls this would take minutes.
         ("RECURSIVE R(_)\nR(n) == x' = 0 \\/ R(n + 1)\nNext == R(1)", "", "`R` calls itself more than 60000 times deep"),
         (
-            "RECURSIVE R(_, _)\nTo(k) == x' = k % 2\nR(T(_), n) == IF n = 0 THEN T(0) ELSE T(n) \\/ R(LAMBDA a : T(a + 1), n - 1)\nNext == R(To, 2)",
+            "Next == LET RECURSIVE R(_, _)\n R(T(_), n) == IF n = 0 THEN T(1) ELSE R(LAMBDA a : R(T, n - 1), 0)\n IN R(LAMBDA a : x' = a, 1)",
             "",
-            "the recursive `R` gives itself another operator for `T`",
-        ),
-        (
-            "RECURSIVE R(_, _)\nTo(k) == x' = k % 2\nR(T(_), n) == IF n = 0 THEN T(0) ELSE R(T, n - 1)\n\
-             S(T(_), n) == IF n = 0 THEN T(1) ELSE R(T, n - 1)\nNext == R(To, 2)",
-            "CONSTANT R <- S\n",
-            "the recursive `S` takes an operator: it can't be checked as a step or an initial state yet",
+            "a recursive definition is used inside another one in its LET",
         ),
         (
             "Next == LET RECURSIVE A(_), B(_)\n A(n) == IF n = 0 THEN x' = 0 ELSE B(n - 1)\n \

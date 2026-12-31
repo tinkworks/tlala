@@ -3,7 +3,7 @@
 #![expect(clippy::many_single_char_names, reason = "short names for the sets, functions and elements of short rules")]
 
 use crate::lexer::small;
-use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, Program, Root, VARS};
+use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, PassedOp, Program, Root};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
 use crate::symmetry::Renaming;
 use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sym, TRUE, UNSET, Val, Values, each_subset, fault};
@@ -498,6 +498,18 @@ impl Program {
             }
             Op::Call(f) => return self.call(w, f, kids, false),
             Op::CallSelf(f) => return self.call(w, f, kids, true),
+            Op::Pass(i) => {
+                let from = w.slots.len();
+                self.given(w, kids);
+                // Why one failed is kept only as long as the call that it is an argument of.
+                let captured = w.slots.drain(from..).map(|v| if failed(v).is_some() { Val(FAILED + 2 * small(FAILURES)) } else { v });
+                let all: Vec<Val> = std::iter::once(vals.int(i32::try_from(i).unwrap_or(i32::MAX))).chain(captured).collect();
+                return Ok(vals.seq(&all));
+            }
+            Op::Passed => {
+                let of = self.eval(w, kids[0])?;
+                return self.use_passed(w, of, &kids[1..]);
+            }
             Op::InDomain => {
                 let (x, dom) = (self.eval(w, kids[1])?, self.eval(w, kids[2])?);
                 if !vals.contains(dom, x)? {
@@ -737,7 +749,7 @@ impl Program {
             }
             Op::Lib(l) => return self.lib(w, l, kids),
             Op::Enabled(a) => {
-                let next = std::mem::replace(&mut w.next, vec![UNSET; if self.mapped > 0 { VARS } else { self.vars.len() }]);
+                let next = std::mem::replace(&mut w.next, vec![UNSET; self.vars.len() + self.mapped as usize]);
                 let named = w.named;
                 let wanted = std::mem::take(&mut w.wanted);
                 let noted = std::mem::replace(&mut w.notes.next, false);
@@ -2140,6 +2152,19 @@ impl Program {
         self.called(w, f, args, own, Self::eval)
     }
 
+    /// What an [`Op::Pass`] made: which of [`Program::passed`] it is, and the values that it captures.
+    fn passed_op(&self, of: Val) -> Out<(PassedOp, &[Val])> {
+        let parts = self.values.as_seq(of).and_then(<[Val]>::split_first);
+        let known = parts.and_then(|(&i, captured)| Some((*self.passed.get(usize::try_from(self.values.as_int(i)?).ok()?)?, captured)));
+        known.map_or_else(|| fault("a value stands for an operator here"), Ok)
+    }
+
+    fn use_passed(&self, w: &mut Worker, of: Val, args: &[NodeId]) -> Out<Val> {
+        let (op, captured) = self.passed_op(of)?;
+        let own = self.funcs[op.func as usize].captured as usize;
+        self.called_with(w, op.func, args, |w| w.slots.extend(&captured[..own]), Self::eval)
+    }
+
     /// What `f` gives for the body of a function, called with those arguments.
     fn called<T>(
         &self,
@@ -2150,17 +2175,26 @@ impl Program {
         of: impl FnOnce(&Self, &mut Worker, NodeId) -> Out<T>,
     ) -> Out<T> {
         let func = &self.funcs[f as usize];
+        let captured = if own { func.params..func.params + func.captured } else { 0..0 };
+        self.called_with(w, f, args, |w| captured.for_each(|s| w.slots.push(w.slot(s))), of)
+    }
+
+    /// The same, where `captured` puts the values of what it captures after the slots that are in use.
+    fn called_with<T>(
+        &self,
+        w: &mut Worker,
+        f: u32,
+        args: &[NodeId],
+        captured: impl FnOnce(&mut Worker),
+        of: impl FnOnce(&Self, &mut Worker, NodeId) -> Out<T>,
+    ) -> Out<T> {
+        let func = &self.funcs[f as usize];
         if w.depth >= DEEPEST {
             return fault(format!("`{}` calls itself more than {DEEPEST} times deep", func.name));
         }
         let from = w.slots.len();
         self.given(w, args);
-        if own {
-            for i in 0..func.captured {
-                let v = w.slot(func.params + i);
-                w.slots.push(v);
-            }
-        }
+        captured(w);
         w.slots.resize(from + func.frame as usize, UNSET);
         // Not before the arguments: one may be the first to read a definition of the caller, whose slot keeps why it failed.
         let failures = w.failed.len();
@@ -2596,7 +2630,12 @@ impl Program {
                 w.named = a;
                 self.act::<INIT>(w, *body, rest, found)
             }
-            Act::Call(f, args, own) => self.step_of::<INIT>(w, *f, args, *own, rest, found),
+            Act::Call(f, args, own) => {
+                let func = &self.step_funcs[*f as usize];
+                let captured = if *own { func.params..func.params + func.captured } else { 0..0 };
+                self.step_of::<INIT>(w, *f, args, |w| captured.for_each(|s| w.slots.push(w.slot(s))), rest, found)
+            }
+            Act::Passed(of, args) => self.step_passed::<INIT>(w, *of, args, rest, found),
             Act::Compose(a, b) => {
                 // What is noted of a step is of one state.
                 let on = std::mem::replace(&mut w.notes.on, false);
@@ -2604,6 +2643,28 @@ impl Program {
                 w.notes.on = on;
                 stop
             }
+        }
+    }
+
+    /// The step that a use of an operator makes that was passed, or what follows if it only tests and holds.
+    fn step_passed<const INIT: bool>(
+        &self,
+        w: &mut Worker,
+        of: NodeId,
+        args: &[NodeId],
+        rest: Option<&Rest>,
+        found: &mut Found,
+    ) -> Out<bool> {
+        let of = self.eval(w, of)?;
+        let (op, captured) = self.passed_op(of)?;
+        if let Some(step) = op.step {
+            let before = self.funcs[op.func as usize].captured as usize;
+            return self.step_of::<INIT>(w, step, args, |w| w.slots.extend(&captured[before..]), rest, found);
+        }
+        match self.use_passed(w, of, args)? {
+            TRUE => self.then::<INIT>(w, rest, found),
+            FALSE => Ok(false),
+            v => fault(format!("expected TRUE or FALSE, found {}", self.values.show(v))),
         }
     }
 
@@ -2649,13 +2710,13 @@ impl Program {
         Ok(false)
     }
 
-    /// The step that a use of the operator `f`, which uses itself, makes; `own` is in its own body.
+    /// The step that a use of the operator `f`, which uses itself or was passed, makes; `captured` is as in `called_with`.
     fn step_of<const INIT: bool>(
         &self,
         w: &mut Worker,
         f: u32,
         args: &[NodeId],
-        own: bool,
+        captured: impl FnOnce(&mut Worker),
         rest: Option<&Rest>,
         found: &mut Found,
     ) -> Out<bool> {
@@ -2665,11 +2726,7 @@ impl Program {
         }
         let from = w.slots.len();
         self.given(w, args);
-        if own {
-            for i in 0..func.captured {
-                w.slots.push(w.slot(func.params + i));
-            }
-        }
+        captured(w);
         w.slots.resize(from + func.frame as usize, UNSET);
         let base = w.base;
         let back = Rest { act: Todo::Return(base), then: rest };

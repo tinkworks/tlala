@@ -105,6 +105,10 @@ pub(crate) enum Op {
     Call(u32),
     /// The same from inside that function, whose captured values go along.
     CallSelf(u32),
+    /// An operator to pass to a function at run time ([`Program::passed`]), with the values that it captures.
+    Pass(u32),
+    /// Uses the operator that its first part is, with the others for arguments.
+    Passed,
     /// Its first part if the second, an argument, is in the third, a recursive function's domain.
     InDomain,
     And,
@@ -225,8 +229,19 @@ pub(crate) enum Act {
     /// The body of an operator that uses itself, in a frame of its own: which of [`Program::step_funcs`], and its
     /// arguments. `true` in that body itself: what it captured is passed on.
     Call(u32, Vec<NodeId>, bool),
+    /// A use of the operator that the node is, as a step: see [`Op::Passed`].
+    Passed(NodeId, Vec<NodeId>),
     /// `A \cdot B`: a step of `A`, then one of `B` from the state that it leads to, as one step.
     Compose(ActId, ActId),
+}
+
+/// An operator, or an argument that is a step, that a function is given at run time.
+#[derive(Clone, Copy)]
+pub(crate) struct PassedOp {
+    /// Its value, by the number of a function.
+    pub(crate) func: u32,
+    /// What it does as a step, or in an `Init`: one of [`Program::step_funcs`]. Without one it only tests.
+    pub(crate) step: Option<u32>,
 }
 
 /// An operator that uses itself and is a step, or a state of an `Init`.
@@ -260,8 +275,9 @@ pub(crate) enum Temporal {
     Eventually(Box<Temporal>),
 }
 
-/// The most variables, those of instances included.
-pub(crate) const VARS: usize = 128;
+/// The numbers of variables of instances while a spec is compiled: how many it has itself is known only at the end, and
+/// they come after those.
+pub(crate) const MAPPED: u32 = 1 << 31;
 
 pub(crate) struct Program {
     pub(crate) values: Values,
@@ -271,6 +287,7 @@ pub(crate) struct Program {
     pub(crate) kids: Vec<NodeId>,
     pub(crate) funcs: Vec<Func>,
     pub(crate) step_funcs: Vec<StepFunc>,
+    pub(crate) passed: Vec<PassedOp>,
     pub(crate) acts: Vec<Act>,
     /// For [`crate::recall`], which takes actions apart. Of an [`Act::If`]: what says that its condition holds, and what
     /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
@@ -283,7 +300,7 @@ pub(crate) struct Program {
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
     /// How many variables of instances stand for something else than a variable. In an `ENABLED` their
-    /// next values are on their own, numbered down from the last of [`VARS`].
+    /// next values are on their own, numbered after the spec's variables.
     pub(crate) mapped: u32,
     /// The names that the config gives a value and the spec doesn't have, each with its line.
     pub(crate) unused: Vec<(String, usize)>,
@@ -316,6 +333,26 @@ impl Program {
     /// Whether anything in it sets a register.
     pub(crate) fn sets_registers(&self) -> bool {
         self.nodes.iter().any(|n| matches!(n.op, Op::Lib(Lib::TlcSet)))
+    }
+
+    /// Numbers the variables of instances after the spec's own, whose number is now known.
+    pub(crate) fn number_mapped(&mut self) {
+        let own = crate::lexer::small(self.vars.len());
+        let number = |v: &mut u32| {
+            if *v >= MAPPED {
+                *v = *v - MAPPED + own;
+            }
+        };
+        for n in &mut self.nodes {
+            if let Op::Prime(v) = &mut n.op {
+                number(v);
+            }
+        }
+        for a in &mut self.acts {
+            if let Act::Set(v, _) | Act::In(v, _) | Act::Same(v) = a {
+                number(v);
+            }
+        }
     }
 
     /// The filter that the set `n` is, if it is one of a variable: the variable, the slot and the test.

@@ -17,9 +17,10 @@
 use crate::eval::Worker;
 use crate::lexer::small;
 use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root};
-use crate::states::{Key, Lately, Path, ROWS, States};
+use crate::states::{Key, Lately, Path, States};
 use crate::table::hash;
 use crate::value::{Data, FALSE, Out, TRUE, UNSET, Val, Values};
+use crate::vars::{Vars, bit};
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -123,11 +124,11 @@ struct Piece {
     /// The parts of an action, all of them to do; or one node.
     what: What,
     /// The variables it can read, now and next.
-    vars: u128,
-    nexts: u128,
+    vars: Vars,
+    nexts: Vars,
     /// The variables that an action gives values.
-    sets: u128,
-    /// A condition of a step holds if none of these changes; one of a state, if it held before. If it is all ones,
+    sets: Vars,
+    /// The [`bit`]s of variables. A condition of a step holds if none of these changes; one of a state, if it held before. If it is all ones,
     /// a step that changes nothing is asked about too: working it out may be an error.
     when: u128,
     /// Whether it may say something else for the same state.
@@ -271,7 +272,9 @@ enum Twig {
 /// The pieces that can read the same variables, and what was found for whole values of these. Many states
 /// differ only in other variables: then this is one look-up for all the pieces.
 struct Whole {
+    of: Vars,
     vars: Vec<u32>,
+    /// Their [`bit`]s.
     mask: u128,
     pieces: Vec<u32>,
     found: Tuples,
@@ -352,16 +355,17 @@ impl Whole {
     fn all(pieces: &[Piece]) -> Vec<Self> {
         let mut all: Vec<Self> = Vec::new();
         for (i, piece) in pieces.iter().enumerate() {
-            if let Some(w) = all.iter_mut().find(|w| w.mask == piece.vars && !piece.unsteady) {
+            if let Some(w) = all.iter_mut().find(|w| w.of == piece.vars && !piece.unsteady) {
                 w.pieces.push(small(i));
                 continue;
             }
-            let vars: Vec<u32> = (0..u128::BITS).filter(|v| piece.vars >> v & 1 == 1).collect();
+            let vars: Vec<u32> = piece.vars.iter().collect();
             let off = piece.unsteady || vars.is_empty() || vars.len() > WIDE;
             let found = Tuples::new(vars.len());
             all.push(Self {
+                of: piece.vars.clone(),
                 vars,
-                mask: piece.vars,
+                mask: piece.vars.bits(),
                 pieces: vec![small(i)],
                 found,
                 asked: 0,
@@ -720,9 +724,9 @@ impl Memory {
         Piece {
             slots,
             what,
+            when: vars.bits(),
             vars,
             sets: reach.set,
-            when: vars,
             nexts: reach.nexts,
             unsteady: reach.unsteady,
             root: small(self.twigs.len() - 1),
@@ -788,7 +792,7 @@ impl Memory {
             let of_step = |&a: &ActId| {
                 let mut reach = Reach::new(p);
                 reach.act(a);
-                tests(p, a) && reach.nexts != 0
+                tests(p, a) && !reach.nexts.is_empty()
             };
             let checked = checks
                 && lets.is_empty()
@@ -876,7 +880,7 @@ impl Memory {
 
     /// The variables in an order that puts those that actions change together next to each other.
     pub(crate) fn order(&self, vars: usize) -> Vec<u32> {
-        let together = |a: usize, b: usize| self.actions.iter().filter(|t| t.sets >> a & t.sets >> b & 1 == 1).count();
+        let together = |a: usize, b: usize| self.actions.iter().filter(|t| t.sets.has(small(a)) && t.sets.has(small(b))).count();
         let mut left: Vec<usize> = (0..vars).collect();
         let mut order: Vec<u32> = Vec::new();
         while !left.is_empty() {
@@ -1093,11 +1097,11 @@ impl Memory {
                 });
                 self.rows.push((row(&changes[0]), n));
             }
-            let changed = all.iter().fold(0, |all, c| all | 1 << c.var);
+            let changed = all.iter().fold(0, |all, c| all | bit(c.var));
             self.steps.push(Step { from, to: small(self.rows.len()), changed });
             Ok(false)
         })?;
-        debug_assert!(w.notes.reads.iter().all(|r| piece.vars >> r.0.var & 1 == 1), "reads what it was not known to");
+        debug_assert!(w.notes.reads.iter().all(|r| piece.vars.has(r.0.var)), "reads what it was not known to");
         let leaf = (first, small(self.steps.len()));
         let root = one.map_or(piece.root, |o| o.1);
         let from = self.way.len();
@@ -1548,7 +1552,7 @@ impl Memory {
         t.missed += 1;
         let is = p.note_test(w, self.frame, &t.slots, n, true)?;
         debug_assert!(
-            w.notes.reads.iter().all(|r| (if r.0.next { t.nexts } else { t.vars }) >> r.0.var & 1 == 1),
+            w.notes.reads.iter().all(|r| (if r.0.next { &t.nexts } else { &t.vars }).has(r.0.var)),
             "reads what it was not known to"
         );
         self.way.clear();
@@ -1603,18 +1607,16 @@ impl Here<'_> {
     /// Gives `found` the step from the worker's state to its next one.
     pub(crate) fn give(&mut self, w: &mut Worker, found: &mut Take) -> Out<()> {
         let mut changed = 0;
-        let (mut rows, mut count) = ([(0, 0); ROWS], 0);
+        let mut rows: Vec<(u32, u32)> = Vec::with_capacity(8);
         for (i, _) in w.state.iter().zip(&w.next).enumerate().filter(|(_, (a, b))| a != b) {
-            changed |= 1 << i;
+            changed |= bit(small(i));
             let at = self.states.places()[i] / 4;
-            if !rows[..count].iter().any(|r| r.0 == at) {
-                rows[count] = (at, self.states.row_of(self.lately, at as usize, &w.next));
-                count += 1;
+            if !rows.iter().any(|r| r.0 == at) {
+                rows.push((at, self.states.row_of(self.lately, at as usize, &w.next)));
             }
         }
-        let rows = &rows[..count];
-        let key = if rows.is_empty() { self.near.key } else { self.states.key_near(self.lately, self.near, rows) };
-        found(w, &Next { key, rows, changed })
+        let key = if rows.is_empty() { self.near.key } else { self.states.key_near(self.lately, self.near, &rows) };
+        found(w, &Next { key, rows: &rows, changed })
     }
 }
 
@@ -1711,7 +1713,7 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
         match p.nodes[n as usize].op {
             Op::And => kids.iter().try_fold(0, |all, &k| Some(all | same(p, k)?)),
             Op::Eq | Op::Same => match (p.nodes[kids[0] as usize].op, p.nodes[kids[1] as usize].op) {
-                (Op::Prime(v), Op::Var(u)) if u == v => Some(1 << v),
+                (Op::Prime(v), Op::Var(u)) if u == v => Some(bit(v)),
                 _ => None,
             },
             _ => None,
@@ -1724,7 +1726,7 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
 /// first that differs, as `~(v' = v)` does: two values that can't be compared are an error, and working out
 /// the comparison itself says where.
 fn moved(p: &Program, w: &mut Worker, frame: u32, vars: &[(u32, NodeId)], changed: u128) -> Out<bool> {
-    for &(v, same) in vars.iter().filter(|m| changed >> m.0 & 1 == 1) {
+    for &(v, same) in vars.iter().filter(|m| changed & bit(m.0) != 0) {
         let stays = p.values.eq(w.next[v as usize], w.state[v as usize]);
         if !stays.or_else(|_| p.note_test(w, frame, &[], same, false))? {
             return Ok(true);
@@ -1815,7 +1817,7 @@ pub(crate) fn is_constant(p: &Program, n: NodeId) -> bool {
 pub(crate) fn is_of_step(p: &Program, n: NodeId) -> bool {
     let mut reach = Reach::new(p);
     reach.node(n);
-    reach.nexts != 0 || reach.unsteady
+    !reach.nexts.is_empty() || reach.unsteady
 }
 
 /// Whether `body` keeps a value in `slot` that isn't the same each time that it is worked out.
@@ -1836,14 +1838,15 @@ struct Reach<'p> {
     nodes: HashSet<NodeId>,
     acts: HashSet<ActId>,
     funcs: HashSet<u32>,
-    vars: u128,
-    nexts: u128,
+    vars: Vars,
+    nexts: Vars,
     /// Variables that an action gives a value, and those that it says stay the same. One that is in both,
     /// or twice in one, is read for the comparison.
-    set: u128,
-    same: u128,
+    set: Vars,
+    same: Vars,
     twice: bool,
     unsteady: bool,
+    any_passed: bool,
 }
 
 impl<'p> Reach<'p> {
@@ -1853,29 +1856,31 @@ impl<'p> Reach<'p> {
             nodes: HashSet::new(),
             acts: HashSet::new(),
             funcs: HashSet::new(),
-            vars: 0,
-            nexts: 0,
-            set: 0,
-            same: 0,
+            vars: Vars::default(),
+            nexts: Vars::default(),
+            set: Vars::default(),
+            same: Vars::default(),
             twice: false,
             unsteady: false,
+            any_passed: false,
         }
     }
 
     /// The variables that are read, with those that a step's value is compared with.
-    fn reads(&self) -> u128 {
-        self.vars | if self.twice { self.same } else { self.same & self.set }
+    fn reads(&self) -> Vars {
+        let mut all = if self.twice { self.same.clone() } else { self.same.both(&self.set) };
+        all.add_all(&self.vars);
+        all
     }
 
     /// Whether all of it is the same in every state and step.
     fn constant(&self) -> bool {
-        self.reads() | self.nexts == 0 && !self.unsteady
+        self.reads().is_empty() && self.nexts.is_empty() && !self.unsteady
     }
 
-    /// The variable `v` in a set of them. What an `ENABLED` gives a variable of an instance has a number too,
-    /// but isn't in a state.
-    fn bit(&self, v: u32) -> u128 {
-        if (v as usize) < self.p.vars.len() { 1 << v } else { 0 }
+    /// Whether `v` is in a state. What an `ENABLED` gives a variable of an instance has a number too, but isn't.
+    fn has(&self, v: u32) -> bool {
+        (v as usize) < self.p.vars.len()
     }
 
     fn node(&mut self, n: NodeId) {
@@ -1883,20 +1888,42 @@ impl<'p> Reach<'p> {
             return;
         }
         match self.p.nodes[n as usize].op {
-            Op::Var(v) => self.vars |= 1 << v,
+            Op::Var(v) => self.vars.add(v),
             // What is read of a next value inside an action may be the variable's own.
-            Op::Prime(v) => (self.nexts, self.vars) = (self.nexts | self.bit(v), self.vars | self.bit(v)),
+            Op::Prime(v) => {
+                if self.has(v) {
+                    self.nexts.add(v);
+                    self.vars.add(v);
+                }
+            }
             Op::Call(f) | Op::CallSelf(f) => {
                 if self.funcs.insert(f) {
                     self.node(self.p.funcs[f as usize].body);
                 }
             }
+            Op::Passed => self.passed(),
             Op::Lib(l) if !l.is_steady() => self.unsteady = true,
             Op::Enabled(a) => self.act(a),
             _ => {}
         }
         for &k in self.p.kids(n) {
             self.node(k);
+        }
+    }
+
+    /// Any operator that is passed may be the one that is used: what it reads isn't noted.
+    fn passed(&mut self) {
+        if std::mem::replace(&mut self.any_passed, true) {
+            return;
+        }
+        (self.twice, self.unsteady) = (true, true);
+        for op in &self.p.passed {
+            if self.funcs.insert(op.func) {
+                self.node(self.p.funcs[op.func as usize].body);
+            }
+            if let Some(step) = op.step {
+                self.act(self.p.step_funcs[step as usize].body);
+            }
         }
     }
 
@@ -1936,16 +1963,27 @@ impl<'p> Reach<'p> {
                 self.act(*a);
             }
             Act::Set(v, n) | Act::In(v, n) => {
-                self.vars |= self.set & self.bit(*v);
-                self.set |= self.bit(*v);
+                if self.set.has(*v) {
+                    self.vars.add(*v);
+                }
+                if self.has(*v) {
+                    self.set.add(*v);
+                }
                 self.node(*n);
             }
-            Act::Same(v) => self.same |= 1 << v,
+            Act::Same(v) => self.same.add(*v),
             // What the second reads is of another state: it isn't noted.
             Act::Compose(a, b) => {
                 (self.twice, self.unsteady) = (true, true);
                 self.act(*a);
                 self.act(*b);
+            }
+            Act::Passed(of, args) => {
+                self.node(*of);
+                for &n in args {
+                    self.node(n);
+                }
+                self.passed();
             }
             // It may be done more than once, with other arguments: what it reads isn't noted.
             Act::Call(f, args, _) => {
@@ -2063,7 +2101,7 @@ pub(crate) mod tests {
                     states.put_row(place, row, &mut to);
                 }
                 for (i, (a, b)) in state.iter().zip(&to).enumerate() {
-                    assert!(a == b || step.changed >> i & 1 == 1, "{at}: `{}` changed and isn't said to", p.vars[i]);
+                    assert!(a == b || step.changed & bit(small(i)) != 0, "{at}: `{}` changed and isn't said to", p.vars[i]);
                 }
                 wrong_keys.push((step.key, to.clone(), step.changed));
                 remembered.push(to);
