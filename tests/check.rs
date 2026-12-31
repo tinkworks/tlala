@@ -1101,7 +1101,8 @@ fn a_decimal_number_is_refused_wherever_tlc_refuses_it() {
 fn what_tlc_reads_otherwise_is_refused() {
     let head = "EXTENDS Naturals, Shared\nVARIABLE x\nInit == x = 0\nNext == x < 4 /\\ x' = x + 1\n";
     let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\nCONSTANT N = 1\n";
-    let shared = "CONSTANT N\nA == N\nC == A\nThree == 3\nOk == TRUE\nIsOk == Ok\n";
+    let shared =
+        "CONSTANT N\nA == N\nC == A\nThree == 3\nOk == TRUE\nIsOk == Ok\nSum == IF Ok THEN 2 ELSE 0\nUses == IF Ok THEN Sum ELSE 0\n";
     for (test, spec, other, more, said) in [
         // Violated: `C` is what `A` is in the spec's module, 1.
         ("shared", "I == INSTANCE Other WITH N <- 9\nInv == I!C = 9\n", "EXTENDS Shared\n", "", "`A` reads a constant"),
@@ -1123,6 +1124,10 @@ fn what_tlc_reads_otherwise_is_refused() {
             "CONSTANT Three <- [Shared]Big\n",
             "of an instance in a LET",
         ),
+        // Violated: `Sum` is 2, as it is written, but in `Uses`, worked out before `Ten` is, it is 3.
+        ("undone", "Ten == 10\nInv == Sum = 3\n", "", "CONSTANT Ten <- [T]Sum\nCONSTANT Sum <- [Shared]Three\n", "`Sum`, which a line"),
+        // Holds, for that reason.
+        ("undone-inside", "Ten == 10\nInv == Uses = 3\n", "", "CONSTANT Ten <- Sum\nCONSTANT Sum = [Shared]3\n", "`Sum`, which a line"),
         // An error: the `N` of one of them has no value.
         ("twice", "INSTANCE Other\nInv == TRUE\n", "EXTENDS Shared, Again\n", "", "declare `N`"),
     ] {

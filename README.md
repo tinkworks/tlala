@@ -155,11 +155,14 @@ Refused by name, as TLC's answer there isn't what the spec says:
 - A definition that the config puts in place of another, used in an instance that has something else for what it reads.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
+- `A <- B` or `A <- [M]B` with a line `[N]` for `B`: `A` is `B` as it is written, as in TLC. But where `B` is a constant without
+  arguments, TLC has that for `B` too once `A` is worked out, and what the line for `B` says before. Only using such a `B` is refused.
+  Where `B` is only a number or a string, both are what `B = [N]5` says; with `B <- [N]C` TLC fails, and using `A` is an error.
 - A constant or variable that two extended modules both declare: only one of them has a value in TLC.
 - `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
 
-Also refused, though TLC takes them: `A <- [M]B` with another line of the config for `B`, and lines `[M]` and `[N]` about
-one definition that both modules have.
+Of lines `[M]` and `[N]` about one definition that both modules have, `<-` counts before `=`, and then the line for the module that TLC
+goes through last: one that extends or instances the other, or else the later in the order in which they are named.
 
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
@@ -169,7 +172,7 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 600 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 636 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

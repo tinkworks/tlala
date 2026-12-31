@@ -8,7 +8,7 @@ use crate::lexer::{self, Tok, Token, Tokens};
 use crate::parser::{self, ParseError};
 use crate::program::{Arith, Java, Lib, Read, Run, Write};
 use crate::value::Values;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A module's text, parsed, and the file it is from.
@@ -366,6 +366,26 @@ fn used(tree: &Tree) -> Vec<&str> {
     instanced.sort_unstable_by_key(|m| m.from);
     names.extend(instanced.into_iter().map(|m| tree.text(m)));
     names
+}
+
+/// The names of the modules of a spec in the order in which TLC goes through them: each after those that it uses.
+pub(crate) fn in_order<'t>(sources: &'t [Source], by_name: &HashMap<String, usize>) -> Vec<&'t str> {
+    let uses = |name: &str| match by_name.get(name).map(|&i| &sources[i]).filter(|s| !s.own) {
+        Some(s) => used(&s.tree),
+        None => standard_names(name).1.to_vec(),
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut todo = vec![(sources[0].tree.text(sources[0].tree.module().name), false)];
+    while let Some((name, ready)) = todo.pop() {
+        if ready {
+            out.push(name);
+        } else if seen.insert(name) {
+            todo.push((name, true));
+            todo.extend(uses(name).into_iter().rev().map(|m| (m, false)));
+        }
+    }
+    out
 }
 
 /// Whether a spec's modules use the standard module `name`, or one of those that they use does.

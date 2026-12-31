@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::{Tok, small};
-use crate::modules::{Builtin, Source, coded, in_code, names_changers, standard};
+use crate::modules::{Builtin, Source, coded, in_code, in_order, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -301,6 +301,8 @@ struct Compiler<'t> {
     /// What it has in place of what a definition says, in each copy of it too: a line that names a module,
     /// `Op <- [M]Other`.
     rewritten: HashMap<Which<'t>, Bind<'t>>,
+    /// The definitions that a line which names a module is about and that others stand for: see [`Compiler::note_undone`].
+    undone: HashSet<Which<'t>>,
     /// Of the context of a module that an instanced one extends, that of the instance.
     parts: HashMap<usize, usize>,
     /// The spec's module and those that it extends, by tree and number.
@@ -463,6 +465,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         known: HashMap::new(),
         replaced: HashMap::new(),
         rewritten: HashMap::new(),
+        undone: HashSet::new(),
         parts: HashMap::new(),
         root: HashSet::new(),
         ours: HashSet::new(),
@@ -869,7 +872,8 @@ impl<'t> Compiler<'t> {
         for (name, ctx, tree) in std::mem::take(&mut self.put_in) {
             let scope = Scope { names: None, ctx, tree, primed: false };
             let Some(bind) = self.find(name, &scope) else {
-                return fault(format!("the config has something in place of the constant `{name}` that the spec doesn't define"));
+                let why = || format!("the config has something in place of the constant `{name}` that the spec doesn't define");
+                return fault(self.fails(name, &scope).unwrap_or_else(why));
             };
             let root = self.root(|c| c.used(&bind, &[], &scope))?;
             self.p.constants.push(root);
@@ -902,6 +906,14 @@ impl<'t> Compiler<'t> {
         Ok(())
     }
 
+    /// Whether a later line of the config is about the same name of the same module as this one, both with `<-`: TLC
+    /// doesn't look at this one then.
+    fn is_repeated(&self, at: usize) -> bool {
+        let all = &self.config.constants;
+        let Constant::Is { module: of, .. } = &all[at].1 else { return false };
+        all[at + 1..].iter().any(|(n, c, _)| *n == all[at].0 && matches!(c, Constant::Is { module, .. } if module == of))
+    }
+
     /// Fails where a line `A <- B` of the config is one that TLC refuses, whether or not `A` is used.
     fn lines_hold(&mut self, root: usize) -> Out<()> {
         let config = self.config;
@@ -910,24 +922,23 @@ impl<'t> Compiler<'t> {
                 |(n, c, _): &&(String, Constant, usize)| n == name && matches!(c, Constant::Is { module, .. } if module.as_deref() == of);
             config.constants.iter().any(|l| same(&l))
         };
-        for (name, c, line) in &config.constants {
+        for (at, (name, c, line)) in config.constants.iter().enumerate() {
             let Constant::Is { module, name: other } = c else { continue };
+            if self.is_repeated(at) {
+                continue;
+            }
             let module = module.as_deref();
             let wrong = |why: &str| fault(format!("the config's line {line} has `{other}` in place of `{name}`, {why}"));
-            if is(module, other) || is(None, other) {
+            if is(module, other) {
                 return wrong(&format!("and another line has something in place of `{other}`"));
-            }
-            if self.lines_of(None, other).is_some_and(|(_, says)| self.rewritten.contains_key(&says)) {
-                return wrong(&format!("and another line has something in place of what `{other}` says: that can't be checked yet"));
             }
             let Some(by) = self.ctxs[root].get(other.as_str()).filter(|n| n.of != Of::Around).cloned() else {
                 return wrong("and the spec's module has nothing of that name");
             };
-            let takes = match &by.bind {
-                Bind::Def(g) => Some(self.tree(g.tree)[g.def].params.len()),
-                Bind::Const(_) | Bind::Builtin(_) => None,
-                _ if by.of == Of::Declared && !matches!(by.bind, Bind::Var(_)) => None,
-                Bind::Other(_) => None,
+            let takes = match self.written(other) {
+                Some(Bind::Def(g)) => Some(self.tree(g.tree)[g.def].params.len()),
+                Some(Bind::Const(_) | Bind::Builtin(_)) => None,
+                Some(b) if by.of == Of::Declared && !matches!(b, Bind::Var(_)) => None,
                 _ => return wrong("which isn't a definition"),
             };
             let of = self.lines_of(module, name).map(|(_, says)| says);
@@ -1001,7 +1012,7 @@ impl<'t> Compiler<'t> {
             };
             let mut bind = self.within(ctx, name);
             if let Some(Bind::Other(other)) = bind {
-                bind = self.ctxs[0].get(other).map(|n| &n.bind);
+                bind = self.stands_for(other);
             }
             match bind {
                 Some(Bind::Def(g)) => {
@@ -1082,7 +1093,7 @@ impl<'t> Compiler<'t> {
         if self.right.contains(&(at, other)) {
             return Ok(());
         }
-        if let Some(Bind::Def(g)) = self.ctxs[0].get(other).map(|n| &n.bind) {
+        if let Some(Bind::Def(g)) = self.stands_for(other).cloned() {
             let mut reads = HashMap::new();
             let mut seen = HashSet::new();
             for e in self.tree(g.tree).inside(g.def) {
@@ -1115,9 +1126,11 @@ impl<'t> Compiler<'t> {
     /// about the definition that the spec's module sees, wherever that is used; one that does is about what the
     /// definition says, in each copy of it too.
     fn replace(&mut self) -> Out<()> {
+        let config = self.config;
+        let order = in_order(self.sources, self.by_name);
         // In the config's order, for the same answer on each run.
         let mut lines: Vec<((Which<'t>, bool), Lines<'t>)> = Vec::new();
-        for (name, c, _) in &self.config.constants {
+        for (name, c, _) in &config.constants {
             let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
             let Some((id, says)) = self.lines_of(module.as_deref(), name) else { continue };
             // TLC puts its own code for a standard module over such a value.
@@ -1134,22 +1147,33 @@ impl<'t> Compiler<'t> {
                 None => lines.push((of, vec![(name, c)])),
             }
         }
-        for ((id, whole), all) in lines {
-            let module = |c: &'t Constant| {
+        for ((id, whole), mut all) in lines {
+            // Of lines for several modules that see one definition, that for the last in TLC's order counts.
+            all.sort_by_key(|(_, c)| {
                 let (Constant::Is { module, .. } | Constant::Value { module, .. }) = c;
-                module.as_deref()
-            };
-            if !whole && all.iter().any(|(_, c)| module(c) != module(all[0].1)) {
-                return fault(format!(
-                    "the config has lines for `{}` of two modules, and it is one definition: that can't be checked yet",
-                    all[0].0
-                ));
-            }
+                order.iter().position(|&m| Some(m) == module.as_deref())
+            });
             if let Some(bind) = self.chosen(&all)? {
                 if whole { &mut self.replaced } else { &mut self.rewritten }.insert(id, bind);
             }
         }
+        self.note_undone();
         Ok(())
+    }
+
+    /// Notes the definitions `B` of the lines `A <- B` for which a line that names a module has something else. TLC works `A`
+    /// out as `B` is written, before the first state, and where that is a constant has it for `B` too from then on. What
+    /// was worked out before has what the line for `B` says.
+    fn note_undone(&mut self) {
+        let known = self.known(0, self.tree(0).main_module());
+        let lines = &self.config.constants;
+        let plain = |name: &str| lines.iter().any(|(n, c, _)| n == name && precedence(c).0);
+        let others = lines.iter().enumerate().filter(|&(at, _)| !self.is_repeated(at));
+        let others = others.filter_map(|(_, (_, c, _))| if let Constant::Is { name, .. } = c { Some(name.as_str()) } else { None });
+        // Where a line for all modules is about `B` too, `A` is what that says, which is written as it stands there.
+        let of = others.filter(|&name| !plain(name)).filter_map(|name| known.get(name));
+        let undone: Vec<_> = of.filter(|k| k.says.iter().any(|s| self.rewritten.contains_key(s))).map(|k| k.id).collect();
+        self.undone.extend(undone);
     }
 
     /// What the line that counts puts in place of the name, if it changes anything.
@@ -1184,7 +1208,16 @@ impl<'t> Compiler<'t> {
         let rewritten = self.rewritten.get(&id).cloned();
         let odd = rewritten.is_some() || matches!(id, Which::Standard(_)) || matches!(bind, Bind::Builtin(Builtin::Env));
         let plain = rewritten.unwrap_or_else(|| bind.clone());
-        Entry { bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()), plain, own: bind, of, odd, site: None }
+        Entry {
+            bind: self.replaced.get(&id).cloned().unwrap_or_else(|| plain.clone()),
+            plain,
+            own: bind,
+            of,
+            odd,
+            over: self.replaced.contains_key(&id),
+            undone: self.undone.contains(&id),
+            site: None,
+        }
     }
 
     /// Gives `ctx`, of the module, the names that an unnamed instance in it has.
@@ -1466,7 +1499,45 @@ impl<'t> Compiler<'t> {
     /// What `bind` is, where it may be the name of another in the spec's module, or nothing where that isn't one.
     fn standing(&self, bind: &Bind<'t>) -> Option<Bind<'t>> {
         let Bind::Other(other) = bind else { return Some(bind.clone()) };
-        self.ctxs[0].get(other).map(|n| &n.bind).filter(|b| !matches!(b, Bind::Other(_))).cloned()
+        self.stands_for(other).cloned()
+    }
+
+    /// What `other` is in a line `A <- other`, or nothing where TLC fails to work that out ([`Compiler::fails`]).
+    fn stands_for(&self, other: &str) -> Option<&Bind<'t>> {
+        let bind = self.written(other)?;
+        match self.literal(bind) {
+            Some(Bind::Other(_)) => None,
+            Some(value) => Some(value),
+            None => Some(bind),
+        }
+    }
+
+    /// What a line that names a module has in place of a definition that is only a number or a string. TLC puts it where
+    /// the number itself is, so that it is read even where the definition is taken as it is written.
+    fn literal(&self, bind: &Bind<'t>) -> Option<&Bind<'t>> {
+        let Bind::Def(g) = bind else { return None };
+        let t = self.tree(g.tree);
+        let only = matches!(t[t[g.def].body], Expr::Num(_) | Expr::Str(_));
+        self.rewritten.get(&Which::Def(g.tree, g.def.number().get())).filter(|_| only)
+    }
+
+    /// Why nothing can stand for `name`, where that is for the line about what the config has in place of it.
+    fn fails(&self, name: &str, scope: &Scope<'t>) -> Option<String> {
+        let Some(Bind::Other(other)) = self.within(scope.ctx, name) else { return None };
+        self.written(other).filter(|b| self.literal(b).is_some())?;
+        Some(format!(
+            "the config has `{other}` in place of `{name}`, and for one module another definition in place of `{other}`, which is only a number or a string: TLC fails for that"
+        ))
+    }
+
+    /// What `other` is in a line `A <- other`: what a line that names no module has in place of it, or else what it is
+    /// without the config. As in TLC, a line that names a module says nothing of it here.
+    fn written(&self, other: &str) -> Option<&Bind<'t>> {
+        let named = |name: &str| self.ctxs[0].get(name).map(|n| if n.over { &n.bind } else { &n.own });
+        match named(other) {
+            Some(Bind::Other(next)) => named(next).filter(|b| !matches!(b, Bind::Other(_))),
+            bind => bind,
+        }
     }
 
     /// What a name, an operator's symbol or `I!Op` stands for.
@@ -1487,11 +1558,36 @@ impl<'t> Compiler<'t> {
                     "`{name}` reads a constant that this instance has something else for, and TLC gives it the value it has in the spec's module: that isn't what the spec says, so it can't be checked"
                 ))
             }
+            _ if self.is_undone(name, scope)? => fault(format!(
+                "`{name}`, which a line of the config for one module replaces, is what another line has in place of a name: TLC takes it as it is written in some places and replaced in others, so it can't be checked"
+            )),
             Some(Bind::Unread) => fault(format!("`{name}` is used in its LET before it is defined there: that can't be checked yet")),
             Some(b) => Ok(b),
+            None if let Some(why) = self.fails(name, scope) => fault(why),
             None if is_language(t[e]) => Ok(Bind::Symbol(if let Expr::Op(op) = t[e] { op } else { Tok::Bang })),
             None => fault(format!("`{name}` isn't defined{}", hint(name))),
         }
+    }
+
+    /// Whether `name` is a constant definition of [`Compiler::undone`].
+    fn is_undone(&mut self, name: &str, scope: &Scope<'t>) -> Out<bool> {
+        let mut local = scope.names.as_ref();
+        while let Some(l) = local {
+            if l.name == name {
+                return Ok(false);
+            }
+            local = l.next.as_ref();
+        }
+        let Some(n) = self.ctxs[scope.ctx].get(name).filter(|n| n.undone && !n.over) else { return Ok(false) };
+        match (self.literal(&n.own), &n.bind) {
+            (Some(Bind::Const(a)), Bind::Const(b)) if a == b => return Ok(false),
+            (Some(Bind::Other(_)), _) => return Ok(false),
+            _ => {}
+        }
+        let Bind::Def(g) = n.own.clone() else { return Ok(false) };
+        let def = &self.tree(g.tree)[g.def];
+        let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+        Ok(def.params.is_empty() && self.level(def.body, &inside)? & !UNSTEADY == 0)
     }
 
     /// The node that `then` makes with what `e` stands for, around which the arguments of `e`'s instances keep their values.
@@ -4557,17 +4653,21 @@ struct Entry<'t> {
     of: Of,
     /// Whether it is of a standard module, or a line of the config that names a module is about it.
     odd: bool,
+    /// Whether a line that names no module is about it, or could be, as it is a constant.
+    over: bool,
+    /// Whether it is one of [`Compiler::undone`].
+    undone: bool,
     /// Where a constant or a variable is declared: the tree and the place.
     site: Option<(usize, u32)>,
 }
 
 impl<'t> Entry<'t> {
     fn new(bind: Bind<'t>, of: Of) -> Self {
-        Entry { plain: bind.clone(), own: bind.clone(), bind, of, odd: false, site: None }
+        Entry { plain: bind.clone(), own: bind.clone(), bind, of, odd: false, over: false, undone: false, site: None }
     }
 
     fn declared(bind: Bind<'t>, tree: usize, at: u32) -> Self {
-        Entry { site: Some((tree, at)), ..Entry::new(bind, Of::Declared) }
+        Entry { over: true, site: Some((tree, at)), ..Entry::new(bind, Of::Declared) }
     }
 }
 
