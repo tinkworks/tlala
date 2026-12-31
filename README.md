@@ -72,8 +72,8 @@ TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an ass
 with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
 a variable in it, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
-in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
-`\EE`, where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
+in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
+`\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
 instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
@@ -176,6 +176,29 @@ arguments or a level, and the target specs in `tests/specs`. `compare/small.py` 
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
 check, with random modules and with real specs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+### Hidden variables: `\EE`
+
+```tla
+I(h) == INSTANCE Inner
+Spec == \EE h : I(h)!Spec
+```
+
+A `\EE` that is a conjunct of the `SPECIFICATION` (or is reached through definitions and `/\` from there) is checked: its variables
+are searched like the others, and invariants and properties can't see them. The states that are counted and the counterexamples have them,
+so the counts are those of TLC on `S` without the `\EE`. TLC 1.7.4 has no answer for `\EE`; `cargo t` holds tlala to
+[Spot](https://spot.lre.epita.fr/)'s in `tests/checks/hidden/`, which `compare/hidden.py` writes and compares on random specs.
+
+A deadlock is still a state from which `Next` has no step, whatever another value of the hidden variable could do. `SYMMETRY` is left
+unused, which is said.
+
+Refused, with exit code 5 and the name:
+
+- A hidden variable that the `_w` of `[][Next]_w` doesn't have, as that variable or in a tuple: a step that leaves `w` as it is could give it any value.
+  One that `Init` or `Next` gives no value.
+- `\EE` with a `VIEW`, with `--simulate`, or in `tlala trace`.
+- `\AA` in a specification, `\AA` and `\EE` one inside the other, and a quantifier under `[]`, `<>`, `~>`, `~` or in a `\/`, `<=>`, `\E` or `IF` of formulas.
+- A quantifier in a `PROPERTY`: `\AA h : A => C`, `(\EE h : A) => C` and refinement with hidden state (`\EE h : G`) are not checked yet (#144).
 
 ### Simulation
 

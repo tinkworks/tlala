@@ -19,6 +19,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - Same answer as TLC 1.7.4, or a named, tested reason why not. What 1.7.4 can't check has a newer TLC's answer, and
   `tests/checks/newer/tlc.txt` names that one. A spec tlala can't read yet is an
   error naming the construct, never a silent pass.
+- No TLC checks `\EE` or `\AA`: their reference is [Spot](https://spot.lre.epita.fr/). Spot is GPL: it is never a dependency and never
+  vendored, and `compare/hidden.py` runs its command line tools as programs. `tests/checks/hidden/spot.txt` names the version.
 
 ## Map
 
@@ -83,6 +85,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   writes, a config in `writes/`: `compare/small.py --newer` records both.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
+- `compare/hidden.py`: random specs with `\EE` in the specification on tlala and Spot, and writes `tests/checks/hidden/`. By hand, with new
+  seeds, after a change to how `\EE` is compiled.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
 - `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
   tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`
@@ -116,7 +120,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    `ReceiptProtocol.tla`, tot's `ModelSwap.tla`.
 2. **Check.** Done: TLC's config, its standard modules, breadth-first search in parallel, symmetry, temporal
    properties, and `cargo t` holding the target specs to TLC's answers. What is left:
-   `VIEW` with symmetry, and checking `\AA`/`\EE` (they are only read).
+   `VIEW` with symmetry, and `\AA`/`\EE` in properties (#144; `\EE` in the specification is checked).
 3. **Trace validation**: `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step, and names the first that isn't: done, with the crate `tlala-trace` that writes
    the states and its first user, mek's provenance log, held to `Provenance.tla` in mek's CI. The crate isn't on crates.io.
