@@ -320,6 +320,18 @@ const DEEPEST: usize = 20_000;
 
 type Key = (usize, usize, u32);
 
+/// A module, by its tree and number.
+type ModuleAt = (usize, u32);
+
+/// A module that a context sees, and the context that it has of it.
+#[derive(Clone, Copy)]
+struct Seen {
+    module: ModuleAt,
+    ctx: usize,
+    /// It is only seen because it is around: one that is extended takes its place.
+    around: bool,
+}
+
 /// The names around an instance that say nothing but that they are there, and where the others start.
 type Around<'t> = (Vec<&'t str>, *const Local<'t>);
 
@@ -370,6 +382,8 @@ struct Compiler<'t> {
     standard: HashMap<&'t str, usize>,
     /// The names that are there where a nested module starts, by its tree and number.
     before: HashMap<(usize, u32), HashSet<&'t str>>,
+    /// Of each context, the modules that it is of, is written in and extends, each once.
+    sees: HashMap<usize, Vec<Seen>>,
     /// The definitions that each module sees, by its tree and number.
     known: HashMap<(usize, u32), Rc<HashMap<&'t str, Known<'t>>>>,
     /// What the config has in place of a definition: a line that names no module.
@@ -553,6 +567,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         constants: HashMap::new(),
         standard: HashMap::new(),
         before: HashMap::new(),
+        sees: HashMap::new(),
         known: HashMap::new(),
         replaced: HashMap::new(),
         rewritten: HashMap::new(),
@@ -1455,6 +1470,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let m = &t[module];
         self.ours.extend(self.sources[tree].own.then_some(ctx));
+        self.sees.entry(ctx).or_default().push(Seen { module: (tree, module.number().get()), ctx, around: false });
         if module != t.main_module() {
             self.see_around(ctx, tree, module, with)?;
         }
@@ -1550,12 +1566,20 @@ impl<'t> Compiler<'t> {
         Ok(())
     }
 
-    /// Gives `ctx`, of a nested module, what is around it.
+    /// Gives `ctx`, of a nested module, what is around it: that of the module it is written in, which need not be the
+    /// one that has the instance, as that may be beside it and extend other definitions of the same names.
     fn see_around(&mut self, ctx: usize, tree: usize, module: ModuleId, with: Option<&Instanced<'t>>) -> Out<()> {
-        let outer = match with {
-            Some(w) if w.scope.tree == tree => w.scope.ctx,
-            _ => self.module_ctx(tree, self.tree(tree).main_module())?,
+        let t = self.tree(tree);
+        let written = |&m: &ModuleId| t[m].units.iter().any(|u| matches!(u, Unit::Module(inner) if *inner == module));
+        let around = t.module_ids().find(written).unwrap_or_else(|| t.main_module());
+        // In an instance it is the context that the one with the instance has for that module.
+        let at = (tree, around.number().get());
+        let seen = with.and_then(|w| self.sees.get(&w.scope.ctx)?.iter().find(|s| s.module == at));
+        let outer = match seen {
+            Some(seen) => seen.ctx,
+            None => self.module_ctx(tree, around)?,
         };
+        self.see_also(ctx, outer, true);
         let before = self.before.get(&(tree, module.number().get()));
         let around = self.ctxs[outer].iter().map(|(&n, b)| {
             let of = if before.is_some_and(|all| all.contains(n)) { Of::Kept } else { Of::Around };
@@ -1564,6 +1588,21 @@ impl<'t> Compiler<'t> {
         let around: Vec<_> = around.collect();
         self.ctxs[ctx].extend(around);
         Ok(())
+    }
+
+    /// Adds to the modules that `ctx` sees those that `other` does, which is around it or which it extends. What it has
+    /// of one already counts, but for one from around that it extends too: in an instance that is another context.
+    fn see_also(&mut self, ctx: usize, other: usize, around: bool) {
+        let more = self.sees.get(&other).cloned().unwrap_or_default();
+        let all = self.sees.entry(ctx).or_default();
+        for seen in more {
+            let seen = Seen { around: around || seen.around, ..seen };
+            match all.iter_mut().find(|s| s.module == seen.module) {
+                Some(had) if had.around && !seen.around => *had = seen,
+                Some(_) => {}
+                None => all.push(seen),
+            }
+        }
     }
 
     /// Notes what `ctx` has where the module `inner` starts: not what is around it and only named after it, nor an
@@ -1590,6 +1629,7 @@ impl<'t> Compiler<'t> {
             let Some((other, module)) = self.module(name, tree) else { return fault(format!("no module `{name}`")) };
             if let Some(w) = with { self.part_ctx(ctx, other, module, w)? } else { self.module_ctx(other, module)? }
         };
+        self.see_also(ctx, from, false);
         let all: Vec<_> = self.ctxs[from].iter().filter_map(|(&n, b)| Some((n, b.given()?))).collect();
         for (name, named) in all {
             let twice = |n: &Entry<'t>| n.of == Of::Declared && named.of == Of::Declared && n.site != named.site;
