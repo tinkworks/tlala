@@ -112,6 +112,7 @@ impl Finder<'_> {
                 act.primes = Vars::default();
                 all.add(&act);
             }
+            Op::Composed(a) => all.add(&self.act(a)),
             _ => {}
         }
         self.nodes[n as usize] = Some(all.clone());
@@ -433,7 +434,9 @@ impl Shapes {
             Op::Lazy(_) | Op::Once(_) => self.node(p, needs, kids[0]),
             Op::Slot(s) => (self.number(Op::Slot(0), Vec::new()), [s].into()),
             // What these read is not in their parts: each is only like itself.
-            Op::Enabled(_) | Op::CallSelf(_) | Op::Fail(_) => (self.number(op, vec![n]), needs[n as usize].slots.as_slice().into()),
+            Op::Enabled(_) | Op::Composed(_) | Op::CallSelf(_) | Op::Fail(_) => {
+                (self.number(op, vec![n]), needs[n as usize].slots.as_slice().into())
+            }
             _ => {
                 let (mut key, mut free) = (Vec::new(), Vec::new());
                 for (i, &k) in kids.iter().enumerate() {

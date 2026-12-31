@@ -17,4 +17,6 @@ LowMoves == x < Moves
 LowAdd == x < Add(0)
 Unused == x < 9
 Other(n) == n + 2
+I == INSTANCE OneOfLow
+LowMember == x < I!Sum
 ====

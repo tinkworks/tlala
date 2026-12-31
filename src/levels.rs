@@ -265,6 +265,9 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         busy: HashSet::new(),
         symbols: vec![Symbol::Open],
         instances: 0,
+        facts: HashSet::new(),
+        unnamed: HashSet::new(),
+        local: HashSet::new(),
         names: HashMap::new(),
         tree: 0,
         open: false,
@@ -274,7 +277,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         kept: HashMap::new(),
         module_asks: Info::default(),
     };
-    (0..sources.len()).try_for_each(|i| c.file(i).map(drop))
+    (0..sources.len()).try_for_each(|i| c.file(i, 0).map(drop))
 }
 
 type Names = HashMap<Rc<str>, Sym>;
@@ -291,6 +294,12 @@ struct Checker<'t> {
     busy: HashSet<usize>,
     symbols: Vec<Symbol>,
     instances: u32,
+    /// The names of assumptions and theorems.
+    facts: HashSet<Sym>,
+    /// What unnamed instances have from their modules. Of an instance there SANY has what that has, not its name.
+    unnamed: HashSet<Sym>,
+    /// What a module has for itself.
+    local: HashSet<Sym>,
     /// What is in scope, in the tree that is looked at.
     names: Names,
     tree: usize,
@@ -418,14 +427,16 @@ impl<'t> Checker<'t> {
         }
     }
 
-    /// The module of a file or a standard one.
-    fn file(&mut self, source: usize) -> Out<Rc<Has>> {
+    /// The module of a file or a standard one, which is used at `at`.
+    fn file(&mut self, source: usize, at: u32) -> Out<Rc<Has>> {
         let main = self.trees[source].main_module();
         if let Some(m) = self.modules.get(&(source, main.number().get())) {
             return Ok(m.clone());
         }
         if !self.busy.insert(source) {
-            return Ok(Rc::new(Has { open: true, ..Has::default() }));
+            let tree = self.trees[source];
+            let name = tree.text(tree[main].name);
+            return self.wrong(at, format!("`{name}` and this module extend or instantiate each other in a circle"));
         }
         let names = std::mem::take(&mut self.names);
         let (tree, open) = (std::mem::replace(&mut self.tree, source), std::mem::take(&mut self.open));
@@ -436,16 +447,16 @@ impl<'t> Checker<'t> {
         made
     }
 
-    /// The module `name` stands for in the tree that is looked at.
-    fn named(&mut self, name: &str) -> Out<Rc<Has>> {
+    /// The module `name` stands for in the tree that is looked at, where it is at `at`.
+    fn named(&mut self, name: &str, at: u32) -> Out<Rc<Has>> {
         if standard(name).is_some() {
             return match self.standard.get(name) {
                 Some(&i) => {
-                    let own = self.file(i)?;
+                    let own = self.file(i, at)?;
                     if name != "Integers" {
                         return Ok(own);
                     }
-                    let mut names = self.named("Naturals")?.names.clone();
+                    let mut names = self.named("Naturals", at)?.names.clone();
                     names.extend(own.names.iter().cloned());
                     Ok(Rc::new(Has { names, constant: true, ..Has::default() }))
                 }
@@ -459,7 +470,7 @@ impl<'t> Checker<'t> {
             return Ok(m.clone());
         }
         match self.by_name.get(name) {
-            Some(&i) => self.file(i),
+            Some(&i) => self.file(i, at),
             None => Ok(Rc::new(Has { open: true, ..Has::default() })),
         }
     }
@@ -470,7 +481,7 @@ impl<'t> Checker<'t> {
         let mut given = Has { constant: true, ..Has::default() };
         let before = std::mem::take(&mut self.module_asks);
         for &e in &m.extends {
-            let from = self.named(t.text(e))?;
+            let from = self.named(t.text(e), e.from)?;
             self.import(&from.names);
             for d in &from.declared {
                 self.names.entry(d.0.clone()).or_insert(d.1);
@@ -523,6 +534,7 @@ impl<'t> Checker<'t> {
             }
         }
         given.open = self.open;
+        given.names = self.firsts(std::mem::take(&mut given.names));
         let given = Rc::new(given);
         self.modules.insert((self.tree, id.number().get()), given.clone());
         Ok(given)
@@ -538,8 +550,42 @@ impl<'t> Checker<'t> {
 
     fn import(&mut self, names: &[(Rc<str>, Sym)]) {
         for (name, s) in names {
-            self.names.entry(name.clone()).or_insert(*s);
+            if self.names.get(name).is_none_or(|&old| self.leaves(old, *s)) {
+                self.names.insert(name.clone(), *s);
+            }
         }
+    }
+
+    /// Whether `s` is an instance that an unnamed one has from its module.
+    fn is_unnamed(&self, s: Sym) -> bool {
+        self.unnamed.contains(&s) && matches!(self.symbols[s as usize], Symbol::Instance { .. })
+    }
+
+    /// Whether `old` leaves its name to `new`, though it had it first.
+    fn leaves(&self, old: Sym, new: Sym) -> bool {
+        self.is_unnamed(old) && !self.is_unnamed(new)
+    }
+
+    /// What counts of all that a module gives, by name.
+    fn firsts(&self, names: Made) -> Made {
+        let mut places: HashMap<Rc<str>, usize> = HashMap::new();
+        let mut all: Made = Vec::new();
+        for (name, s) in names {
+            match places.get(&name) {
+                Some(&i) if self.leaves(all[i].1, s) => all[i].1 = s,
+                Some(_) => {}
+                None => {
+                    places.insert(name.clone(), all.len());
+                    all.push((name, s));
+                }
+            }
+        }
+        all
+    }
+
+    /// What unnamed instances have under the name `name` of what the instance `own` has: that was first.
+    fn first(&self, own: &str, name: &str) -> Option<Sym> {
+        self.names.get(name).copied().filter(|s| name != own && self.unnamed.contains(s))
     }
 
     fn unit(&mut self, unit: &'t Unit, given: &mut Has) -> Out<()> {
@@ -555,15 +601,24 @@ impl<'t> Checker<'t> {
             Unit::Def(d) => {
                 let def = &t[*d];
                 let name = t.name(def.name);
-                for (name, s) in self.def(*d)? {
+                let made = self.def(*d)?;
+                if let Expr::Instance(i) = t[def.body] {
+                    self.agrees(&made, t[i].module.from)?;
+                }
+                for (name, s) in made {
                     if let Symbol::Op(op) = &self.symbols[s as usize] {
                         given.constant &= op.body.level == CONSTANT;
                         given.asks.asks(&op.info);
                     }
-                    if !def.local {
+                    let first = self.first(t.name(def.name), &name);
+                    if def.local {
+                        self.local.insert(s);
+                    } else if first.is_none_or(|f| !self.local.contains(&f)) {
                         given.names.push((name.clone(), s));
                     }
-                    self.names.insert(name, s);
+                    if first.is_none() {
+                        self.names.insert(name, s);
+                    }
                 }
                 debug_assert!(self.names.contains_key(name), "{name} is given");
             }
@@ -597,6 +652,8 @@ impl<'t> Checker<'t> {
             }
             Unit::Instance { local, instance } => {
                 let names = self.instance(*instance, &[], None)?;
+                self.agrees(&names, t[*instance].module.from)?;
+                self.unnamed.extend(names.iter().map(|n| n.1));
                 self.import(&names);
                 for (_, s) in &names {
                     if let Symbol::Op(op) = &self.symbols[*s as usize] {
@@ -604,8 +661,12 @@ impl<'t> Checker<'t> {
                         given.asks.asks(&op.info);
                     }
                 }
-                if !local {
-                    given.names.extend(names);
+                if *local {
+                    self.local.extend(names.iter().map(|n| n.1));
+                } else {
+                    // What only this module has comes before what has the same name here, but for an instance's own.
+                    let hidden = |n: &str| self.names.get(n).is_some_and(|s| self.local.contains(s));
+                    given.names.extend(names.into_iter().filter(|(n, s)| self.is_unnamed(*s) || !hidden(n)));
                 }
             }
             Unit::Module(inner) => {
@@ -637,8 +698,30 @@ impl<'t> Checker<'t> {
         let mut op = Op::new(Vec::new(), info);
         op.of = of.map(|e| (self.tree, e));
         let s = self.symbol(Symbol::Op(Rc::new(op)));
+        self.facts.insert(s);
         let (name, _) = self.give(name, s);
         given.names.push((name, s));
+    }
+
+    /// Whether what an instance gives may stand beside what has the same name here: SANY takes another of the same
+    /// kind with as many arguments, and nothing else.
+    fn agrees(&self, names: &[(Rc<str>, Sym)], at: u32) -> Out<()> {
+        for (name, s) in names {
+            let Some(&old) = self.names.get(name).filter(|&&s| !self.is_unnamed(s)) else { continue };
+            // An instance doesn't give the names of the instances in its module, only what these have.
+            if matches!(self.symbols[*s as usize], Symbol::Instance { .. }) {
+                continue;
+            }
+            let same = match (&self.symbols[old as usize], &self.symbols[*s as usize]) {
+                (Symbol::Open, _) | (_, Symbol::Open) => true,
+                (Symbol::Op(a), Symbol::Op(b)) => a.params.len() == b.params.len() && self.facts.contains(&old) == self.facts.contains(s),
+                _ => false,
+            };
+            if !same {
+                return self.wrong(at, format!("`{name}` of this module isn't what `{name}` is here already"));
+            }
+        }
+        Ok(())
     }
 
     /// Declares a `RECURSIVE` operator: until it is defined any argument may matter to it, and none may be primed.
@@ -1403,11 +1486,16 @@ impl<'t> Checker<'t> {
             if !own && declared.contains(name) && self.floor.as_ref().is_some_and(|f| !f.again) {
                 continue;
             }
-            for (name, s) in made {
+            if let Expr::Instance(i) = t[t[d].body] {
+                self.agrees(&made, t[i].module.from)?;
+            }
+            for (part, s) in made {
                 if let Symbol::Op(op) = &self.symbols[s as usize] {
                     asks.asks(&op.info);
                 }
-                given.push(self.give(&name, s));
+                if self.first(name, &part).is_none() {
+                    given.push(self.give(&part, s));
+                }
             }
         }
         Ok(())
@@ -1493,7 +1581,7 @@ impl<'t> Checker<'t> {
         let instance = &t[id];
         let at = instance.module.from;
         let module = t.text(instance.module);
-        let m = self.named(module)?;
+        let m = self.named(module, at)?;
         self.open |= m.open && own.is_none();
         let mut with: HashMap<&str, ExprId> = HashMap::new();
         for &(name, e) in &instance.with {
@@ -1551,7 +1639,11 @@ impl<'t> Checker<'t> {
                 Symbol::Instance { arity, open } => Symbol::Instance { arity: arity + crate::lexer::small(params.len()), open },
                 other => other,
             };
-            made.push((name, self.symbol(given)));
+            let given = self.symbol(given);
+            if self.facts.contains(s) {
+                self.facts.insert(given);
+            }
+            made.push((name, given));
         }
         if let Some(own) = own {
             let s = self.symbol(Symbol::Instance { arity: crate::lexer::small(params.len()), open: m.open });

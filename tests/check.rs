@@ -170,40 +170,117 @@ fn a_composition_whose_second_action_never_applies_is_a_deadlock() {
     assert_eq!(out.status.code(), Some(11), "{}", text(&out));
 }
 
-/// Where `\cdot` isn't checked, or where TLC's answer isn't what the spec says, it is an error and not an answer.
+/// Each formula with a `\cdot` against the same with its state in the middle written out: as a condition, in an `ENABLED` and
+/// as the steps of `Next`, which must be those that the other allows. In the first ones, TLC (rev. 209da27) has too few steps
+/// or fails: it asks what follows a `\cdot`, or a variable that has its next value before it, of the state in the middle, and
+/// can't have a state in the middle for what an instance puts in place of its variables.
+#[test]
+fn a_composition_is_a_step_to_a_state_and_one_from_it() {
+    let middle = |a: &str, b: &str| format!("(\\E m \\in 0..3, n \\in 0..1 : {a} /\\ {b})");
+    let two = middle("W(x, y, m, n)", "W(m, n, x', y')");
+    let odd = |is: &str| format!("({} /\\ {is})", middle("m = (x + 1) % 4 /\\ n = y", "x' = (m * m) % 4 /\\ y' = n"));
+    for (is, means) in [
+        ("(Turn \\cdot Turn) /\\ x < 2", format!("({two} /\\ x < 2)")),
+        ("x' = 1 /\\ (Up \\cdot Square)", odd("x' = 1")),
+        ("(Turn \\cdot Turn) /\\ (Turn \\cdot Turn)", two.clone()),
+        ("\\A i \\in {1, 2} : Turn \\cdot Turn", two.clone()),
+        ("(Turn \\cdot Turn) /\\ ~(Up \\cdot Square)", format!("({two} /\\ ~{})", odd("TRUE"))),
+        ("LET d == x + y IN d < 9 /\\ (Turn \\cdot (d < 3 /\\ Turn)) /\\ d > 0", {
+            format!("(x + y > 0 /\\ {})", middle("W(x, y, m, n)", "m + n < 3 /\\ W(m, n, x', y')"))
+        }),
+        // One that is a condition and a step in what uses itself.
+        (
+            "LET RECURSIVE R(_) R(k) == IF k = 0 THEN Up ELSE R(k - 1) \\cdot Square IN Turn /\\ ~R(1)",
+            format!("(W(x, y, x', y') /\\ ~{})", odd("TRUE")),
+        ),
+        (
+            "LET RECURSIVE R(_, _) R(k, e) == IF k = 0 THEN x' = e % 4 /\\ y' = y ELSE Up \\cdot R(k - 1, e + x) IN R(1, x * x)",
+            middle("m = (x + 1) % 4 /\\ n = y", "x' = (m * m + m) % 4 /\\ y' = n"),
+        ),
+        ("(ENABLED (Up \\cdot (x = 3 /\\ Up))) /\\ Turn", "(x = 2 /\\ W(x, y, x', y'))".to_owned()),
+        // A function that is first used in the second action has its domain of this state again after it, and in what is beside it.
+        (
+            "LET d == 0..x f[i \\in d] == IF i = 0 THEN 0 ELSE f[i - 1] + 1 \
+             IN (Up \\cdot (f[0] = 0 /\\ x' = x)) /\\ y' = IF x + 1 \\in DOMAIN f THEN 1 ELSE 0",
+            "(x' = (x + 1) % 4 /\\ y' = 0)".to_owned(),
+        ),
+        (
+            "LET d == 0..x f[i \\in d] == IF i = 0 THEN 0 ELSE f[i - 1] + 1 \
+             IN (Up \\cdot (f[0] = 0 /\\ Up)) \\/ (x' = x /\\ y' = IF x + 1 \\in DOMAIN f THEN 1 ELSE 0)",
+            "((x' = (x + 2) % 4 /\\ y' = y) \\/ (x' = x /\\ y' = 0))".to_owned(),
+        ),
+    ] {
+        let module = format!(
+            "---- MODULE M ----\nEXTENDS Integers\nVARIABLES x, y\n\
+             W(a, b, c, d) == c = (a + 1) % 4 /\\ d = b \\/ c = (a + 2) % 4 /\\ d = 1 - b\n\
+             Turn == \\/ x' = (x + 1) % 4 /\\ y' = y\n        \\/ x' = (x + 2) % 4 /\\ y' = 1 - y\n\
+             Up == x' = (x + 1) % 4 /\\ y' = y\nSquare == x' = (x * x) % 4 /\\ y' = y\n\
+             Is == {is}\nMeans == {means}\nCan == ENABLED Is <=> ENABLED Means\n====\n"
+        );
+        let module = module.replace(
+            "c = (a + 1) % 4 /\\ d = b \\/ c = (a + 2) % 4 /\\ d = 1 - b",
+            "(c = (a + 1) % 4 /\\ d = b) \\/ (c = (a + 2) % 4 /\\ d = 1 - b)",
+        );
+        let alone = "EXTENDS M\nInit == x \\in 0..3 /\\ y \\in 0..1\nAny == x' \\in 0..3 /\\ y' \\in 0..1\n\
+                     Same == [][Is <=> Means]_<<x, y>>\nSteps == [][Is]_<<x, y>>\nMeant == [][Means]_<<x, y>>\n";
+        let instance = |with: &str| {
+            format!(
+                "EXTENDS Integers\nVARIABLES a, b\nI == INSTANCE M WITH {with}\nInit == a \\in 0..3 /\\ b \\in 0..1\n\
+                 Any == a' \\in 0..3 /\\ b' \\in 0..1\nSame == [][I!Is <=> I!Means]_<<a, b>>\nCan == I!Can\n"
+            )
+        };
+        for (spec, next, property) in [
+            (alone.to_owned(), "Any", "Same"),
+            (alone.to_owned(), "Is", "Meant"),
+            (alone.to_owned(), "Means", "Steps"),
+            (instance("x <- a, y <- b"), "Any", "Same"),
+            (instance("x <- 3 - a, y <- b"), "Any", "Same"),
+            (instance("x <- (a + b) % 4, y <- 1 - b"), "Any", "Same"),
+            (instance("x <- a, y <- a % 2"), "Any", "Same"),
+        ] {
+            // An instance with expressions for its variables, in a step that uses itself: see below.
+            if spec.contains("INSTANCE") && is.contains("RECURSIVE") {
+                continue;
+            }
+            let config = format!("INIT Init\nNEXT {next}\nPROPERTY {property}\nINVARIANT Can\nCHECK_DEADLOCK FALSE\n");
+            let out = check_texts("compose-means", &format!("---- MODULE T ----\n{spec}====\n"), &config, &[("M", &module)]);
+            assert_eq!(out.status.code(), Some(0), "{is}, {next}: {spec}{}", text(&out));
+        }
+    }
+}
+
+/// What a `\cdot` can't be checked with is an error that names it, and not an answer.
 #[test]
 fn a_composition_that_is_not_checked_is_an_error() {
-    for (next, more, says) in [
-        ("A \\cdot B", "", ""),
-        ("x < 5 /\\ (A \\cdot B)", "", ""),
-        ("(A \\cdot B) /\\ x' < 5", "", "with more after it in a conjunction"),
-        ("y' = 0 /\\ (A \\cdot B)", "", "after a part of the step that gives a variable its value"),
-        ("(x' = 1) \\cdot B", "", "the first action of a `\\cdot` says nothing about the variable `y`"),
-        ("LET d == x + 1 IN A \\cdot (x' = d /\\ y' = 0)", "", "from around a `\\cdot`"),
-        ("F(x + 1)", "", "from around a `\\cdot`"),
-        ("F(x)", "", "from around a `\\cdot`"),
-        ("x < 20 /\\ R(1, 0)", "", "in a step that uses itself"),
-        ("LET e == x + 1 IN e < 50 /\\ (C \\cdot ((x' = e /\\ y' = y) \\cdot A))", "", "from around a `\\cdot`"),
-        ("LET e == x + 1 IN C \\cdot ((x' = e /\\ y' = y) \\cdot A)", "", "from around a `\\cdot`"),
-        ("LET d == x + 1 G IN f[0] < 50 /\\ (C \\cdot (x' = f[1] /\\ y' = y))", "", "from around a `\\cdot`"),
-        ("LET d == x G IN C \\cdot (x' = f[1] /\\ y' = y)", "", "from around a `\\cdot`"),
-        ("LET d == 1 G IN C \\cdot (x' = f[1] /\\ y' = y)", "", ""),
-        ("C \\cdot (LET d == x G IN x' = f[1] % 3 /\\ y' = y)", "", ""),
-        ("\\E n \\in {1, 2} : C \\cdot (A \\cdot (x' = n /\\ y' = y))", "", ""),
-        ("LET t == TLCGet(1) IN C \\cdot (x' = t /\\ y' = y)", "", "from around a `\\cdot`"),
-        ("F(3)", "", ""),
-        ("A \\cdot (TLCGet(\"level\") < 9 /\\ B)", "", "second action of a `\\cdot`"),
-        ("B", "INVARIANT Can\n", "in an `ENABLED`"),
-        ("B", "PROPERTY Is\n", "only as a step of `Next`"),
+    for (next, says) in [
+        ("A \\cdot B", ""),
+        ("(x' = 1) \\cdot (x' = 2 /\\ y' = 0)", ""),
+        ("(x' = 1) \\cdot B", "the variable `y` has no value yet"),
+        ("(x' = 1) \\cdot (x' = 2 /\\ UNCHANGED y)", "the variable `y` has no value yet"),
+        ("A \\cdot (x' = 1)", "a step of Next says nothing about the variable `y`"),
+        ("~(A \\cdot B) /\\ B", "the step gives a variable no value before it"),
+        ("Do(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1, 2)", ""),
+        ("Do(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1, x)", "can't be given yet to an operator with a `\\cdot`"),
+        ("Give(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1)", "can't be given yet to an operator with a `\\cdot`"),
+        ("LET J(c) == INSTANCE N WITH v <- x IN J(1)!Two /\\ y' = y", ""),
+        ("K!Up(1, x) /\\ x < 9 /\\ y' = y", ""),
+        ("x' = 1 /\\ y' = y /\\ I!Up(1, x)", "in a `\\cdot` of an instance, in a step that uses itself"),
+        ("x' = 1 /\\ y' = y /\\ (LET J(c) == INSTANCE N WITH v <- x IN ~J(1)!Up(1, x))", "a value from around a `\\cdot`"),
+        ("x' = 1 /\\ y' = y /\\ I!Loop(1)", ""),
+        ("I!Loop(1)", "used inside another one in its LET"),
     ] {
         let spec = format!(
             "---- MODULE T ----\nEXTENDS Integers, TLC\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\nA == x' = x + 1 /\\ y' = y\n\
-             B == x' = x % 3 /\\ y' = y\nF(n) == A \\cdot (x' = n % 3 /\\ y' = y)\nC == x' = 10 /\\ y' = y\n\
-             RECURSIVE R(_, _)\nR(k, n) == IF k > 0 THEN R(k - 1, x + 1) ELSE C \\cdot (x' = n /\\ y' = y)\nCan == ENABLED (A \\cdot B)\nIs == [][A \\cdot B]_x\n\
+             B == x' = x % 3 /\\ y' = y\nI == INSTANCE N WITH v <- x + 1, c <- 0\nK == INSTANCE N WITH v <- x, c <- 0\n\
+             RECURSIVE Do(_, _, _)\nDo(Op(_), k, n) == IF k > 0 THEN Do(Op, k - 1, n) ELSE Op(n)\n\
+             RECURSIVE Give(_, _)\nGive(Op(_), k) == IF k > 0 THEN Give(LAMBDA n : Op(n + x), k - 1) ELSE Op(x)\n\
              Next == {next}\n====\n"
         );
-        let spec = spec.replace(" G IN ", " f[i \\in 0..3] == IF i = 0 THEN d ELSE f[i - 1] + 1 IN ");
-        let out = check_texts("compose", &spec, &format!("INIT Init\nNEXT Next\n{more}"), &[]);
+        let module = "---- MODULE N ----\nEXTENDS Integers\nVARIABLE v\nCONSTANT c\n\
+                      Two == (v' = v + 1) \\cdot (v' = (v + c) % 3)\n\
+                      RECURSIVE Up(_, _)\nUp(k, n) == IF k = 0 THEN v' = n ELSE (v' = v + 1) \\cdot Up(k - 1, n)\n\
+                      Loop(k) == LET RECURSIVE G(_) G(j) == IF j = 0 THEN v' = v ELSE (v' = v + 1) \\cdot G(j - 1) IN G(k)\n====\n";
+        let out = check_texts("compose", &spec, "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n", &[("N", module)]);
         let said = text(&out);
         assert_eq!(out.status.success(), says.is_empty(), "{next}: {said}");
         assert!(said.contains(says), "{next}: {said}");
@@ -848,6 +925,34 @@ fn levels_are_refused_where_tlc_refuses_them() {
     assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
 }
 
+/// SANY loads no module that needs itself, directly or by way of others.
+#[test]
+fn modules_that_need_each_other_in_a_circle_are_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-circle");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    let module = |name: &str, units: &str| {
+        std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+    };
+    let init = "VARIABLE x\nInit == x = 0\nNext == UNCHANGED x";
+    for (uses, a, b) in [
+        ("EXTENDS A", "EXTENDS T", ""),
+        ("EXTENDS A", "I == INSTANCE T", ""),
+        ("I == INSTANCE A", "EXTENDS T", ""),
+        ("EXTENDS A", "EXTENDS B", "EXTENDS A"),
+        ("EXTENDS T", "", ""),
+        ("D == LET I == INSTANCE A IN 1", "EXTENDS T", ""),
+    ] {
+        module("T", &format!("{uses}\n{init}"));
+        module("A", a);
+        module("B", b);
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(1), "{uses} {a} {b}: {}", text(&out));
+        assert!(text(&out).contains("in a circle"), "{uses} {a} {b}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// TLC goes through all subsets, so it doesn't finish this one.
@@ -1128,6 +1233,22 @@ fn what_tlc_reads_otherwise_is_refused() {
         ("undone", "Ten == 10\nInv == Sum = 3\n", "", "CONSTANT Ten <- [T]Sum\nCONSTANT Sum <- [Shared]Three\n", "`Sum`, which a line"),
         // Holds, for that reason.
         ("undone-inside", "Ten == 10\nInv == Uses = 3\n", "", "CONSTANT Ten <- Sum\nCONSTANT Sum = [Shared]3\n", "`Sum`, which a line"),
+        // Violated: an instance that is given `Sum` has 2 for it.
+        (
+            "undone-with",
+            "Ten == 10\nI == INSTANCE Other WITH M <- Sum\nInv == I!Above(x) = x + 3\n",
+            "EXTENDS Naturals\nCONSTANT M\nAbove(n) == n + M\n",
+            "CONSTANT Ten <- [T]Sum\nCONSTANT Sum <- [Shared]Three\n",
+            "`Sum`, which a line",
+        ),
+        // Violated: the same, where the instance has it for its constant of that name.
+        (
+            "undone-same",
+            "Ten == 10\nI == INSTANCE Other\nInv == I!Above(x) = x + 3\n",
+            "EXTENDS Naturals\nCONSTANT Sum\nAbove(n) == n + Sum\n",
+            "CONSTANT Ten <- Sum\nCONSTANT Sum = [Shared]3\n",
+            "`Sum`, which a line",
+        ),
         // An error: the `N` of one of them has no value.
         ("twice", "INSTANCE Other\nInv == TRUE\n", "EXTENDS Shared, Again\n", "", "declare `N`"),
     ] {

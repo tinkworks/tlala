@@ -72,15 +72,13 @@ TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an ass
 with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
 a variable in it, as TLC does; one that hides what a temporal property or the fairness reads, if a property says more than what holds again and again
 or from some point on (`[]<>`, `<>[]`, `WF`, `SF`), as TLC's answer then depends on a hash that it picks at random for each run; one with
-`SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
-step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
-no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
+`SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
+in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
 instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
-algorithm: [translate](#pluscal) first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
-here; TLC takes the steps of `A` for the state's own, and finds none. `TLCGet("config").worker` is what `--workers`
+algorithm: [translate](#pluscal) first. `TLCGet("config").worker` is what `--workers`
 says: one for each core unless `--workers` says, where TLC has one.
 
 Where its answer isn't TLC 1.7.4's, on purpose:
@@ -156,7 +154,8 @@ Refused by name, as TLC's answer there isn't what the spec says:
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
 - `A <- B` or `A <- [M]B` with a line `[N]` for `B`: `A` is `B` as it is written, as in TLC. But where `B` is a constant without
-  arguments, TLC has that for `B` too once `A` is worked out, and what the line for `B` says before. Only using such a `B` is refused.
+  arguments, TLC has that for `B` too once `A` is worked out, and what the line for `B` says before. Only using such a `B`
+  is refused, and giving it to an instance: `WITH N <- B`, or as the constant of that name. `I!B` is what the line for `B` says.
   Where `B` is only a number or a string, both are what `B = [N]5` says; with `B <- [N]C` TLC fails, and using `A` is an error.
 - A constant or variable that two extended modules both declare: only one of them has a value in TLC.
 - `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
@@ -164,16 +163,18 @@ Refused by name, as TLC's answer there isn't what the spec says:
 Of lines `[M]` and `[N]` about one definition that both modules have, `<-` counts before `=`, and then the line for the module that TLC
 goes through last: one that extends or instances the other, or else the later in the order in which they are named.
 
+Also refused, though TLC takes it: `I!K!Op` where the modules of two unnamed instances each have an `I` with an
+instance `K` in it, and only the second `K` has `Op`.
+
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
-**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; in a part that a spec takes with
-`Op!1` or a label, whether there is one, and its level; a label outside a definition, given twice, with other parameters than the names bound around it, or
-in an `EXCEPT`; two instances that give one name with different numbers of arguments; and modules that extend each other in a circle.
+**Not found yet**, though SANY refuses it even where nothing uses it: what is wrong inside a proof; and in a part that a
+spec takes with `Op!1` or a label, whether there is one, and its level.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 636 small
-configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 644 small
+configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
@@ -222,12 +223,36 @@ Other than in TLC 1.7.4, on purpose:
 in a temporal property or the fairness is refused. A `POSTCONDITION` isn't checked, which is said. `TLCGet("config").mode` is `"simulate"`, as in newer TLCs.
 TLC's `-simulate file=...` and `-aril` aren't there.
 
+### Two steps as one
+
+`A \cdot B` is a step of `A` to a state in the middle, and one of `B` from there. It is checked wherever a step can be: in `Next` with
+anything before and after it, as a condition, in `ENABLED`, the fairness, a property or an action constraint, in what uses itself and in
+instances. In `B`, a name from around it (a `LET`, an argument) stands for what it says of the state in the middle. If `A` says nothing about a
+variable, `B` can't read it.
+
+TLC 1.7.4 can't check it. Newer TLCs do with `-Dtlc2.tool.impl.Tool.cdot=true`, and tlala has their answers, but where they aren't what
+the spec says (rev. 209da27):
+
+- What comes after it in a conjunction (`(A \cdot B) /\ x < 2`) is of the state that the step is from. TLC asks it of the one in the middle.
+- `x' = 1 /\ (A \cdot B)` has the steps of `A \cdot B` with that `x'`. TLC wants it of the state in the middle as well.
+- Where an instance has an expression in place of a variable, or one variable for two, the state in the middle has values for the instance's
+  variables. TLC fails for the expression.
+- A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock. TLC takes the steps of `A` for the state's own, and finds none.
+
+Refused, by name:
+
+- In an instance that has an expression in place of a variable, or one variable for two: a step that uses itself around a `\cdot`, if an
+  argument reads variables or if it is defined in a `LET`.
+- An operator with a `\cdot` that is passed to one that uses itself, and is given something there that reads variables.
+- A definition with a `\cdot` that uses itself, of an instance with arguments or in a `LET`, where an argument reads variables and it is used as a
+  condition.
+
 ### TLCGet and TLCSet
 
 | | |
 |---|---|
 | `TLCGet(1)`, `TLCSet(1, v)`; `"s:name"` for `1` | a register: a natural number or, as in newer TLCs, a name that starts with `s:` |
-| `TLCGet("level")` | how deep the state is that a step is from |
+| `TLCGet("level")` | how deep the state is that a step is from; in the second action of a `\cdot`, one more |
 | `TLCGet("distinct")`, `"queue"`, `"diameter"`, `"generated"`, `"duration"`, `"stats"` | how much of the check is done, at that moment; `"generated"` and `"stats"` as in newer TLCs |
 | `TLCGet("config").mode`, `.worker`, `.deadlock` | this run, also through a name: `LET c == TLCGet("config") IN c.mode` |
 | `TLCSet("exit", TRUE)` | stops the check once all steps from the state it is at are found. The answer says so, and how many states were left; the exit code is 0 if nothing was wrong up to there, as TLC's |

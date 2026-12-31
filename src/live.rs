@@ -43,7 +43,7 @@ impl Looked {
     }
 
     fn set_level(&self, w: &mut Worker, n: u32) {
-        w.level = Some(small(self.levels.partition_point(|&first| first <= n)));
+        w.level = small(self.levels.partition_point(|&first| first <= n));
     }
 
     /// Has `TLCGet` say what it said once the steps of the state `n` were found.
