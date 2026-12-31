@@ -180,3 +180,15 @@ Naturals	RECURSIVE Op(_) ;; INSTANCE NamesTwo ;; Op(a) == 1	ok
 Naturals	RECURSIVE Two ;; INSTANCE NamesTwo ;; Two == 1	ok
 Sequences	INSTANCE NamesLen	refused
 Naturals	INSTANCE NamesLen	ok
+Naturals	I(F(_)) == INSTANCE NamesTwo ;; D == I(LAMBDA a : l(a) :: a)!Two	ok
+Naturals	I(F(_)) == INSTANCE NamesTwo ;; D == I(LAMBDA a : l :: a)!Two	refused
+Naturals	I(F(_)) == INSTANCE NamesTwo ;; D(y) == I(LAMBDA y : y)!Two	refused
+Naturals	I(F(_)) == INSTANCE NamesTwo ;; D(y) == I(LAMBDA a : y)!Op(y)	ok
+Naturals	INSTANCE NamesInstance ;; I == 2	ok
+Naturals	INSTANCE NamesInstance ;; I == INSTANCE NamesTwo	ok
+Naturals	INSTANCE NamesInstance ;; D == \A I \in {1} : TRUE	ok
+Naturals	INSTANCE NamesInstance ;; D == I!Two	ok
+Naturals	I(a) == INSTANCE NamesTwo ;; D == I(k :: 1)!Op(2)	ok
+Naturals	I(a) == INSTANCE NamesTwo ;; D == I(k(v) :: 1)!Op(2)	refused
+Naturals	I(a) == INSTANCE NamesTwo ;; D == I(\A x \in {1} : TRUE)!Op(2)	refused
+NamesInstance	I == 2	refused

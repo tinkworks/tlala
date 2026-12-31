@@ -266,6 +266,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         symbols: vec![Symbol::Open],
         instances: 0,
         facts: HashSet::new(),
+        unnamed: HashSet::new(),
         names: HashMap::new(),
         tree: 0,
         open: false,
@@ -294,6 +295,8 @@ struct Checker<'t> {
     instances: u32,
     /// The names of assumptions and theorems.
     facts: HashSet<Sym>,
+    /// The instances that an unnamed `INSTANCE` has from its module. SANY has what these have, not their names.
+    unnamed: HashSet<Sym>,
     /// What is in scope, in the tree that is looked at.
     names: Names,
     tree: usize,
@@ -604,6 +607,7 @@ impl<'t> Checker<'t> {
                 let names = self.instance(*instance, &[], None)?;
                 self.agrees(&names, t[*instance].module.from)?;
                 self.import(&names);
+                self.unnamed.extend(names.iter().map(|n| n.1).filter(|&s| matches!(self.symbols[s as usize], Symbol::Instance { .. })));
                 for (_, s) in &names {
                     if let Symbol::Op(op) = &self.symbols[*s as usize] {
                         given.constant &= op.body.level == CONSTANT;
@@ -654,7 +658,7 @@ impl<'t> Checker<'t> {
         // Of two with one name the first counts.
         let mut seen = HashSet::new();
         for (name, s) in names.iter().filter(|n| seen.insert(&n.0)) {
-            let Some(&old) = self.names.get(name) else { continue };
+            let Some(&old) = self.names.get(name).filter(|s| !self.unnamed.contains(s)) else { continue };
             // An instance doesn't give the names of the instances in its module, only what these have.
             if matches!(self.symbols[*s as usize], Symbol::Instance { .. }) {
                 continue;

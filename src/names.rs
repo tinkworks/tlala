@@ -22,6 +22,8 @@ enum Kind {
     New,
     /// The name of an assumption or a theorem.
     Fact,
+    /// What `I == INSTANCE M` defines. Those that extend the module have it, and those that instantiate it don't.
+    Instance,
     /// Declared `RECURSIVE` with this many arguments, and not defined yet.
     Recursive(u32),
     /// Defined with this many, where a `RECURSIVE` declaration of it would be.
@@ -171,7 +173,7 @@ impl<'t> Checker<'t> {
                     w.run(steps)?;
                     let module = t[*instance].module;
                     let mut names = self.names_of(t.text(module), source, module.from)?;
-                    names.retain(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable));
+                    names.retain(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable | Kind::Instance));
                     w.import(names);
                 }
                 Unit::Module(inner) => self.module(source, *inner, &w.names)?,
@@ -214,11 +216,14 @@ impl<'t> Checker<'t> {
                 Unit::Variables(names) => all.extend(names.iter().map(|&v| (t.text(v), Kind::Variable))),
                 Unit::Assume(Some(n), _) => all.push((t.text(*n), Kind::Fact)),
                 Unit::Theorem(theorem) => all.extend(theorem.name.map(|n| (t.text(n), Kind::Fact))),
-                Unit::Def(d) if !t[*d].local => all.push((t.name(t[*d].name), Kind::Other)),
+                Unit::Def(d) if !t[*d].local => {
+                    let instance = matches!(t[t[*d].body], Expr::Instance(_));
+                    all.push((t.name(t[*d].name), if instance { Kind::Instance } else { Kind::Other }));
+                }
                 Unit::Instance { local: false, instance } => {
                     let module = t[*instance].module;
                     let names = self.names_of(t.text(module), source, module.from)?;
-                    all.extend(names.into_iter().filter(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable)));
+                    all.extend(names.into_iter().filter(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable | Kind::Instance)));
                 }
                 _ => {}
             }
@@ -387,6 +392,13 @@ impl<'t> Walk<'t> {
                 steps.extend(names.into_iter().map(Do::Drop));
             }
             Expr::Instance(i) => self.with(i, steps),
+            // What is called isn't among the parts of a call, and `I(a)!Op(b)` has `a` there.
+            Expr::Call(head, _) if matches!(t[head], Expr::Member(..)) => {
+                steps.push(Do::Look(head));
+                t.parts(e, &mut |p| steps.push(Do::Look(p)));
+            }
+            // The arguments of the instances in `I(a)!Op` are with their names.
+            Expr::Member(head, _) => steps.push(Do::Look(head)),
             _ => t.parts(e, &mut |p| steps.push(Do::Look(p))),
         }
         Ok(())
@@ -456,7 +468,11 @@ impl<'t> Walk<'t> {
         }
         // `RECURSIVE F(_)` says nothing of which of its parameters are operators, but SANY doesn't take one as the last.
         let arity = if def.params.last().is_some_and(|p| p.arity > 0) { u32::MAX } else { crate::lexer::small(def.params.len()) };
-        let kind = if here && !instance { Kind::Def(arity) } else { Kind::Other };
+        let kind = match (instance, here) {
+            (true, _) => Kind::Instance,
+            (false, true) => Kind::Def(arity),
+            (false, false) => Kind::Other,
+        };
         steps.push(Do::Name(name, place(def.name, def.at), kind));
         Ok(())
     }
