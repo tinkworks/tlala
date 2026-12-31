@@ -464,6 +464,8 @@ struct Compiler<'t> {
     given_in: Vec<Key>,
     /// The modules' operators that were passed, by number in [`Program::passed`]: one may pass itself on in its own body.
     passed_as: HashMap<PassedAs, u32>,
+    /// Those of a context in `inner` whose body is being compiled to pass them.
+    passing: Vec<PassedAs>,
     /// Whether what is compiled is an argument of an `Init`, to be worked out where it is used.
     late: bool,
     /// The slots of the arguments of the instances in the name being resolved, where the expression that uses it keeps them.
@@ -620,6 +622,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         given_steps: HashMap::new(),
         given_in: Vec::new(),
         passed_as: HashMap::new(),
+        passing: Vec::new(),
         late: false,
         instance_lets: None,
         levels: HashMap::new(),
@@ -3309,17 +3312,23 @@ impl<'t> Compiler<'t> {
         let init = step == Some(true);
         let gives = level & if init { LEVEL_VARS } else { PRIMES } != 0;
         let late = self.late;
-        let known = match &bind {
-            // One of an instance in a `LET` or with arguments may use names from around it: it is made for each place.
-            Bind::Def(g) if !self.inner.contains(&g.ctx) => {
-                let (primed, enabled) = (scope.primed, self.enabled);
-                Some(PassedAs { of: key(g), arity, level, primed, enabled, init, late: late || init, composes })
+        let known = if let Bind::Def(g) = &bind {
+            let (primed, enabled) = (scope.primed, self.enabled);
+            let known = PassedAs { of: key(g), arity, level, primed, enabled, init, late: late || init, composes };
+            if let Some(&at) = self.passed_as.get(&known) {
+                return Ok((self.node(Op::Pass(at), &[]), level));
             }
-            _ => None,
+            if self.passing.contains(&known) {
+                let t = self.tree(g.tree);
+                return fault(format!(
+                    "`{}`, of an instance in a LET or with arguments, is passed on in its own body: that can't be checked yet",
+                    t.name(t[g.def].name)
+                ));
+            }
+            Some(known)
+        } else {
+            None
         };
-        if let Some(&at) = known.as_ref().and_then(|k| self.passed_as.get(k)) {
-            return Ok((self.node(Op::Pass(at), &[]), level));
-        }
         // It has its number before its body is compiled, which may pass it too.
         let name = "an operator that is an argument";
         let func = self.new_func(name, arity as usize);
@@ -3330,12 +3339,19 @@ impl<'t> Compiler<'t> {
         let op = PassedOp { func, step };
         self.p.passed.push(op);
         let at = crate::lexer::small(self.p.passed.len() - 1);
+        let passing = self.passing.len();
         if let Some(k) = known {
-            self.passed_as.insert(k, at);
+            // One of an instance in a `LET` or with arguments may use names from around it: it is made for each place.
+            if self.inner.contains(&k.of.0) {
+                self.passing.push(k);
+            } else {
+                self.passed_as.insert(k, at);
+            }
         }
         self.late |= init;
         let made = self.passed_body(op, (&bind, level), arity, scope, (init, composes));
         self.late = late;
+        self.passing.truncate(passing);
         let captured = made.inspect_err(|e| {
             // Nothing uses it, but what looks at all that are passed finds it.
             let body = self.failing(e.msg.clone());
@@ -4177,7 +4193,7 @@ impl<'t> Compiler<'t> {
     fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Out<T>) -> Out<T> {
         let (funcs, steps) = (self.p.funcs.len(), self.p.step_funcs.len());
         let (frames, making, given_in) = (self.frames.len(), self.making.len(), self.given_in.len());
-        let passed = self.p.passed.len();
+        let (passed, passing) = (self.p.passed.len(), self.passing.len());
         let (at, depth, copying) = (self.at, self.depth, self.copying.clone());
         let around = (self.enabled, self.given.clone(), self.may.clone());
         let late = self.late;
@@ -4192,6 +4208,7 @@ impl<'t> Compiler<'t> {
             self.making.truncate(making);
             self.given_in.truncate(given_in);
             self.passed_as.retain(|_, p| (*p as usize) < passed);
+            self.passing.truncate(passing);
             (self.at, self.depth, self.copying, self.late) = (at, depth, copying, late);
             (self.enabled, self.given, self.may) = around;
         }
