@@ -30,6 +30,8 @@ Counted.some.cfg	0	pass	3	0
 Counted.step.cfg	13	action property Steps		3
 Counted.tree.cfg	0	pass	10	0
 Counted.trip.cfg	12	invariant Trip		2
+Done.cfg	0	pass	6	0
+Done.left.cfg	10	postcondition		0
 Environment.blank.cfg	76	error		3
 Environment.cfg	0	pass	4	0
 Environment.inside.cfg	0	pass	4	0

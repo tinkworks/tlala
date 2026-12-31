@@ -1224,7 +1224,8 @@ fn tlcget_is_refused_where_it_has_no_one_answer() {
     let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\n\
                 Late == <>(TLCGet(\"level\") > 2)\nSteps == [][TLCGet(\"level\") = x + 1]_x\nEnds == <>(x = 3)\nSeen == <<x, TLCGet(\"level\")>>\n\
                 Fair == Init /\\ [][Next]_x /\\ WF_x(TLCGet(\"level\") < 9 /\\ Next)\nCount == TLCGet(\"distinct\") > 0\n\
-                Leads == x = 0 ~> TLCGet(\"queue\") = 0\nStill == <>[](TLCGet(\"queue\") = 0)\n====\n";
+                Leads == x = 0 ~> TLCGet(\"queue\") = 0\nStill == <>[](TLCGet(\"queue\") = 0)\nFew == TLCGet(\"distinct\") < 3\n\
+                Reads == Next /\\ Few\nPlain == x\n====\n";
     let along = "it isn't in a `[]<>` or `<>[]` alone";
     for (config, code, says) in [
         ("INIT Init\nNEXT Next\nPROPERTY Late\n", 5, along),
@@ -1233,6 +1234,12 @@ fn tlcget_is_refused_where_it_has_no_one_answer() {
         ("INIT Init\nNEXT Next\nPROPERTY Steps\n", 0, "No error has been found"),
         ("SPECIFICATION Fair\nVIEW Seen\nPROPERTY Ends\n", 0, "No error has been found"),
         ("SPECIFICATION Fair\nVIEW Seen\nPROPERTY Still\n", 5, "with a `VIEW`, can't be checked"),
+        // The search ends within `Few`, and the steps are worked out again after it.
+        ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nCONSTRAINT Few\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nPROPERTY Ends\nACTION_CONSTRAINT Few\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Reads\nVIEW Plain\nPROPERTY Ends\n", 5, "in `Next`, a constraint or the `VIEW`"),
+        ("INIT Init\nNEXT Next\nVIEW Plain\nCONSTRAINT Few\n", 0, "No error has been found"),
+        ("INIT Init\nNEXT Next\nPROPERTY Ends\nCONSTRAINT Few\n", 13, "Ends is violated"),
         ("INIT Init\nNEXT Next\nVIEW Seen\n", 0, "No error has been found"),
         ("INIT Init\nNEXT Next\nINVARIANT Count\n", 0, "No error has been found"),
     ] {

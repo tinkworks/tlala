@@ -1670,6 +1670,23 @@ pub(crate) fn uses_get(p: &Program, root: Root) -> bool {
     reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)))
 }
 
+/// Whether the steps, the constraints or the `VIEW` ask how much of the check is done. A register, which `TLCSet` can set
+/// again, isn't that, nor is a name that is worked out in a spec with registers: it may be one of these.
+pub(crate) fn steps_ask_how_much(p: &Program) -> bool {
+    let mut reach = Reach::new(p);
+    if let Some(next) = p.next {
+        reach.act(next.id);
+    }
+    for (_, root) in p.constraints.iter().chain(&p.action_constraints).chain(&p.view) {
+        reach.node(root.id);
+    }
+    let how_much = |n: NodeId| match p.nodes[p.kids(n)[0] as usize].op {
+        Op::Const(name) => matches!(p.values.as_str(name), Some("stats" | "queue" | "distinct" | "generated" | "diameter")),
+        _ => !p.sets_registers(),
+    };
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)) && how_much(n))
+}
+
 /// Whether what the search works out depends on the order in which it does so: it sets registers, or asks how much is
 /// done. The assumptions come before it, and the postconditions after it.
 pub(crate) fn is_in_order(p: &Program) -> bool {

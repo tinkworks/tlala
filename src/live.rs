@@ -1154,6 +1154,11 @@ fn one_answer(p: &Program, w: &mut Worker) -> Out<()> {
             "`TLCGet` of a register or of how much is checked, in a temporal property or the fairness and with a `VIEW`, can't be checked: the steps are worked out once more then",
         );
     }
+    if p.view.is_some() && recall::steps_ask_how_much(p) {
+        return fault(
+            "`TLCGet` of how much is checked, in `Next`, a constraint or the `VIEW`, can't be checked with a `VIEW` and a temporal property: the steps are worked out once more then",
+        );
+    }
     let (f, each) = wanted(p, w);
     let asks = f.literals.iter().map(|l| recall::uses_get(p, l.0)).collect::<Vec<_>>();
     if !asks.contains(&true) {

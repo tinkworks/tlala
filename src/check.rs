@@ -234,6 +234,7 @@ fn run(p: &Program, options: &Options) -> Report {
         // The threads didn't count for each other.
         count(w, |c| (c.initial, c.generated) = (first_generated, s.generated.load(Ordering::Relaxed)));
         count(w, |c| (c.distinct, c.diameter) = (s.states.count().into(), depth.max(1).into()));
+        count(w, |c| c.queue = 0);
     }
     let left = w.registers.counts.filter(|_| w.registers.exit).map(|c| c.queue);
     let found = s.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
