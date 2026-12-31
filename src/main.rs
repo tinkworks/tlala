@@ -176,14 +176,36 @@ fn translate_one(spec: &Path) -> u8 {
         println!("{shown}: the translation is already there");
         return 0;
     }
-    // Whole or not at all: the module is the only copy of the algorithm.
-    let beside = spec.with_extension("tla.translating");
-    if let Err(e) = std::fs::write(&beside, &new).and_then(|()| std::fs::rename(&beside, spec)) {
-        let _ = std::fs::remove_file(&beside);
+    if let Err(e) = rewrite(spec, new.as_bytes()) {
         return unreadable(e);
     }
     println!("{shown}: translated");
     0
+}
+
+/// Gives a file new contents, whole or not at all, as it may be the only copy of what is in it. A link stays a link to
+/// the file that is changed, which keeps its permissions; one that is read-only is left alone.
+fn rewrite(file: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = std::fs::canonicalize(file)?;
+    let permissions = std::fs::metadata(&file)?.permissions();
+    if permissions.readonly() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "it is read-only"));
+    }
+    let mut name = file.clone().into_os_string();
+    name.push(format!(".translating-{}", std::process::id()));
+    let beside = PathBuf::from(name);
+    // A new file: one that is there is someone else's.
+    let mut new = std::fs::File::create_new(&beside)?;
+    let done = new
+        .write_all(contents)
+        .and_then(|()| new.set_permissions(permissions))
+        .and_then(|()| new.sync_all())
+        .and_then(|()| std::fs::rename(&beside, &file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    done
 }
 
 /// Checks each file of proofs; the highest exit code is the answer.

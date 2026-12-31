@@ -25,6 +25,11 @@ pub(crate) enum Fail {
 
 type Result<T> = std::result::Result<T, Fail>;
 
+/// How deep statements may nest, in the text and with each macro's body in place of its call. What reads and writes
+/// them goes as deep, on a thread whose stack holds that many levels.
+const MAX_NESTING: usize = 1_000;
+const STACK: usize = 64 << 20;
+
 /// A token of an expression, with how it stood after the one before it.
 #[derive(Clone, Debug)]
 struct Tk {
@@ -184,6 +189,8 @@ struct Parser {
     c: bool,
     /// The last `}` that closed a block of statements.
     closed: usize,
+    /// How many statements the one being read is in.
+    depth: usize,
     text: String,
     /// Why the tokens end, if not at the text's end.
     bad: Option<(usize, usize, String)>,
@@ -221,7 +228,7 @@ impl Parser {
             let at = b.at as usize;
             (line_of(at), at - starts[line_of(at) - 1] + 1, b.msg)
         });
-        Self { t, bytes, i: 0, c: false, closed: 0, text, bad }
+        Self { t, bytes, i: 0, c: false, closed: 0, depth: 0, text, bad }
     }
 
     fn peek(&self) -> &Tk {
@@ -408,6 +415,7 @@ impl Parser {
         }
         for p in &mut processes {
             p.body = expand(std::mem::take(&mut p.body), &macros)?;
+            shallow(&p.body, MAX_NESTING)?;
         }
         Ok(Algorithm { fair, vars, define, processes })
     }
@@ -477,6 +485,7 @@ impl Parser {
             return Err(wrong(&s.at, "a macro can't have a `while`".into()));
         }
         let body = expand(body, before)?;
+        shallow(&body, MAX_NESTING)?;
         Ok(Macro { name: name.text, params, body })
     }
 
@@ -530,8 +539,32 @@ impl Parser {
         Ok(all)
     }
 
+    /// Runs `f` a statement deeper, or fails if that is past [`MAX_NESTING`].
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth == MAX_NESTING {
+            return Err(too_deep(self.peek()));
+        }
+        self.depth += 1;
+        let done = f(self);
+        self.depth -= 1;
+        done
+    }
+
+    /// Whether a `;` and then `word` come next, which the C syntax reads as `word` alone; takes the `;` if so.
+    fn semicolon_before(&mut self, word: &str) -> bool {
+        let is = self.c && self.peek().semicolon() && self.nth(1).text == word && self.nth(2).tok != Tok::ColonEq;
+        if is {
+            self.next();
+        }
+        is
+    }
+
     /// A statement, or in the C syntax the statements of a block.
     fn stmt(&mut self) -> Result<Vec<Stmt>> {
+        self.deeper(Self::statement)
+    }
+
+    fn statement(&mut self) -> Result<Vec<Stmt>> {
         let mut label = None;
         if self.peek().tok == Tok::Ident && self.nth(1).tok == Tok::Colon {
             let name = self.next();
@@ -589,6 +622,7 @@ impl Parser {
                 let mut arms = Vec::new();
                 loop {
                     arms.push(if self.c { self.stmt()? } else { self.stmts()? });
+                    self.semicolon_before("or");
                     if !self.eat_word("or") {
                         break;
                     }
@@ -656,7 +690,8 @@ impl Parser {
         if self.c {
             let cond = self.parenthesized()?;
             let then = self.stmt()?;
-            // `if (c) s; else t` isn't PlusCal: the `;` ends the `if`.
+            // The `;` after `then`'s statement may stand before the `else`, as in C.
+            self.semicolon_before("else");
             let other = if self.eat_word("else") { self.stmt()? } else { Vec::new() };
             return Ok(Kind::If(cond, then, other));
         }
@@ -665,7 +700,7 @@ impl Parser {
         let then = self.stmts()?;
         let at = self.peek().clone();
         let other = if self.eat_word("elsif") {
-            let kind = self.if_()?;
+            let kind = self.deeper(Self::if_)?;
             return Ok(Kind::If(cond, then, vec![Stmt { label: None, at, kind }]));
         } else if self.eat_word("else") {
             self.stmts()?
@@ -760,6 +795,21 @@ fn inner(kind: &Kind) -> Vec<&[Stmt]> {
         Kind::Either(arms) => arms.iter().map(Vec::as_slice).collect(),
         _ => Vec::new(),
     }
+}
+
+fn too_deep(at: &Tk) -> Fail {
+    wrong(at, format!("statements nest more than {MAX_NESTING} deep"))
+}
+
+/// Fails at the first statement that has more than `left` around it and itself.
+fn shallow(stmts: &[Stmt], left: usize) -> Result<()> {
+    for s in stmts {
+        let Some(left) = left.checked_sub(1) else { return Err(too_deep(&s.at)) };
+        for list in inner(&s.kind) {
+            shallow(list, left)?;
+        }
+    }
+    Ok(())
 }
 
 fn find_stmt<'a>(stmts: &'a [Stmt], is: &dyn Fn(&Kind) -> bool) -> Option<&'a Stmt> {
@@ -890,7 +940,16 @@ fn instance(s: &Stmt, of: &BTreeMap<&str, &Expr>) -> Result<Stmt> {
                         .collect::<Result<Vec<_>>>()?;
                     let mut var = l.var.clone();
                     if let Some(&arg) = of.get(l.var.text.as_str()) {
-                        let mut p = Parser { t: arg.clone(), bytes: Vec::new(), i: 0, c: false, closed: 0, text: String::new(), bad: None };
+                        let mut p = Parser {
+                            t: arg.clone(),
+                            bytes: Vec::new(),
+                            i: 0,
+                            c: false,
+                            closed: 0,
+                            depth: 0,
+                            text: String::new(),
+                            bad: None,
+                        };
                         p.t.push(Tk { tok: Tok::ColonEq, text: ":=".into(), ..var.clone() });
                         p.t.push(Tk { tok: Tok::Num, text: "0".into(), ..var.clone() });
                         p.t.push(Tk { tok: Tok::Eof, text: String::new(), ..var.clone() });
@@ -1115,9 +1174,22 @@ struct Names<'a> {
     locals: BTreeSet<&'a str>,
     /// The process of the action: `self`, or a single process's name.
     process: Option<&'a Process>,
+    /// Whether the expression is a variable's first value.
+    first: bool,
 }
 
 impl Names<'_> {
+    /// What a local of a set is subscripted with: `self`, or in the actions of a process declared with `=` its value,
+    /// as `pcal.trans` has it, which leaves the name alone in a first value.
+    fn who(&self) -> Option<String> {
+        let p = self.process.filter(|p| p.name.is_some())?;
+        match () {
+            () if p.among => Some("self".to_owned()),
+            () if self.first => None,
+            () => Some(layout(&p.id).join(" ")),
+        }
+    }
+
     /// The expression with each variable primed if it is in `primed`, and subscripted if it is a local of a set.
     fn rewrite(&self, e: &[Tk], primed: &BTreeSet<&str>) -> Result<Expr> {
         if let Some(t) = e.iter().enumerate().find(|(i, t)| t.text == "self" && !is_field(e, *i)).map(|x| x.1)
@@ -1131,8 +1203,10 @@ impl Names<'_> {
             if primed.contains(name.as_str()) {
                 text.push('\'');
             }
-            if self.locals.contains(name.as_str()) {
-                text.push_str("[self]");
+            if self.locals.contains(name.as_str())
+                && let Some(who) = self.who()
+            {
+                text.push_str(&format!("[{who}]"));
             }
             let t = Tk { tok: Tok::Ident, text, line: 0, col: 0, bullet: false, newline: false, space: false };
             Some(vec![t])
@@ -1282,7 +1356,13 @@ impl Names<'_> {
                 if i > 0 {
                     doc = join(doc, text(", "));
                 }
-                doc = join(doc, text(if local { "![self]" } else { "!" }));
+                doc = join(
+                    doc,
+                    vec![match self.who() {
+                        Some(who) if local => format!("![{who}]"),
+                        _ => "!".to_owned(),
+                    }],
+                );
                 for s in &l.suffix {
                     doc = match s {
                         Suffix::Index(e) => join(join(doc, after("[", layout(&self.rewrite(e, &before)?))), text("]")),
@@ -1389,7 +1469,7 @@ fn generate(a: &Algorithm) -> Result<String> {
         return Err(unsupported(&a.processes[0].body[0].at, "an algorithm without variables"));
     }
     let of_sets: BTreeSet<&str> = a.processes.iter().filter(|p| p.among).flat_map(|p| &p.vars).map(|v| v.name.text.as_str()).collect();
-    let names = |process| Names { all: &all, locals: of_sets.clone(), process };
+    let names = |process, first| Names { all: &all, locals: of_sets.clone(), process, first };
     let declare = |vars: &[String]| format!("{} {}", if vars.len() == 1 { "VARIABLE" } else { "VARIABLES" }, vars.join(", "));
     let mut out: Vec<String> = Vec::new();
     if a.vars.iter().chain(a.processes.iter().flat_map(|p| &p.vars)).any(|v| matches!(v.value, Value::Unset)) {
@@ -1423,7 +1503,7 @@ fn generate(a: &Algorithm) -> Result<String> {
     let globals_of = a.vars.iter().map(|v| (v, None));
     let locals_of = a.processes.iter().flat_map(|p| p.vars.iter().map(move |v| (v, Some(p))));
     for (v, process) in globals_of.chain(locals_of) {
-        let n = names(process);
+        let n = names(process, true);
         let name = &v.name.text;
         let among = process.filter(|p| p.among);
         let (in_, e) = match &v.value {
@@ -1469,7 +1549,7 @@ fn generate(a: &Algorithm) -> Result<String> {
     let mut next = Vec::new();
     let mut sets = Vec::new();
     for (p, actions) in a.processes.iter().zip(&cuts) {
-        let n = names(Some(p));
+        let n = names(Some(p), false);
         let param = if p.among { "(self)" } else { "" };
         let mut defined = Vec::new();
         for action in actions {
@@ -1567,21 +1647,25 @@ fn generate(a: &Algorithm) -> Result<String> {
     Ok(out.join("\n"))
 }
 
-/// The byte after the comment that byte `inside` is in.
-fn comment_end(text: &str, inside: usize) -> Option<usize> {
+/// The outermost `(* *)` comments, each from its `(*` to after its `*)`.
+fn comments(text: &str) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
-    let (mut i, mut depth) = (0, 0usize);
+    let (mut i, mut depth, mut from) = (0, 0usize, 0);
+    let mut all = Vec::new();
     while i < b.len() {
         match (b[i], b.get(i + 1)) {
             (b'(', Some(b'*')) => {
+                if depth == 0 {
+                    from = i;
+                }
                 depth += 1;
                 i += 2;
             }
             (b'*', Some(b')')) if depth > 0 => {
                 depth -= 1;
                 i += 2;
-                if depth == 0 && i > inside {
-                    return Some(i);
+                if depth == 0 {
+                    all.push((from, i));
                 }
             }
             (b'\\', Some(b'*')) if depth == 0 => i += text[i..].find('\n').unwrap_or(text.len() - i),
@@ -1595,7 +1679,14 @@ fn comment_end(text: &str, inside: usize) -> Option<usize> {
             _ => i += 1,
         }
     }
-    None
+    all
+}
+
+/// Where a `PlusCal options` statement is, which `pcal.trans` reads wherever in the module it stands.
+fn options(text: &str) -> Option<usize> {
+    text.match_indices("PlusCal")
+        .map(|(at, word)| (at, &text[at + word.len()..]))
+        .find_map(|(at, rest)| (rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with("options")).then_some(at))
 }
 
 /// The lines of an earlier translation: from the start of its `BEGIN` line to the end of its `END` line. A `BEGIN`
@@ -1620,10 +1711,32 @@ fn earlier(text: &str) -> std::result::Result<Option<(usize, usize)>, usize> {
 /// The module's text with its algorithm's translation in it: in place of the earlier one, or after the comment that
 /// the algorithm is in.
 pub(crate) fn translate(module: &str) -> Result<String> {
+    std::thread::scope(|scope| {
+        let run = || translate_here(module);
+        match std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, run).map(std::thread::ScopedJoinHandle::join) {
+            Ok(Ok(done)) => done,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(e) => panic!("start a thread to translate on: {e}"),
+        }
+    })
+}
+
+fn translate_here(module: &str) -> Result<String> {
     let (start, after_word, fair) = find(module).ok_or(Fail::NoAlgorithm)?;
-    let line_of = |at: usize| module[..at].matches('\n').count() + 1;
+    let place = |at: usize| {
+        let line = module[..at].rfind('\n').map_or(0, |i| i + 1);
+        (module[..at].matches('\n').count() + 1, module[line..at].chars().count() + 1)
+    };
+    let wrong = |at: usize, msg: &str| {
+        let (line, col) = place(at);
+        Fail::Wrong(line, col, msg.to_owned())
+    };
+    if let Some(at) = options(module) {
+        let (line, col) = place(at);
+        return Err(Fail::Unsupported(line, col, "`PlusCal options` isn't translated yet".to_owned()));
+    }
     let Some(read) = uncommented(module, after_word) else {
-        return Err(Fail::Wrong(line_of(start), 1, "the algorithm is before the module's first line".into()));
+        return Err(wrong(start, "the algorithm is before the module's first line"));
     };
     let mut parser = Parser::new(read);
     let algorithm = parser.algorithm(fair)?;
@@ -1632,14 +1745,29 @@ pub(crate) fn translate(module: &str) -> Result<String> {
     if module.contains("\r\n") {
         block = block.replace("\r\n", "\n").replace('\n', "\r\n");
     }
+    let comments = comments(module);
+    let commented = |at: usize| comments.iter().any(|c| c.0 < at && at < c.1);
+    let Some(&(opens, closes)) = comments.iter().find(|c| c.0 <= start && start < c.1) else {
+        return Err(wrong(start, "the algorithm isn't in a `(* *)` comment"));
+    };
     let found = earlier(module).map_err(|line| Fail::Wrong(line, 1, "there is no `\\* END TRANSLATION` after this".into()))?;
     let (from, to, block) = if let Some((from, to)) = found {
+        // All between the two lines is replaced, and the algorithm is in no other place.
+        if from < closes && opens < to {
+            return Err(wrong(from, "the algorithm's comment is in the translation that begins here, which would be replaced"));
+        }
+        if commented(from) || commented(to) {
+            return Err(wrong(from, "the lines of the translation that begins here are partly in a comment"));
+        }
         (from, to, block)
     } else {
-        let Some(end) = comment_end(module, start) else {
-            return Err(Fail::Wrong(line_of(start), 1, "the algorithm isn't in a `(* *)` comment".into()));
-        };
-        (end, end, format!("\n{block}"))
+        let line = module[closes..].find('\n').map_or(module.len(), |i| closes + i);
+        let rest = module[closes..line].trim();
+        if !rest.is_empty() && !rest.starts_with("\\*") {
+            return Err(wrong(closes, "text follows the `*)` of the algorithm's comment on its line"));
+        }
+        let end = closes + module[closes..line].trim_end_matches('\r').len();
+        (end, end, format!("{}{block}", if module.contains("\r\n") { "\r\n" } else { "\n" }))
     };
     Ok(format!("{}{block}{}", &module[..from], &module[to..]))
 }
@@ -1706,6 +1834,86 @@ mod tests {
             "--algorithm a variables x = 0; begin L: while TRUE do if x = 0 then goto L end if; M: skip end while end algorithm",
         );
         assert!(looping.contains("pc' = \"L\""), "{looping}");
+    }
+
+    fn refused(module: &str) -> String {
+        match translate(module) {
+            Err(Fail::Wrong(_, _, msg) | Fail::Unsupported(_, _, msg)) => msg,
+            said => panic!("{module}: {said:?}"),
+        }
+    }
+
+    const ONE: &str = "(* --algorithm a variables x = 0; begin A: x := 1; end algorithm *)";
+
+    /// Nothing that the module has outside the translation is replaced or commented out.
+    #[test]
+    fn what_would_be_lost_is_refused() {
+        let inside = format!("---- MODULE T ----\n\\* BEGIN TRANSLATION\nOld == 1\n{ONE}\n\\* END TRANSLATION\n====\n");
+        assert!(refused(&inside).contains("would be replaced"));
+        let hidden = format!("---- MODULE T ----\n{ONE}\n(*\n\\* BEGIN TRANSLATION\n*)\n\\* END TRANSLATION\n====\n");
+        assert!(refused(&hidden).contains("partly in a comment"));
+        for after in [" Keep == 41", " (* more", " (* more *)"] {
+            let module = format!("---- MODULE T ----\n{ONE}{after}\n====\n");
+            assert!(refused(&module).contains("text follows"), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_comment_after_the_algorithms_stays_on_its_line() {
+        for end in ["\n", "\r\n"] {
+            let module = format!("---- MODULE T ----{end}{ONE} \\* said{end}===={end}");
+            let out = translate(&module).expect("translate");
+            assert!(out.contains(&format!("*) \\* said{end}\\* BEGIN TRANSLATION{end}")), "{out}");
+            assert!(out.contains(&format!("\\* END TRANSLATION{end}====")), "{out}");
+        }
+    }
+
+    #[test]
+    fn pluscal_options_anywhere_are_refused() {
+        for module in [
+            format!("---- MODULE T ----\n(* PlusCal options (sf) *)\n{ONE}\n====\n"),
+            format!("---- MODULE T ----\n{ONE}\n\\* PlusCal options (wf)\n====\n"),
+            format!("---- MODULE T ----\n{ONE}\n====\n(* PlusCal\n options (wf) *)\n"),
+        ] {
+            assert!(refused(&module).contains("`PlusCal options`"), "{module}");
+        }
+    }
+
+    #[test]
+    fn a_semicolon_may_stand_before_else_and_or_in_the_c_syntax() {
+        for body in ["if (x = 0) x := 1; else x := 2", "if (x = 0) { x := 1 }; else { x := 2 }", "either x := 1; or x := 2"] {
+            translated(&format!("--algorithm a {{ variables x = 0; {{ A: {body}; }} }}"));
+        }
+        let two = translate(&module("--algorithm a { variables x = 0; { A: if (x = 0) x := 1;; else skip; } }"));
+        assert!(matches!(two, Err(Fail::Wrong(..))), "{two:?}");
+    }
+
+    #[test]
+    fn a_local_of_a_set_is_subscripted_with_the_value_of_a_single_process() {
+        let out = translated(
+            "--algorithm a variables x = 0; process p \\in {1, 2} variables y = 0; begin A: y := 1; end process \
+             process q = 3 variables z = y; begin B: y := z; C: x := y; end process end algorithm",
+        );
+        assert!(out.contains("y' = [y EXCEPT ![3] = z]"), "{out}");
+        assert!(out.contains("x' = y[3]"), "{out}");
+        assert!(out.contains("z = y\n"), "{out}");
+    }
+
+    #[test]
+    fn statements_nested_too_deep_are_refused() {
+        let deep = |n: usize| format!("--algorithm a {{ variables x = 0; {{ A: {}skip{} }} }}", "{".repeat(n), "}".repeat(n));
+        assert!(refused(&module(&deep(100_000))).contains("nest more than"));
+        let elsif = "elsif x = 0 then skip ".repeat(100_000);
+        let chain = format!("--algorithm a variables x = 0; begin A: if x = 0 then skip {elsif}end if; end algorithm");
+        assert!(refused(&module(&chain)).contains("nest more than"));
+        let mut macros = "macro m0() { skip }".to_owned();
+        for i in 1..=3 {
+            let call = format!("{}m{}(){}", "if (TRUE) { ".repeat(400), i - 1, " }".repeat(400));
+            macros.push_str(&format!(" macro m{i}() {{ {call} }}"));
+        }
+        let by_macro = format!("--algorithm a {{ variables x = 0; {macros} {{ A: m3() }} }}");
+        assert!(refused(&module(&by_macro)).contains("nest more than"));
+        translated(&deep(900));
     }
 
     #[test]

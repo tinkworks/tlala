@@ -101,3 +101,45 @@ fn what_cannot_be_translated_leaves_the_module_as_it_was() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
+
+#[test]
+fn an_algorithm_between_the_lines_of_a_translation_is_kept() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pluscal-kept");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let module = "---- MODULE T ----\n\\* BEGIN TRANSLATION\nOld == 1\n\
+                  (* --algorithm a variables x = 0; begin A: x := 1; end algorithm *)\n\\* END TRANSLATION\n====\n";
+    std::fs::write(dir.join("T.tla"), module).expect("write the module");
+    let out = tlala(&dir, &["translate", "T.tla"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(std::fs::read_to_string(dir.join("T.tla")).expect("read it"), module);
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// The file that is written is the one that a link leads to, with the permissions it had.
+#[cfg(unix)]
+#[test]
+fn writing_keeps_a_link_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pluscal-link");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("real")).expect("make the test directory");
+    let (real, link) = (dir.join("real/T.tla"), dir.join("T.tla"));
+    let module = "---- MODULE T ----\n(* --algorithm a variables x = 0; begin A: x := 1; end algorithm *)\n====\n";
+    std::fs::write(&real, module).expect("write the module");
+    let mode = |m| std::fs::set_permissions(&real, std::fs::Permissions::from_mode(m)).expect("set the mode");
+    std::os::unix::fs::symlink(&real, &link).expect("make the link");
+
+    mode(0o400);
+    let out = tlala(&dir, &["translate", "T.tla"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert_eq!(std::fs::read_to_string(&real).expect("read it"), module);
+
+    mode(0o600);
+    let out = tlala(&dir, &["translate", "T.tla"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(std::fs::symlink_metadata(&link).expect("the link").file_type().is_symlink());
+    assert!(std::fs::read_to_string(&real).expect("read it").contains("BEGIN TRANSLATION"));
+    assert_eq!(std::fs::metadata(&real).expect("the file").permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_dir(dir.join("real")).expect("list").count(), 1, "nothing is left beside it");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}

@@ -23,9 +23,8 @@ CONSTANTS Readers, Writers
              balance := balance - amount;
              tries := tries + 1;
              hist[tries] := balance
-           } else {
+           }; else
              tries := tries + 1;
-           };
     free:  release();
     again: if (tries < 2) goto enter;
   }
@@ -44,9 +43,10 @@ CONSTANTS Readers, Writers
   process (audit = 0)
     variables count = 0;
   {
-    look:+ either { await balance = 0; count := 1 }
+    look:+ either { await balance = 0; count := 1 };
            or { await balance > 0; count := 2 }
            or skip;
+    peek:  if (count = 1) count := 0; else count := 3;
     show:- print count
   }
 } *)

@@ -1,7 +1,7 @@
 config	exit	verdict	generated	distinct	trace
-Bank.cfg	13	temporal property			23
+Bank.cfg	13	temporal property			24
 Bank.locked.cfg	12	invariant Locked			2
-Bank.safe.cfg	0	pass	63080	18944	0
+Bank.safe.cfg	0	pass	74414	21316	0
 Line.assert.cfg	14	assert			5
 Line.cfg	0	pass	238	145	0
 Line.deadlock.cfg	11	deadlock			14
