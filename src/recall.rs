@@ -263,8 +263,10 @@ enum What {
 enum Twig {
     /// Not met yet.
     Bud,
-    /// The number of the place to read next.
-    Read(u32),
+    /// The number of the place to read next, and the first value that was met there with the node after it. The nodes after
+    /// other values are in the [`Edges`]. Most nodes have no others, and the nodes of a way are made one after the other: going
+    /// down it again reads memory that lies together.
+    Read(u32, Val, u32),
     /// The steps there are, as a range of [`Memory::steps`]. A condition that holds has none.
     Leaf(u32, u32),
 }
@@ -585,7 +587,7 @@ struct Limits {
     live: u32,
     /// An action, a condition or a [`Whole`] after this many.
     piece: u32,
-    /// The most that is remembered, in edges.
+    /// The most that is remembered, in nodes.
     most: usize,
     /// How many rows made by changes are kept.
     made: usize,
@@ -948,10 +950,10 @@ impl Memory {
             match self.twigs[node as usize] {
                 Twig::Bud => return None,
                 Twig::Leaf(from, to) => return Some((from, to)),
-                Twig::Read(spot) => {
+                Twig::Read(spot, first, to) => {
                     self.walked = self.walked.wrapping_add(1);
                     let v = self.value(vals, w, spot);
-                    node = self.edges.get(node, v)?;
+                    node = if v == first { to } else { self.edges.get(node, v)? };
                 }
             }
         }
@@ -963,10 +965,10 @@ impl Memory {
             match self.twigs[node as usize] {
                 Twig::Bud => return None,
                 Twig::Leaf(from, to) => return Some((from, to)),
-                Twig::Read(spot) => {
+                Twig::Read(spot, first, to) => {
                     let v = self.value(vals, w, spot);
                     self.way.push((spot, v));
-                    node = self.edges.get(node, v)?;
+                    node = if v == first { to } else { self.edges.get(node, v)? };
                 }
             }
         }
@@ -991,8 +993,11 @@ impl Memory {
         for i in from..self.way.len() {
             let (spot, v) = self.way[i];
             match self.twigs[node as usize] {
-                Twig::Bud => self.twigs[node as usize] = Twig::Read(spot),
-                Twig::Read(s) if s == spot => {}
+                Twig::Bud => {
+                    let to = self.bud();
+                    self.twigs[node as usize] = Twig::Read(spot, v, to);
+                }
+                Twig::Read(s, ..) if s == spot => {}
                 _ => {
                     debug_assert!(false, "after the same values, another place is read");
                     return false;
@@ -1008,9 +1013,17 @@ impl Memory {
         true
     }
 
-    /// The node after `node` for the value `v`, which may be new.
+    /// The node after `node` for the value `v`, if it was met there.
+    fn after(&self, node: u32, v: Val) -> Option<u32> {
+        match self.twigs[node as usize] {
+            Twig::Read(_, first, to) if first == v => Some(to),
+            _ => self.edges.get(node, v),
+        }
+    }
+
+    /// The same, or a new one.
     fn child(&mut self, node: u32, v: Val) -> u32 {
-        if let Some(n) = self.edges.get(node, v) {
+        if let Some(n) = self.after(node, v) {
             return n;
         }
         let new = self.bud();
@@ -1130,12 +1143,12 @@ impl Memory {
             match self.twigs[self.actions[i as usize].root as usize] {
                 // What goes through a variable's elements is looked up on its own: by element, if whole values of it
                 // are seldom met again.
-                Twig::Read(place)
+                Twig::Read(place, ..)
                     if self.actions[i as usize].by.as_ref().is_some_and(|by| self.spots[place as usize].place.is_all_of(by.var)) =>
                 {
                     self.always.push(i);
                 }
-                Twig::Read(place) => {
+                Twig::Read(place, ..) => {
                     if let Some(g) = self.groups.iter_mut().find(|g| g.place == place) {
                         g.pieces.push(i);
                     } else {
@@ -1162,10 +1175,10 @@ impl Memory {
         for k in 0..self.groups[group].pieces.len() {
             let i = self.groups[group].pieces[k];
             let root = self.actions[i as usize].root;
-            if self.edges.get(root, v).is_none() {
+            if self.after(root, v).is_none() {
                 self.work_out(p, w, i)?;
             }
-            match self.edges.get(root, v) {
+            match self.after(root, v) {
                 Some(node) if matches!(self.twigs[node as usize], Twig::Leaf(a, b) if a == b) => {}
                 Some(node) => pieces.push((i, node)),
                 None => pieces.push((i, root)),
@@ -1209,7 +1222,7 @@ impl Memory {
 
     /// Gives `found` each step from the worker's state, which is `here` in the store.
     pub(crate) fn steps(&mut self, p: &Program, w: &mut Worker, here: &mut Here, found: &mut Take) -> Out<()> {
-        if self.edges.len + self.rows.len() + self.steps.len() > limit::most() {
+        if self.twigs.len() + self.rows.len() + self.steps.len() > limit::most() {
             self.forget();
         }
         self.another();
@@ -1575,7 +1588,7 @@ impl Memory {
 
     /// Notes in `row` which of the literals that `which` accepts hold in the worker's state and next state.
     pub(crate) fn ask(&mut self, p: &Program, w: &mut Worker, which: &dyn Fn(usize) -> bool, changed: u128, row: &mut [u64]) -> Out<()> {
-        if self.edges.len > limit::most() {
+        if self.twigs.len() > limit::most() {
             self.forget();
         }
         self.another();
@@ -2282,6 +2295,26 @@ pub(crate) mod tests {
         notes.forget_reads();
         notes.read(7, false, Part::Whole, TRUE);
         assert_eq!(notes.reads.len(), 1);
+    }
+
+    /// The first way through a tree is in its nodes, and only where another one leaves it is there an edge.
+    #[test]
+    fn the_first_way_needs_no_edges() {
+        let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
+        let p = load(&dir.join("JobLease.tla"), &dir.join("JobLease.cfg"));
+        let mut memory = Memory::new(&p, &mut Worker::new(&p), p.next, &vec![0; p.vars.len()]);
+        let root = memory.bud();
+        let ways = [[TRUE, TRUE, TRUE], [TRUE, FALSE, TRUE], [FALSE, TRUE, TRUE], [TRUE, TRUE, FALSE]];
+        for (leaf, way) in (0..).zip(ways) {
+            memory.way = (0..).zip(way).collect();
+            assert!(memory.learn(0, root, (leaf, leaf + 1)));
+            assert_eq!(memory.edges.len, leaf as usize, "one edge for each way but the first");
+        }
+        for (leaf, way) in (0..).zip(ways) {
+            let end = way.iter().try_fold(root, |node, &v| memory.after(node, v)).expect("a way that was learned");
+            assert_eq!(memory.twigs[end as usize], Twig::Leaf(leaf, leaf + 1));
+        }
+        assert_eq!(memory.after(root, UNSET), None);
     }
 
     /// Choices that only checks follow are remembered way by way: a tick, and three things that each process does. Not
