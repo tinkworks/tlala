@@ -1962,7 +1962,9 @@ impl<'p> Reach<'p> {
             return;
         }
         match self.p.nodes[n as usize].op {
-            Op::Var(v) => self.vars.add(v),
+            Op::Var(v) if self.has(v) => self.vars.add(v),
+            // An instance's, in the state between the actions of a `\cdot`.
+            Op::Var(_) => self.unsteady = true,
             // What is read of a next value inside an action may be the variable's own.
             Op::Prime(v) => {
                 if self.has(v) {
@@ -1977,7 +1979,7 @@ impl<'p> Reach<'p> {
             }
             Op::Passed => self.passed(),
             Op::Lib(l) if !l.is_steady() => self.unsteady = true,
-            Op::Enabled(a) => self.act(a),
+            Op::Enabled(a) | Op::Composed(a) => self.act(a),
             _ => {}
         }
         for &k in self.p.kids(n) {

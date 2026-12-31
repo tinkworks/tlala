@@ -61,6 +61,33 @@ Loops.view.cfg	0	pass	5	0
 Loops.viewends.cfg	0	pass	5	0
 Loops.viewfour.cfg	13	temporal property		4
 Loops.viewtired.cfg	13	temporal property		4
+Middle.after.cfg	0	pass	3	0
+Middle.again.cfg	0	pass	2	0
+Middle.asks.cfg	75	error		1
+Middle.before.cfg	0	pass	2	0
+Middle.both.cfg	0	pass	4	0
+Middle.can.cfg	12	invariant Can		2
+Middle.canin.cfg	0	pass	8	0
+Middle.cannot.cfg	12	invariant CanNot		1
+Middle.cfg	0	pass	4	0
+Middle.constraint.cfg	0	pass	8	0
+Middle.fair.cfg	13	temporal property		5
+Middle.function.cfg	0	pass	6	0
+Middle.given.cfg	0	pass	2	0
+Middle.inside.cfg	0	pass	15	0
+Middle.let.cfg	0	pass	2	0
+Middle.level.cfg	0	pass	2	0
+Middle.levels.cfg	0	pass	2	0
+Middle.little.cfg	0	pass	2	0
+Middle.local.cfg	0	pass	8	0
+Middle.nosteps.cfg	13	action property IsTwo		2
+Middle.not.cfg	0	pass	8	0
+Middle.one.cfg	0	pass	8	0
+Middle.operators.cfg	0	pass	8	0
+Middle.steps.cfg	0	pass	4	0
+Middle.times.cfg	0	pass	8	0
+Middle.turned.cfg	0	pass	15	0
+Middle.unfair.cfg	13	temporal property		2
 Paths.cfg	0	pass	512	0
 Paths.joined.cfg	12	invariant Connected		2
 Paths.missing.cfg	255	error		2

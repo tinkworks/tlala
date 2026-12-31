@@ -262,7 +262,7 @@ impl Simulation<'_> {
     fn behavior(&self, w: &mut Worker, random: &mut Random, me: usize, states: &mut Vec<Vec<Val>>) -> Result<bool, End> {
         let p = self.p;
         let mut state = self.initial[random.below(self.initial.len())].clone();
-        w.level = Some(1);
+        w.level = 1;
         w.state.clone_from(&state);
         let mut in_model = broken(p, w, &p.constraints)?.is_none();
         for depth in 1..=self.options.depth {
@@ -271,7 +271,7 @@ impl Simulation<'_> {
             }
             states.push(state.clone());
             let Some((next, choices)) = self.next.as_ref().filter(|_| in_model) else { break };
-            w.level = Some(depth);
+            w.level = depth;
             let mut steps = self.steps(w, random, (*next, choices), &state)?;
             if steps.is_empty() {
                 if self.options.deadlock {
