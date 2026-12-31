@@ -100,6 +100,31 @@ impl Keys {
     fn place(&self, tag: u64) -> usize {
         (tag >> 32) as usize & (self.all.len() - 1)
     }
+
+    /// Whether so many keys leave enough places free: half of them.
+    fn has_room(&self, need: u64) -> bool {
+        need * 2 <= self.all.len() as u64
+    }
+
+    /// Makes the table twice as large where it is: another one beside it would take half as much memory again.
+    fn double(&mut self) {
+        let before = self.all.len();
+        // From a free place on, no key was pushed on by one that is before it here.
+        let Some(free) = self.all.iter_mut().position(|slot| *slot.get_mut() == 0) else { return };
+        self.all.resize_with(before * 2, || AtomicU64::new(0));
+        // Each key goes to the first free place from its own. Those before it did too, so that is no later than where it was,
+        // or than the same place in the new half, and no place that keys were pushed over is freed after them.
+        for at in (free..before).chain(0..free) {
+            let is = std::mem::take(self.all[at].get_mut());
+            if is != 0 {
+                let mut to = self.place(is);
+                while *self.all[to].get_mut() != 0 {
+                    to = (to + 1) & (before * 2 - 1);
+                }
+                *self.all[to].get_mut() = is;
+            }
+        }
+    }
 }
 
 fn tag(key: &Key, view: Option<Val>) -> u64 {
@@ -306,7 +331,7 @@ impl States {
         let need = self.taken.fetch_add(more as u64, Ordering::Relaxed) + more as u64;
         loop {
             let keys = self.keys.read().unwrap_or_else(PoisonError::into_inner);
-            if need * 2 <= keys.all.len() as u64 {
+            if keys.has_room(need) {
                 return keys;
             }
             drop(keys);
@@ -322,38 +347,23 @@ impl States {
     #[cold]
     fn grow(&self, need: u64) {
         let mut old = self.keys.write().unwrap_or_else(PoisonError::into_inner);
-        let mut size = old.all.len();
-        if need * 2 <= size as u64 {
-            return;
+        while !old.has_room(need) {
+            old.double();
         }
-        while (size as u64) < need * 4 {
-            size *= 2;
-        }
-        let new = Keys::new(size);
-        for slot in &old.all {
-            let is = slot.load(Ordering::Relaxed);
-            if is != 0 {
-                let mut at = new.place(is);
-                while new.all[at].load(Ordering::Relaxed) != 0 {
-                    at = (at + 1) & (size - 1);
-                }
-                new.all[at].store(is, Ordering::Relaxed);
-            }
-        }
-        *old = new;
     }
 
-    /// Reads what [`States::add`] will for these keys, all at once: the processor fetches many from memory
-    /// at a time, where one after the other would wait for each.
-    pub(crate) fn touch(&self, keys: &Keys, all: &[Key]) -> u32 {
+    /// Reads what [`States::add_tagged`] will for these keys, all at once: the processor fetches many from memory
+    /// at a time, where one after the other would wait for each. Their tags are put in `tags`.
+    pub(crate) fn touch(&self, keys: &Keys, all: &[Key], tags: &mut Vec<u64>) -> u32 {
         let mut seen = 0;
-        for key in all {
+        tags.clear();
+        tags.extend(all.iter().map(|key| tag(key, None)));
+        for &tag in &*tags {
             #[expect(clippy::cast_possible_truncation, reason = "it is only read")]
-            let is = keys.all[keys.place(tag(key, None))].load(Ordering::Relaxed) as u32;
+            let is = keys.all[keys.place(tag)].load(Ordering::Relaxed) as u32;
             seen ^= is;
         }
-        for key in all {
-            let tag = tag(key, None);
+        for &tag in &*tags {
             let is = keys.all[keys.place(tag)].load(Ordering::Acquire);
             if is & !SOON == tag && is & SOON != SOON && is != 0 {
                 seen ^= self.all.get(small((is & SOON) as usize - 1))[0];
@@ -364,9 +374,20 @@ impl States {
 
     /// Adds the state with this key, which was reached from the state `from`: its number, and whether it is
     /// new. With a `view`, two states are the same when that is.
+    pub(crate) fn add(&self, keys: &Keys, key: Key, from: u32, view: Option<Val>, block: Option<&mut Block>) -> (u32, bool) {
+        self.add_tagged(keys, (key, tag(&key, view)), from, view, block)
+    }
+
+    /// The same for a key with its tag, which [`States::touch`] gives for one without a `view`.
     #[expect(clippy::many_single_char_names, reason = "the four parts of a key")]
-    pub(crate) fn add(&self, keys: &Keys, key: Key, from: u32, view: Option<Val>, mut block: Option<&mut Block>) -> (u32, bool) {
-        let tag = tag(&key, view);
+    pub(crate) fn add_tagged(
+        &self,
+        keys: &Keys,
+        (key, tag): (Key, u64),
+        from: u32,
+        view: Option<Val>,
+        mut block: Option<&mut Block>,
+    ) -> (u32, bool) {
         let mut at = keys.place(tag);
         loop {
             let slot = &keys.all[at];
@@ -628,6 +649,40 @@ mod tests {
         assert_eq!((s.len(), s.count()), (FIRST + 1, 3));
         assert_eq!((0..s.len()).filter(|&n| !s.hole(n)).collect::<Vec<_>>(), [0, 1, FIRST]);
         assert_eq!((a.taken, b.taken), (vec![(0, 2)], vec![(FIRST, FIRST + 1)]));
+    }
+
+    /// A table that is made larger where it is has each key once, and each is found from its own place on, also those that
+    /// were pushed on around the end of it.
+    #[test]
+    fn a_table_that_grows_in_place_keeps_every_key() {
+        for size in [4, 8, 64, 512] {
+            for seed in 0..200 {
+                let mut keys = Keys::new(size);
+                // Half of the places are taken, for some seeds by keys that all want to be near the end.
+                let near = if seed % 2 == 0 { 0 } else { size as u64 - 2 };
+                let key = |n: u32| hash(seed, [n]) & !SOON | (near << 32) | u64::from(n + 1);
+                let mut all: Vec<u64> = (0..small(size / 2)).map(key).collect();
+                for _ in 0..3 {
+                    for &key in &all {
+                        let mut at = keys.place(key);
+                        loop {
+                            let slot = keys.all[at].get_mut();
+                            if *slot == 0 || *slot == key {
+                                *slot = key;
+                                break;
+                            }
+                            at = (at + 1) & (keys.all.len() - 1);
+                        }
+                    }
+                    let mut there: Vec<u64> = keys.all.iter().map(|s| s.load(Ordering::Relaxed)).filter(|&s| s != 0).collect();
+                    there.sort_unstable();
+                    all.sort_unstable();
+                    // One that wasn't found would be there twice.
+                    assert_eq!(there, all, "{size} places, seed {seed}");
+                    keys.double();
+                }
+            }
+        }
     }
 
     /// Threads that add the same states at once, while the table grows under them, agree on the numbers,

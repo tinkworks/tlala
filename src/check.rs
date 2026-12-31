@@ -85,6 +85,8 @@ struct Batch {
     steps: Vec<Step>,
     /// The keys of the states the steps lead to.
     keys: Vec<Key>,
+    /// Their tags in the table of states.
+    tags: Vec<u64>,
     /// The values of those that something is asked of before they are looked up, one after the other.
     vals: Vec<Val>,
     /// Steps to new states, and the numbers of these.
@@ -762,7 +764,7 @@ impl Search<'_> {
         let vars = self.p.vars.len();
         let matters = memory.matters(&[Kind::Invariant]);
         let keys = self.states.room(batch.keys.len());
-        std::hint::black_box(self.states.touch(&keys, &batch.keys));
+        std::hint::black_box(self.states.touch(&keys, &batch.keys, &mut batch.tags));
         let mut known = 0;
         let mut path = Path::default();
         for f in 0..batch.from.len() {
@@ -772,7 +774,11 @@ impl Search<'_> {
             for i in first..last {
                 let step = &batch.steps[i];
                 let (at, new) = if step.in_model {
-                    let (at, new) = self.states.add(&keys, batch.keys[i], n, step.view, Some(&mut batch.block));
+                    let (key, block) = (batch.keys[i], Some(&mut batch.block));
+                    let (at, new) = match step.view {
+                        None => self.states.add_tagged(&keys, (key, batch.tags[i]), n, None, block),
+                        view => self.states.add(&keys, key, n, view, block),
+                    };
                     if self.steps.is_some() {
                         steps.to.push(at);
                     }
