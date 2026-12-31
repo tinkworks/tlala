@@ -841,6 +841,31 @@ fn a_counterexample_takes_the_nearest_loop() {
     }
 }
 
+/// Staying in a state for ever is fair where no fair action can be taken, though that state is in a loop too: here in
+/// the first state, and with `Leaves` in the second.
+#[test]
+fn a_counterexample_stays_in_a_state_if_that_is_shorter() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nStart == x = 0 /\\ x' = 1\nLeave == x = 1 /\\ x' = 2\n\
+        Go == x > 1 /\\ x' = (x + 1) % 5\nNext == Start \\/ Leave \\/ Go\nSpec == Init /\\ [][Next]_x /\\ WF_x(Go)\n\
+        Leaves == Spec /\\ WF_x(Start)\nEnds == <>(x = 9)\n====\n";
+    for (name, lines) in [("Spec", 2), ("Leaves", 3)] {
+        let said = same_by_any_threads(&format!("stays-{name}"), spec, &format!("SPECIFICATION {name}\nPROPERTY Ends\n"));
+        assert!(said.contains("Error: Temporal property Ends is violated.") && shown(&said) == lines, "{name}: {said}");
+        assert!(said.contains(&format!("State {lines}: Stuttering")), "{name}: {said}");
+    }
+}
+
+/// A loop needn't take a fair action that can't be taken in it: here `Down`, which only 2 has, a state that the loop
+/// could go through too.
+#[test]
+fn a_counterexample_leaves_out_what_its_loop_need_not_do() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nUp == x = 0 /\\ x' = 1\n\
+        Turn == \\/ x = 0 /\\ x' = 2\n        \\/ x = 1 /\\ x' = 0\nDown == x = 2 /\\ x' \\in {0, 1}\nNext == Up \\/ Turn \\/ Down\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Up) /\\ WF_x(Turn) /\\ SF_x(Down)\nEnds == <>(x = 9)\n====\n";
+    let said = same_by_any_threads("leaves-out", spec, "SPECIFICATION Spec\nPROPERTY Ends\n");
+    assert!(said.contains("Back to state 1.") && shown(&said) == 2, "{said}");
+}
+
 /// Two invariants break in the same level, in states that different threads come to: the one that the config
 /// lists first is named, and the counts are the same, whatever the threads did. TLC with one worker names
 /// the one it comes to first, `Early`, and with several either.

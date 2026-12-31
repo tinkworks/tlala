@@ -592,7 +592,8 @@ It does not translate Rust into TLA+, and it is not a proof assistant: for proof
 On the 120 configs of the specs in eight tinkworks repositories, tlala gives TLC 1.7.4's verdict and exit code on all,
 with the same number of distinct states on the 57 that pass and the same counterexample length on the 62 safety
 violations. On 76 broken versions of the specs it gives TLC's verdict and exit code on all 76. Where a temporal property
-is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Where several
+is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state, or stays in a state for
+ever where that is fair and shorter. That is not always the shortest there is, so it can be longer than TLC's too: on no config in `tests/` that is searched in full is it. Where several
 things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
