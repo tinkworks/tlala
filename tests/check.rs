@@ -57,6 +57,19 @@ fn shown(said: &str) -> usize {
     said.lines().filter(|l| l.starts_with("State ")).count()
 }
 
+/// Where an unnamed `INSTANCE` in a nested module has a name that is around it, the module doesn't have it for others:
+/// TLC 1.7.4 says `Unknown operator`.
+#[test]
+fn a_nested_module_has_no_definition_of_what_is_around_it() {
+    let spec = "---- MODULE T ----\nVARIABLE x\nTwo == 5\n---- MODULE Nested ----\nINSTANCE Inner\n====\nN == INSTANCE Nested\n\
+                Init == x = N!Two\nNext == UNCHANGED x\n====\n";
+    let inner = ("Inner", "---- MODULE Inner ----\nTwo == 2\n====\n");
+    let out = check_texts("around", spec, "INIT Init\nNEXT Next\n", &[inner]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("the module of `N` has no `Two`"), "{said}");
+}
+
 /// How much of the check is done, on levels large enough for several threads: with each `--workers` as with one, as only
 /// one works then. What reads only the level or the time still has them all.
 #[test]

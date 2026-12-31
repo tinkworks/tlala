@@ -345,6 +345,8 @@ struct Compiler<'t> {
     constants: HashMap<Key, (Op, u32)>,
     /// The context of each standard module.
     standard: HashMap<&'t str, usize>,
+    /// The names that are there where a nested module starts, by its tree and number.
+    before: HashMap<(usize, u32), HashSet<&'t str>>,
     /// The definitions that each module sees, by its tree and number.
     known: HashMap<(usize, u32), Rc<HashMap<&'t str, Known<'t>>>>,
     /// What the config has in place of a definition: a line that names no module.
@@ -515,6 +517,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         step_funcs: HashMap::new(),
         constants: HashMap::new(),
         standard: HashMap::new(),
+        before: HashMap::new(),
         known: HashMap::new(),
         replaced: HashMap::new(),
         rewritten: HashMap::new(),
@@ -986,7 +989,7 @@ impl<'t> Compiler<'t> {
             if is(module, other) {
                 return wrong(&format!("and another line has something in place of `{other}`"));
             }
-            let Some(by) = self.ctxs[root].get(other.as_str()).filter(|n| n.of != Of::Around).cloned() else {
+            let Some(by) = self.ctxs[root].get(other.as_str()).filter(|n| !n.of.is_around()).cloned() else {
                 return wrong("and the spec's module has nothing of that name");
             };
             let takes = match self.written(other) {
@@ -1261,7 +1264,7 @@ impl<'t> Compiler<'t> {
                     let under = old.under.as_ref().map_or_else(|| b.clone(), |a| self.merged(a, b));
                     entry = Entry { under: Some(under), ..old.clone() };
                 }
-                _ if old.of != Of::Around => return,
+                _ if !old.of.is_around() => return,
                 _ => {}
             }
         }
@@ -1365,6 +1368,9 @@ impl<'t> Compiler<'t> {
                 self.put(ctx, name, Entry::instances(parts));
                 continue;
             }
+            if self.ctxs[ctx].get(name).is_some_and(|old| old.of == Of::Kept) {
+                continue;
+            }
             let named = match known.get(name).map(|k| k.id) {
                 Some(id @ Which::Copy(..)) => {
                     let copy = self.define(id, named.plain, of);
@@ -1406,14 +1412,8 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let m = &t[module];
         self.ours.extend(self.sources[tree].own.then_some(ctx));
-        // A nested module sees what is around it.
         if module != t.main_module() {
-            let outer = match with {
-                Some(w) if w.scope.tree == tree => w.scope.ctx,
-                _ => self.module_ctx(tree, t.main_module())?,
-            };
-            let around: Vec<_> = self.ctxs[outer].iter().map(|(&n, b)| (n, b.around())).collect();
-            self.ctxs[ctx].extend(around);
+            self.see_around(ctx, tree, module, with)?;
         }
         for &extended in &m.extends {
             self.at = (crate::lexer::small(tree), extended.from);
@@ -1500,10 +1500,35 @@ impl<'t> Compiler<'t> {
                         self.fact(ctx, tree, t.text(name), e);
                     }
                 }
+                Unit::Module(inner) => self.note_before(ctx, tree, *inner),
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Gives `ctx`, of a nested module, what is around it.
+    fn see_around(&mut self, ctx: usize, tree: usize, module: ModuleId, with: Option<&Instanced<'t>>) -> Out<()> {
+        let outer = match with {
+            Some(w) if w.scope.tree == tree => w.scope.ctx,
+            _ => self.module_ctx(tree, self.tree(tree).main_module())?,
+        };
+        let before = self.before.get(&(tree, module.number().get()));
+        let around = self.ctxs[outer].iter().map(|(&n, b)| {
+            let of = if before.is_some_and(|all| all.contains(n)) { Of::Kept } else { Of::Around };
+            (n, Entry { of, ..b.around() })
+        });
+        let around: Vec<_> = around.collect();
+        self.ctxs[ctx].extend(around);
+        Ok(())
+    }
+
+    /// Notes what `ctx` has where the module `inner` starts: not what is around it and only named after it, nor an
+    /// instance that an unnamed one has from its module, as a definition takes the place of that.
+    fn note_before(&mut self, ctx: usize, tree: usize, inner: ModuleId) {
+        let stays = |e: &Entry<'t>| e.of != Of::Around && !matches!(e.own, Bind::Instance(_));
+        let there = self.ctxs[ctx].iter().filter(|(_, e)| stays(e)).map(|(&n, _)| n).collect();
+        self.before.insert((tree, inner.number().get()), there);
     }
 
     /// Names what an assumption or a theorem says.
@@ -5016,6 +5041,14 @@ enum Of {
     Local,
     /// It is of the module around this one.
     Around,
+    /// The same, and that module had it where this one starts: an unnamed instance here doesn't take its place.
+    Kept,
+}
+
+impl Of {
+    fn is_around(self) -> bool {
+        matches!(self, Of::Around | Of::Kept)
+    }
 }
 
 /// Which definition it is, whatever the module that uses it. TLC tells them apart so, not by their names.
