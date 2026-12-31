@@ -63,6 +63,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A spec that sets a register, changes files or asks
   how much is done (`recall::is_in_order`) is searched on one, in TLC's order. A state is kept
   whole, in rows it shares with others, never as a fingerprint.
+- `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
+  how TLC takes `Next` apart, and `nest_steps` the order of a step's choices. After a change to either, or to how `Next` is compiled, `tests/checks/simulate.tsv`
+  must still hold; a new row there is a config and its first five columns.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
 - `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.

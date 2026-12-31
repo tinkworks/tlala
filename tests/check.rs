@@ -386,6 +386,29 @@ fn a_counterexample_writes_nothing_more() {
     assert_eq!(left, [("f".to_owned(), b"0\n1\n".to_vec())]);
 }
 
+/// A simulation writes and runs what its behaviors do, one worker after the other, and nothing more for the steps it shows.
+#[test]
+fn a_simulation_writes_what_its_behaviors_do() {
+    let config = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n";
+    let simulated = ["--simulate", "20", "--seed", "1", "--workers", "4"];
+    let (out, left) = leaves("simulated", ("T", WRITES), config, &simulated);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n2\n".repeat(4 * 20))]);
+    let (out, left) = leaves("simulated", ("T", WRITES), &format!("{config}INVARIANT Below\n"), &["--simulate", "20"]);
+    assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+    assert!(text(&out).contains("State 3: <Next>"), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n".to_vec())]);
+    // A program is run only if the command line says so here too.
+    let config = format!("{config}INVARIANT Run\n");
+    let (out, left) = leaves("simulated", ("T", WRITES), &config, &simulated);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("may do so only with `--allow-exec`"), "{}", text(&out));
+    assert!(left.is_empty(), "{left:?}");
+    let (out, left) = leaves("simulated", ("T", WRITES), &config, &["--simulate", "2", "--allow-exec"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["f", "ran"]);
+}
+
 /// What TLC asks more often than it says, or in an order that it doesn't say.
 #[test]
 fn files_where_the_order_is_not_said_are_refused() {
@@ -658,6 +681,116 @@ fn all_have_tlcs_answers(folder: &Path) {
         .expect("list the checks")
         .filter(|f| f.as_ref().is_ok_and(|f| f.path().extension().is_some_and(|e| e == "cfg")));
     assert_eq!(seen, configs.count(), "each config has a line in expected.tsv");
+}
+
+/// How many states a behavior has, but for those that are like the one before, which TLC leaves out.
+fn moves(said: &str) -> usize {
+    let states: Vec<Vec<&str>> = said.split("State ").skip(1).map(|s| s.lines().skip(1).take_while(|l| !l.is_empty()).collect()).collect();
+    states.len() - states.windows(2).filter(|two| two[0] == two[1]).count()
+}
+
+/// Random behaviors with TLC's seeds: as many states are generated, and what is wrong is found after as many steps.
+#[test]
+fn simulations_have_tlcs_answers() {
+    let table = std::fs::read_to_string(checks().join("simulate.tsv")).expect("read the answers");
+    for line in table.lines().skip(1) {
+        let row: Vec<&str> = line.split('\t').collect();
+        let [config, behaviors, depth, seed, workers, exit, verdict, length, generated] = row[..] else { panic!("{line}") };
+        let config = checks().join(config);
+        let name = config.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()).expect("a name");
+        let more = ["--simulate", behaviors, "--depth", depth, "--seed", seed, "--workers", workers];
+        let out = check(&config.with_file_name(format!("{name}.tla")), &config, &more);
+        let said = text(&out);
+        let found = match verdict {
+            "pass" => {
+                said.contains("No error has been found") && said.replace(',', "").contains(&format!("\n{generated} states generated"))
+            }
+            "deadlock" => said.contains("Deadlock reached") && moves(&said).to_string() == length,
+            // Of several ways to break it, TLC shows one that needn't be the nearest.
+            "temporal property" => said.contains("Error: Temporal property"),
+            _ => {
+                said.to_lowercase().contains(&format!("error: {} is violated", verdict.to_lowercase()))
+                    && moves(&said).to_string() == length
+            }
+        };
+        assert!(found && out.status.code().map(|c| c.to_string()).as_deref() == Some(exit), "{line}, but tlala says: {said}");
+    }
+    assert!(table.lines().count() > 60);
+}
+
+/// Runs a simulation of a module and its config in a folder of the test's own.
+fn simulate_text(test: &str, spec: &str, config: &str, more: &[&str]) -> Output {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("simulate-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    std::fs::write(&tla, format!("---- MODULE T ----\nEXTENDS Naturals, TLC\n{spec}====\n")).expect("write the spec");
+    std::fs::write(&cfg, config).expect("write the config");
+    let out = check(&tla, &cfg, more);
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    out
+}
+
+const COUNTS: &str = "VARIABLE x\nInit == x = 0\nNext == (x < 6 /\\ x' = x + 1) \\/ (x = 6 /\\ x' = 3)\n\
+                      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\n";
+
+/// Where a simulation answers other than TLC 1.7.4's, on purpose, and what it can't answer.
+#[test]
+fn what_a_simulation_says_otherwise_is_as_the_readme_says() {
+    for (test, more, config, code, says) in [
+        // TLC asks of each state what holds in the one before it, and finds this violated. Newer ones don't.
+        ("settles", "P == <>[](x > 2)\n", "PROPERTY P\n", 0, "Checked 1 temporal property."),
+        ("first", "P == x = 1\n", "PROPERTY P\n", 13, "Property P is violated by the initial state"),
+        // To TLC all states are one with this.
+        ("view", "V == 0 * x\nP == []<>(x = 0)\n", "VIEW V\nPROPERTY P\n", 13, "Temporal property P is violated"),
+        ("exit", "Q == x < 3 \\/ TLCSet(\"exit\", TRUE)\n", "INVARIANT Q\n", 0, "Simulation stopped by TLCSet(\"exit\", TRUE)"),
+        ("mode", "I == TLCGet(\"config\").mode = \"simulate\"\n", "INVARIANT I\n", 0, "Checked 1 invariant."),
+        ("time", "I == TLCGet(\"duration\") < 1000\n", "INVARIANT I\n", 0, "Checked 1 invariant."),
+        ("counts", "I == TLCGet(\"distinct\") > 0\n", "INVARIANT I\n", 5, "it is about a search of all states"),
+        ("asked", "P == []<>(TLCGet(\"level\") > 0)\n", "PROPERTY P\n", 5, "can't be checked in a simulation"),
+        ("post", "P == FALSE\n", "POSTCONDITION P\n", 0, "note: `P` isn't checked"),
+    ] {
+        let config = format!("SPECIFICATION Spec\n{config}");
+        let out = simulate_text(test, &format!("{COUNTS}{more}"), &config, &["--simulate", "5", "--depth", "20", "--seed", "1"]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{test}: {said}");
+        assert!(said.contains(says), "{test}: {said}");
+    }
+    for (test, spec, config, says) in [
+        ("nothing", "VARIABLE x\nInit == x \\in {}\nNext == x' = x\n", "INIT Init\nNEXT Next\n", "there is no initial state"),
+        ("nobehavior", "ASSUME 1 = 1\n", "", "names no behavior to simulate"),
+    ] {
+        let out = simulate_text(test, spec, config, &["--simulate", "5"]);
+        assert_eq!(out.status.code(), Some(5), "{test}: {}", text(&out));
+        assert!(text(&out).contains(says), "{test}: {}", text(&out));
+    }
+}
+
+/// What it says to run again gives the same behavior, whichever of its threads is quicker.
+#[test]
+fn a_simulation_can_be_done_again() {
+    let (spec, config) = (checks().join("Drawn.tla"), checks().join("Drawn.unlike.cfg"));
+    let behavior = |more: &[&str]| {
+        let out = check(&spec, &config, more);
+        assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+        let said = text(&out);
+        let again = said.lines().find_map(|l| l.strip_prefix("The same again: ")).expect("how to do it again").to_owned();
+        (said.split(" states generated").next().and_then(|s| s.rsplit_once('\n')).expect("a behavior").0.to_owned(), again)
+    };
+    for workers in ["1", "4"] {
+        let (first, again) = behavior(&["--simulate", "50", "--workers", workers]);
+        let again: Vec<&str> = again.split(' ').collect();
+        for _ in 0..3 {
+            assert_eq!(behavior(&again).0, first, "{again:?}");
+        }
+    }
+}
+
+#[test]
+fn a_depth_or_a_seed_is_only_for_a_simulation() {
+    let (spec, config) = (checks().join("Drawn.tla"), checks().join("Drawn.ways.cfg"));
+    for more in [&["--depth", "5"][..], &["--seed", "5"], &["--simulate", "0"], &["--simulate", "5", "--depth", "0"]] {
+        assert_eq!(check(&spec, &config, more).status.code(), Some(2), "{more:?}");
+    }
 }
 
 /// A name that is used twice is refused where TLC refuses it, as a syntax error, and taken where TLC takes it.

@@ -1218,6 +1218,23 @@ pub(crate) fn reads_progress(p: &Program) -> bool {
     !p.temporal.is_empty() && p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).any(|t| reads(p, t))
 }
 
+/// Refuses `TLCGet` in what a simulation asks of the states of a behavior: it says how far a search is.
+pub(crate) fn asks_the_search(p: &Program) -> Out<()> {
+    fn asks(p: &Program, t: &Temporal) -> bool {
+        match t {
+            Temporal::Holds(root, _) => recall::uses_get(p, *root),
+            Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => asks(p, t),
+            Temporal::And(all) | Temporal::Or(all) => all.iter().any(|t| asks(p, t)),
+        }
+    }
+    if !p.temporal.is_empty() && p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).any(|t| asks(p, t)) {
+        return fault(
+            "`TLCGet` in a temporal property or the fairness can't be checked in a simulation: a behavior is looked at once it has ended",
+        );
+    }
+    Ok(())
+}
+
 /// Refuses `TLCGet` where it has no one answer: TLC asks what is followed along the way of a state once for each step that
 /// leads there, with what `TLCGet` has at that step.
 fn one_answer(p: &Program, w: &mut Worker) -> Out<()> {

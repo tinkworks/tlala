@@ -99,7 +99,7 @@ impl Held {
 }
 
 /// What one thread keeps while it evaluates.
-#[expect(clippy::struct_excessive_bools, reason = "each is about something else")]
+#[expect(clippy::struct_excessive_bools, reason = "each says something else of what is worked out")]
 pub(crate) struct Worker {
     pub(crate) state: Vec<Val>,
     pub(crate) next: Vec<Val>,
@@ -139,6 +139,8 @@ pub(crate) struct Worker {
     pub(crate) quiet: bool,
     /// Whether it works out once more what it has done, only to say more of it: that changes no file and runs no program.
     pub(crate) again: bool,
+    /// Whether it takes steps for a simulation, in the order that TLC has them in.
+    pub(crate) simulates: bool,
     /// What `TLCGet("level")` is: how deep the state is that a step is from, and 0 before the first step. None where
     /// that isn't one number, as in a temporal property.
     pub(crate) level: Option<u32>,
@@ -162,6 +164,14 @@ pub(crate) struct Registers {
     pub(crate) pauses: bool,
 }
 
+/// One of the actions of `Next`, with the values of the `\E`s around it by their slots.
+#[derive(Clone)]
+pub(crate) struct Choice {
+    act: ActId,
+    named: ActId,
+    slots: Vec<(u32, Val)>,
+}
+
 /// How much of a check is done, as `TLCGet` says it.
 #[derive(Clone, Copy)]
 pub(crate) struct Counts {
@@ -174,11 +184,13 @@ pub(crate) struct Counts {
     pub(crate) initial: u64,
     /// The deepest level with a state in it.
     pub(crate) diameter: u64,
+    /// Whether random behaviors are looked at: then only the time counts.
+    pub(crate) simulates: bool,
 }
 
 impl Counts {
     pub(crate) fn new(started: std::time::Instant) -> Self {
-        Self { started, queue: 0, distinct: 0, generated: 0, initial: 0, diameter: 1 }
+        Self { started, queue: 0, distinct: 0, generated: 0, initial: 0, diameter: 1, simulates: false }
     }
 
     /// The number that has a name of its own in `TLCGet`.
@@ -255,6 +267,12 @@ enum Todo<'a> {
 type Found<'a> = dyn FnMut(&mut Worker) -> Out<bool> + 'a;
 
 impl Worker {
+    /// Has what is picked at random follow from `seed`.
+    pub(crate) fn seed(&mut self, seed: i64) {
+        // It must not be 0.
+        self.random = (self.random ^ seed.cast_unsigned()).max(1);
+    }
+
     pub(crate) fn new(p: &Program) -> Self {
         Self {
             state: vec![UNSET; p.vars.len()],
@@ -278,6 +296,7 @@ impl Worker {
             random: 0x9E37_79B9_7F4A_7C15,
             quiet: false,
             again: false,
+            simulates: false,
             level: Some(0),
             renaming: None,
             notes: Notes::default(),
@@ -411,6 +430,58 @@ impl Program {
         w.next.fill(UNSET);
         w.named = ActId::MAX;
         self.act::<false>(w, root.id, None, &mut |w| {
+            self.whole(&w.next, "a step of Next")?;
+            found(w)
+        })
+        .map(drop)
+    }
+
+    /// The actions that TLC takes `Next` apart into before the first state, in its order.
+    pub(crate) fn choices(&self, root: Root) -> Vec<Choice> {
+        // One of its own: a definition that fails here, for want of a state, has a value later.
+        let w = &mut Worker::new(self);
+        w.simulates = true;
+        w.enter(root.frame);
+        let mut all = Vec::new();
+        self.take_apart(w, root.id, &Choice { act: root.id, named: ActId::MAX, slots: Vec::new() }, &mut all);
+        all
+    }
+
+    fn take_apart(&self, w: &mut Worker, a: ActId, around: &Choice, all: &mut Vec<Choice>) {
+        match &self.acts[a as usize] {
+            Act::Any(any) if self.apart.contains(&a) => any.iter().for_each(|&a| self.take_apart(w, a, around, all)),
+            Act::Exists(first, sets, body) if self.apart.contains(&a) => {
+                let before = all.len();
+                let done = self.nest_steps(w, sets, *first, &mut |p, w| {
+                    let mut inside = around.clone();
+                    inside.slots.extend((0..sets.len()).map(|i| first + small(i)).map(|s| (s, w.slot(s))));
+                    p.take_apart(w, *body, &inside, all);
+                    Ok(false)
+                });
+                // As in TLC, one whose sets can't be listed yet is one action.
+                if done.is_err() {
+                    all.truncate(before);
+                    all.push(Choice { act: a, ..around.clone() });
+                }
+            }
+            Act::Let(slot, body) => {
+                w.put(*slot, UNSET);
+                self.take_apart(w, *body, around, all);
+            }
+            Act::Named(_, _, body) => self.take_apart(w, *body, &Choice { named: a, ..around.clone() }, all),
+            _ => all.push(Choice { act: a, ..around.clone() }),
+        }
+    }
+
+    /// Gives `found` each step from the worker's state that is one of `choice`, a part of the `Next` in `root`.
+    pub(crate) fn steps_of_choice(&self, w: &mut Worker, root: Root, choice: &Choice, found: &mut Found) -> Out<()> {
+        w.enter(root.frame);
+        w.next.fill(UNSET);
+        for &(slot, v) in &choice.slots {
+            w.put(slot, v);
+        }
+        w.named = choice.named;
+        self.act::<false>(w, choice.act, None, &mut |w| {
             self.whole(&w.next, "a step of Next")?;
             found(w)
         })
@@ -2184,6 +2255,19 @@ impl Program {
         })
     }
 
+    /// [`Program::nest`] for the steps of an action. In a simulation it goes in TLC's order, which says what is drawn: of
+    /// `\E x \in S, y \in T` the first name changes the fastest.
+    fn nest_steps(&self, w: &mut Worker, sets: &[NodeId], slot: u32, f: &mut dyn FnMut(&Self, &mut Worker) -> Out<bool>) -> Out<bool> {
+        let [rest @ .., set] = sets else { return f(self, w) };
+        if !w.simulates {
+            return self.nest(w, sets, slot, f);
+        }
+        self.each(w, *set, &mut |p, w, v| {
+            w.put(slot + small(rest.len()), v);
+            p.nest_steps(w, rest, slot, f)
+        })
+    }
+
     fn function(&self, w: &mut Worker, kids: &[NodeId], slot: u32) -> Out<Val> {
         let vals = &self.values;
         let sets = &kids[1..];
@@ -2514,6 +2598,9 @@ impl Program {
                         return Ok(vals.str("true"));
                     }
                     if let Some(counts) = &w.registers.counts {
+                        if counts.simulates && matches!(name, "stats" | "queue" | "distinct" | "generated" | "diameter") {
+                            return fault(format!("TLCGet(\"{name}\") has no value in a simulation: it is about a search of all states"));
+                        }
                         if name == "stats" {
                             return counts.all(vals);
                         }
@@ -2689,7 +2776,7 @@ impl Program {
                     None => fault("no condition of a CASE in an action holds, and it has no OTHER"),
                 }
             }
-            Act::Exists(slot, sets, body) => self.nest(w, sets, *slot, &mut |p, w| p.act::<INIT>(w, *body, rest, found)),
+            Act::Exists(slot, sets, body) => self.nest_steps(w, sets, *slot, &mut |p, w| p.act::<INIT>(w, *body, rest, found)),
             Act::Forall(slot, sets, body) => {
                 let mut choices = Vec::new();
                 self.nest(w, sets, *slot, &mut |_, w| {

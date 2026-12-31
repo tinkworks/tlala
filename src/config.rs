@@ -38,6 +38,8 @@ pub(crate) struct Config {
     pub(crate) run: Option<(usize, bool)>,
     /// Whether the spec may run programs.
     pub(crate) may_run: bool,
+    /// Whether random behaviors are looked at, and not every state.
+    pub(crate) simulates: bool,
 }
 
 #[derive(Debug, PartialEq)]

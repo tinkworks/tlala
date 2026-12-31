@@ -256,7 +256,7 @@ fn run(p: &Program, options: &Options) -> Report {
             states.extend(found.next.filter(|s| !s.contains(&UNSET)));
             let states = s.real(&mut workers[0], states);
             let depths: Vec<u32> = (1..=small(states.len())).collect();
-            report.trace = s.explain(&mut workers[0], &states, &depths);
+            report.trace = explain(p, &mut workers[0], &states, &depths);
         }
         match found.wrong {
             Ok(wrong) => report.wrong = Some(wrong),
@@ -276,7 +276,7 @@ fn run(p: &Program, options: &Options) -> Report {
                 report.lasso = Some(lasso);
                 let depths: Vec<u32> = states.iter().map(|&n| small(s.states.trace(n).len())).collect();
                 let states: Vec<Vec<Val>> = states.into_iter().map(|n| s.states.state(n)).collect();
-                report.trace = s.explain(&mut workers[0], &states, &depths);
+                report.trace = explain(p, &mut workers[0], &states, &depths);
             }
             Err(fault) => report.fault = Some(fault),
         }
@@ -307,7 +307,7 @@ pub(crate) fn assumptions(p: &Program) -> Out<Option<Wrong>> {
     on_a_large_stack(|| assumed(p, &mut Worker::new(p)))
 }
 
-fn assumed(p: &Program, w: &mut Worker) -> Out<Option<Wrong>> {
+pub(crate) fn assumed(p: &Program, w: &mut Worker) -> Out<Option<Wrong>> {
     for &c in &p.constants {
         // A set that can't be listed is a value too.
         if let Err(e) = p.value(w, c)
@@ -376,14 +376,8 @@ impl Search<'_> {
         (kind, place, None, "")
     }
 
-    /// The first of `all` that doesn't hold in the worker's state.
     fn broken<'n>(&self, w: &mut Worker, all: &'n [Named]) -> Out<Option<&'n str>> {
-        for (name, root) in all {
-            if !self.p.holds(w, *root)? {
-                return Ok(Some(name));
-            }
-        }
-        Ok(None)
+        broken(self.p, w, all)
     }
 
     /// The key of a state, and its view.
@@ -866,65 +860,73 @@ impl Search<'_> {
         }
         out
     }
+}
 
-    /// The states of a behavior as they are shown, each with the action that led to it.
-    /// `depths` says how deep each is, counted from 1.
-    fn explain(&self, w: &mut Worker, states: &[Vec<Val>], depths: &[u32]) -> Vec<(String, Shown)> {
-        let mut out = Vec::new();
-        for (i, state) in states.iter().enumerate() {
-            let action = match (i.checked_sub(1), self.next) {
-                (Some(before), Some(next)) => {
-                    w.level = Some(depths[before]);
-                    self.action(w, next, states[before].clone(), state)
-                }
-                _ => "Initial predicate".to_owned(),
-            };
-            let next = states.get(i + 1).unwrap_or(state);
-            w.level = Some(small(i) + 1);
-            out.push((action, self.shown(w, state, next)));
+/// The first of `all` that doesn't hold in the worker's state.
+pub(crate) fn broken<'n>(p: &Program, w: &mut Worker, all: &'n [Named]) -> Out<Option<&'n str>> {
+    for (name, root) in all {
+        if !p.holds(w, *root)? {
+            return Ok(Some(name));
         }
-        out
     }
+    Ok(None)
+}
 
-    fn shown(&self, w: &mut Worker, state: &[Val], next: &[Val]) -> Shown {
-        let vals = &self.p.values;
-        if let Some((_, alias)) = &self.p.alias {
-            w.state = state.to_vec();
-            w.next = next.to_vec();
-            // An alias that fails, as in the last state of some, leaves the state as it is.
-            if let Ok(v) = self.p.value(w, *alias)
-                && let Some(Data::Fun(names, of)) = vals.data(v)
-                && let Some(names) = vals.as_set(*names)
-                && names.iter().all(|&n| vals.as_str(n).is_some())
-            {
-                return names.iter().zip(of).map(|(&n, &v)| (vals.as_str(n).unwrap_or("").to_owned(), vals.show(v))).collect();
+/// The states of a behavior as they are shown, each with the action that led to it.
+/// `depths` says how deep each is, counted from 1.
+pub(crate) fn explain(p: &Program, w: &mut Worker, states: &[Vec<Val>], depths: &[u32]) -> Vec<(String, Shown)> {
+    let mut out = Vec::new();
+    for (i, state) in states.iter().enumerate() {
+        let action = match (i.checked_sub(1), p.next) {
+            (Some(before), Some(next)) => {
+                w.level = Some(depths[before]);
+                action(p, w, next, states[before].clone(), state)
             }
+            _ => "Initial predicate".to_owned(),
+        };
+        let next = states.get(i + 1).unwrap_or(state);
+        w.level = Some(small(i) + 1);
+        out.push((action, shown(p, w, state, next)));
+    }
+    out
+}
+
+fn shown(p: &Program, w: &mut Worker, state: &[Val], next: &[Val]) -> Shown {
+    let vals = &p.values;
+    if let Some((_, alias)) = &p.alias {
+        w.state = state.to_vec();
+        w.next = next.to_vec();
+        // An alias that fails, as in the last state of some, leaves the state as it is.
+        if let Ok(v) = p.value(w, *alias)
+            && let Some(Data::Fun(names, of)) = vals.data(v)
+            && let Some(names) = vals.as_set(*names)
+            && names.iter().all(|&n| vals.as_str(n).is_some())
+        {
+            return names.iter().zip(of).map(|(&n, &v)| (vals.as_str(n).unwrap_or("").to_owned(), vals.show(v))).collect();
         }
-        self.p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), vals.show(v))).collect()
     }
+    p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), vals.show(v))).collect()
+}
 
-    /// The name and the arguments of the action that leads from one state to another.
-    fn action(&self, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -> String {
-        let p = self.p;
-        w.state = from;
-        let mut said = "Next".to_owned();
-        w.again = true;
-        let named = p.steps(w, next, &mut |w| {
-            if w.next != to {
-                return Ok(false);
-            }
-            if let Some(Act::Named(name, args, _)) = p.acts.get(w.named as usize) {
-                let args: Vec<String> =
-                    p.arguments(w, args).into_iter().map(|(name, v)| format!("{name} = {}", p.values.show(v))).collect();
-                said = if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) };
-            }
-            Ok(true)
-        });
-        w.again = false;
-        // The step was found before, with what its programs said, so an error can only come from a way that wasn't it.
-        drop(named);
-        said
-    }
+/// The name and the arguments of the action that leads from one state to another.
+fn action(p: &Program, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -> String {
+    w.state = from;
+    let mut said = "Next".to_owned();
+    w.again = true;
+    let named = p.steps(w, next, &mut |w| {
+        if w.next != to {
+            return Ok(false);
+        }
+        if let Some(Act::Named(name, args, _)) = p.acts.get(w.named as usize) {
+            let args: Vec<String> = p.arguments(w, args).into_iter().map(|(name, v)| format!("{name} = {}", p.values.show(v))).collect();
+            said = if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) };
+        }
+        Ok(true)
+    });
+    w.again = false;
+    // The step was found before, with what its programs said, so an error can only come from a way that wasn't it.
+    drop(named);
+    said
 }
 
 /// How many threads to use when the command line doesn't say.

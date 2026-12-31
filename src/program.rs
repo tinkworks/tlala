@@ -2,7 +2,7 @@
 //! as flat tables of nodes that name their parts by number, with every name resolved.
 
 use crate::value::{Val, Values};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 /// The number of a node in [`Program::nodes`].
@@ -384,6 +384,8 @@ pub(crate) struct Program {
     /// For [`crate::recall`], which takes actions apart. Of an [`Act::If`]: what says that its condition holds, and what
     /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
     pub(crate) tests: HashMap<ActId, [ActId; 2]>,
+    /// The [`Act::Any`]s and [`Act::Exists`]s of `Next` that TLC takes apart before the first state, each way an action of its own.
+    pub(crate) apart: HashSet<ActId>,
     pub(crate) memos: Vec<Memo>,
     /// How TLC keeps the set that each node gives ([`Program::note_kept`]). Empty until all nodes are there.
     pub(crate) kept_as: Vec<u8>,

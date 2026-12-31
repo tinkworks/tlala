@@ -24,6 +24,7 @@ mod print;
 mod program;
 mod prove;
 mod recall;
+mod simulate;
 mod states;
 mod symmetry;
 mod table;
@@ -89,9 +90,19 @@ enum Cmd {
         /// The config; without one, the spec's name with `.cfg`.
         #[arg(long)]
         config: Option<PathBuf>,
-        /// How many threads to use; without it, one for each core.
+        /// How many threads to use; without it, one for each core, or one with `--simulate`.
         #[arg(long)]
         workers: Option<usize>,
+        /// Look at so many random behaviors for each worker, and not at every state: for a spec with too many. What is
+        /// wrong may not be found.
+        #[arg(long, value_name = "BEHAVIORS", value_parser = clap::value_parser!(u64).range(1..))]
+        simulate: Option<u64>,
+        /// The most states of a random behavior.
+        #[arg(long, value_name = "STATES", default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..), requires = "simulate")]
+        depth: u32,
+        /// What the random behaviors follow from: the same number gives the same ones. Without it, another each time.
+        #[arg(long, allow_negative_numbers = true, requires = "simulate")]
+        seed: Option<i64>,
         /// Don't mind a state without a next one, as `CHECK_DEADLOCK FALSE` in a config.
         #[arg(long)]
         no_deadlock: bool,
@@ -133,8 +144,13 @@ fn main() -> ExitCode {
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
         Cmd::Translate { spec } => translate_one(&spec),
-        Cmd::Check { spec, config, workers, no_deadlock, library, allow_exec } => {
+        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
+            if let Some(behaviors) = simulate {
+                let seed = seed.unwrap_or_else(any_seed);
+                let options = simulate::Options { behaviors, depth, seed, workers: workers.unwrap_or(1).max(1), deadlock: !no_deadlock };
+                return ExitCode::from(simulate_one(&spec, &config, options, &library, allow_exec));
+            }
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec)
         }
         Cmd::Trace { spec, runs, config, library } => {
@@ -473,6 +489,62 @@ fn check_one(spec: &Path, config: &Path, workers: usize, no_deadlock: bool, libr
     code
 }
 
+/// A seed that nobody asked for.
+fn any_seed() -> i64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish().cast_signed()
+}
+
+/// Looks at random behaviors of one spec and prints the answer; returns its exit code.
+fn simulate_one(spec: &Path, config: &Path, mut options: simulate::Options, library: &[PathBuf], allow_exec: bool) -> u8 {
+    let started = std::time::Instant::now();
+    let mut unasked = Vec::new();
+    let loaded = Loaded::new(spec, config, library, |c| {
+        options.deadlock = options.deadlock && c.check_deadlock.unwrap_or(true);
+        (c.run, c.simulates) = (Some((options.workers, options.deadlock)), true);
+        c.may_run = allow_exec;
+        // These say which states are the same, and no state is left out here for being like another.
+        (c.symmetry, c.view) = (None, None);
+        unasked = std::mem::take(&mut c.postconditions);
+    });
+    let loaded = match loaded {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    for (name, line) in unasked {
+        eprintln!("{}:{line}: note: `{name}` isn't checked, as it is asked once all states are found", config.display());
+    }
+    let report = simulate::simulate(&loaded.p, &options);
+    let code = if let Some(fault) = &report.fault {
+        println!("Error: {}", loaded.show(fault));
+        EVALUATION
+    } else if report.wrong.is_some() {
+        answer(report.wrong.as_ref())
+    } else {
+        let stopped = if report.stopped { "stopped by TLCSet(\"exit\", TRUE)" } else { "completed" };
+        println!("Simulation {stopped}. No error has been found in the behaviors that were looked at; others may have one.");
+        println!("{}", checked(&loaded.p));
+        0
+    };
+    print_trace(&report.trace, report.lasso);
+    let s = |n: u64| if n == 1 { "" } else { "s" };
+    println!(
+        "{} state{} generated, {} random behavior{} of at most {} state{} looked at to the end.",
+        check::grouped(report.generated),
+        s(report.generated),
+        check::grouped(report.behaviors),
+        s(report.behaviors),
+        check::grouped(options.depth.into()),
+        s(options.depth.into())
+    );
+    println!(
+        "The same again: --simulate {} --depth {} --seed {} --workers {}",
+        options.behaviors, options.depth, options.seed, options.workers
+    );
+    println!("Finished in {:.2} s with {} worker{}.", started.elapsed().as_secs_f64(), options.workers, s(options.workers as u64));
+    code
+}
+
 /// Checks runs against a spec; the highest exit code is the answer.
 fn trace_all(spec: &Path, config: &Path, runs: &[PathBuf], library: &[PathBuf]) -> u8 {
     let loaded = Loaded::new(spec, config, library, |c| {
@@ -624,20 +696,25 @@ fn checked(p: &program::Program) -> String {
     if said.is_empty() { "Checked no invariant and no property.".to_owned() } else { format!("Checked {}.", said.join(", ")) }
 }
 
-/// Prints the behavior that shows what is wrong, and how much was looked at.
-fn print_rest(report: &check::Report) {
-    for (i, (action, state)) in report.trace.iter().enumerate() {
+/// Prints the behavior that shows what is wrong.
+fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>) {
+    for (i, (action, state)) in trace.iter().enumerate() {
         println!("State {}: <{action}>", i + 1);
         for (name, value) in state {
             println!("/\\ {name} = {value}");
         }
         println!();
     }
-    match report.lasso {
-        Some(check::Lasso::Stays) => println!("State {}: Stuttering\n", report.trace.len() + 1),
+    match lasso {
+        Some(check::Lasso::Stays) => println!("State {}: Stuttering\n", trace.len() + 1),
         Some(check::Lasso::Back(at)) => println!("Back to state {}.\n", at + 1),
         None => {}
     }
+}
+
+/// Prints the behavior that shows what is wrong, and how much was looked at.
+fn print_rest(report: &check::Report) {
+    print_trace(&report.trace, report.lasso);
     println!(
         "{} states generated, {} distinct states found.",
         check::grouped(report.generated),
