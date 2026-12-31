@@ -8,7 +8,8 @@ Spot (https://spot.lre.epita.fr/, GPL) is no part of tlala: its command line too
 programs, from `--spot` or the PATH. A case is a random `S` over the visible `x` and the hidden `h` (and sometimes `k`),
 with `WF` and `SF`, and a property of `x`. It is written twice from one structure, as TLA+ and as an automaton: Spot takes
 the hidden variables out of the automaton, closes what is left under stuttering, and says whether a behavior of that breaks
-the property. Where tlala finds an invariant broken, its counterexample must be a behavior of `S`.
+the property. Where tlala finds an invariant broken, its counterexample must be a behavior of `S`. In some cases the `w`
+of `[][Next]_w` leaves variables out, visible or hidden: tlala must refuse those and name one.
 """
 
 import argparse
@@ -31,6 +32,8 @@ class Case:
         self.init, self.edges, self.fair, self.prop = sorted(init), sorted(edges), fair, prop
         self.width = len(self.init[0])
         self.hidden = ["h", "k"][: self.width - 1]
+        # The places in a node of the variables that `w` has.
+        self.shown = list(range(self.width))
 
     def module(self, name):
         vs = ["x", *self.hidden]
@@ -47,7 +50,7 @@ class Case:
         lines = [f"---- MODULE {name} ----", "EXTENDS Naturals", "VARIABLE x", "Spec == " + "".join(f"\\EE {h} : " for h in self.hidden)]
         is_first = " /\\ ".join(f"{v} = i[{i + 1}]" for i, v in enumerate(vs))
         lines.append(f"    /\\ \\E i \\in {{{', '.join(map(node, self.init))}}} : {is_first}")
-        lines.append(f"    /\\ [][{step(self.edges)}]_{all_of}")
+        lines.append(f"    /\\ [][{step(self.edges)}]_<<{', '.join(vs[i] for i in self.shown)}>>")
         lines += [f"    /\\ {kind}_{all_of}({step(sorted(edges))})" for kind, edges in self.fair]
         lines += [f"Prop == {self.tla_property()}", "===="]
         return "\n".join(lines) + "\n"
@@ -244,19 +247,33 @@ def record(tools):
             rows.append("\t".join([f"{name}.cfg", *verdict(case, holds(case, tools, folder))]))
     (RECORDED / "expected.tsv").write_text("\n".join(rows) + "\n")
     version = spot(tools["autfilt"], ["--version"], ".").stdout.splitlines()[0]
-    (RECORDED / "spot.txt").write_text(version + "\n")
+    # Without the path of the program, which is of the machine that records.
+    (RECORDED / "spot.txt").write_text(version[version.index("(spot)") :] + "\n")
     print(f"{len(rows) - 1} cases written to {RECORDED}")
 
 
 def compare(tlala, tools, cases, seed):
     draw = random.Random(seed)
     found = Counter()
+    # Apart, so that the cases are those that `--record` draws too.
+    left_out = random.Random(f"w {seed}")
+    refused = 0
     with tempfile.TemporaryDirectory() as folder:
         for i in range(cases):
             case = random_case(draw)
+            if left_out.random() < 0.15:
+                case.shown = sorted(left_out.sample(case.shown, left_out.randrange(1, case.width)))
             Path(folder, "T.tla").write_text(case.module("T"))
             Path(folder, "T.cfg").write_text(case.config())
             run = subprocess.run([tlala, "check", "T.tla", "--workers", "1"], cwd=folder, capture_output=True, text=True, timeout=60)
+            if len(case.shown) < case.width:
+                missing = [v for i, v in enumerate(["x", *case.hidden]) if i not in case.shown]
+                if run.returncode != 5 or not any(f"nothing says what `{v}` is after a step" in run.stderr for v in missing):
+                    print(f"seed {seed}, case {i}: `w` leaves out {missing}, and tlala exits {run.returncode}:")
+                    print(case.module("T"), case.config(), run.stdout, run.stderr, sep="\n")
+                    return 1
+                refused += 1
+                continue
             want = verdict(case, holds(case, tools, folder))
             states = re.search(r"([\d,]+) distinct states found", run.stdout)
             right = str(run.returncode) == want[0]
@@ -270,7 +287,8 @@ def compare(tlala, tools, cases, seed):
                 return 1
             found[case.prop[0], want[1] == "pass", len(case.hidden), bool(case.fair)] += 1
     passed = sum(n for key, n in found.items() if key[1])
-    print(f"{cases} cases as Spot says: {passed} hold, {cases - passed} don't; "
+    print(f"{refused} cases with a `w` that leaves a variable out, each refused")
+    print(f"{cases - refused} cases as Spot says: {passed} hold, {cases - refused - passed} don't; "
           f"{sum(n for k, n in found.items() if k[2] == 2)} with two hidden variables, {sum(n for k, n in found.items() if k[3])} with fairness")
     for kind in ["never", "steps", "eventually", "often", "stays", "leads"]:
         both = [sum(n for k, n in found.items() if k[:2] == (kind, way)) for way in (True, False)]

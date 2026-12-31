@@ -206,8 +206,8 @@ unused, which is said.
 
 Refused, with exit code 5 and the name:
 
-- A hidden variable that the `_w` of `[][Next]_w` doesn't have, as that variable or in a tuple: a step that leaves `w` as it is could give it any value.
-  One that `Init` or `Next` gives no value.
+- A variable, hidden or not, that the `_w` of `[][Next]_w` doesn't have, as that variable or in a tuple: a step that leaves `w` as it is could give it any
+  value. TLC passes such a spec without the `\EE`, and so does tlala. A hidden variable that `Init` or `Next` gives no value.
 - `\EE` with a `VIEW`, with `--simulate`, or in `tlala trace`.
 - `\AA` in a specification, `\AA` and `\EE` one inside the other, and a quantifier under `[]`, `<>`, `~>`, `~` or in a `\/`, `<=>`, `\E` or `IF` of formulas.
 - A quantifier in a `PROPERTY`: `\AA h : A => C`, `(\EE h : A) => C` and refinement with hidden state (`\EE h : G`) are not checked yet (#144).
