@@ -99,7 +99,13 @@ const LANGUAGE: &[Tok] = &[
 /// Checks the names of every module.
 pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), Wrong> {
     let mut c = Checker { sources, by_name, given: HashMap::new(), busy: HashSet::new() };
-    (0..sources.len()).try_for_each(|i| c.module(i, sources[i].tree.main_module(), &Names::new()))
+    (0..sources.len()).try_for_each(|i| {
+        let main = sources[i].tree.main_module();
+        c.busy.insert((i, main.number().get()));
+        c.module(i, main, &Names::new())?;
+        c.busy.remove(&(i, main.number().get()));
+        Ok(())
+    })
 }
 
 struct Checker<'t> {
@@ -117,7 +123,7 @@ impl<'t> Checker<'t> {
         let m = &t[module];
         let mut w = Walk { t, source, names: around.clone(), todo: Vec::new(), scopes: Vec::new(), barred: Vec::new() };
         for &e in &m.extends {
-            w.import(self.names_of(t.text(e), source));
+            w.import(self.names_of(t.text(e), source, e.from)?);
         }
         let mut recursive: Vec<&Decl> = Vec::new();
         for unit in &m.units {
@@ -163,7 +169,8 @@ impl<'t> Checker<'t> {
                     let mut steps = Vec::new();
                     w.with(*instance, &mut steps);
                     w.run(steps)?;
-                    let mut names = self.names_of(t.text(t[*instance].module), source);
+                    let module = t[*instance].module;
+                    let mut names = self.names_of(t.text(module), source, module.from)?;
                     names.retain(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable));
                     w.import(names);
                 }
@@ -174,29 +181,32 @@ impl<'t> Checker<'t> {
         recursive.into_iter().try_for_each(|d| w.defined(t.name(d.name), place(d.name, 0)))
     }
 
-    /// The names that the module `name` has for one in `source` that extends it.
-    fn names_of(&mut self, name: &str, source: usize) -> Vec<(&'t str, Kind)> {
+    /// The names that the module `name` has for one in `source` that uses it at `at`. SANY loads no module that
+    /// needs itself, and one that did would have its own definitions twice.
+    fn names_of(&mut self, name: &str, source: usize, at: u32) -> Result<Vec<(&'t str, Kind)>, Wrong> {
         if let Some(lists) = standard(name) {
             // tlala has no `Any`, which is for proofs.
             let any = (name == "TLC").then_some("Any");
-            return lists.iter().copied().flatten().map(|&(n, _)| n).chain(any).map(|n| (n, Kind::Other)).collect();
+            return Ok(lists.iter().copied().flatten().map(|&(n, _)| n).chain(any).map(|n| (n, Kind::Other)).collect());
         }
         let sources: &'t [Source] = self.sources;
         let own = &sources[source].tree;
         let nested = own.module_ids().find(|&m| m != own.main_module() && own.text(own[m].name) == name);
         let file = || self.by_name.get(name).map(|&i| (i, sources[i].tree.main_module()));
-        let Some((source, module)) = nested.map(|m| (source, m)).or_else(file) else { return Vec::new() };
+        let user = source;
+        let Some((source, module)) = nested.map(|m| (source, m)).or_else(file) else { return Ok(Vec::new()) };
         let key = (source, module.number().get());
         if let Some(known) = self.given.get(&key) {
-            return known.clone();
+            return Ok(known.clone());
         }
         if !self.busy.insert(key) {
-            return Vec::new();
+            let msg = format!("`{name}` and this module extend or instantiate each other in a circle");
+            return Err(Wrong { source: user, at, msg });
         }
         let t = &sources[source].tree;
         let mut all = Vec::new();
         for &e in &t[module].extends {
-            all.extend(self.names_of(t.text(e), source));
+            all.extend(self.names_of(t.text(e), source, e.from)?);
         }
         for unit in &t[module].units {
             match unit {
@@ -206,7 +216,8 @@ impl<'t> Checker<'t> {
                 Unit::Theorem(theorem) => all.extend(theorem.name.map(|n| (t.text(n), Kind::Fact))),
                 Unit::Def(d) if !t[*d].local => all.push((t.name(t[*d].name), Kind::Other)),
                 Unit::Instance { local: false, instance } => {
-                    let names = self.names_of(t.text(t[*instance].module), source);
+                    let module = t[*instance].module;
+                    let names = self.names_of(t.text(module), source, module.from)?;
                     all.extend(names.into_iter().filter(|n| !matches!(n.1, Kind::Constant(_) | Kind::Variable)));
                 }
                 _ => {}
@@ -214,7 +225,7 @@ impl<'t> Checker<'t> {
         }
         self.busy.remove(&key);
         self.given.insert(key, all.clone());
-        all
+        Ok(all)
     }
 }
 

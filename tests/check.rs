@@ -467,6 +467,7 @@ fn modules_that_need_each_other_in_a_circle_are_refused() {
         ("I == INSTANCE A", "EXTENDS T", ""),
         ("EXTENDS A", "EXTENDS B", "EXTENDS A"),
         ("EXTENDS T", "", ""),
+        ("D == LET I == INSTANCE A IN 1", "EXTENDS T", ""),
     ] {
         module("T", &format!("{uses}\n{init}"));
         module("A", a);
