@@ -335,9 +335,9 @@ impl<'t> Walk<'t> {
             | Expr::Temporal(_, b, body)
             | Expr::Function(b, body)
             | Expr::SetMap(body, b) => {
-                self.bound(t.list(b), Vec::new(), body, steps);
+                self.bound(t.list(b), &[], body, steps);
             }
-            Expr::Choose(b, body) | Expr::SetFilter(b, body) => self.bound([b].into_iter(), Vec::new(), body, steps),
+            Expr::Choose(b, body) | Expr::SetFilter(b, body) => self.bound([b].into_iter(), &[], body, steps),
             Expr::Lambda(names, body) => within(&[], &t.list(names).map(|n| (t.word(n), t.at(n))).collect::<Vec<_>>(), body, steps),
             Expr::Label(label, body) => {
                 let name = self.label(label)?;
