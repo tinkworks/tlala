@@ -79,8 +79,8 @@ with no behavior to check is an error, where TLC says nothing of it and exits 0.
 a variable in it, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
 in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
-`\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
-instance with arguments, or in a `LET`, as a step inside itself; and a
+`\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; an argument with primes that a recursive operator gives to an operator with an `ENABLED` that it was given too, or one like `x'` that an `ENABLED` in it compares (`ENABLED (v = 5)`), which TLC checks; one of an
+instance with arguments, or in a `LET`, as a step inside itself, or where it passes itself on in its own body; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` checks the [translation](#pluscal) of a PlusCal algorithm, and warns if there is none, or if it isn't the algorithm's, as one of
 the two has changed. One that `pcal.trans` wrote is fine too: what it says is compared, not the text or its checksums. TLC warns of a change by
@@ -592,7 +592,8 @@ It does not translate Rust into TLA+, and it is not a proof assistant: for proof
 On the 120 configs of the specs in eight tinkworks repositories, tlala gives TLC 1.7.4's verdict and exit code on all,
 with the same number of distinct states on the 57 that pass and the same counterexample length on the 62 safety
 violations. On 76 broken versions of the specs it gives TLC's verdict and exit code on all 76. Where a temporal property
-is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Where several
+is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state, or stays in a state for
+ever where that is fair and shorter. That is not always the shortest there is, so it can be longer than TLC's too: on no config in `tests/` that is searched in full is it. Where several
 things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one

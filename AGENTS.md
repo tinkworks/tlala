@@ -81,7 +81,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   finds steps with; its unit test holds that to all the steps there are, on the target and the small specs. `src/json.rs` reads the states.
 - `crates/tlala-trace`: the crate that a program writes its states with, in the same workspace but not released yet. It has no dependencies, and what it writes is what `src/json.rs` reads.
 - `src/live.rs`: temporal properties, on the graph of the states found. Its counterexample is the fair loop nearest to an
-  initial state.
+  initial state, or staying in a state for ever if that is shorter.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
   difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there; what only a newer TLC
