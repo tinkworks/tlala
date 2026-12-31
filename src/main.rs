@@ -13,6 +13,7 @@ mod lexer;
 mod live;
 mod modules;
 mod names;
+mod order;
 mod parser;
 mod pluscal;
 #[cfg_attr(not(test), expect(dead_code, reason = "tear models (#8) show a spec's state with it"))]
