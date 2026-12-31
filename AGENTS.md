@@ -128,7 +128,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    `ReceiptProtocol.tla`, tot's `ModelSwap.tla`.
 2. **Check.** Done: TLC's config, its standard modules, breadth-first search in parallel, symmetry, temporal
    properties, and `cargo t` holding the target specs to TLC's answers. What is left:
-   `VIEW` with symmetry, and `\AA`/`\EE` in properties (#144; `\EE` in the specification is checked).
+   `\AA`/`\EE` in properties (#144; `\EE` in the specification is checked).
 3. **Trace validation**: `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step, and names the first that isn't: done, with the crate `tlala-trace` that writes
    the states and its first user, mek's provenance log, held to `Provenance.tla` in mek's CI. The crate isn't on crates.io.
