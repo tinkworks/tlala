@@ -8,6 +8,7 @@ Alike.bound.cfg	12	invariant Bound		1
 Alike.cfg	0	pass	16	0
 Alike.names.cfg	0	pass	16	0
 Alike.operator.cfg	12	invariant Operator		1
+AroundCopied.cfg	0	pass	1	0
 AroundDeclared.cfg	0	pass	1	0
 AroundNested.cfg	0	pass	2	0
 Assume.cfg	0	pass	2	0
