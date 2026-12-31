@@ -19,7 +19,6 @@ mod names;
 mod order;
 mod parser;
 mod pluscal;
-#[cfg_attr(not(test), expect(dead_code, reason = "tear models (#8) show a spec's state with it"))]
 mod print;
 mod program;
 mod prove;
@@ -207,6 +206,28 @@ fn translate_one(spec: &Path) -> u8 {
     0
 }
 
+/// Says so if a module has a `PlusCal` algorithm and not its translation, which is all of it that is checked.
+fn translated(source: &modules::Source) {
+    let shown = source.path.display();
+    let anew = format!("`tlala translate {shown}`");
+    match pluscal::kept(&source.tree) {
+        pluscal::Kept::NoAlgorithm | pluscal::Kept::Translation | pluscal::Kept::Unknown(pluscal::Fail::NoAlgorithm) => {}
+        pluscal::Kept::Nothing(line) => {
+            eprintln!("{shown}:{line}: warning: the PlusCal algorithm isn't translated, and is read as a comment: {anew} first");
+        }
+        pluscal::Kept::Other(line) => {
+            eprintln!(
+                "{shown}:{line}: warning: this isn't the translation of the PlusCal algorithm, which may have changed since: {anew} writes it"
+            );
+        }
+        pluscal::Kept::Unknown(pluscal::Fail::Wrong(line, col, msg) | pluscal::Fail::Unsupported(line, col, msg)) => {
+            eprintln!(
+                "{shown}:{line}:{col}: warning: tlala can't translate the PlusCal algorithm to see if this is its translation: {msg}"
+            );
+        }
+    }
+}
+
 /// Gives a file new contents, whole or not at all, as it may be the only copy of what is in it. A link stays a link to
 /// the file that is changed, which keeps its permissions; one that is read-only is left alone.
 fn rewrite(file: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -328,6 +349,9 @@ impl Loaded {
                 UNSUPPORTED
             }
         })?;
+        for s in sources.iter().filter(|s| !s.own) {
+            translated(s);
+        }
         let misnamed = |w: &names::Wrong| {
             let s = &sources[w.source];
             let (line, col) = s.tree.place(w.at);

@@ -4,16 +4,21 @@
 //! `[]P` of a step but `[][A]_v`. It looks at all definitions, used or not.
 //!
 //! The levels are worked out as SANY does, so that it refuses the same specs. Where a definition takes parameters
-//! its level depends on theirs, so with it goes what it asks of them ([`Op`]). What SANY's rules don't say here, such
-//! as the parts of a definition after a `!`, is taken for right ([`Symbol::Open`]). Proofs aren't looked at.
+//! its level depends on theirs, so with it goes what it asks of them ([`Op`]). What isn't known here, as what a module has
+//! that tlala knows only by name, is taken for right ([`Symbol::Open`]).
+//!
+//! [`parts`] finds what `Op!1` is, and [`proofs`] looks at proofs.
 
-use crate::ast::{
-    AssumeId, Assumption, Bound, BoundId, Decl, DefId, Expr, ExprId, Id, InstanceId, LetPart, List, ModuleId, Stmt, Tree, Unit,
-};
+mod parts;
+mod proofs;
+
+use crate::ast::{AssumeId, Assumption, Bound, BoundId, Decl, DefId, Expr, ExprId, Id, InstanceId, LetPart, List, ModuleId, Tree, Unit};
 use crate::lexer::Tok;
 use crate::modules::{Source, standard};
 use crate::names::Wrong;
 use crate::parser;
+use parts::{Body, Form, Known, Layer, Of, Picked, Want};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -103,24 +108,12 @@ struct Op {
     most: Vec<u8>,
     counts: Vec<bool>,
     free: Vec<bool>,
-    /// Its tree and what is in it, for those that have parts.
-    of: Option<(usize, ExprId)>,
+    /// What it says, for those that have parts.
+    of: Body,
     /// For `f[x \in S, y \in T] == ...`, how many arguments it takes. As in SANY, `<<x, y>>` is one.
     binds: Option<usize>,
-}
-
-/// Whether `e` has a label `name`.
-fn named(t: &Tree, e: ExprId, name: &str) -> bool {
-    let mut todo = vec![e];
-    while let Some(e) = todo.pop() {
-        match t[e] {
-            Expr::Label(label, _) if t.word(label) == name || matches!(t[label], Expr::Call(l, _) if t.word(l) == name) => return true,
-            // One in another is a part of that.
-            Expr::Label(..) => {}
-            _ => t.parts(e, &mut |p| todo.push(p)),
-        }
-    }
-    false
+    /// Whether it is a theorem or an assumption of an instance, of which SANY asks less.
+    fact: bool,
 }
 
 impl Op {
@@ -138,7 +131,7 @@ impl Op {
         }
         info.takes.retain(|k, _| !own.contains(&k.0));
         info.within.retain(|w| !own.contains(&w.0) || !own.contains(&w.2));
-        Self { params, info, body, most, counts, free, of: None, binds: None }
+        Self { params, info, body, most, counts, free, of: Body::unknown(), binds: None, fact: false }
     }
 
     /// The level that argument `k` of the operator given for argument `i` must be allowed to have.
@@ -170,6 +163,10 @@ enum Symbol {
         arity: u32,
         /// Whether `M` may have names that tlala doesn't know ([`Has::open`]).
         open: bool,
+    },
+    /// The name of a step that says nothing: one that defines, or one that only uses, hides or has an instance.
+    Step {
+        defines: bool,
     },
     /// Nothing is known of it, so nothing about it is wrong.
     Open,
@@ -256,6 +253,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         .collect();
     let mut trees: Vec<&Tree> = sources.iter().map(|s| &s.tree).collect();
     trees.extend(known.iter().map(|k| &k.1));
+    let kept_parts = Known::needed(&trees);
     let standard = known.iter().enumerate().map(|(i, k)| (k.0, sources.len() + i)).collect();
     let mut c = Checker {
         trees,
@@ -276,7 +274,15 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         floor: None,
         kept: HashMap::new(),
         module_asks: Info::default(),
+        own: sources.len(),
+        known: kept_parts,
+        new: HashSet::new(),
+        reachable: HashMap::new(),
+        free: HashSet::new(),
+        proof_level: -1,
+        loaded: HashSet::new(),
     };
+    c.loaded = c.loaded();
     (0..sources.len()).try_for_each(|i| c.file(i, 0).map(drop))
 }
 
@@ -314,6 +320,20 @@ struct Checker<'t> {
     kept: HashMap<Declaration, Rc<Op>>,
     /// What the instances in the module that is looked at ask.
     module_asks: Info,
+    /// How many of the trees are of the spec: the others are of the standard modules.
+    own: usize,
+    /// What parts of definitions are, if the spec takes one.
+    known: Option<Known>,
+    /// What an `ASSUME NEW` declares.
+    new: HashSet<Sym>,
+    /// Whether the parts of a named `ASSUME` after a `NEW` may be taken where the walk is.
+    reachable: HashMap<(usize, u32), bool>,
+    /// Those of modules that declare nothing: an instance has them as they are.
+    free: HashSet<Sym>,
+    /// The level of the steps of the proof that is looked at.
+    proof_level: i64,
+    /// The modules that a proof may name.
+    loaded: HashSet<String>,
 }
 
 /// The least that each definition of a recursive section has, and what its operators had when looked at first.
@@ -349,8 +369,16 @@ struct Part {
     counts: bool,
 }
 
+const VALUES: &[u8] = &[STEP];
+const ANY: &[u8] = &[TEMPORAL];
+
 const fn part(name: &'static str, level: u8, most: &'static [u8], counts: bool) -> Part {
     Part { name, level, most, counts }
+}
+
+/// Whether a name is a step's: `<1>2`.
+fn is_step(name: &str) -> bool {
+    name.starts_with('<') && name.len() > 3 && name.contains('>')
 }
 
 /// What the language has for an operator's symbol, and how many arguments it takes.
@@ -535,6 +563,9 @@ impl<'t> Checker<'t> {
         }
         given.open = self.open;
         given.names = self.firsts(std::mem::take(&mut given.names));
+        if given.declared.is_empty() {
+            self.free.extend(given.names.iter().map(|n| n.1));
+        }
         let given = Rc::new(given);
         self.modules.insert((self.tree, id.number().get()), given.clone());
         Ok(given)
@@ -630,26 +661,10 @@ impl<'t> Checker<'t> {
                 given.asks.asks(&info);
                 info.from.iter().for_each(|&s| at_most(&mut given.asks.most, s, STEP));
                 if let Some(n) = name {
-                    self.fact(t.text(*n), info, Some(*e), given);
+                    self.fact(t.text(*n), info, Of::Expr(self.tree, *e), given);
                 }
             }
-            Unit::Theorem(theorem) => {
-                let info = match theorem.stmt {
-                    Stmt::Expr(e) => self.expr(e)?,
-                    Stmt::AssumeProve(a) => {
-                        let mut names = Vec::new();
-                        let info = self.assume(a, &mut names);
-                        self.take_back(names);
-                        info?
-                    }
-                };
-                given.constant &= info.level == CONSTANT;
-                given.asks.asks(&info);
-                if let Some(n) = theorem.name {
-                    let of = if let Stmt::Expr(e) = theorem.stmt { Some(e) } else { None };
-                    self.fact(t.text(n), info, of, given);
-                }
-            }
+            Unit::Theorem(theorem) => self.theorem(theorem.name, theorem.stmt, theorem.proof.as_ref(), given)?,
             Unit::Instance { local, instance } => {
                 let names = self.instance(*instance, &[], None)?;
                 self.agrees(&names, t[*instance].module.from)?;
@@ -676,7 +691,7 @@ impl<'t> Checker<'t> {
                 (self.names, self.open, self.floor) = (names, open, floor);
                 made?;
             }
-            Unit::Use(_) => {}
+            Unit::Use(facts) => _ = self.used(facts)?,
         }
         Ok(())
     }
@@ -694,9 +709,9 @@ impl<'t> Checker<'t> {
     }
 
     /// The name of an assumption or a theorem, which stands for what it says.
-    fn fact(&mut self, name: &str, info: Info, of: Option<ExprId>, given: &mut Has) {
+    fn fact(&mut self, name: &str, info: Info, of: Of, given: &mut Has) {
         let mut op = Op::new(Vec::new(), info);
-        op.of = of.map(|e| (self.tree, e));
+        op.of = Body::new(of);
         let s = self.symbol(Symbol::Op(Rc::new(op)));
         self.facts.insert(s);
         let (name, _) = self.give(name, s);
@@ -736,6 +751,7 @@ impl<'t> Checker<'t> {
         });
         // Which parameters are operators isn't known before its definition.
         op.params.iter_mut().for_each(|p| p.1 = 0);
+        op.of = Body::new(Of::Undefined);
         if let Some(f) = &self.floor {
             f.raise(&mut op);
         }
@@ -780,6 +796,7 @@ impl<'t> Checker<'t> {
             return made;
         }
         let mut binds = None;
+        let mut of = Of::Expr(self.tree, def.body);
         let body = if def.fn_bounds.is_empty() {
             self.expr(def.body)
         } else {
@@ -790,13 +807,17 @@ impl<'t> Checker<'t> {
                 binds = Some(t.list(def.fn_bounds).map(|b| t.list(t[b].vars).count()).sum());
                 given.extend(names);
                 given.push(self.give(name, own));
+                let vars = bound.clone();
                 bound.push(own);
                 let body = self.expr(def.body)?;
-                self.apply_part(def.at, &part("this function", CONSTANT, &[TEMPORAL], true), vec![body], &ranges, &bound)
+                let info = self.apply_part(def.at, &part("this function", CONSTANT, ANY, true), vec![body], &ranges, &bound)?;
+                let form = Form { word: "", tree: self.tree, args: vec![def.body], bounds: def.fn_bounds, vars, info: info.clone() };
+                of = Of::Form(Rc::new(form));
+                Ok(info)
             })
         };
         self.take_back(given);
-        let mut op = self.defined(def.at, name, params, body?, Some(def.body))?;
+        let mut op = self.defined(def.at, name, params, body?, Body::new(of))?;
         if binds.is_some() {
             Rc::make_mut(&mut op).binds = binds;
         }
@@ -827,9 +848,9 @@ impl<'t> Checker<'t> {
     }
 
     /// Makes the operator, and if it is `RECURSIVE` checks what that asks.
-    fn defined(&mut self, at: u32, name: &str, params: Vec<(Sym, u32)>, body: Info, of: Option<ExprId>) -> Out<Rc<Op>> {
+    fn defined(&mut self, at: u32, name: &str, params: Vec<(Sym, u32)>, body: Info, of: Body) -> Out<Rc<Op>> {
         let mut op = Op::new(params, body);
-        op.of = of.map(|e| (self.tree, e));
+        op.of = of;
         if self.floor.is_none() {
             return Ok(Rc::new(op));
         }
@@ -888,6 +909,7 @@ impl<'t> Checker<'t> {
 
     fn bounded(&mut self, e: ExprId, p: &Part, bounds: &[Bound], body: ExprId) -> Out<Info> {
         let (ranges, bound, given) = self.bind(bounds)?;
+        self.note_vars(e, &bound);
         let body = self.expr(body);
         self.take_back(given);
         self.apply_part(self.t().at(e), p, vec![body?], &ranges, &bound)
@@ -930,7 +952,7 @@ impl<'t> Checker<'t> {
     /// What `s` with these arguments is.
     fn apply(&mut self, at: u32, name: &str, s: Sym, args: &[Arg]) -> Out<Info> {
         match self.symbols[s as usize].clone() {
-            Symbol::Open | Symbol::Instance { .. } => Ok(Info::default()),
+            Symbol::Open | Symbol::Instance { .. } | Symbol::Step { .. } => Ok(Info::default()),
             Symbol::Op(op) => self.apply_op(at, name, &op, args),
             Symbol::Declared { level, .. } => {
                 let mut whole = Info::of_level(level);
@@ -1029,11 +1051,21 @@ impl<'t> Checker<'t> {
         Ok(whole)
     }
 
+    /// The name that `e` is: of a step `<*>1`, that with the level of its proof.
+    fn word(&self, e: ExprId) -> Cow<'t, str> {
+        let word = self.t().word(e);
+        match self.t()[e] {
+            Expr::Step(_) if let Some(name) = word.strip_prefix("<*>") => format!("<{}>{name}", self.proof_level).into(),
+            _ => word.into(),
+        }
+    }
+
     /// The symbol a name stands for; without one it is an error, unless it may be of a module that isn't known.
     fn find(&self, name: &str, at: u32) -> Out<Sym> {
         match self.names.get(name) {
             Some(&s) => Ok(s),
-            None if self.open => Ok(0),
+            // Only a proof has steps.
+            None if self.open && !is_step(name) => Ok(0),
             None => {
                 let from = STANDARD.iter().find(|m| standard(m.0).is_some_and(|all| all.iter().copied().flatten().any(|n| n.0 == name)));
                 let hint = from.map_or(String::new(), |m| format!(": the module `{}` has it", m.0));
@@ -1047,9 +1079,10 @@ impl<'t> Checker<'t> {
     fn head(&mut self, e: ExprId, args: &mut Vec<ExprId>, whole: bool) -> Out<Option<(String, Sym)>> {
         let t = self.t();
         match t[e] {
-            Expr::Name(_) => {
-                let name = t.word(e);
-                Ok(Some((name.to_owned(), self.find(name, t.at(e))?)))
+            Expr::Name(_) | Expr::Step(_) => {
+                let name = self.word(e);
+                let s = self.find(&name, t.at(e))?;
+                Ok(Some((name.into_owned(), s)))
             }
             Expr::Op(op) => Ok(match self.names.get(op.text()) {
                 Some(&sym) => Some((op.text().to_owned(), sym)),
@@ -1068,15 +1101,8 @@ impl<'t> Checker<'t> {
                         return self.wrong(t.at(e), format!("`{name}` takes {}, and here are {}", arguments(*n as usize), args.len()));
                     }
                     Symbol::Instance { open, .. } => *open,
-                    Symbol::Declared { .. } => return self.wrong(t.at(e), format!("`{name}` isn't defined, so it has no parts")),
-                    // A part of a definition, or of an assumption or a theorem.
-                    Symbol::Op(op)
-                        if let (Expr::Name(_), Some((tree, body))) = (&t[part], op.of)
-                            && !named(self.trees[tree], body, t.word(part)) =>
-                    {
-                        return self.wrong(t.at(part), format!("nothing in `{name}` has the name `{}`", t.word(part)));
-                    }
-                    Symbol::Op(_) | Symbol::Open => {
+                    // [`Checker::picks`] is asked first.
+                    _ => {
                         args.clear();
                         return Ok(Some((name, 0)));
                     }
@@ -1096,6 +1122,7 @@ impl<'t> Checker<'t> {
     fn arities(&self, s: Sym) -> Option<Vec<u32>> {
         match &self.symbols[s as usize] {
             Symbol::Open => None,
+            Symbol::Step { .. } => Some(Vec::new()),
             Symbol::Op(op) => Some(op.params.iter().map(|p| p.1).collect()),
             Symbol::Instance { arity, .. } | Symbol::Declared { arity, .. } => Some(vec![0; *arity as usize]),
         }
@@ -1105,6 +1132,12 @@ impl<'t> Checker<'t> {
     fn call(&mut self, e: ExprId, head: ExprId, args: &[ExprId]) -> Out<Info> {
         let t = self.t();
         let at = t.at(e);
+        if self.picks(e) {
+            return Ok(match self.select(e, Want::Value)? {
+                Picked::Value(info) | Picked::Fact(info) => info,
+                Picked::Operator(_) | Picked::Definition | Picked::Unknown => Info::default(),
+            });
+        }
         let mut all = Vec::new();
         let found = self.head(head, &mut all, false)?;
         all.extend(args);
@@ -1114,6 +1147,7 @@ impl<'t> Checker<'t> {
             if all.len() != count as usize {
                 return self.wrong(at, format!("`{}` takes {}, and here are {}", op.text(), arguments(count as usize), all.len()));
             }
+            self.note_call(e, 0, &all, &vec![0; all.len()]);
             return self.language(at, op, &part, &all);
         };
         let Some(arities) = self.arities(sym) else {
@@ -1128,11 +1162,22 @@ impl<'t> Checker<'t> {
         if let Symbol::Instance { .. } = self.symbols[sym as usize] {
             return self.wrong(at, format!("`{name}` is an instance, not a value"));
         }
+        self.has_value(at, &name, sym)?;
         if arities.len() != all.len() {
             return self.wrong(at, format!("`{name}` takes {}, and here are {}", arguments(arities.len()), all.len()));
         }
+        self.note_call(e, sym, &all, &arities);
         let args = all.iter().zip(&arities).map(|(&a, &takes)| self.argument(a, takes, &name)).collect::<Out<Vec<_>>>()?;
         self.apply(at, &name, sym, &args)
+    }
+
+    /// Whether a theorem or a step says something that is an expression.
+    fn has_value(&self, at: u32, name: &str, s: Sym) -> Out<()> {
+        match &self.symbols[s as usize] {
+            Symbol::Step { .. } => self.wrong(at, format!("the step `{name}` says nothing that can be used")),
+            Symbol::Op(op) if let Some(why) = op.of.no_value() => self.wrong(at, format!("`{name}` {why}")),
+            _ => Ok(()),
+        }
     }
 
     /// An argument where one that takes `arity` arguments belongs.
@@ -1140,6 +1185,20 @@ impl<'t> Checker<'t> {
         if arity == 0 {
             return Ok(Arg { info: self.expr(e)?, op: None });
         }
+        let arg = if self.picks(e) {
+            match self.select(e, Want::Operator(arity as usize))? {
+                Picked::Operator(arg) => arg,
+                _ => Arg { info: Info::default(), op: Some(Given::Open) },
+            }
+        } else {
+            self.operator(e, arity, of)?
+        };
+        self.note_operator(e, &arg);
+        Ok(arg)
+    }
+
+    /// The operator that an argument is.
+    fn operator(&mut self, e: ExprId, arity: u32, of: &str) -> Out<Arg> {
         let t = self.t();
         let at = t.at(e);
         let needs = |c: &Self| c.wrong(at, format!("`{of}` takes an operator of {} here", arguments(arity as usize)));
@@ -1155,6 +1214,7 @@ impl<'t> Checker<'t> {
                     return Ok(Arg::operator(op));
                 }
                 let params: Vec<_> = names.iter().map(|_| self.param(0)).collect();
+                self.note_vars(e, &params.iter().map(|p| p.0).collect::<Vec<_>>());
                 let given = names.iter().zip(&params).map(|(count, part)| self.give(count, part.0)).collect();
                 let body = self.expr(body);
                 self.take_back(given);
@@ -1190,7 +1250,7 @@ impl<'t> Checker<'t> {
                         let own = if matches!(is, Is::Constant | Is::Param) { BTreeSet::from([s]) } else { BTreeSet::new() };
                         Ok(Arg { info: Info { level, from: own.clone(), all: own, ..Info::default() }, op: Some(Given::Param(s)) })
                     }
-                    Symbol::Op(_) | Symbol::Declared { .. } | Symbol::Instance { .. } => {
+                    Symbol::Op(_) | Symbol::Declared { .. } | Symbol::Instance { .. } | Symbol::Step { .. } => {
                         self.wrong(at, format!("`{of}` takes an operator of {} here, and `{name}` isn't one", arguments(arity as usize)))
                     }
                 }
@@ -1247,10 +1307,14 @@ impl<'t> Checker<'t> {
         self.depth += 1;
         let info = self.expr_here(e);
         self.depth -= 1;
+        if let Ok(info) = &info {
+            self.note(e, info);
+        }
         info
     }
 
-    fn infix(&mut self, e: ExprId) -> Out<Info> {
+    /// `left` is what is known of the first operand, if that is known already.
+    fn infix(&mut self, e: ExprId, left: Option<Info>) -> Out<Info> {
         // A chain, as `a + b + c`, is as deep as it is long on its left.
         let t = self.t();
         let mut chain = Vec::new();
@@ -1259,7 +1323,7 @@ impl<'t> Checker<'t> {
             chain.push((first, op, b));
             first = a;
         }
-        let mut whole = self.expr(first)?;
+        let mut whole = left.map_or_else(|| self.expr(first), Ok)?;
         let mut left = first;
         for (e, op, b) in chain.into_iter().rev() {
             let right = self.expr(b)?;
@@ -1274,6 +1338,7 @@ impl<'t> Checker<'t> {
                     self.apply(at, op.text(), s, &[Arg { info: whole, op: None }, Arg { info: right, op: None }])?
                 }
             };
+            self.note(e, &whole);
             left = e;
         }
         Ok(whole)
@@ -1290,14 +1355,12 @@ impl<'t> Checker<'t> {
     }
 
     fn expr_here(&mut self, e: ExprId) -> Out<Info> {
-        const VALUES: &[u8] = &[STEP];
-        const ANY: &[u8] = &[TEMPORAL];
         let t = self.t();
         let at = t.at(e);
         Ok(match t[e] {
-            Expr::Num(_) | Expr::Decimal(..) | Expr::Str(_) | Expr::Bool(_) | Expr::Step(_) | Expr::Instance(_) => Info::default(),
+            Expr::Num(_) | Expr::Decimal(..) | Expr::Str(_) | Expr::Bool(_) | Expr::Instance(_) => Info::default(),
             Expr::Name(_) if matches!(t.word(e), "BOOLEAN" | "STRING" | "TRUE" | "FALSE") => Info::default(),
-            Expr::Name(_) | Expr::Member(..) | Expr::Op(_) => self.call(e, e, &[])?,
+            Expr::Name(_) | Expr::Step(_) | Expr::Member(..) | Expr::Op(_) => self.call(e, e, &[])?,
             Expr::Call(head, args) => self.call(e, head, &t.list(args).collect::<Vec<_>>())?,
             Expr::At => match self.at_sign.last() {
                 Some(info) => info.clone(),
@@ -1325,7 +1388,7 @@ impl<'t> Checker<'t> {
             },
             Expr::Prime(a) => self.all(at, &part("'", STEP, &[STATE], false), [a])?,
             Expr::Postfix(op, a) => self.unary(e, op.text(), a)?,
-            Expr::Infix(..) => self.infix(e)?,
+            Expr::Infix(..) => self.infix(e, None)?,
             Expr::And(all) | Expr::Or(all) => {
                 let op = if matches!(t[e], Expr::And(_)) { Tok::And } else { Tok::Or };
                 self.language(at, op, &part(op.text(), CONSTANT, ANY, true), &t.list(all).collect::<Vec<_>>())?
@@ -1344,11 +1407,20 @@ impl<'t> Checker<'t> {
             Expr::BoxAction(a, v) => self.all(at, &part("[A]_v", STEP, &[STEP, STATE], false), [a, v])?,
             Expr::AngleAction(a, v) => self.all(at, &part("<<A>>_v", STEP, &[STEP, STATE], false), [a, v])?,
             Expr::Fair(strong, v, a) => self.all(at, &part(if strong { "SF_" } else { "WF_" }, TEMPORAL, &[STATE, STEP], false), [v, a])?,
-            Expr::Label(_, a) => self.expr(a)?,
+            Expr::Label(label, a) => {
+                if self.known.is_some()
+                    && let Expr::Call(_, args) = t[label]
+                {
+                    let vars: Vec<Sym> = t.list(args).filter_map(|a| self.names.get(t.word(a)).copied()).collect();
+                    self.note_vars(e, &vars);
+                }
+                self.expr(a)?
+            }
             Expr::Forall(bounds, body) | Expr::Exists(bounds, body) => {
                 let name = if matches!(t[e], Expr::Forall(..)) { "\\A" } else { "\\E" };
                 let bounds: Vec<Bound> = t.list(bounds).map(|b| t[b]).collect();
                 let (ranges, bound, given) = self.bind(&bounds)?;
+                self.note_vars(e, &bound);
                 let body = self.expr(body);
                 self.take_back(given);
                 let whole = self.apply_part(at, &part(name, CONSTANT, ANY, true), vec![body?], &ranges, &bound)?;
@@ -1374,7 +1446,7 @@ impl<'t> Checker<'t> {
                 self.bounded(e, &part("[", CONSTANT, ANY, true), &bounds, body)?
             }
             Expr::Except(f, updates) => self.except(at, f, updates)?,
-            Expr::Let(parts, body) => self.lets(parts, body)?,
+            Expr::Let(parts, body) => self.lets(e, parts, body)?,
             Expr::Lambda(..) => return self.wrong(at, "a LAMBDA is only for an argument that is an operator".to_owned()),
         })
     }
@@ -1407,14 +1479,20 @@ impl<'t> Checker<'t> {
         Ok(whole)
     }
 
-    fn lets(&mut self, parts: List<crate::ast::LetPartId>, body: ExprId) -> Out<Info> {
+    fn lets(&mut self, e: ExprId, parts: List<crate::ast::LetPartId>, body: ExprId) -> Out<Info> {
         let mut given = Vec::new();
-        let whole = self.lets_here(parts, body, &mut given);
+        let whole = self.lets_here(e, parts, body, &mut given);
         self.take_back(given);
         whole
     }
 
-    fn lets_here(&mut self, parts: List<crate::ast::LetPartId>, body: ExprId, given: &mut Vec<(Rc<str>, Option<Sym>)>) -> Out<Info> {
+    fn lets_here(
+        &mut self,
+        e: ExprId,
+        parts: List<crate::ast::LetPartId>,
+        body: ExprId,
+        given: &mut Vec<(Rc<str>, Option<Sym>)>,
+    ) -> Out<Info> {
         let t = self.t();
         let parts: Vec<&'t LetPart> = t.list(parts).map(|p| &t[p]).collect();
         let mut asks = Info::default();
@@ -1437,6 +1515,7 @@ impl<'t> Checker<'t> {
                 at += end;
             }
         }
+        self.note_let(e, given);
         let mut whole = self.expr(body)?;
         // As in SANY, which doesn't see through a `LET` here.
         whole.fixed.clear();
@@ -1537,7 +1616,7 @@ impl<'t> Checker<'t> {
     fn assume(&mut self, a: AssumeId, given: &mut Vec<(Rc<str>, Option<Sym>)>) -> Out<Info> {
         let t = self.t();
         let mut whole = Info::default();
-        for part in &t[a].assume {
+        for (i, part) in t[a].assume.iter().enumerate() {
             let info = match part {
                 Assumption::Expr(e) => self.expr(*e)?,
                 Assumption::Nested(inner) => {
@@ -1559,18 +1638,27 @@ impl<'t> Checker<'t> {
                         _ => (CONSTANT, Is::Constant),
                     };
                     let s = self.symbol(Symbol::Declared { level, arity: new.decl.arity, is });
+                    self.new.insert(s);
                     given.push(self.give(t.name(new.decl.name), s));
                     let mut info = set.unwrap_or_default();
                     info.level = info.level.max(level);
                     info
                 }
             };
+            self.note_assumed(a, Some(i), &info);
             whole.leveled(&info);
             whole.asks(&info);
         }
         let prove = self.expr(t[a].prove)?;
         whole.leveled(&prove);
         whole.asks(&prove);
+        // As in SANY: in an instance these take what a constant does.
+        for &s in &whole.from {
+            if matches!(self.symbols[s as usize], Symbol::Declared { is: Is::Constant, .. }) && !self.new.contains(&s) {
+                at_most(&mut whole.most, s, STEP);
+            }
+        }
+        self.note_assumed(a, None, &whole);
         Ok(whole)
     }
 
@@ -1627,6 +1715,7 @@ impl<'t> Checker<'t> {
             let info = Op::new(params.to_vec(), a.info.clone()).info;
             self.module_asks.asks(&info);
         }
+        let layer = (!subs.is_empty()).then(|| Rc::new(Layer { subs: subs.clone(), constant: m.constant }));
         let mut made = Vec::new();
         for (name, s) in &m.names {
             let name: Rc<str> = own.map_or_else(|| name.clone(), |own| format!("{own}!{name}").into());
@@ -1634,7 +1723,22 @@ impl<'t> Checker<'t> {
                 Symbol::Op(op) => {
                     let all = params.iter().chain(&op.params).copied().collect();
                     let body = op.body.with(&subs, m.constant, &self.symbols);
-                    Symbol::Op(self.defined(at, &name, all, body, None)?)
+                    let mut of = op.of.clone();
+                    // An unnamed instance has what a module without declarations defines as it is there.
+                    if own.is_some() || !self.free.contains(s) {
+                        of.layers.splice(0..0, layer.clone());
+                    }
+                    let mut op = self.defined(at, &name, all, body, of)?;
+                    if self.facts.contains(s) {
+                        // SANY doesn't count the levels of a theorem's arguments, and takes each but the last for one in a `'`.
+                        let op = Rc::make_mut(&mut op);
+                        op.fact = true;
+                        op.counts.fill(false);
+                        if let Some((_, others)) = op.free.split_last_mut() {
+                            others.fill(false);
+                        }
+                    }
+                    Symbol::Op(op)
                 }
                 Symbol::Instance { arity, open } => Symbol::Instance { arity: arity + crate::lexer::small(params.len()), open },
                 other => other,
@@ -1642,6 +1746,9 @@ impl<'t> Checker<'t> {
             let given = self.symbol(given);
             if self.facts.contains(s) {
                 self.facts.insert(given);
+            }
+            if own.is_none() && self.free.contains(s) {
+                self.free.insert(given);
             }
             made.push((name, given));
         }
@@ -1679,6 +1786,9 @@ impl<'t> Checker<'t> {
             return self.wrong(at, format!("what is put in place of `{name}` of `{module}` is {}, and it takes {what}", called(level)));
         }
         let Some(Given::Op(op)) = &arg.op else { return Ok(()) };
+        if op.fact {
+            return Ok(());
+        }
         if op.free.contains(&false) {
             return self.wrong(at, format!("what is put in place of `{name}` of `{module}` has its parameter in a `'` or an `ENABLED`"));
         }
@@ -1695,6 +1805,7 @@ impl<'t> Checker<'t> {
         for &(f, k, s) in &m.asks.within {
             let (Some(op), Some(b)) = (put(f), put(s)) else { continue };
             if let Some(Given::Op(op)) = &op.op
+                && !op.fact
                 && op.most.get(k as usize).is_some_and(|&most| b.info.level > most)
             {
                 return self.wrong(at, format!("what is put in place of an operator of `{module}` takes less than it is given"));

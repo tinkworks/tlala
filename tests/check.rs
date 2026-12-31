@@ -1063,7 +1063,7 @@ fn levels_are_refused_where_tlc_refuses_them() {
     let table = std::fs::read_to_string(checks().join("levels.tsv")).expect("read the modules");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-levels");
     std::fs::create_dir_all(&dir).expect("make the test directory");
-    for module in ["LevelsBelow.tla", "LevelsConstant.tla", "LevelsState.tla"] {
+    for module in ["LevelsBelow.tla", "LevelsConstant.tla", "LevelsFacts.tla", "LevelsState.tla"] {
         std::fs::copy(checks().join(module), dir.join(module)).expect("copy a module");
     }
     std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
@@ -1082,6 +1082,53 @@ fn levels_are_refused_where_tlc_refuses_them() {
     }
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
     assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
+}
+
+/// What is wrong in a proof, or with a part of a definition, is said with its place and its name.
+#[test]
+fn an_error_in_a_proof_or_a_part_says_where_and_what() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-proofs");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    for (units, place, name) in [
+        ("THEOREM TRUE\n<1>1. x = 0\n  <2> QED BY <1>2\n<1> QED", ":6:14: ", "`<1>2`"),
+        ("THEOREM TRUE\n<1>1. USE x = 0\n<1> QED BY <1>1", ":6:12: ", "`<1>1`"),
+        ("THEOREM TRUE\n<1> PICK k \\in {1} : k = j\n<1> QED", ":5:26: ", "`j`"),
+        ("THEOREM TRUE\n<1> TAKE k \\in {1}\n<1> DEFINE k == 2\n<1> QED", ":6:12: ", "`k`"),
+        ("A == x = 0 /\\ x = 1\nB == A!3", ":5:8: ", "`!3`"),
+        ("A == L :: x = 0\nB == A!M", ":5:8: ", "`M`"),
+    ] {
+        let spec = format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{units}\nInit == x = 0\nNext == x' = x\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{units}: {said}");
+        assert!(said.contains(place) && said.contains(name), "{units}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// What README says SANY refuses in a proof and tlala doesn't: a name that may be from `TLAPS`, which tlala knows only by
+/// name, and `@` after a step in parentheses, which the tree doesn't have.
+#[test]
+fn what_is_not_found_in_a_proof_yet_is_taken() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-proof-gaps");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    for (extends, proof, code) in [
+        ("TLAPS", "BY Unknown", 0),
+        ("Naturals", "BY Unknown", 1),
+        // A step is never from there.
+        ("TLAPS", "<1> QED BY <1>1", 1),
+        ("Naturals", "<1>1 (1 = 2)\n<1>2 @ = 3\n<1> QED", 0),
+        ("Naturals", "<1>1 ~(1 = 2)\n<1>2 @ = 3\n<1> QED", 1),
+    ] {
+        let units = format!("EXTENDS {extends}\nVARIABLE x\nInit == x = 0\nNext == x' = x\nTHEOREM TRUE\n{proof}");
+        std::fs::write(dir.join("T.tla"), format!("---- MODULE T ----\n{units}\n====\n")).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{extends}, {proof}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
 /// SANY loads no module that needs itself, directly or by way of others.

@@ -39,7 +39,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `src/pluscal.rs`: `tlala translate`, PlusCal to TLA+ as `pcal.trans` 1.7.4 has it. `tests/pluscal.rs` holds it to TLC's
   answers on `pcal.trans`'s translations of `tests/pluscal/`, which `compare/pluscal.py` writes. A new construct gets an
-  algorithm there.
+  algorithm there. `kept` is what `check` asks whether a translation is the algorithm's: it compares what the two say (`print::meaning`), so
+  tlala's must be `pcal.trans`'s but for layout. After a change, run `compare/random_pluscal.py` with new seeds.
 - `src/prove.rs`: `tlala prove`. Runs Lean with a program that also notes each `example` it comes to (`COMPILE`), then asks it
   what each theorem rests on (`AUDIT`). CI has no Lean: `tests/prove.rs` uses
   stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.
@@ -49,7 +50,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/names.rs`: refuses a name that is already in use where it is defined, declared or bound, as SANY does. Only for
   `check`: `parse` reads the same files as SANY's parser alone.
 - `src/levels.rs`: refuses a name that isn't known where it is used, a wrong number of arguments, and a level that doesn't
-  fit, by SANY's own rules, in definitions that nothing uses too. A change there needs `compare/random_levels.py`, both ways, with
+  fit, by SANY's own rules, in definitions that nothing uses too. `levels/proofs.rs` does so in proofs, and `levels/parts.rs` finds
+  what `Op!1` or `Op!Label` is, from what the walk notes of each expression if some spec takes a part. A change there needs `compare/random_levels.py`, both ways, with
   new seeds: a spec that TLC takes must never be refused, but for what README names.
 - `src/compile.rs`: trees to `src/program.rs`, a flat program: names are resolved, constants put in,
   operators written out where they are used, and each action is split from what it tests.
