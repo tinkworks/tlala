@@ -58,6 +58,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
 - `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.
+- `src/order.rs`: TLC's order of the variables, which says what a `VIEW` sees with a `SYMMETRY`: SANY's table of names, played through.
+  After a change there or to views in `live.rs`, run `compare/random_views.py` with new seeds.
 - `src/trace.rs`: `tlala trace`, whether a run keeps to a spec. It looks for a step to a known state (`Worker::wanted`) with what `check`
   finds steps with; its unit test holds that to all the steps there are, on the target and the small specs. `src/json.rs` reads the states.
 - `crates/tlala-trace`: the crate that a program writes its states with, in the same workspace but not released yet. It has no dependencies, and what it writes is what `src/json.rs` reads.

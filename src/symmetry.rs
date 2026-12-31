@@ -60,44 +60,57 @@ impl Renaming {
         n
     }
 
-    /// The state that stands for `state`, where `ways` are the names that each way changes.
-    pub(crate) fn stands_for(&mut self, vals: &Values, ways: &[Vec<(Val, Val)>], state: &[Val]) -> Out<Vec<Val>> {
+    /// The state that stands for `state`, where `ways` are the names that each way changes. With an `order` of the variables
+    /// it is TLC's: the least by those in that order, and by TLC's order of values.
+    pub(crate) fn stands_for(&mut self, vals: &Values, ways: &[Vec<(Val, Val)>], order: &[u32], state: &[Val]) -> Out<Vec<Val>> {
         if self.size > MOST {
             *self = Self::new(ways.len());
         }
         let mut set = 0;
-        let mut out = Vec::with_capacity(state.len());
-        for &v in state {
-            let v = vals.full(v)?;
+        let mut out = vec![UNSET; state.len()];
+        for i in 0..state.len() {
+            let place = order.get(i).map_or(i, |&v| v as usize);
+            let v = vals.full(state[place])?;
             let left = self.sets[set as usize].clone();
             if let [way] = *left {
-                out.push(self.renamed(vals, ways, way, v)?);
+                out[place] = self.renamed(vals, ways, way, v)?;
                 continue;
             }
             #[expect(clippy::cast_possible_truncation, reason = "any bits of a hash do")]
             let slot = hash(set, [v.0]) as usize % KNOWN;
             let known = self.least[slot];
             if known.0 == set && known.1 == v {
-                out.push(known.2);
+                out[place] = known.2;
                 set = known.3;
                 continue;
             }
             let mut give: Vec<u32> = Vec::new();
+            let mut least = v;
             for &way in &*left {
-                self.parts(vals, ways, way, v)?;
-                let order = if give.is_empty() { std::cmp::Ordering::Less } else { self.parts.cmp(&self.best) };
-                if order.is_lt() {
+                let than = if order.is_empty() {
+                    self.parts(vals, ways, way, v)?;
+                    self.parts.cmp(&self.best)
+                } else {
+                    let other = self.renamed(vals, ways, way, v)?;
+                    let than = vals.cmp(other, least)?;
+                    if give.is_empty() || than.is_lt() {
+                        least = other;
+                    }
+                    than
+                };
+                let than = if give.is_empty() { std::cmp::Ordering::Less } else { than };
+                if than.is_lt() {
                     std::mem::swap(&mut self.best, &mut self.parts);
                     give.clear();
                 }
-                if order.is_le() {
+                if than.is_le() {
                     give.push(way);
                 }
             }
             let to = self.renamed(vals, ways, give[0], v)?;
             let then = self.number(give.into());
             self.least[slot] = (set, v, to, then);
-            out.push(to);
+            out[place] = to;
             set = then;
         }
         Ok(out)
@@ -192,17 +205,30 @@ mod tests {
         for i in [5, 9, 40] {
             others.push(vals.fun_of(&[(pq[0], sets[9]), (pq[1], sets[i])])?);
         }
+        let states: Vec<[Val; 2]> = sets.iter().flat_map(|&s| others.iter().flat_map(move |&o| [[s, o], [o, s]])).collect();
+        // By the numbers of the values, and as TLC does with the variables in each order.
+        for order in [&[][..], &[0, 1], &[1, 0]] {
+            one_for_each(&vals, &ways, order, &states)?;
+        }
+        Ok(())
+    }
+
+    fn one_for_each(vals: &Values, ways: &[Vec<(Val, Val)>], order: &[u32], states: &[[Val; 2]]) -> Out<()> {
         let (mut renaming, mut plain) = (Renaming::new(ways.len()), Renaming::new(ways.len()));
         let mut groups: HashMap<Vec<Val>, HashSet<Vec<Val>>> = HashMap::new();
-        for state in sets.iter().flat_map(|&s| others.iter().flat_map(move |&o| [vec![s, o], vec![o, s]])) {
-            let least = renaming.stands_for(&vals, &ways, &state)?;
+        for state in states.iter().map(|s| s.to_vec()) {
+            let least = renaming.stands_for(vals, ways, order, &state)?;
             let mut all = HashSet::from([state.clone()]);
             for way in 1..=small(ways.len()) {
-                let other = state.iter().map(|&v| plain.renamed(&vals, &ways, way, v)).collect::<Out<Vec<_>>>()?;
-                assert_eq!(renaming.stands_for(&vals, &ways, &other)?, least);
+                let other = state.iter().map(|&v| plain.renamed(vals, ways, way, v)).collect::<Out<Vec<_>>>()?;
+                assert_eq!(renaming.stands_for(vals, ways, order, &other)?, least);
                 all.insert(other);
             }
             assert!(all.contains(&least));
+            if let [first, _] = *order {
+                let first = first as usize;
+                assert!(all.iter().all(|s| vals.cmp(least[first], s[first]).is_ok_and(std::cmp::Ordering::is_le)));
+            }
             assert_eq!(*groups.entry(least).or_insert_with(|| all.clone()), all, "one for two groups");
         }
         assert!(groups.len() > 100);
