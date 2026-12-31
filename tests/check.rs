@@ -246,6 +246,8 @@ fn a_quantifier_that_is_not_checked_is_refused_by_name() {
         ("\\EE h : h = 0 /\\ Init /\\ [][x' = h /\\ h' = h]_x".to_owned(), spec_config, "nothing says what `h` is after a step"),
         (format!("{plain} /\\ \\EE h : h = 0"), spec_config, "nothing says what `h` is after a step"),
         ("\\EE h : h = 0 /\\ Init /\\ [][x' = h /\\ h' = h]_<<x, {h}>>".to_owned(), spec_config, "nothing says what `h` is after a step"),
+        // A visible one too: a step that leaves `h` as it is may give `x` any value.
+        ("\\EE h : h = 0 /\\ Init /\\ [][h' = 1 - h /\\ x' = x]_h".to_owned(), spec_config, "nothing says what `x` is after a step"),
         ("\\EE h : h = 0 /\\ Init /\\ [][x' = 1]_<<x, h>>".to_owned(), spec_config, "says nothing about the variable `h`"),
         (format!("\\EE h : Init /\\ {step}"), spec_config, "says nothing about the variable `h`"),
         (
@@ -260,6 +262,16 @@ fn a_quantifier_that_is_not_checked_is_refused_by_name() {
         assert_eq!(out.status.code(), Some(5), "{spec}: {said}");
         assert!(said.contains(says) && !said.contains("No error"), "{spec}: {said}");
     }
+}
+
+/// Two hidden variables with one name are told apart in a counterexample.
+#[test]
+fn hidden_variables_with_one_name_are_shown_apart() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n\
+                A(g) == \\EE h : h = 1 /\\ g = 0 /\\ x = 0 /\\ [][x' = h /\\ g' = g /\\ h' = h]_<<x, g, h>>\n\
+                Spec == \\EE h : A(h)\nSmall == x = 0\n====\n";
+    let said = text(&check_text("hidden-names", spec, "SPECIFICATION Spec\nINVARIANT Small\n"));
+    assert!(said.contains("/\\ h = 0") && said.contains("/\\ h_2 = 1"), "{said}");
 }
 
 /// With `\EE` in the specification, `SYMMETRY` is left unused, which is said, and a simulation and a run are refused.

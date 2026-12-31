@@ -206,8 +206,8 @@ unused, which is said.
 
 Refused, with exit code 5 and the name:
 
-- A hidden variable that the `_w` of `[][Next]_w` doesn't have, as that variable or in a tuple: a step that leaves `w` as it is could give it any value.
-  One that `Init` or `Next` gives no value.
+- A variable, hidden or not, that the `_w` of `[][Next]_w` doesn't have, as that variable or in a tuple: a step that leaves `w` as it is could give it any
+  value. TLC passes such a spec without the `\EE`, and so does tlala. A hidden variable that `Init` or `Next` gives no value.
 - `\EE` with a `VIEW`, with `--simulate`, or in `tlala trace`.
 - `\AA` in a specification, `\AA` and `\EE` one inside the other, and a quantifier under `[]`, `<>`, `~>`, `~` or in a `\/`, `<=>`, `\E` or `IF` of formulas.
 - A quantifier in a `PROPERTY`: `\AA h : A => C`, `(\EE h : A) => C` and refinement with hidden state (`\EE h : G`) are not checked yet (#144).
@@ -619,12 +619,28 @@ needs them, which shows only if one prints.
 | `MkdirLock_round2.cfg` | 12.4 s | 2.7 s |
 | Most memory (`MkdirLock_round2.cfg`) | 4.0 GB | 1.3 GB (`WhatIfAtomicCrash2.cfg`) |
 
-tlx is faster on the largest state spaces, and takes a third of the memory or less on the `MkdirLock` ones. Measured 2026-12-24 on an Apple M3 Max (16 cores)
-that other work was running on, so small gaps mean nothing; the median of three runs, or one run where it took 30 s or more:
+Measured 2026-12-24 on an Apple M3 Max (16 cores) that other work was running on, so small gaps mean nothing; the median of three runs, or one run where it took 30 s or more:
 
 ```bash
 compare/run.sh run --tools tlala,tlx --workers 8
 compare/run.sh mutants --tools tlala
+```
+
+The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.10 GHz Linux VM (time, and most memory):
+
+| | tlala | tlx 0.3.2 (`-tlc`) | TLC 1.7.4 |
+|---|---:|---:|---:|
+| `Provenance.deep.cfg` | 2.1 s, 225 MB | 3.7 s, 502 MB | 126 s, 2.3 GB |
+| `WhatIfAtomicCrash2.cfg` | 7.1 s, 1.0 GB | 6.2 s, 1.5 GB | 196 s, 1.6 GB |
+| `MkdirLock_round2.cfg` | 10.2 s, 1.2 GB | 8.7 s, 1.2 GB | 347 s, 3.2 GB |
+| `MkdirLock_round2_fix.cfg` | 4.1 s, 598 MB | 3.5 s, 427 MB | 141 s, 2.2 GB |
+
+On the last three, where an invariant is violated, tlala takes 14 to 17% longer than tlx: it does the level that has the violation to its
+end, and so finds 4 to 7% more states. On `MkdirLock_round2_fix.cfg` tlx takes 71% of its memory. Until the table of states grew in
+place, tlala took 905 MB there. The median of three runs, one for TLC, for each of the four names:
+
+```bash
+compare/run.sh run --tools tlc,tlala,tlx --workers 4 --cfg MkdirLock_round2_fix
 ```
 
 An earlier run has TLC and tla-mc too.
