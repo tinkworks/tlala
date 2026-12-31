@@ -368,7 +368,7 @@ impl Simulation<'_> {
             return Ok(());
         }
         let order: Vec<u32> = (0..small(self.p.vars.len())).collect();
-        let states = States::new(&order, false);
+        let states = States::new(&order, false, 1);
         let mut lately = Lately::new();
         let mut steps = BTreeSet::new();
         let mut from = NONE;

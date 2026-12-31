@@ -80,7 +80,7 @@ with no behavior to check is an error, where TLC says nothing of it and exits 0.
 a variable in it, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
 in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
-`\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
+`\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; an argument with primes that a recursive operator gives to an operator with an `ENABLED` that it was given too, or one like `x'` that an `ENABLED` in it compares (`ENABLED (v = 5)`), which TLC checks; one of an
 instance with arguments, or in a `LET`, as a step inside itself, or where it passes itself on in its own body; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` checks the [translation](#pluscal) of a PlusCal algorithm, and warns if there is none, or if it isn't the algorithm's, as one of
@@ -361,9 +361,9 @@ none is taken for another, where TLC compares fingerprints there as well. A chec
 
 | | Time | Most memory |
 |---|---:|---:|
-| no limit | 21.8 s | 4,107 MB |
-| `--memory 1024` | 72.8 s | 1,144 MB |
-| `--memory 256` | 111.8 s | 375 MB |
+| no limit | 23.2 s | 3,085 MB |
+| `--memory 1024` | 56.8 s | 1,113 MB |
+| `--memory 256` | 95.7 s | 462 MB |
 
 With `N = 24`, which is 9,765,625 states, it takes 2.1 s, and TLC 1.7.4 with 4 workers 75.5 s. One run each on 2026-12-31 on a 4-core Linux VM with 15 GB of memory:
 
@@ -643,7 +643,8 @@ It does not translate Rust into TLA+, and it is not a proof assistant: for proof
 On the 120 configs of the specs in eight tinkworks repositories, tlala gives TLC 1.7.4's verdict and exit code on all,
 with the same number of distinct states on the 57 that pass and the same counterexample length on the 62 safety
 violations. On 76 broken versions of the specs it gives TLC's verdict and exit code on all 76. Where a temporal property
-is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state. Where several
+is violated its counterexample may be shorter than TLC's: it takes the fair loop nearest to an initial state, or stays in a state for
+ever where that is fair and shorter. That is not always the shortest there is, so it can be longer than TLC's too: on no config in `tests/` that is searched in full is it. Where several
 things are wrong at the same depth, it names a deadlock first, then the invariants and the action properties in the config's
 order, then an error in evaluating, the same on every run and with any number of threads; TLC names the one it comes to
 first, which may be another (`compare/same-depth.tsv`). With a `VIEW` it works on one
@@ -677,18 +678,17 @@ compare/run.sh run --tools tlala,tlx --workers 8
 compare/run.sh mutants --tools tlala
 ```
 
-The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.10 GHz Linux VM (time, and most memory):
+The largest state spaces again, with TLC 1.7.4, all on 2026-12-31 on one 4-core Intel Xeon @ 2.30 GHz Linux VM (time, and most memory):
 
 | | tlala | tlx 0.3.2 (`-tlc`) | TLC 1.7.4 |
 |---|---:|---:|---:|
-| `Provenance.deep.cfg` | 2.1 s, 225 MB | 3.7 s, 502 MB | 126 s, 2.3 GB |
-| `WhatIfAtomicCrash2.cfg` | 7.1 s, 1.0 GB | 6.2 s, 1.5 GB | 196 s, 1.6 GB |
-| `MkdirLock_round2.cfg` | 10.2 s, 1.2 GB | 8.7 s, 1.2 GB | 347 s, 3.2 GB |
-| `MkdirLock_round2_fix.cfg` | 4.1 s, 598 MB | 3.5 s, 427 MB | 141 s, 2.2 GB |
+| `Provenance.deep.cfg` | 1.9 s, 205 MB | 3.2 s, 490 MB | 117 s, 2.3 GB |
+| `WhatIfAtomicCrash2.cfg` | 6.1 s, 793 MB | 5.3 s, 1.5 GB | 189 s, 1.6 GB |
+| `MkdirLock_round2.cfg` | 8.2 s, 997 MB | 7.5 s, 1.2 GB | 313 s, 3.2 GB |
+| `MkdirLock_round2_fix.cfg` | 3.2 s, 477 MB | 3.0 s, 423 MB | 128 s, 2.2 GB |
 
-On the last three, where an invariant is violated, tlala takes 14 to 17% longer than tlx: it does the level that has the violation to its
-end, and so finds 4 to 7% more states. On `MkdirLock_round2_fix.cfg` tlx takes 71% of its memory. Until the table of states grew in
-place, tlala took 905 MB there. The median of three runs, one for TLC, for each of the four names:
+On the last three, where an invariant is violated, tlala takes 8 to 14% longer than tlx: it does the level that has the violation to its
+end, and so finds 4 to 7% more states. The median of three runs, one for TLC, for each of the four names:
 
 ```bash
 compare/run.sh run --tools tlc,tlala,tlx --workers 4 --cfg MkdirLock_round2_fix

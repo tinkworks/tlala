@@ -68,7 +68,8 @@ struct Global {
 }
 
 const AROUND: &str = "a value from around a `\\cdot` that reads variables can't be used in it yet";
-const GIVEN: &str = "an argument that reads variables can't be given yet to an operator with a `\\cdot` that is an argument itself";
+const GIVEN: &str =
+    "an argument that reads variables can't be given yet to an operator with a `\\cdot` or an `ENABLED` that is an argument itself";
 
 /// Whether what is compiled is in an `ENABLED`, and the instances (by context) whose variables have values of their own
 /// there, whatever they stand for: next values, in an `ENABLED` or the first action of a `\cdot`, and those of the state
@@ -324,6 +325,10 @@ fn some_part(t: &Temporal, does: &impl Fn(Root) -> bool) -> bool {
 const UNSTEADY: u8 = 32;
 /// It has a `\cdot` in it, whose second action reads another state: an argument that reads variables is no one value there.
 const COMPOSED: u8 = 64;
+/// It has an `ENABLED` in it, which gives the variables next values of its own: an argument with primes is no one value there.
+const ASKS: u8 = 128;
+/// What a constant may have.
+const STEADY: u8 = !(UNSTEADY | ASKS);
 
 /// The most levels an operator is copied into another before it becomes a function.
 const COPIES: usize = 5;
@@ -707,7 +712,7 @@ impl<'t> Compiler<'t> {
             return fault("the specification has two `[][Next]_v`: tlala reads one");
         }
         for (e, s) in &init {
-            if self.config.init.is_some() && self.level(*e, s)? & !UNSTEADY == 0 {
+            if self.config.init.is_some() && self.level(*e, s)? & STEADY == 0 {
                 return fault("the first state follows from an `INIT` that has no variable in it: TLC refuses that");
             }
             self.holds_or_varies("the specification, whose first state", *e, s)?;
@@ -758,7 +763,7 @@ impl<'t> Compiler<'t> {
             self.view_shows_all(name)?;
             let (view, at) = self.asked(name, *line, &scope)?;
             let literal = matches!(self.tree(at.tree)[view], Expr::Num(_) | Expr::Str(_));
-            if !literal && self.level(view, &at)? & !UNSTEADY == 0 {
+            if !literal && self.level(view, &at)? & STEADY == 0 {
                 return fault(format!("the `VIEW` `{name}` has no variable in it: TLC refuses that"));
             }
         }
@@ -825,7 +830,7 @@ impl<'t> Compiler<'t> {
     /// Fails where `e` has no variable in it and isn't true, as TLC does: a constraint that no state is within leaves
     /// nothing to check.
     fn holds_or_varies(&mut self, what: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
-        if self.level(e, scope)? & !UNSTEADY == 0 {
+        if self.level(e, scope)? & STEADY == 0 {
             let root = self.root(|c| c.expr(e, scope))?;
             let mut w = self.worker();
             // One that has no value fails when a state asks for it, if there is one.
@@ -1877,7 +1882,7 @@ impl<'t> Compiler<'t> {
         let Bind::Def(g) = n.own.clone() else { return Ok(false) };
         let def = &self.tree(g.tree)[g.def];
         let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
-        Ok(def.params.is_empty() && self.level(def.body, &inside)? & !UNSTEADY == 0)
+        Ok(def.params.is_empty() && self.level(def.body, &inside)? & STEADY == 0)
     }
 
     /// The node that `then` makes with what `e` stands for, around which the arguments of `e`'s instances keep their values.
@@ -2043,7 +2048,7 @@ impl<'t> Compiler<'t> {
                 Expr::Prefix(Tok::Enabled, inside) => {
                     let level = c.level(inside, scope)?;
                     let kept = if level & (PRIMES | ENABLED_PRIMES) == 0 { 0 } else { ENABLED_PRIMES };
-                    return Ok(level & !PRIMES | kept);
+                    return Ok(level & !PRIMES | kept | ASKS);
                 }
                 Expr::Name(_) | Expr::Member(..) => c.name_level(e, scope)?,
                 Expr::Call(head, _) => c.name_level(head, scope)?,
@@ -2880,7 +2885,7 @@ impl<'t> Compiler<'t> {
     fn constants_apart(&mut self, apart: Option<Vec<NodeId>>, all: &[ExprId], scope: &Scope<'t>) -> Out<Option<Vec<NodeId>>> {
         if apart.is_some() {
             for &e in all {
-                if self.level(e, scope)? & !UNSTEADY != 0 {
+                if self.level(e, scope)? & STEADY != 0 {
                     return Ok(None);
                 }
             }
@@ -3204,7 +3209,7 @@ impl<'t> Compiler<'t> {
 
     /// Uses a recursive operator that takes operators: a function is made for those it is given here.
     fn recursive_with(&mut self, r: &Rc<Recursive<'t>>, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
-        if self.goes_on(r) {
+        if self.goes_on(r) || self.any_asked(r.level, args, scope)? {
             return self.given_used(r, None, args, scope);
         }
         let (given, values) = self.given_operators(r, args, scope)?;
@@ -3249,23 +3254,29 @@ impl<'t> Compiler<'t> {
 
     /// The arguments of `def` as it is given them at run time, and the levels of those that are operators. For a step, or
     /// with `true` an `Init`, those that may give a variable a value, or read one that has none yet, are passed as well.
-    /// So are those that read variables where `level`, what `def` has, or an argument has a `\cdot`.
+    /// So are those that read variables where `level`, what `def` has, or an argument has a `\cdot`, and those with primes
+    /// where `def` or an operator that it is given [asks](Self::any_asked) with an `ENABLED`.
+    /// So is each that the function around was made to be passed, `made`: what it gives itself then only adds to these, and ends.
     fn given_args(
         &mut self,
         (def, tree, level): (&Def, usize, u8),
         args: &[ExprId],
         scope: &Scope<'t>,
         step: Option<bool>,
+        made: Option<&Levels>,
     ) -> Out<(Vec<NodeId>, Levels)> {
         let t = self.tree(tree);
         if args.len() != def.params.len() {
             return fault(format!("{} arguments for `{}`, which takes {}", args.len(), t.name(def.name), def.params.len()));
         }
         let composes = self.composes(level, args, scope)?;
+        let asks = self.asks(level, args, scope)?;
         let (mut nodes, mut levels) = (Vec::new(), Vec::new());
-        for (p, &e) in def.params.iter().zip(args) {
-            let varies = composes && self.level(e, scope)? & LEVEL_VARS != 0;
-            if p.arity == 0 && !varies && !self.is_late(e, scope, step)? {
+        for (i, (p, &e)) in def.params.iter().zip(args).enumerate() {
+            let is_passed = made.is_some_and(|m| m[i].is_some());
+            let apart = if composes { LEVEL_VARS } else { 0 } | if asks { PRIMES } else { 0 };
+            let varies = self.level(e, scope)? & apart != 0;
+            if p.arity == 0 && !is_passed && !varies && !self.is_late(e, scope, step)? {
                 nodes.push(self.expr(e, scope)?);
                 levels.push(None);
                 continue;
@@ -3466,7 +3477,8 @@ impl<'t> Compiler<'t> {
             return self.given_def(&g, args, scope);
         }
         let def = &self.tree(r.scope.tree)[r.def];
-        let (nodes, mut levels) = self.given_args((def, r.scope.tree, r.level), args, scope, None)?;
+        let (nodes, mut levels) =
+            self.given_args((def, r.scope.tree, r.level), args, scope, None, itself.and_then(|m| m.levels.as_ref()))?;
         if let Some(m) = itself {
             let m = self.made(&Bind::Itself(m.clone()), scope)?;
             if join(&mut levels, m.levels.as_ref()) {
@@ -3491,7 +3503,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let level = self.global_level(g)?;
-        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, None)?;
+        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, None, None)?;
         let known = (key(g), scope.primed, self.enabled, levels);
         if let Some(&func) = self.given_funcs.get(&known) {
             return Ok(self.node(Op::Call(func), &nodes));
@@ -3518,7 +3530,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let level = self.global_level(g)?;
-        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, Some(init))?;
+        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, Some(init), None)?;
         let known = (key(g), init, self.enabled, levels);
         if let Some(&func) = self.given_steps.get(&known) {
             return Ok(self.add_act(Act::Call(func, nodes, false)));
@@ -3551,8 +3563,33 @@ impl<'t> Compiler<'t> {
         Ok(level & COMPOSED != 0)
     }
 
-    /// Whether any of these arguments may be another value in a `\cdot` of what has this `level`.
+    /// Whether what has this `level`, or an operator that it is given, has an `ENABLED`.
+    fn asks(&mut self, mut level: u8, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        for &e in args {
+            if self.is_operator(e, scope) {
+                level |= self.level(e, scope)?;
+            }
+        }
+        Ok(level & ASKS != 0 && !scope.primed)
+    }
+
+    /// Whether any of these arguments has primes, which may be of other values in an `ENABLED` of what has this `level`.
+    fn any_asked(&mut self, level: u8, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        if self.asks(level, args, scope)? {
+            for &e in args {
+                if !self.is_operator(e, scope) && self.level(e, scope)? & PRIMES != 0 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether any of these arguments may be another value in a `\cdot` or an `ENABLED` of what has this `level`.
     fn any_varies(&mut self, level: u8, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
+        if self.any_asked(level, args, scope)? {
+            return Ok(true);
+        }
         if self.composes(level, args, scope)? {
             for &e in args {
                 if !self.is_operator(e, scope) && self.level(e, scope)? & LEVEL_VARS != 0 {
@@ -3563,9 +3600,9 @@ impl<'t> Compiler<'t> {
         Ok(false)
     }
 
-    /// The arguments of an operator that is given at run time: values, so none may be another one in a `\cdot`.
+    /// The arguments of an operator that is given at run time: values, so none may be another one in a `\cdot` or an `ENABLED`.
     fn passed_args(&mut self, p: &Passed, args: &[ExprId], scope: &Scope<'t>) -> Out<Vec<NodeId>> {
-        if p.level & COMPOSED != 0 && self.any_varies(p.level, args, scope)? {
+        if p.level & COMPOSED != 0 && self.any_varies(p.level, args, scope)? || self.any_asked(p.level, args, scope)? {
             return fault(GIVEN);
         }
         self.exprs(args.iter().copied(), scope)
@@ -3594,6 +3631,28 @@ impl<'t> Compiler<'t> {
 
     /// The function made of the definition `g`, which uses itself, of an instance in a `LET` or with arguments.
     fn made_inside(&mut self, g: &Global, scope: &Scope<'t>) -> Out<Rc<Made<'t>>> {
+        let r = self.recursive_inside(g)?;
+        self.making.push(key(g));
+        let made = self.made(&Bind::Recursive(r), scope);
+        self.making.pop();
+        made
+    }
+
+    /// Uses such a definition; `asked` is whether an `ENABLED` in it may ask about an argument with primes.
+    fn used_inside(&mut self, g: &Global, args: &[ExprId], scope: &Scope<'t>, asked: bool) -> Out<NodeId> {
+        if !asked {
+            let made = self.made_inside(g, scope)?;
+            return self.recursive_use(&made, args, scope);
+        }
+        let r = self.recursive_inside(g)?;
+        self.making.push(key(g));
+        let used = self.given_used(&r, None, args, scope);
+        self.making.pop();
+        used
+    }
+
+    /// Such a definition as one that uses itself, unless a function is being made of it.
+    fn recursive_inside(&mut self, g: &Global) -> Out<Rc<Recursive<'t>>> {
         let r = if let Some(r) = self.recursive.get(&key(g)) {
             r.clone()
         } else {
@@ -3606,10 +3665,7 @@ impl<'t> Compiler<'t> {
             let t = self.tree(g.tree);
             return fault(format!("the recursive `{}` of an instance in a LET can't be checked yet", t.name(t[g.def].name)));
         }
-        self.making.push(key(g));
-        let made = self.made(&Bind::Recursive(r), scope);
-        self.making.pop();
-        made
+        Ok(r)
     }
 
     fn new_func(&mut self, name: &str, params: usize) -> u32 {
@@ -3773,10 +3829,10 @@ impl<'t> Compiler<'t> {
                 return Ok(self.node(once, &[call]));
             }
             let level = self.bind_level(&Bind::Def(g.clone()))?;
-            if level & !UNSTEADY == 0 {
+            if level & STEADY == 0 {
                 let func = self.new_func(name, 0);
                 // Whether something is in an [`Op::Once`] is asked of the set inside: a random one would be another each time.
-                let once = if level == UNSTEADY {
+                let once = if level & UNSTEADY != 0 {
                     self.p.once_each.push(Mutex::default());
                     Op::OnceEach(crate::lexer::small(self.p.once_each.len() - 1))
                 } else {
@@ -3803,7 +3859,7 @@ impl<'t> Compiler<'t> {
         let takes_operators = def.params.iter().any(|p| p.arity > 0);
         let using_itself = self.copying.contains(&key(g));
         // A function has its arguments' values, not their next ones: where one may be primed, only a copy will do.
-        let primes = self.primes_argument(g, args, scope)?;
+        let (primes, asked) = self.primes_argument(g, args, scope)?;
         let small = self.copying.len() < COPIES && t.at_most(def.body, SMALL);
         // Nor is an argument's value kept in an `ENABLED` or a prime.
         let again = (self.enabled.enabled || scope.primed) && self.any_unsteady(args, scope)?;
@@ -3833,15 +3889,14 @@ impl<'t> Compiler<'t> {
         }
         let composes = primes && self.global_level(g)? & COMPOSED != 0;
         if inner && !composes && mentions(t, def.body, name) {
-            let made = self.made_inside(g, scope)?;
-            return self.recursive_use(&made, args, scope);
+            return self.used_inside(g, args, scope, asked);
         }
         if inner {
             let said = format!("the recursive `{name}` of an instance in a LET can't be checked yet");
             return fault(if composes { AROUND.to_owned() } else { said });
         }
         // Where one of its primes may be of a parameter, that one is refused.
-        if composes || primes && !self.primes_only_variables(g) {
+        if composes || asked || primes && !self.primes_only_variables(g) {
             return self.given_def(g, args, scope);
         }
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
@@ -3876,18 +3931,25 @@ impl<'t> Compiler<'t> {
         Ok(false)
     }
 
-    /// Whether the definition `g` may prime a parameter that stands for something with variables in it.
-    fn primes_argument(&mut self, g: &Global, args: &[ExprId], scope: &Scope<'t>) -> Out<bool> {
-        if scope.primed || args.is_empty() || self.global_level(g)? & (PRIMES | ENABLED_PRIMES) == 0 {
-            return Ok(false);
+    /// Whether the definition `g` may have another value for one of its arguments than here, as it primes the parameter or has an
+    /// `ENABLED`; and whether that is as [an `ENABLED` may ask](Self::any_asked) about it.
+    fn primes_argument(&mut self, g: &Global, args: &[ExprId], scope: &Scope<'t>) -> Out<(bool, bool)> {
+        if scope.primed || args.is_empty() {
+            return Ok((false, false));
         }
-        let def = &self.tree(g.tree)[g.def];
-        for (p, &a) in def.params.iter().zip(args) {
-            if p.arity == 0 && self.level(a, scope)? & LEVEL_VARS != 0 {
-                return Ok(true);
+        let level = self.global_level(g)?;
+        if self.any_asked(level, args, scope)? {
+            return Ok((true, true));
+        }
+        if level & (PRIMES | ENABLED_PRIMES) != 0 {
+            let def = &self.tree(g.tree)[g.def];
+            for (p, &a) in def.params.iter().zip(args) {
+                if p.arity == 0 && self.level(a, scope)? & LEVEL_VARS != 0 {
+                    return Ok((true, false));
+                }
             }
         }
-        Ok(false)
+        Ok((false, false))
     }
 
     /// Whether every prime that `g` reaches is of the spec's variables, so that none can be of a parameter.
@@ -4680,7 +4742,7 @@ impl<'t> Compiler<'t> {
                 }
                 // TLC works out a definition that is a constant before the first state, so what is random in one is the same in
                 // all steps.
-                if def.params.is_empty() && self.global_level(&g)? == UNSTEADY {
+                if def.params.is_empty() && self.global_level(&g)? & !ASKS == UNSTEADY {
                     return self.guard(e, scope);
                 }
                 if self.copying.contains(&key(&g)) {
@@ -4923,7 +4985,8 @@ impl<'t> Compiler<'t> {
         }
         let t = self.tree(r.scope.tree);
         let def = &t[r.def];
-        let (mut nodes, mut levels) = self.given_args((def, r.scope.tree, r.level), args, scope, Some(init))?;
+        let (mut nodes, mut levels) =
+            self.given_args((def, r.scope.tree, r.level), args, scope, Some(init), itself.and_then(|a| a.levels.as_ref()))?;
         if let Some(a) = itself {
             if a.frame != self.frame() || a.enabled != self.enabled {
                 return fault("a recursive definition is used inside another one in its LET: that can't be checked yet");

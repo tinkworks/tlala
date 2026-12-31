@@ -2124,7 +2124,7 @@ pub(crate) mod tests {
     fn compare(p: &Program, most: u32, at: &str, by_element: bool, reached: &mut Reached) {
         let w = &mut Worker::new(p);
         let order = Memory::new(p, w, p.next, &vec![0; p.vars.len()]).order(p.vars.len());
-        let states = States::new(&order, false);
+        let states = States::new(&order, false, 1);
         let lately = &mut Lately::new();
         let mut first = Vec::new();
         p.initial(w, p.init, &mut |w| {

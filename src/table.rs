@@ -65,16 +65,24 @@ pub(crate) struct Rows<const W: usize> {
     file: Option<RowFile<W>>,
     /// How many rows are in the file: the first ones.
     written: u32,
+    /// What each number of a row is until the row is put in place.
+    empty: u32,
 }
 
 impl<const W: usize> Rows<W> {
     pub(crate) fn new() -> Self {
+        Self::of(0)
+    }
+
+    /// The same where each number of a row that isn't there yet is `empty`.
+    pub(crate) fn of(empty: u32) -> Self {
         Self {
             chunks: (0..ROW_CHUNKS).map(|_| OnceLock::new()).collect(),
             len: AtomicU32::new(0),
             held: AtomicUsize::new(0),
             file: None,
             written: 0,
+            empty,
         }
     }
 
@@ -101,12 +109,18 @@ impl<const W: usize> Rows<W> {
     pub(crate) fn put(&self, n: u32, row: [u32; W]) {
         let new = || {
             self.held.fetch_add(1, Ordering::Relaxed);
-            (0..ROWS).map(|_| [const { AtomicU32::new(0) }; W]).collect()
+            (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect()
         };
         let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
         for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
             to.store(from, Ordering::Relaxed);
         }
+    }
+
+    /// Whether no row was put in place for the number `n`, or one that is all `empty`.
+    pub(crate) fn is_new(&self, n: u32) -> bool {
+        // A chunk that isn't in memory may be in the file.
+        n >= self.written && self.chunks[n as usize / ROWS].get().is_none() || self.get(n) == [self.empty; W]
     }
 
     pub(crate) fn get(&self, n: u32) -> [u32; W] {
@@ -153,7 +167,7 @@ impl<const W: usize> Rows<W> {
     pub(crate) fn write(&mut self) -> Result<(), Failure> {
         let (from, to) = (self.written, self.len());
         if let Some(mut file) = self.file.take() {
-            let done = file.append((from..to).map(|n| self.get(n)));
+            let done = file.append((from..to).map(|n| if self.is_new(n) { [self.empty; W] } else { self.get(n) }));
             self.file = Some(file);
             done?;
             self.written = to;

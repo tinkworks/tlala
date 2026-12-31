@@ -469,6 +469,29 @@ fn a_composition_that_is_not_checked_is_an_error() {
     }
 }
 
+/// An argument with primes that an operator given at run time asks about with an `ENABLED` is an error that says so, and not an
+/// answer. So is one that is asked for a next value that nothing has given yet.
+#[test]
+fn an_argument_that_an_enabled_can_not_ask_about_is_an_error() {
+    for (holds, says) in [
+        ("Give(Can, x' = 5, 2)", "can't be given yet to an operator with a `\\cdot` or an `ENABLED`"),
+        ("Give(LAMBDA A : ENABLED (A /\\ x' = 6), x' = 5, 2)", "can't be given yet to an operator with a `\\cdot` or an `ENABLED`"),
+        ("Give(LAMBDA A : ~A, x' = 5, 2)", ""),
+        ("Give(Can, x < 2, 2)", ""),
+        ("Is(x', 2)", "`x'` has no value yet"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nCan(A) == ENABLED A\n\
+             RECURSIVE Give(_, _, _), Is(_, _)\nGive(Op(_), A, n) == IF n = 0 THEN Op(A) ELSE Give(Op, A, n - 1)\n\
+             Is(v, n) == IF n = 0 THEN ENABLED (v = 5) ELSE Is(v, n - 1)\nHolds == [][{holds}]_x\n====\n"
+        );
+        let out = check_texts("asked", &spec, "INIT Init\nNEXT Next\nPROPERTY Holds\n", &[]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(if says.is_empty() { 0 } else { 5 }), "{holds}: {said}");
+        assert!(said.contains(says), "{holds}: {said}");
+    }
+}
+
 /// The modules of `tests/checks/newer/` that a spec can be given.
 fn community(names: &[&str]) -> Vec<(String, String)> {
     let read = |name: &&str| std::fs::read_to_string(checks().join(format!("newer/{name}.tla"))).expect("read the module");
@@ -827,6 +850,31 @@ fn a_counterexample_takes_the_nearest_loop() {
         assert!(said.contains("Error: Temporal property Ends is violated."), "{said}");
         assert!(said.contains("Back to state 1.") && shown(&said) == 2, "{workers} workers: {said}");
     }
+}
+
+/// Staying in a state for ever is fair where no fair action can be taken, though that state is in a loop too: here in
+/// the first state, and with `Leaves` in the second.
+#[test]
+fn a_counterexample_stays_in_a_state_if_that_is_shorter() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nStart == x = 0 /\\ x' = 1\nLeave == x = 1 /\\ x' = 2\n\
+        Go == x > 1 /\\ x' = (x + 1) % 5\nNext == Start \\/ Leave \\/ Go\nSpec == Init /\\ [][Next]_x /\\ WF_x(Go)\n\
+        Leaves == Spec /\\ WF_x(Start)\nEnds == <>(x = 9)\n====\n";
+    for (name, lines) in [("Spec", 2), ("Leaves", 3)] {
+        let said = same_by_any_threads(&format!("stays-{name}"), spec, &format!("SPECIFICATION {name}\nPROPERTY Ends\n"));
+        assert!(said.contains("Error: Temporal property Ends is violated.") && shown(&said) == lines, "{name}: {said}");
+        assert!(said.contains(&format!("State {lines}: Stuttering")), "{name}: {said}");
+    }
+}
+
+/// A loop needn't take a fair action that can't be taken in it: here `Down`, which only 2 has, a state that the loop
+/// could go through too.
+#[test]
+fn a_counterexample_leaves_out_what_its_loop_need_not_do() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nUp == x = 0 /\\ x' = 1\n\
+        Turn == \\/ x = 0 /\\ x' = 2\n        \\/ x = 1 /\\ x' = 0\nDown == x = 2 /\\ x' \\in {0, 1}\nNext == Up \\/ Turn \\/ Down\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Up) /\\ WF_x(Turn) /\\ SF_x(Down)\nEnds == <>(x = 9)\n====\n";
+    let said = same_by_any_threads("leaves-out", spec, "SPECIFICATION Spec\nPROPERTY Ends\n");
+    assert!(said.contains("Back to state 1.") && shown(&said) == 2, "{said}");
 }
 
 /// Two invariants break in the same level, in states that different threads come to: the one that the config
