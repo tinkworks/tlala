@@ -246,6 +246,8 @@ fn a_quantifier_that_is_not_checked_is_refused_by_name() {
         ("\\EE h : h = 0 /\\ Init /\\ [][x' = h /\\ h' = h]_x".to_owned(), spec_config, "nothing says what `h` is after a step"),
         (format!("{plain} /\\ \\EE h : h = 0"), spec_config, "nothing says what `h` is after a step"),
         ("\\EE h : h = 0 /\\ Init /\\ [][x' = h /\\ h' = h]_<<x, {h}>>".to_owned(), spec_config, "nothing says what `h` is after a step"),
+        // A visible one too: a step that leaves `h` as it is may give `x` any value.
+        ("\\EE h : h = 0 /\\ Init /\\ [][h' = 1 - h /\\ x' = x]_h".to_owned(), spec_config, "nothing says what `x` is after a step"),
         ("\\EE h : h = 0 /\\ Init /\\ [][x' = 1]_<<x, h>>".to_owned(), spec_config, "says nothing about the variable `h`"),
         (format!("\\EE h : Init /\\ {step}"), spec_config, "says nothing about the variable `h`"),
         (
@@ -260,6 +262,16 @@ fn a_quantifier_that_is_not_checked_is_refused_by_name() {
         assert_eq!(out.status.code(), Some(5), "{spec}: {said}");
         assert!(said.contains(says) && !said.contains("No error"), "{spec}: {said}");
     }
+}
+
+/// Two hidden variables with one name are told apart in a counterexample.
+#[test]
+fn hidden_variables_with_one_name_are_shown_apart() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n\
+                A(g) == \\EE h : h = 1 /\\ g = 0 /\\ x = 0 /\\ [][x' = h /\\ g' = g /\\ h' = h]_<<x, g, h>>\n\
+                Spec == \\EE h : A(h)\nSmall == x = 0\n====\n";
+    let said = text(&check_text("hidden-names", spec, "SPECIFICATION Spec\nINVARIANT Small\n"));
+    assert!(said.contains("/\\ h = 0") && said.contains("/\\ h_2 = 1"), "{said}");
 }
 
 /// With `\EE` in the specification, `SYMMETRY` is left unused, which is said, and a simulation and a run are refused.
@@ -1334,6 +1346,26 @@ fn a_pass_says_what_was_checked() {
     let out = check_text("checked-wrong", spec, "SPECIFICATION Spec\nINVARIANT Init\n");
     assert_eq!(out.status.code(), Some(12), "{}", text(&out));
     assert!(!text(&out).contains("Checked "), "{}", text(&out));
+}
+
+/// One of an instance with arguments that passes itself on is refused by name, whether it uses a name from around it or not:
+/// it was opened without end.
+#[test]
+fn an_operator_of_an_instance_with_arguments_that_passes_itself_on_is_refused() {
+    let module = "---- MODULE In ----\nEXTENDS Integers\nVARIABLE x\nCONSTANT c\nRECURSIVE R(_, _), S(_)\n\
+                  R(T(_), n) == IF n > 0 THEN R(S, n - 1) ELSE T(0)\nS(a) == IF a = 0 THEN x ELSE R(S, a - 1)\n\
+                  RECURSIVE Q(_, _), P(_)\nQ(T(_), n) == IF n > 0 THEN Q(P, n - 1) ELSE T(0)\n\
+                  P(a) == IF a = 0 THEN x' = (x + 1) % 3 ELSE Q(P, a - 1)\n====\n";
+    let spec = "---- MODULE T ----\nEXTENDS Integers\nVARIABLE x\nI(k) == INSTANCE In WITH c <- k\nInit == x = 0\n\
+                Next == x' = (x + 1) % 3\nStep == I(1)!P(2)\nInv == I(1)!S(2) = x\n====\n";
+    for (config, name) in [("INIT Init\nNEXT Step\n", "P"), ("INIT Init\nNEXT Next\nINVARIANT Inv\n", "S")] {
+        for module in [module.to_owned(), module.replace("THEN x ", "THEN x + c - 1 ").replace("x + 1", "x + c")] {
+            let out = check_texts("passes-itself-on", spec, config, &[("In", &module)]);
+            assert_eq!(out.status.code(), Some(5), "{name}: {}", text(&out));
+            let says = format!("`{name}`, of an instance in a LET or with arguments, is passed on in its own body");
+            assert!(text(&out).contains(&says), "{name}: {}", text(&out));
+        }
+    }
 }
 
 /// What can't be checked is never a pass: each kind has its exit code, and says where.

@@ -118,6 +118,20 @@ struct Passed {
 /// nothing for one that is a value.
 type Levels = Vec<Option<u8>>;
 
+/// What the function and the step made of a module's operator to pass depend on.
+#[expect(clippy::struct_excessive_bools, reason = "each is something else that is compiled otherwise")]
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PassedAs {
+    of: Key,
+    arity: u32,
+    level: u8,
+    primed: bool,
+    enabled: Own,
+    init: bool,
+    late: bool,
+    composes: bool,
+}
+
 /// A `LET`'s operator or function that uses itself, or one of an instance that is in a `LET` or has arguments.
 /// It becomes a function where it is used: another one for the next state, and for an `ENABLED` if it has primes.
 struct Recursive<'t> {
@@ -453,6 +467,10 @@ struct Compiler<'t> {
     given_steps: HashMap<(Key, bool, Own, Levels), u32>,
     /// Those whose body is being compiled so.
     given_in: Vec<Key>,
+    /// The modules' operators that were passed, by number in [`Program::passed`]: one may pass itself on in its own body.
+    passed_as: HashMap<PassedAs, u32>,
+    /// Those of a context in `inner` whose body is being compiled to pass them.
+    passing: Vec<PassedAs>,
     /// Whether what is compiled is an argument of an `Init`, to be worked out where it is used.
     late: bool,
     /// The slots of the arguments of the instances in the name being resolved, where the expression that uses it keeps them.
@@ -608,6 +626,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         given_funcs: HashMap::new(),
         given_steps: HashMap::new(),
         given_in: Vec::new(),
+        passed_as: HashMap::new(),
+        passing: Vec::new(),
         late: false,
         instance_lets: None,
         levels: HashMap::new(),
@@ -673,7 +693,7 @@ impl<'t> Compiler<'t> {
             if next.is_empty() {
                 return fault(format!("`{name}` has no `[][Next]_v`: it says nothing about a step"));
             }
-            self.hidden_after_steps()?;
+            self.all_in_subscript()?;
             self.in_specification = false;
         } else if config.init.is_none() && config.next.is_none() && config.invariants.is_empty() && config.properties.is_empty() {
             // Only the assumptions are checked.
@@ -3303,27 +3323,69 @@ impl<'t> Compiler<'t> {
         let init = step == Some(true);
         let gives = level & if init { LEVEL_VARS } else { PRIMES } != 0;
         let late = self.late;
-        self.late |= init;
-        let made = self.passed_body((&bind, level), arity, scope, (init, gives, composes));
-        self.late = late;
-        let (op, captured) = made?;
+        let known = if let Bind::Def(g) = &bind {
+            let (primed, enabled) = (scope.primed, self.enabled);
+            let known = PassedAs { of: key(g), arity, level, primed, enabled, init, late: late || init, composes };
+            if let Some(&at) = self.passed_as.get(&known) {
+                return Ok((self.node(Op::Pass(at), &[]), level));
+            }
+            if self.passing.contains(&known) {
+                let t = self.tree(g.tree);
+                return fault(format!(
+                    "`{}`, of an instance in a LET or with arguments, is passed on in its own body: that can't be checked yet",
+                    t.name(t[g.def].name)
+                ));
+            }
+            Some(known)
+        } else {
+            None
+        };
+        // It has its number before its body is compiled, which may pass it too.
+        let name = "an operator that is an argument";
+        let func = self.new_func(name, arity as usize);
+        let step = gives.then(|| {
+            self.p.step_funcs.push(StepFunc { name: name.to_owned(), params: arity, captured: 0, frame: arity, body: 0 });
+            crate::lexer::small(self.p.step_funcs.len() - 1)
+        });
+        let op = PassedOp { func, step };
         self.p.passed.push(op);
-        let node = self.node(Op::Pass(crate::lexer::small(self.p.passed.len() - 1)), &captured);
-        Ok((node, level))
+        let at = crate::lexer::small(self.p.passed.len() - 1);
+        let passing = self.passing.len();
+        if let Some(k) = known {
+            // One of an instance in a `LET` or with arguments may use names from around it: it is made for each place.
+            if self.inner.contains(&k.of.0) {
+                self.passing.push(k);
+            } else {
+                self.passed_as.insert(k, at);
+            }
+        }
+        self.late |= init;
+        let made = self.passed_body(op, (&bind, level), arity, scope, (init, composes));
+        self.late = late;
+        self.passing.truncate(passing);
+        let captured = made.inspect_err(|e| {
+            // Nothing uses it, but what looks at all that are passed finds it.
+            let body = self.failing(e.msg.clone());
+            self.p.funcs[func as usize].body = body;
+            if let Some(step) = step {
+                self.p.step_funcs[step as usize].body = self.add_act(Act::Guard(body));
+            }
+        })?;
+        Ok((self.node(Op::Pass(at), &captured), level))
     }
 
-    /// The function and the step made of an operator to pass, and what they capture.
+    /// Compiles the function and the step made of an operator to pass, and says what they capture.
     fn passed_body(
         &mut self,
+        op: PassedOp,
         (bind, level): (&Bind<'t>, u8),
         arity: u32,
         scope: &Scope<'t>,
-        (init, steps, composes): (bool, bool, bool),
-    ) -> Out<(PassedOp, Vec<NodeId>)> {
+        (init, composes): (bool, bool),
+    ) -> Out<Vec<NodeId>> {
         let around = self.frame();
         // Its arguments are one value in all of it.
         let is_held = level & COMPOSED == 0;
-        let func = self.new_func("an operator that is an argument", arity as usize);
         let value = |c: &mut Self| {
             c.enter(arity, CAPTURED);
             let body = c.apart(composes, |c| {
@@ -3334,26 +3396,22 @@ impl<'t> Compiler<'t> {
             Ok((c.let_node(&lets, body), c.frames.pop()))
         };
         // As a value it may never be asked for.
-        let (body, frame) = if steps { self.attempt(value) } else { value(self) }.or_else(|e| {
-            if !steps {
+        let (body, frame) = if op.step.is_some() { self.attempt(value) } else { value(self) }.or_else(|e| {
+            if op.step.is_none() {
                 return Err(e);
             }
             let node = self.failing(e.msg);
             Ok((node, None))
         })?;
         let mut captured = Vec::new();
-        let f = &mut self.p.funcs[func as usize];
+        let f = &mut self.p.funcs[op.func as usize];
         f.body = body;
         if let Some(frame) = frame {
             f.frame = frame.slots;
             f.captured = crate::lexer::small(frame.captured.len());
             captured = frame.captured;
         }
-        let mut step = None;
-        if steps {
-            let name = "an operator that is an argument".to_owned();
-            self.p.step_funcs.push(StepFunc { name, params: arity, captured: 0, frame: arity, body: 0 });
-            let func = self.p.step_funcs.len() - 1;
+        if let Some(func) = op.step {
             self.enter(arity, CAPTURED);
             let nothing = self.given.is_some().then(Vars::default);
             let (given, may) = (std::mem::replace(&mut self.given, nothing), self.may.take());
@@ -3363,13 +3421,11 @@ impl<'t> Compiler<'t> {
             let frame = self.frames.pop();
             let body = body?;
             let Some(frame) = frame else { return fault("no frame") };
-            let f = &mut self.p.step_funcs[func];
+            let f = &mut self.p.step_funcs[func as usize];
             (f.body, f.frame, f.captured) = (body, frame.slots, crate::lexer::small(frame.captured.len()));
             captured.extend(frame.captured);
-            step = Some(crate::lexer::small(func));
         }
-        let captured = captured.into_iter().map(|n| self.reach(around, n)).collect::<Out<_>>()?;
-        Ok((PassedOp { func, step }, captured))
+        captured.into_iter().map(|n| self.reach(around, n)).collect()
     }
 
     /// Uses an operator as a step, with the first slots for arguments.
@@ -4199,6 +4255,7 @@ impl<'t> Compiler<'t> {
     fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Out<T>) -> Out<T> {
         let (funcs, steps) = (self.p.funcs.len(), self.p.step_funcs.len());
         let (frames, making, given_in) = (self.frames.len(), self.making.len(), self.given_in.len());
+        let (passed, passing) = (self.p.passed.len(), self.passing.len());
         let (at, depth, copying) = (self.at, self.depth, self.copying.clone());
         let around = (self.enabled, self.given.clone(), self.may.clone());
         let late = self.late;
@@ -4212,6 +4269,8 @@ impl<'t> Compiler<'t> {
             self.frames.truncate(frames);
             self.making.truncate(making);
             self.given_in.truncate(given_in);
+            self.passed_as.retain(|_, p| (*p as usize) < passed);
+            self.passing.truncate(passing);
             (self.at, self.depth, self.copying, self.late) = (at, depth, copying, late);
             (self.enabled, self.given, self.may) = around;
         }
@@ -5072,7 +5131,13 @@ impl<'t> Compiler<'t> {
         for b in t.list(bounds) {
             for v in t.list(t[b].vars) {
                 let var = crate::lexer::small(self.p.vars.len());
-                self.p.vars.push(t.word(v).to_owned());
+                // A counterexample shows the variables by name: two must not have one.
+                let (written, mut name, mut n) = (t.word(v), t.word(v).to_owned(), 1);
+                while self.p.vars.contains(&name) {
+                    n += 1;
+                    name = format!("{written}_{n}");
+                }
+                self.p.vars.push(name);
                 self.p.hidden.push(var);
                 inside = inside.with(t.word(v), Bind::Var(var));
             }
@@ -5080,10 +5145,14 @@ impl<'t> Compiler<'t> {
         inside
     }
 
-    /// Fails if a step of the specification may leave its `w` as it is and change a hidden variable: the search would
-    /// have only the values that `Next` gives, and miss what follows from the others.
-    fn hidden_after_steps(&mut self) -> Out<()> {
-        for var in self.p.hidden.clone() {
+    /// With `\\EE`, fails if a step of the specification may leave its `w` as it is and change a variable: the search
+    /// would have only the values that `Next` gives, and miss what follows from the others. Without `\\EE`, TLC passes
+    /// such a spec, and so does tlala.
+    fn all_in_subscript(&mut self) -> Out<()> {
+        if self.p.hidden.is_empty() {
+            return Ok(());
+        }
+        for var in 0..crate::lexer::small(self.p.vars.len()) {
             let mut shown = false;
             for (w, scope) in self.subscripts.clone() {
                 shown |= self.shows(w, &scope, var)?;
@@ -5091,7 +5160,7 @@ impl<'t> Compiler<'t> {
             if !shown {
                 let name = &self.p.vars[var as usize];
                 return fault(format!(
-                    "nothing says what `{name}` is after a step: the `_w` of `[][Next]_w` doesn't have it, so a step that leaves `w` as it is can give `{name}`, which `\\EE` hides, any value"
+                    "nothing says what `{name}` is after a step: the `_w` of `[][Next]_w` doesn't have it, so a step that leaves `w` as it is can give `{name}` any value, and with `\\EE` `w` must have each variable"
                 ));
             }
         }
