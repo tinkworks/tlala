@@ -6,7 +6,7 @@
 (* against crates.io (#1228). The job can crash between any two steps and  *)
 (* is then rerun from the start with an empty exclude list.                *)
 (*                                                                         *)
-(* Modelled:                                                               *)
+(* Modeled:                                                                *)
 (*  - cargo's pre-check names one included crate already in the index;    *)
 (*    verification fails while an excluded dependency is not in the index *)
 (*    yet; cargo refuses a run with every member excluded.                 *)
