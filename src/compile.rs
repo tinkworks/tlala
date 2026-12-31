@@ -253,6 +253,29 @@ impl<'t> Scope<'t> {
     }
 }
 
+/// Where a part of a temporal formula is, for what is said of a quantifier there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The whole formula, a conjunct of it, or what a `=>` there leads to.
+    Whole,
+    /// What a `=>` there leads from.
+    Before,
+    Under(&'static str),
+    Negated,
+    /// In a choice between formulas.
+    Among(&'static str),
+}
+
+/// What the formula under a quantifier of temporal logic is like.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// Shaped like a specification, which says what each variable is at first and after a step.
+    Specification,
+    /// It has the other quantifier in it.
+    Alternates,
+    Other,
+}
+
 /// The function being compiled.
 struct Frame {
     id: u32,
@@ -409,6 +432,11 @@ struct Compiler<'t> {
     valued: Vec<NodeId>,
     /// Whether names are looked up only for their level: then arguments stand for nothing.
     leveling: bool,
+    /// Where the temporal formula that is compiled is, and whether it is of the specification.
+    place: Place,
+    in_specification: bool,
+    /// The `w` of the specification's `[][N]_w`.
+    subscripts: Vec<(ExprId, Scope<'t>)>,
     /// The body of `Next`, to know it where a fairness condition is of it.
     next: Option<(ExprId, usize, usize)>,
     /// Those that use themselves, of a context in `inner`.
@@ -450,6 +478,12 @@ fn in_scope(level: u8, scope: &Scope) -> u8 {
 
 fn key(g: &Global) -> Key {
     (g.ctx, g.tree, g.def.number().get())
+}
+
+const ALTERNATES: &str = "`\\AA` and `\\EE` one inside the other can't be checked";
+
+fn not_implication(q: &str) -> String {
+    format!("{q} can only be checked over `A => C`, where `A` is shaped like a specification: this can't be checked")
 }
 
 const DECIMAL: &str = "decimal numbers can't be checked, and a spec can't have one, used or not";
@@ -494,6 +528,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         once_each: Vec::new(),
         ran: Mutex::default(),
         texts: Vec::new(),
+        hidden: Vec::new(),
         vars: Vec::new(),
         mapped: 0,
         unused: Vec::new(),
@@ -549,6 +584,9 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         enabled: Own::default(),
         given: None,
         may: Some(Vars::default()),
+        place: Place::Whole,
+        in_specification: false,
+        subscripts: Vec::new(),
         composing: Vec::new(),
         in_instance: HashSet::new(),
         mapping: HashSet::new(),
@@ -621,10 +659,13 @@ impl<'t> Compiler<'t> {
                 return fault("the config has both `SPECIFICATION` and `INIT` or `NEXT`");
             }
             let (body, at) = self.asked(name, *line, &scope)?;
-            self.split_spec(body, &at, &mut init, &mut next)?;
+            self.in_specification = true;
+            self.split_spec(body, &at, false, &mut init, &mut next)?;
             if next.is_empty() {
                 return fault(format!("`{name}` has no `[][Next]_v`: it says nothing about a step"));
             }
+            self.hidden_after_steps()?;
+            self.in_specification = false;
         } else if config.init.is_none() && config.next.is_none() && config.invariants.is_empty() && config.properties.is_empty() {
             // Only the assumptions are checked.
             self.p.no_behavior = true;
@@ -677,11 +718,13 @@ impl<'t> Compiler<'t> {
         // One state for all that are the same but for names says too little of a behavior's loops.
         if let Some((name, line)) = &config.symmetry
             && self.p.temporal.is_empty()
+            && self.p.hidden.is_empty()
         {
             let set = self.checked(name, *line, &scope)?;
             self.p.symmetry = self.symmetry(name, set)?;
         }
         if let Some((name, line)) = &config.view {
+            self.view_shows_all(name)?;
             let (view, at) = self.asked(name, *line, &scope)?;
             let literal = matches!(self.tree(at.tree)[view], Expr::Num(_) | Expr::Str(_));
             if !literal && self.level(view, &at)? & !UNSTEADY == 0 {
@@ -1814,6 +1857,19 @@ impl<'t> Compiler<'t> {
         Ok((bind?, lets))
     }
 
+    /// The scope of `c`'s body with the arguments written where the parameters are.
+    fn written_in(&mut self, c: &Closure<'t>, args: &[ExprId], scope: &Scope<'t>, primed: bool) -> Out<Scope<'t>> {
+        if args.len() != c.params.len() {
+            return fault(format!("{} arguments for an operator that takes {}", args.len(), c.params.len()));
+        }
+        let mut inside = Scope { primed, ..c.scope.clone() };
+        for (&(name, arity), &e) in c.params.iter().zip(args) {
+            let bind = if arity > 0 { self.operator(e, scope)? } else { self.argument(e, scope)? };
+            inside = inside.with(name, bind);
+        }
+        Ok(inside)
+    }
+
     /// What `head!part` stands for.
     fn member(&mut self, head: ExprId, part: ExprId, scope: &Scope<'t>) -> Out<Bind<'t>> {
         let t = self.tree(scope.tree);
@@ -1841,10 +1897,15 @@ impl<'t> Compiler<'t> {
         };
         let Body::Instance(i) = c.body else { return fault("not an instance") };
         let mut keep = self.instance_lets.take();
+        // What a specification is made of is taken apart before there is an expression to keep a value in. TLC refuses a
+        // specification of an instance with arguments, so only `\EE h : I(h)!Spec` is read so.
+        let taken_apart = self.frames.is_empty() && !self.p.hidden.is_empty();
         let inside = if args.is_empty() && c.params.is_empty() {
             c.scope.clone()
         } else if self.leveling {
             c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)))
+        } else if taken_apart {
+            self.written_in(&c, &args, scope, c.scope.primed || scope.primed)?
         } else {
             let (inside, lets) = self.arguments(&c, &args, scope, false, None)?;
             if lets.is_empty() {
@@ -1854,12 +1915,7 @@ impl<'t> Compiler<'t> {
                 inside
             } else {
                 // No expression is around all that uses the value: each use works it out.
-                let mut inside = Scope { primed: inside.primed, ..c.scope.clone() };
-                for (&(name, arity), &e) in c.params.iter().zip(&args) {
-                    let bind = if arity > 0 { self.operator(e, scope)? } else { self.argument(e, scope)? };
-                    inside = inside.with(name, bind);
-                }
-                inside
+                self.written_in(&c, &args, scope, inside.primed)?
             }
         };
         let ctx = self.instance_ctx(i, &inside)?;
@@ -2332,7 +2388,9 @@ impl<'t> Compiler<'t> {
                 self.node(Op::And, &[changed, a])
             }
             Expr::Fair(..) => return fault("a fairness condition can't be part of a state or a step"),
-            Expr::Temporal(op, ..) => return fault(format!("`{}` can't be checked", op.text())),
+            Expr::Temporal(op, ..) => {
+                return fault(format!("`{}` can only be checked as a conjunct of the config's `SPECIFICATION`", op.text()));
+            }
         })
     }
 
@@ -4813,6 +4871,7 @@ impl<'t> Compiler<'t> {
         &mut self,
         e: ExprId,
         scope: &Scope<'t>,
+        under_exists: bool,
         init: &mut Vec<(ExprId, Scope<'t>)>,
         next: &mut Vec<(ExprId, Scope<'t>)>,
     ) -> Out<()> {
@@ -4823,15 +4882,218 @@ impl<'t> Compiler<'t> {
                 return Ok(());
             }
             if let Expr::Prefix(Tok::Always, inside) = t[e]
-                && let Expr::BoxAction(a, _) = t[inside]
+                && let Expr::BoxAction(a, v) = t[inside]
             {
                 next.push((a, s.clone()));
+                c.subscripts.push((v, s.clone()));
                 return Ok(());
+            }
+            // To have each behavior of the body, with its hidden variables not looked at, is to have each of `\EE h : body`.
+            if let Expr::Temporal(op, bounds, body) = t[e] {
+                c.at = (crate::lexer::small(s.tree), t.at(e));
+                if op != Tok::ExistsTemporal {
+                    return fault(if under_exists { ALTERNATES } else { "`\\AA` in a specification can't be checked" });
+                }
+                if c.config.simulates {
+                    return fault("`\\EE` can't be checked in a simulation yet");
+                }
+                let inside = c.hide(bounds, s);
+                return c.split_spec(body, &inside, true, init, next);
             }
             let f = c.temporal(e, s)?;
             c.p.fairness.push(f);
             Ok(())
         })
+    }
+
+    /// A `VIEW` can't name a hidden variable, so it leaves each one out.
+    fn view_shows_all(&self, name: &str) -> Out<()> {
+        let Some(&hidden) = self.p.hidden.first() else { return Ok(()) };
+        let hidden = &self.p.vars[hidden as usize];
+        fault(format!(
+            "the `VIEW` `{name}` can't be checked with `\\EE {hidden}`: it could make one state of two that differ in `{hidden}`, and miss what follows from one of them"
+        ))
+    }
+
+    /// A variable for each name of `\EE` or `\AA`, and the scope where they are.
+    fn hide(&mut self, bounds: List<crate::ast::BoundId>, scope: &Scope<'t>) -> Scope<'t> {
+        let t = self.tree(scope.tree);
+        let mut inside = scope.clone();
+        for b in t.list(bounds) {
+            for v in t.list(t[b].vars) {
+                let var = crate::lexer::small(self.p.vars.len());
+                self.p.vars.push(t.word(v).to_owned());
+                self.p.hidden.push(var);
+                inside = inside.with(t.word(v), Bind::Var(var));
+            }
+        }
+        inside
+    }
+
+    /// Fails if a step of the specification may leave its `w` as it is and change a hidden variable: the search would
+    /// have only the values that `Next` gives, and miss what follows from the others.
+    fn hidden_after_steps(&mut self) -> Out<()> {
+        for var in self.p.hidden.clone() {
+            let mut shown = false;
+            for (w, scope) in self.subscripts.clone() {
+                shown |= self.shows(w, &scope, var)?;
+            }
+            if !shown {
+                let name = &self.p.vars[var as usize];
+                return fault(format!(
+                    "nothing says what `{name}` is after a step: the `_w` of `[][Next]_w` doesn't have it, so a step that leaves `w` as it is can give `{name}`, which `\\EE` hides, any value"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `e` is the variable `var`, or a tuple that has it: it changes whenever the variable does.
+    fn shows(&mut self, e: ExprId, scope: &Scope<'t>, var: u32) -> Out<bool> {
+        self.deeper(|c| {
+            let t = c.tree(scope.tree);
+            Ok(match t[e] {
+                Expr::Tuple(all) => {
+                    let mut shown = false;
+                    for part in t.list(all) {
+                        shown |= c.shows(part, scope, var)?;
+                    }
+                    shown
+                }
+                Expr::Name(_) | Expr::Member(..) => {
+                    let bind = c.resolve(e, scope)?;
+                    c.bind_shows(&bind, var)?
+                }
+                Expr::Call(head, args) => {
+                    let args: Vec<ExprId> = t.list(args).collect();
+                    match c.opened(head, &args, scope)? {
+                        Some((body, inside)) => c.shows(body, &inside, var)?,
+                        None => false,
+                    }
+                }
+                _ => false,
+            })
+        })
+    }
+
+    fn bind_shows(&mut self, bind: &Bind<'t>, var: u32) -> Out<bool> {
+        Ok(match bind {
+            Bind::Var(v) => *v == var,
+            Bind::Mapped(_, _, of) => self.bind_shows(of, var)?,
+            Bind::Op(c) if c.params.is_empty() => match c.body {
+                Body::Expr(e) => self.shows(e, &c.scope, var)?,
+                _ => false,
+            },
+            Bind::Def(g) => {
+                let def = &self.tree(g.tree)[g.def];
+                let scope = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+                def.params.is_empty() && def.fn_bounds.is_empty() && self.shows(def.body, &scope, var)?
+            }
+            _ => false,
+        })
+    }
+
+    /// Why a quantifier of temporal logic that isn't a conjunct of the specification isn't checked.
+    fn quantified(&mut self, op: Tok, bounds: List<crate::ast::BoundId>, body: ExprId, scope: &Scope<'t>) -> Out<Temporal> {
+        let t = self.tree(scope.tree);
+        let names: Vec<&str> = t.list(bounds).flat_map(|b| t.list(t[b].vars)).map(|v| t.word(v)).collect();
+        let names = names.join(", ");
+        let q = format!("`{} {names}`", op.text());
+        let exists = op == Tok::ExistsTemporal;
+        match self.place {
+            Place::Under(under) => return fault(format!("{q} under `{under}` can't be checked")),
+            Place::Negated => return fault(format!("`~` of {q} can't be checked")),
+            Place::Among(choice) => return fault(format!("{q} in a `{choice}` with other formulas can't be checked")),
+            Place::Before if !exists => return fault(format!("{q} to the left of `=>` can't be checked: it is a `~` of a `\\EE`")),
+            _ if self.in_specification => {
+                return fault(format!("{q} in a specification can only be checked as a conjunct of it"));
+            }
+            _ => {}
+        }
+        let mut inside = self.hide(bounds, scope);
+        if exists {
+            return fault(match self.shape(body, &inside, op)? {
+                Shape::Alternates => ALTERNATES.to_owned(),
+                Shape::Other => format!(
+                    "what is under {q} isn't shaped like a specification (a first state, `[][N]_w`, `[]P`, `WF` and `SF`), which is what says what {q} can be: it can't be checked"
+                ),
+                Shape::Specification if self.place == Place::Before => {
+                    format!("`(\\EE {names} : A) => C` can't be checked yet: `\\EE` only in the `SPECIFICATION`")
+                }
+                Shape::Specification => format!(
+                    "{q} in a property, which is refinement with hidden state, can't be checked yet: `\\EE` only in the `SPECIFICATION`"
+                ),
+            });
+        }
+        let mut body = body;
+        loop {
+            let t = self.tree(inside.tree);
+            let (head, args) = match t[body] {
+                Expr::Temporal(other, more, under) => {
+                    if other != op {
+                        return fault(ALTERNATES);
+                    }
+                    (inside, body) = (self.hide(more, &inside), under);
+                    continue;
+                }
+                Expr::Infix(Tok::Implies, a, _) => {
+                    return fault(match self.shape(a, &inside, Tok::ExistsTemporal)? {
+                        Shape::Alternates => ALTERNATES.to_owned(),
+                        Shape::Specification => format!("`\\AA {names} : A => C` can't be checked yet"),
+                        Shape::Other => not_implication(&q),
+                    });
+                }
+                Expr::Name(_) | Expr::Member(..) => (body, Vec::new()),
+                Expr::Call(head, args) => (head, t.list(args).collect()),
+                _ => return fault(not_implication(&q)),
+            };
+            match self.opened(head, &args, &inside)? {
+                Some((under, names)) => (body, inside) = (under, names),
+                None => return fault(not_implication(&q)),
+            }
+        }
+    }
+
+    /// What `e`, which a `quantifier` is over, is like.
+    fn shape(&mut self, e: ExprId, scope: &Scope<'t>, quantifier: Tok) -> Out<Shape> {
+        let mut shape = Shape::Specification;
+        self.conjuncts(e, scope, &mut |c, e, s| {
+            let t = c.tree(s.tree);
+            let level = c.level(e, s)?;
+            let part = match t[e] {
+                _ if level & TEMPORAL == 0 => {
+                    if level & PRIMES == 0 {
+                        Shape::Specification
+                    } else {
+                        Shape::Other
+                    }
+                }
+                Expr::Prefix(Tok::Always, inside) => {
+                    if matches!(t[inside], Expr::BoxAction(..)) || c.level(inside, s)? & (TEMPORAL | PRIMES) == 0 {
+                        Shape::Specification
+                    } else {
+                        Shape::Other
+                    }
+                }
+                Expr::Fair(..) => Shape::Specification,
+                Expr::Forall(_, body) => {
+                    let mut inside = s.clone();
+                    t.binds(e, &mut |name| inside = inside.with(name, Bind::Const(FALSE)));
+                    c.shape(body, &inside, quantifier)?
+                }
+                Expr::Temporal(other, bounds, body) if other == quantifier => {
+                    let inside = c.hide(bounds, s);
+                    c.shape(body, &inside, quantifier)?
+                }
+                Expr::Temporal(..) => Shape::Alternates,
+                _ => Shape::Other,
+            };
+            if part != Shape::Specification && shape != Shape::Alternates {
+                shape = part;
+            }
+            Ok(())
+        })?;
+        Ok(shape)
     }
 
     fn split_property(&mut self, name: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
@@ -4860,6 +5122,18 @@ impl<'t> Compiler<'t> {
         })
     }
 
+    /// [`Compiler::temporal`] of a part that is in `place` of the formula around it. A `=>` says the least: what else
+    /// is said of where a formula is stays in what is in it.
+    fn temporal_in(&mut self, place: Place, e: ExprId, scope: &Scope<'t>) -> Out<Temporal> {
+        let around = self.place;
+        if matches!(around, Place::Whole | Place::Before) && place != Place::Whole {
+            self.place = place;
+        }
+        let out = self.temporal(e, scope);
+        self.place = around;
+        out
+    }
+
     fn temporal(&mut self, e: ExprId, scope: &Scope<'t>) -> Out<Temporal> {
         self.at = (crate::lexer::small(scope.tree), self.tree(scope.tree).at(e));
         self.deeper(|c| c.temporal_here(e, scope))
@@ -4881,25 +5155,33 @@ impl<'t> Compiler<'t> {
             Expr::And(_) | Expr::Infix(Tok::And, ..) => {
                 Temporal::And(self.chain(Tok::And, e, scope.tree).into_iter().map(|e| self.temporal(e, scope)).collect::<Out<_>>()?)
             }
-            Expr::Or(_) | Expr::Infix(Tok::Or, ..) => {
-                Temporal::Or(self.chain(Tok::Or, e, scope.tree).into_iter().map(|e| self.temporal(e, scope)).collect::<Out<_>>()?)
+            Expr::Or(_) | Expr::Infix(Tok::Or, ..) => Temporal::Or(
+                self.chain(Tok::Or, e, scope.tree)
+                    .into_iter()
+                    .map(|e| self.temporal_in(Place::Among("\\/"), e, scope))
+                    .collect::<Out<_>>()?,
+            ),
+            Expr::Prefix(Tok::Not, a) => not(self.temporal_in(Place::Negated, a, scope)?),
+            Expr::Prefix(Tok::Always, a) => always(self.temporal_in(Place::Under("[]"), a, scope)?),
+            Expr::Prefix(Tok::Eventually, a) => eventually(self.temporal_in(Place::Under("<>"), a, scope)?),
+            Expr::Infix(Tok::Implies, a, b) => {
+                Temporal::Or(vec![not(self.temporal_in(Place::Before, a, scope)?), self.temporal(b, scope)?])
             }
-            Expr::Prefix(Tok::Not, a) => not(self.temporal(a, scope)?),
-            Expr::Prefix(Tok::Always, a) => always(self.temporal(a, scope)?),
-            Expr::Prefix(Tok::Eventually, a) => eventually(self.temporal(a, scope)?),
-            Expr::Infix(Tok::Implies, a, b) => Temporal::Or(vec![not(self.temporal(a, scope)?), self.temporal(b, scope)?]),
             Expr::Infix(Tok::Iff, a, b) => {
-                let (a, b) = (self.temporal(a, scope)?, self.temporal(b, scope)?);
+                let place = Place::Among("<=>");
+                let (a, b) = (self.temporal_in(place, a, scope)?, self.temporal_in(place, b, scope)?);
                 Temporal::Or(vec![Temporal::And(vec![a.clone(), b.clone()]), Temporal::And(vec![not(a), not(b)])])
             }
             Expr::Infix(Tok::LeadsTo, a, b) => {
-                let (a, b) = (self.temporal(a, scope)?, self.temporal(b, scope)?);
+                let place = Place::Under("~>");
+                let (a, b) = (self.temporal_in(place, a, scope)?, self.temporal_in(place, b, scope)?);
                 always(Temporal::Or(vec![not(a), eventually(b)]))
             }
             Expr::If(parts) => {
                 let parts: Vec<ExprId> = t.list(parts).collect();
-                let c = self.temporal(parts[0], scope)?;
-                let (a, b) = (self.temporal(parts[1], scope)?, self.temporal(parts[2], scope)?);
+                let place = Place::Among("IF");
+                let c = self.temporal_in(place, parts[0], scope)?;
+                let (a, b) = (self.temporal_in(place, parts[1], scope)?, self.temporal_in(place, parts[2], scope)?);
                 Temporal::Or(vec![Temporal::And(vec![c.clone(), a]), Temporal::And(vec![not(c), b])])
             }
             Expr::Let(defs, body) => {
@@ -4953,7 +5235,8 @@ impl<'t> Compiler<'t> {
                         scopes = scopes.iter().flat_map(with).collect();
                     }
                 }
-                let all = scopes.iter().map(|s| self.temporal(body, s)).collect::<Out<_>>()?;
+                let place = if matches!(t[e], Expr::Forall(..)) { Place::Whole } else { Place::Among("\\E") };
+                let all = scopes.iter().map(|s| self.temporal_in(place, body, s)).collect::<Out<_>>()?;
                 if matches!(t[e], Expr::Forall(..)) { Temporal::And(all) } else { Temporal::Or(all) }
             }
             Expr::Name(_) | Expr::Member(..) | Expr::Call(..) => {
@@ -4967,7 +5250,7 @@ impl<'t> Compiler<'t> {
                 }
             }
             Expr::Label(_, a) => self.temporal(a, scope)?,
-            Expr::Temporal(op, ..) => return fault(format!("`{}` can't be checked", op.text())),
+            Expr::Temporal(op, bounds, body) => return self.quantified(op, bounds, body, scope),
             _ => return fault("this temporal formula can't be checked yet"),
         })
     }

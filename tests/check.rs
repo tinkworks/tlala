@@ -140,6 +140,152 @@ fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
 }
 
+/// What no TLC can check, `\EE` in the specification: the answers are Spot's, which `compare/hidden.py --record` writes.
+#[test]
+fn hidden_variables_have_spots_answers() {
+    all_have_tlcs_answers(&checks().join("hidden"));
+}
+
+/// A target spec with one of its variables hidden has the states that TLC finds with it in sight.
+#[test]
+fn a_hidden_variable_of_a_target_spec_is_searched_like_any_other() {
+    let specs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
+    let answers = std::fs::read_to_string(specs.join("expected.tsv")).expect("read the answers");
+    for (name, hidden) in [("JobLease", "held"), ("Provenance", "receipts"), ("ModelSwap", "decisions")] {
+        let module = std::fs::read_to_string(specs.join(format!("{name}.tla"))).expect("read the spec");
+        let config = std::fs::read_to_string(specs.join(format!("{name}.cfg"))).expect("read the config");
+        // The constants of the module, and its variables, with the comments on their lines left out.
+        let declared = |keyword: &str| -> Vec<String> {
+            let after = module.split(&format!("\n{keyword}\n")).nth(1).expect("the declarations");
+            let lines = after.lines().take_while(|l| l.starts_with(' ') || l.is_empty());
+            let code: String = lines.map(|l| l.split("\\*").next().unwrap_or_default()).collect();
+            code.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect()
+        };
+        let seen: Vec<_> = declared("VARIABLES").into_iter().filter(|v| v != hidden).collect();
+        let constraint = match name {
+            "JobLease" => "ClaimBound == lease <= MaxClaims\n",
+            "Provenance" => "LogBound == Len(log) <= MaxLog\n",
+            _ => "",
+        };
+        let wrapper = format!(
+            "---- MODULE T ----\nEXTENDS Naturals, Sequences, FiniteSets\nCONSTANTS {}\nVARIABLES {}\nI({hidden}) == INSTANCE {name}\n\
+             Spec == \\EE {hidden} : I({hidden})!Spec\n{constraint}====\n",
+            declared("CONSTANTS").join(", "),
+            seen.join(", "),
+        );
+        // Its constants and constraint, and nothing that asks about a variable.
+        let asks = |l: &&str| l.starts_with("INVARIANT") || l.starts_with("PROPERTY");
+        let config: String = config.lines().filter(|l| !asks(l)).flat_map(|l| [l, "\n"]).collect();
+        let config = format!("{config}CHECK_DEADLOCK FALSE\n");
+        let said = text(&check_texts(&format!("hidden-{name}"), &wrapper, &config, &[(name, &module)]));
+        let row = answers.lines().find(|l| l.starts_with(&format!("{name}.cfg\t"))).expect("its answer");
+        assert_eq!(distinct(&said).as_deref(), row.split('\t').nth(3), "{name}: {said}");
+    }
+}
+
+/// Each way of a quantifier of temporal logic that isn't checked is refused, and says which it is.
+#[test]
+fn a_quantifier_that_is_not_checked_is_refused_by_name() {
+    let module = |spec: &str, property: &str| {
+        format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x\nA(h) == h = 0 /\\ [][h' = h]_<<x, h>>\n\
+             Spec == {spec}\nProp == {property}\nView == x\n====\n"
+        )
+    };
+    let plain = "Init /\\ [][Next]_x";
+    let hidden = "\\EE h : h = 0 /\\ Init /\\ [][Next /\\ h' = h]_<<x, h>>";
+    let shaped = "can't be checked yet";
+    for (property, says) in [
+        ("\\EE h : A(h)", "`\\EE h` in a property, which is refinement with hidden state, can't be checked yet"),
+        ("\\EE h, k : A(h) /\\ A(k)", "`\\EE h, k` in a property"),
+        ("\\EE h : \\EE k : A(h) /\\ A(k) /\\ WF_<<h, k>>(h' = k) /\\ [](k = 0) /\\ \\A i \\in {1} : SF_h(h' = i)", shaped),
+        ("\\A i \\in {1, 2} : \\EE h : h = i /\\ [][h' = h]_h", shaped),
+        ("(\\EE h : A(h)) => [](x = 0)", "`(\\EE h : A) => C` can't be checked yet"),
+        ("\\AA h : A(h) => [](x = h)", "`\\AA h : A => C` can't be checked yet"),
+        ("\\AA h : \\AA k : (A(h) /\\ A(k)) => [](h = k)", "`\\AA h : A => C` can't be checked yet"),
+        ("[](\\EE h : A(h))", "`\\EE h` under `[]` can't be checked"),
+        ("<>(\\EE h : A(h))", "`\\EE h` under `<>` can't be checked"),
+        ("(\\EE h : A(h)) ~> (x = 0)", "`\\EE h` under `~>` can't be checked"),
+        ("[]((\\EE h : A(h)) => x = 0)", "`\\EE h` under `[]` can't be checked"),
+        ("~(\\EE h : A(h))", "`~` of `\\EE h` can't be checked"),
+        ("~(\\AA h : A(h) => x = 0)", "`~` of `\\AA h` can't be checked"),
+        ("(\\EE h : A(h)) \\/ <>(x = 1)", "`\\EE h` in a `\\/` with other formulas can't be checked"),
+        ("(\\EE h : A(h)) <=> <>(x = 1)", "`\\EE h` in a `<=>` with other formulas"),
+        ("\\E i \\in {1, 2} : \\EE h : A(h)", "`\\EE h` in a `\\E` with other formulas"),
+        ("(\\AA h : A(h) => x = 0) => <>(x = 1)", "`\\AA h` to the left of `=>` can't be checked"),
+        ("\\EE h : \\AA k : A(k) => h = k", "`\\AA` and `\\EE` one inside the other"),
+        ("\\AA h : \\EE k : A(k)", "`\\AA` and `\\EE` one inside the other"),
+        ("\\AA h : A(h) => \\EE k : A(k)", "can't be checked yet"),
+        ("\\AA h : (\\EE k : A(k) /\\ \\AA m : A(m)) => x = 0", "`\\AA` and `\\EE` one inside the other"),
+        ("\\EE h : A(h) /\\ []<>(h = x)", "what is under `\\EE h` isn't shaped like a specification"),
+        ("\\AA h : h = x", "`\\AA h` can only be checked over `A => C`"),
+        ("\\AA h : []<>(h = x) => x = 0", "`\\AA h` can only be checked over `A => C`"),
+    ] {
+        let config = "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n";
+        // With the property alone, and with a specification that hides a variable of its own.
+        for spec in [plain, hidden] {
+            let out = check_text("quantified", &module(spec, property), config);
+            let said = text(&out);
+            assert_eq!(out.status.code(), Some(5), "{property}: {said}");
+            assert!(said.contains(says) && !said.contains("No error"), "{property}: {said}");
+        }
+    }
+    let spec_config = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n";
+    let step = "[][Next /\\ h' = h]_<<x, h>>";
+    for (spec, config, says) in [
+        (format!("{plain} /\\ \\AA h : A(h)"), spec_config, "`\\AA` in a specification can't be checked"),
+        (format!("{plain} /\\ \\EE h : \\AA k : h = k"), spec_config, "`\\AA` and `\\EE` one inside the other"),
+        (format!("{plain} /\\ [](\\EE h : h = x)"), spec_config, "`\\EE h` under `[]` can't be checked"),
+        (format!("{plain} /\\ ((\\EE h : h = x) \\/ x = 0)"), spec_config, "`\\EE h` in a `\\/`"),
+        (
+            format!("{plain} /\\ \\A i \\in {{1}} : \\EE h : A(h)"),
+            spec_config,
+            "`\\EE h` in a specification can only be checked as a conjunct of it",
+        ),
+        // Nothing says what `h` is after a step that leaves `x` as it is.
+        ("\\EE h : h = 0 /\\ Init /\\ [][x' = h /\\ h' = h]_x".to_owned(), spec_config, "nothing says what `h` is after a step"),
+        (format!("{plain} /\\ \\EE h : h = 0"), spec_config, "nothing says what `h` is after a step"),
+        ("\\EE h : h = 0 /\\ Init /\\ [][x' = h /\\ h' = h]_<<x, {h}>>".to_owned(), spec_config, "nothing says what `h` is after a step"),
+        ("\\EE h : h = 0 /\\ Init /\\ [][x' = 1]_<<x, h>>".to_owned(), spec_config, "says nothing about the variable `h`"),
+        (format!("\\EE h : Init /\\ {step}"), spec_config, "says nothing about the variable `h`"),
+        (
+            format!("\\EE h : h = 0 /\\ Init /\\ {step}"),
+            "SPECIFICATION Spec\nVIEW View\n",
+            "the `VIEW` `View` can't be checked with `\\EE h`",
+        ),
+        (format!("\\EE h : h = 0 /\\ Init /\\ {step}"), "INIT Spec\nNEXT Next\n", "`\\EE` can only be checked as a conjunct"),
+    ] {
+        let out = check_text("quantified-spec", &module(&spec, "TRUE"), config);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{spec}: {said}");
+        assert!(said.contains(says) && !said.contains("No error"), "{spec}: {said}");
+    }
+}
+
+/// With `\EE` in the specification, `SYMMETRY` is left unused, which is said, and a simulation and a run are refused.
+#[test]
+fn what_does_not_go_with_a_hidden_variable_is_said() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hidden-and");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let spec = "---- MODULE T ----\nEXTENDS TLC\nCONSTANT C\nVARIABLE x\n\
+                Spec == \\EE h : h \\in C /\\ x \\in C /\\ [][x' = h /\\ h' \\in C]_<<x, h>>\nSym == Permutations(C)\n====\n";
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    std::fs::write(dir.join("T.cfg"), "SPECIFICATION Spec\nCONSTANT C = {a, b}\nSYMMETRY Sym\n").expect("write the config");
+    std::fs::write(dir.join("run.ndjson"), "{\"x\": \"a\"}\n").expect("write the run");
+    let (tla, cfg) = (dir.join("T.tla"), dir.join("T.cfg"));
+    let out = check(&tla, &cfg, &[]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("`Sym` isn't used, as the specification has a `\\EE`") && said.contains("4 distinct states"), "{said}");
+    let out = check(&tla, &cfg, &["--simulate", "10"]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("`\\EE` can't be checked in a simulation yet"), "{}", text(&out));
+    let mut trace = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    let out = trace.arg("trace").arg(&tla).arg(dir.join("run.ndjson")).output().expect("run tlala");
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("a run of a spec with `\\EE` can't be checked yet"), "{}", text(&out));
+}
+
 /// What TLC 1.7.4 can't check: the answers are those of a newer TLC, which `compare/small.py --newer` records.
 #[test]
 fn newer_specs_have_a_newer_tlcs_answers() {
@@ -1134,7 +1280,7 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             SPEC.replace("OK ==", "S == Init /\\ [][Next]_x\nAny == [](x < 2) /\\ \\EE y : [](y = x)\nOK =="),
             "SPECIFICATION S\nPROPERTY Any\n",
             5,
-            "T.tla:7:21: `\\EE` can't be checked",
+            "T.tla:7:21: `\\EE y` in a property",
         ),
         ("temporal-unused", SPEC.replace("OK ==", "Any == \\EE y : [](y = x)\nOK =="), CONFIG, 0, "2 distinct states found"),
         ("twins", SPEC.replace("OK ==", &format!("{TWINS}OK ==")), CONFIG, 4, "T.tla:13:13: two modules in this file are named `Z`"),
