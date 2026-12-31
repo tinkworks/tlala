@@ -239,11 +239,12 @@ fn format(template: &str, args: &[String]) -> Out<String> {
             let len = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
             let (n, after) = rest.split_at(len);
             *rest = after;
-            n.parse::<usize>().ok()
+            (len > 0).then(|| n.parse::<i32>().ok().and_then(|n| usize::try_from(n).ok()))
         };
+        // Nothing if there is none, and nothing in it if it is over Java's largest.
         // An index has a `$` after it, and anything else is a width, or a flag.
         let mut after = rest;
-        let index = number(&mut after).filter(|_| after.starts_with('$'));
+        let index = number(&mut after).flatten().filter(|_| after.starts_with('$'));
         if index.is_some() {
             rest = &after[1..];
         }
@@ -252,11 +253,12 @@ fn format(template: &str, args: &[String]) -> Out<String> {
         rest = after;
         let width = number(&mut rest);
         let mut precision = None;
-        let mut odd = false;
+        let mut odd = width == Some(None);
+        let width = width.flatten();
         if let Some(after) = rest.strip_prefix('.') {
             rest = after;
-            precision = number(&mut rest);
-            odd = precision.is_none();
+            precision = number(&mut rest).flatten();
+            odd |= precision.is_none();
         }
         let conversion = rest.chars().next().unwrap_or(' ');
         rest = &rest[conversion.len_utf8().min(rest.len())..];
@@ -479,6 +481,13 @@ mod tests {
         }
         for template in ["%", "%d", "%-s", "%5n", "%.1%", "%#s", "%0$s", "%05s", "%--5s", "%c", "%.s", "%<s", "%5$s", "%s%s%s%s%s", "%é"] {
             assert!(format(template, &args).is_err(), "{template}");
+        }
+        // Java's largest is that of 32 bits.
+        for size in ["2147483648", "18446744073709551615", "99999999999999999999999"] {
+            for template in [format!("%{size}s"), format!("%-{size}s"), format!("%{size}%"), format!("%.{size}s"), format!("%{size}.1s")] {
+                let said = format(&template, &args).expect_err("it is too large").msg;
+                assert!(said.contains(&template), "{said}");
+            }
         }
     }
 

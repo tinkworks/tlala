@@ -401,6 +401,47 @@ fn files_where_the_order_is_not_said_are_refused() {
     }
 }
 
+/// Only what is used counts: a spec that names what writes, or has an operator of its own with such a name, isn't one that writes.
+#[test]
+fn a_writer_that_nothing_uses_changes_nothing() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, TLC, CSV, Json\nVARIABLE x\nSerialize(a) == a\nUnused == JsonSerialize(\"u\", <<x>>)\n\
+        Lines == CSVRecords(\"none\")\nInit == x = Lines\nNext == x < Lines + 3 /\\ x' = Serialize(x) + 1\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\nUp == <>(x > Lines)\nShown == PrintT(\"once\")\n====\n";
+    for config in ["SPECIFICATION Spec\nPROPERTY Up\n", "SPECIFICATION Spec\nVIEW x\nINVARIANT Shown\n"] {
+        // A line of a config names a definition.
+        let (spec, config) = (spec.replace("Up ==", "View == x\nUp =="), config.replace("VIEW x", "VIEW View"));
+        let (out, left) = leaves("unused", ("T", &spec), &format!("{config}CHECK_DEADLOCK FALSE\n"), &[]);
+        assert_eq!(out.status.code(), Some(0), "{config}: {}", text(&out));
+        assert!(left.is_empty(), "{config}: {left:?}");
+        // What is worked out to see what is used says nothing.
+        let without = spec.replace("Unused == JsonSerialize(\"u\", <<x>>)\n", "").replace("Serialize", "Same");
+        let (plain, _) = leaves("unused", ("T", &without), &format!("{config}CHECK_DEADLOCK FALSE\n"), &[]);
+        let shown = |out: &Output| text(out).matches("once").count();
+        assert_eq!(shown(&out), shown(&plain), "{}", text(&out));
+    }
+}
+
+/// The steps of a counterexample have their names and are steps, and what they run isn't run once more.
+#[test]
+fn a_counterexample_knows_what_its_programs_said() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, Sequences, TLC, IOUtils\nCONSTANT P\nVARIABLES at, n\n\
+        Runs(what) == IOExec(<<\"sh\", \"-c\", \"echo \" \\o what \\o \" >> ran\">>).exitValue = 0\nInit == at \\in P /\\ n = 0\n\
+        Never == Runs(\"never\") /\\ n > 9 /\\ UNCHANGED <<at, n>>\nMove == Runs(\"move\") /\\ at' \\in P \\ {at} /\\ n' = n + 1\n\
+        Next == Never \\/ Move\nLow == n < 2\nSame == Permutations(P)\n====\n";
+    let config = "INIT Init\nNEXT Next\nINVARIANT Low\nCONSTANTS\n a = a\n b = b\n P = {a, b}\n";
+    for (more, runs) in [("", 3), ("SYMMETRY Same\n", 2)] {
+        let (out, left) = leaves("said", ("T", spec), &format!("{config}{more}"), &["--allow-exec"]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(12), "{said}");
+        assert_eq!(said.matches(": <Move>").count(), 2, "{said}");
+        let at: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("/\\ at = ")).collect();
+        assert!(at.len() == 3 && at[0] != at[1] && at[1] != at[2], "{said}");
+        // Once for each state that a step is looked for from, up to the one that breaks the invariant.
+        let ran = String::from_utf8_lossy(&left[0].1).lines().filter(|l| *l == "move").count();
+        assert_eq!(ran, runs, "{said}");
+    }
+}
+
 /// Where the text of a definition is another than that of the `CommunityModules`, it is what counts.
 #[test]
 fn a_json_module_with_another_text_is_what_it_says() {

@@ -2597,8 +2597,19 @@ impl Program {
             Lib::Run(_) if !self.may_run => {
                 return fault("the spec runs a program here, and may do so only with `--allow-exec`");
             }
-            Lib::Run(_) if w.again => return fault("a program isn't run once more to say more of a step"),
-            Lib::Run(r) => crate::files::run(vals, r, &args)?,
+            Lib::Run(r) => {
+                let given = (r, args.iter().map(|&v| vals.full(v)).collect::<Out<Vec<_>>>()?);
+                let ran = || self.ran.lock().unwrap_or_else(PoisonError::into_inner);
+                if w.again {
+                    let Some(&said) = ran().get(&given) else {
+                        return fault("a program isn't run once more to say more of a step");
+                    };
+                    return Ok(said);
+                }
+                let said = crate::files::run(vals, r, &given.1)?;
+                ran().insert(given, said);
+                said
+            }
             Lib::JavaTime => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 vals.int(i32::try_from(now & 0x7FFF_FFFF).unwrap_or(0))

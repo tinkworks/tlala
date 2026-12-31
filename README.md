@@ -105,8 +105,10 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   - `Serialize` and `Deserialize` know UTF-8, US-ASCII and ISO-8859-1. Arguments that are wrong are an error, where TLC gives a record with the words
     of a Java exception. What they say of the file itself is TLC's.
   - A program that is run has nothing to read. In TLC one that reads waits for ever.
-  - What a step writes is written once, where TLC writes it again for the steps of a counterexample. A definition that is a constant and that nothing uses
-    writes nothing, where TLC works it out before the first state.
+  - What a step writes is written once, where TLC writes it again for the steps of a counterexample. A program isn't run again for those either: what it
+    said the last time that it was given the same is used. If that, or a file that a step reads, says something else by then, the step may be shown
+    without its action's name, as `<Next>`, and with a `SYMMETRY` its state may be another that is the same but for the names.
+  - A definition that is a constant and that nothing uses writes nothing, where TLC works it out before the first state.
 - `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
   hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,
   or with a gap. Two equal clocks are in no order, so they are an error, where TLC keeps both or leaves out events. So is a clock whose sum

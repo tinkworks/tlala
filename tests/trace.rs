@@ -202,6 +202,17 @@ fn what_a_run_cannot_be_checked_against() {
     assert!(code == Some(5) && said.contains("1.ndjson:2: Error:"), "{code:?} {said}");
 }
 
+/// A spec that names what writes a file, and doesn't use it, may read one.
+#[test]
+fn a_run_of_a_spec_with_a_writer_that_nothing_uses() {
+    let spec = COUNTER
+        .replace("Sequences\n", "Sequences, CSV\n")
+        .replace("Reset == ", "Unused == CSVWrite(\"\", <<>>, \"never\")\nReset == CSVRecords(\"none\") = 0 /\\ ")
+        + "---- MODULE CSV ----\nEXTENDS Naturals\nCSVWrite(template, val, file) == TRUE\nCSVRecords(file) == CHOOSE n : n \\in Nat\n====\n";
+    let (code, said) = trace("unused", &spec, CONFIG, &["{\"n\": 1, \"had\": []}\n{\"n\": 0, \"had\": []}"]);
+    assert!(code == Some(0) && said.contains("Steps: Reset 1."), "{code:?} {said}");
+}
+
 /// A run of mek's log against its spec, with the values that JSON has no way to write.
 #[test]
 fn a_run_of_a_target_spec() {

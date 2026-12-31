@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
-use crate::modules::{Builtin, Source, changes_files, coded, in_code, standard};
+use crate::modules::{Builtin, Source, coded, in_code, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -263,12 +263,22 @@ struct Leveling {
     more: bool,
 }
 
+/// What a spec is compiled for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Only to see what is compiled in: what is worked out then prints, writes and runs nothing.
+    Trial,
+    /// To check a spec that changes no files.
+    Steady,
+    /// To check one that does, so that they are read each time.
+    Changing,
+}
+
 struct Compiler<'t> {
     sources: &'t [Source],
     by_name: &'t HashMap<String, usize>,
     config: &'t Config,
-    /// Whether the spec changes files.
-    changing: bool,
+    pass: Pass,
     p: Program,
     ctxs: Vec<HashMap<&'t str, Entry<'t>>>,
     /// Contexts made already: a module's own, and an instance's.
@@ -374,6 +384,19 @@ fn key(g: &Global) -> Key {
 
 /// Compiles the first module of `sources` as `config` says.
 pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config) -> Out<Program> {
+    // What a file says may change only if something that changes files is used, and that is known once all is compiled.
+    // An error in the trial that comes before any such use is one without it too.
+    let changing = names_changers(sources, config) && compiled(sources, by_name, config, Pass::Trial).1.changes_files();
+    let (done, mut p) = compiled(sources, by_name, config, if changing { Pass::Changing } else { Pass::Steady });
+    done?;
+    p.number_mapped();
+    crate::inputs::remember(&mut p);
+    p.note_kept();
+    Ok(p)
+}
+
+/// The program as far as it was compiled, and the error that ended that, if one did.
+fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config, pass: Pass) -> (Out<()>, Program) {
     let none = Root { id: 0, frame: 0 };
     let p = Program {
         values: crate::modules::values(sources, by_name, config),
@@ -389,6 +412,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         kept_as: Vec::new(),
         once: Vec::new(),
         once_each: Vec::new(),
+        ran: Mutex::default(),
         texts: Vec::new(),
         vars: Vec::new(),
         mapped: 0,
@@ -417,7 +441,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         sources,
         by_name,
         config,
-        changing: changes_files(sources, config),
+        pass,
         p,
         ctxs: Vec::new(),
         modules: HashMap::new(),
@@ -466,17 +490,21 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         assumes: Vec::new(),
         put_in: Vec::new(),
     };
-    c.all().map_err(|mut e| {
+    let done = c.all().map_err(|mut e| {
         e.at.get_or_insert(c.at);
         e
-    })?;
-    c.p.number_mapped();
-    crate::inputs::remember(&mut c.p);
-    c.p.note_kept();
-    Ok(c.p)
+    });
+    (done, c.p)
 }
 
 impl<'t> Compiler<'t> {
+    /// Works out what has to be known to compile the rest.
+    fn worker(&self) -> Worker {
+        let mut w = Worker::new(&self.p);
+        (w.quiet, w.again) = (self.pass == Pass::Trial, self.pass == Pass::Trial);
+        w
+    }
+
     fn tree(&self, tree: usize) -> &'t Tree {
         &self.sources[tree].tree
     }
@@ -641,7 +669,7 @@ impl<'t> Compiler<'t> {
     fn holds_or_varies(&mut self, what: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
         if self.level(e, scope)? & !UNSTEADY == 0 {
             let root = self.root(|c| c.expr(e, scope))?;
-            let mut w = Worker::new(&self.p);
+            let mut w = self.worker();
             // One that has no value fails when a state asks for it, if there is one.
             if let Ok(v) = self.p.value(&mut w, root)
                 && v != TRUE
@@ -654,7 +682,7 @@ impl<'t> Compiler<'t> {
 
     /// Every way to rename model values that the functions in a `SYMMETRY` set make together.
     fn symmetry(&mut self, name: &str, set: Root) -> Out<Vec<Vec<(Val, Val)>>> {
-        let set = self.p.value(&mut Worker::new(&self.p), set)?;
+        let set = self.p.value(&mut self.worker(), set)?;
         let vals = &self.p.values;
         let mut of: Vec<Vec<(Val, Val)>> = Vec::new();
         for &f in vals.elems(set)? {
@@ -1174,7 +1202,8 @@ impl<'t> Compiler<'t> {
             None => Global { ctx, tree, def },
         };
         let t = self.tree(of.tree);
-        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name), self.changing).map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
+        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name), self.pass == Pass::Changing)
+            .map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
     }
 
     /// The context of a standard module.
@@ -4435,7 +4464,7 @@ impl<'t> Compiler<'t> {
                 for b in t.list(bounds) {
                     let Some(set) = t[b].set else { return fault("a bound without a set can't be checked") };
                     let root = self.root(|c| c.expr(set, scope))?;
-                    let mut w = Worker::new(&self.p);
+                    let mut w = self.worker();
                     let vals = self.p.elements(&mut w, root)?;
                     for v in t.list(t[b].vars) {
                         if matches!(t[v], Expr::Tuple(_)) {

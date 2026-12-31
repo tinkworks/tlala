@@ -123,7 +123,7 @@ fn bundled(name: &str) -> Option<&'static str> {
 
 /// The code that tlala has for a definition in one of its own modules, whose text says only what it means.
 ///
-/// `changing` says that the spec changes files ([`changes_files`]), so that they are read each time.
+/// `changing` says that the spec changes files, so that they are read each time.
 pub(crate) fn in_code(source: &Source, name: &str, changing: bool) -> Option<Builtin> {
     if !source.own {
         return None;
@@ -175,8 +175,8 @@ const CHANGERS: &[&str] = &[
     "IOEnvExecTemplate",
 ];
 
-/// Whether a spec or its config names anything that changes files. The modules that define those don't count.
-pub(crate) fn changes_files(sources: &[Source], config: &Config) -> bool {
+/// Whether a spec or its config names anything that changes files, used or not. The modules that define those don't count.
+pub(crate) fn names_changers(sources: &[Source], config: &Config) -> bool {
     let named = |name: &str| CHANGERS.contains(&name);
     config.constants.iter().any(|(_, c, _)| matches!(c, Constant::Is { name, .. } if named(name)))
         || sources.iter().filter(|s| !s.own && s.code.is_none()).any(|s| {

@@ -858,7 +858,8 @@ impl Search<'_> {
                     Ok(same)
                 });
                 w.again = false;
-                // Each step was made before: an error is of one that comes before the one that is asked for.
+                // Each step was made before, with what its programs said: an error is of one that comes before the one that is
+                // asked for, or of a program that is given another name of the same.
                 drop(found);
             }
             out.push(real);
@@ -920,7 +921,7 @@ impl Search<'_> {
             Ok(true)
         });
         w.again = false;
-        // The step was found before, so an error can only come from a way that wasn't it.
+        // The step was found before, with what its programs said, so an error can only come from a way that wasn't it.
         drop(named);
         said
     }

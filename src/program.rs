@@ -389,6 +389,9 @@ pub(crate) struct Program {
     pub(crate) kept_as: Vec<u8>,
     pub(crate) once: Vec<OnceLock<Val>>,
     pub(crate) once_each: Vec<Mutex<HashMap<Box<[Val]>, Val>>>,
+    /// What each program said the last time that it was run, by what it was given: a step that is worked out once more, to say
+    /// more of it, has that and runs nothing.
+    pub(crate) ran: Mutex<HashMap<(Run, Vec<Val>), Val>>,
     pub(crate) texts: Vec<String>,
     pub(crate) vars: Vec<String>,
     /// How many variables of instances stand for something else than a variable. In an `ENABLED` their
@@ -433,7 +436,12 @@ impl Program {
         self.nodes.iter().any(|n| n.op == Op::Lib(Lib::TlcSet))
     }
 
-    /// Whether anything in it changes a file or runs a program.
+    /// Whether anything in it changes files, or may do so as a program does.
+    pub(crate) fn changes_files(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(n.op, Op::Lib(Lib::Write(_) | Lib::Run(_))))
+    }
+
+    /// Whether anything in it changes a file or runs a program, or reads what that may change.
     pub(crate) fn goes_outside(&self) -> bool {
         self.nodes.iter().any(|n| matches!(n.op, Op::Lib(l) if l.is_outside()))
     }
