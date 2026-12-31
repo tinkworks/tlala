@@ -44,10 +44,11 @@ deadlock (off with `CHECK_DEADLOCK FALSE` or `--no-deadlock`), action properties
 properties (`[]`, `<>`, `~>`, `WF`, `SF`), refinement through an `INSTANCE` included, and then what `POSTCONDITION` names,
 where `TLCGet("stats")` has the numbers of the check. It reads all of TLC's config: constants, model values, `Op <- Other`, `INIT`/`NEXT` or `SPECIFICATION`,
 `CONSTRAINT`, `ACTION_CONSTRAINT`, `SYMMETRY`, `VIEW` and `ALIAS`. The modules it has are Naturals,
-Integers, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
-beside the spec, or in a folder that `--library` names, `Reals` and those of
+Integers, Reals, Sequences, FiniteSets, Bags, Randomization and TLC (TLAPS and its theorems count as empty); any other must be
+beside the spec, or in a folder that `--library` names, those of
 [CommunityModules](https://github.com/tlaplus/CommunityModules) too, or else further down in the spec's own file, as TLC 1.8
-reads it. What those have in Java is there: `Json`, `CBOR` and `CSV`, `ChiSquare`, `DotDiGraph`, `SVG`'s but for `NodesOfDirectedMultiGraph`,
+reads it. `Reals` is TLC's, which has no real numbers: `Real` is a string, and `/` and `Infinity` have no value, unless the config says
+what `Real` or `Infinity` is. What the CommunityModules have in Java is there: `Json`, `CBOR` and `CSV`, `ChiSquare`, `DotDiGraph`, `SVG`'s but for `NodesOfDirectedMultiGraph`,
 and `IOUtils` but for `IOSerialize` and `IODeserialize`. A spec writes files as in TLC, from the folder that the check runs in. It runs programs
 (`IOExec`, `IOEnvExec`, `IOExecTemplate`, `IOEnvExecTemplate`) only with `--allow-exec`: without it that is an error where a check comes to it.
 Where a spec can read `IOEnv` or run a program, an error shows `(hidden)` for a value of the environment of four or more characters,
@@ -73,7 +74,7 @@ a variable in it, as TLC does; one that hides what a temporal property or the fa
 or from some point on (`[]<>`, `<>[]`, `WF`, `SF`), as TLC's answer then depends on a hash that it picks at random for each run; one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
-no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
+no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA` and
 `\EE`, where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
 instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.

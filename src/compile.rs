@@ -11,7 +11,7 @@ use crate::ast::{
 };
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
-use crate::lexer::Tok;
+use crate::lexer::{Tok, small};
 use crate::modules::{Builtin, Source, coded, in_code, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, StepFunc, Temporal};
 use crate::recall;
@@ -382,8 +382,16 @@ fn key(g: &Global) -> Key {
     (g.ctx, g.tree, g.def.number().get())
 }
 
+const DECIMAL: &str = "decimal numbers can't be checked, and a spec can't have one, used or not";
+
 /// Compiles the first module of `sources` as `config` says.
 pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config) -> Out<Program> {
+    // TLC refuses these before it works anything out, where nothing uses them too.
+    if let Some((n, e)) = sources.iter().enumerate().find_map(|(n, s)| Some((n, s.tree.decimal()?))) {
+        let mut wrong = Fault::new(DECIMAL);
+        wrong.at = Some((small(n), sources[n].tree.at(e)));
+        return Err(wrong);
+    }
     // What a file says may change only if something that changes files is used, and that is known once all is compiled.
     // An error in the trial that comes before any such use is one without it too.
     let changing = names_changers(sources, config) && compiled(sources, by_name, config, Pass::Trial).1.changes_files();
@@ -1901,7 +1909,7 @@ impl<'t> Compiler<'t> {
                 let v = self.p.values.int(n);
                 self.constant(v)
             }
-            Expr::Decimal(..) => return fault("decimal numbers can't be checked"),
+            Expr::Decimal(..) => return fault(DECIMAL),
             Expr::Str(inside) => {
                 let v = self.p.values.str(&t.string(inside));
                 self.constant(v)

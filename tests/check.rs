@@ -1050,6 +1050,51 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 }
 
+/// TLC 1.7.4 refuses a decimal number in each of these places, before it works anything out. What it takes is in
+/// `DecimalProof.tla`.
+#[test]
+fn a_decimal_number_is_refused_wherever_tlc_refuses_it() {
+    let refused = |test: &str, units: &str, more: &[(&str, &str)], place: &str| {
+        let spec = format!("---- MODULE T ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x' = x\n{units}\n====\n");
+        let out = check_texts(&format!("decimal-{test}"), &spec, "INIT Init\nNEXT Next\n", more);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains(&format!("{place}: decimal numbers can't be checked")), "{test}: {said}");
+        assert!(!said.contains("No error has been found"), "{test}: {said}");
+    };
+    for (test, units, place) in [
+        ("whole", "D == 1.0", "T.tla:6:6"),
+        ("spaced", "D == 1 . 5", "T.tla:6:6"),
+        ("first", "D == <<x, 2.5>>\nE == 1.5", "T.tla:6:11"),
+        ("argument", "D(a) == <<a, 1.5>>", "T.tla:6:14"),
+        ("local", "LOCAL D == 1.5", "T.tla:6:12"),
+        ("function", "f[i \\in {1.5}] == 1", "T.tla:6:10"),
+        ("let", "D == LET a(b) == 1.5 IN 1", "T.tla:6:18"),
+        ("lambda", "F(G(_)) == 1\nD == F(LAMBDA a : 1.5)", "T.tla:7:19"),
+        ("bound", "D == \\A i \\in {1.5} : TRUE", "T.tla:6:16"),
+        ("except", "D == [[a |-> 1] EXCEPT !.a = 1.5]", "T.tla:6:30"),
+        ("index", "D == [[a \\in {1} |-> 1] EXCEPT ![1.5] = 1]", "T.tla:6:34"),
+        ("case", "D == CASE TRUE -> 1 [] OTHER -> 1.5", "T.tla:6:33"),
+        ("label", "D == a:: 1.5", "T.tla:6:10"),
+        ("theorem", "THEOREM P == 1.5 = 1", "T.tla:6:14"),
+        // It isn't the assumption that is false which is told.
+        ("assumed", "ASSUME FALSE\nD == 1.5", "T.tla:7:6"),
+        ("nested", "---- MODULE M ----\nD == 1.5\n====", "T.tla:7:6"),
+        ("instance-argument", "---- MODULE M ----\nE == 1\n====\nI(a) == INSTANCE M\nD == I(1.5)!E", "T.tla:10:8"),
+    ] {
+        refused(test, units, &[], place);
+    }
+    let other = |body: &str| format!("---- MODULE M ----\n{body}\n====\n");
+    refused("file", "I == INSTANCE M", &[("M", &other("D == 1.5"))], "M.tla:2:6");
+    let takes = other("CONSTANT c\nE == 1");
+    refused("replaced", "INSTANCE M WITH c <- 1.5", &[("M", &takes)], "T.tla:6:22");
+    refused("replaced-named", "I == INSTANCE M WITH c <- 1.5", &[("M", &takes)], "T.tla:6:27");
+    refused("replaced-let", "D == LET I == INSTANCE M WITH c <- 1.5 IN 1", &[("M", &takes)], "T.tla:6:36");
+    // The module that a proof names is read too.
+    let proof = "THEOREM P == TRUE\n<1> I == INSTANCE M\n<1> QED OBVIOUS";
+    refused("proof-file", proof, &[("M", &other("D == 1.5"))], "M.tla:2:6");
+}
+
 /// Instances and lines of a config where TLC's answer isn't what the spec says are refused by name. Of each, TLC's
 /// answer is in the comment.
 #[test]
@@ -1201,6 +1246,8 @@ fn what_differs_from_tlc_is_as_the_readme_says() {
         ("random-subsets", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, SUBSET (1..100))) = 9\n", "", 0),
         ("random-tuples", "INSTANCE Randomization\nASSUME Cardinality(RandomSubset(9, (1..10000) \\X (1..10000))) = 9\n", "", 0),
         ("random-listed", "INSTANCE Randomization\nASSUME RandomSubset(9, (1..100000000) \\cup {0}) # {}\n", "", 5),
+        // TLC doesn't read what an instance replaces in a module that defines nothing.
+        ("decimal-for-nothing", "---- MODULE M ----\nCONSTANT c\n====\nINSTANCE M WITH c <- 1.5\n", "", 5),
         ("bag-of-all", "INSTANCE Bags\nASSUME BagOfAll(LAMBDA q : \"k\", <<2, 1>>) = [k |-> 3]\n", "", 0),
     ] {
         let out =
