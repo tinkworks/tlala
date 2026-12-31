@@ -3236,12 +3236,14 @@ impl<'t> Compiler<'t> {
     /// with `true` an `Init`, those that may give a variable a value, or read one that has none yet, are passed as well.
     /// So are those that read variables where `level`, what `def` has, or an argument has a `\cdot`, and those with primes
     /// where `def` or an operator that it is given [asks](Self::any_asked) with an `ENABLED`.
+    /// So is each that the function around was made to be passed, `made`: what it gives itself then only adds to these, and ends.
     fn given_args(
         &mut self,
         (def, tree, level): (&Def, usize, u8),
         args: &[ExprId],
         scope: &Scope<'t>,
         step: Option<bool>,
+        made: Option<&Levels>,
     ) -> Out<(Vec<NodeId>, Levels)> {
         let t = self.tree(tree);
         if args.len() != def.params.len() {
@@ -3250,10 +3252,11 @@ impl<'t> Compiler<'t> {
         let composes = self.composes(level, args, scope)?;
         let asks = self.asks(level, args, scope)?;
         let (mut nodes, mut levels) = (Vec::new(), Vec::new());
-        for (p, &e) in def.params.iter().zip(args) {
+        for (i, (p, &e)) in def.params.iter().zip(args).enumerate() {
+            let is_passed = made.is_some_and(|m| m[i].is_some());
             let apart = if composes { LEVEL_VARS } else { 0 } | if asks { PRIMES } else { 0 };
             let varies = self.level(e, scope)? & apart != 0;
-            if p.arity == 0 && !varies && !self.is_late(e, scope, step)? {
+            if p.arity == 0 && !is_passed && !varies && !self.is_late(e, scope, step)? {
                 nodes.push(self.expr(e, scope)?);
                 levels.push(None);
                 continue;
@@ -3418,7 +3421,8 @@ impl<'t> Compiler<'t> {
             return self.given_def(&g, args, scope);
         }
         let def = &self.tree(r.scope.tree)[r.def];
-        let (nodes, mut levels) = self.given_args((def, r.scope.tree, r.level), args, scope, None)?;
+        let (nodes, mut levels) =
+            self.given_args((def, r.scope.tree, r.level), args, scope, None, itself.and_then(|m| m.levels.as_ref()))?;
         if let Some(m) = itself {
             let m = self.made(&Bind::Itself(m.clone()), scope)?;
             if join(&mut levels, m.levels.as_ref()) {
@@ -3443,7 +3447,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let level = self.global_level(g)?;
-        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, None)?;
+        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, None, None)?;
         let known = (key(g), scope.primed, self.enabled, levels);
         if let Some(&func) = self.given_funcs.get(&known) {
             return Ok(self.node(Op::Call(func), &nodes));
@@ -3470,7 +3474,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let level = self.global_level(g)?;
-        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, Some(init))?;
+        let (nodes, levels) = self.given_args((def, g.tree, level), args, scope, Some(init), None)?;
         let known = (key(g), init, self.enabled, levels);
         if let Some(&func) = self.given_steps.get(&known) {
             return Ok(self.add_act(Act::Call(func, nodes, false)));
@@ -4922,7 +4926,8 @@ impl<'t> Compiler<'t> {
         }
         let t = self.tree(r.scope.tree);
         let def = &t[r.def];
-        let (mut nodes, mut levels) = self.given_args((def, r.scope.tree, r.level), args, scope, Some(init))?;
+        let (mut nodes, mut levels) =
+            self.given_args((def, r.scope.tree, r.level), args, scope, Some(init), itself.and_then(|a| a.levels.as_ref()))?;
         if let Some(a) = itself {
             if a.frame != self.frame() || a.enabled != self.enabled {
                 return fault("a recursive definition is used inside another one in its LET: that can't be checked yet");

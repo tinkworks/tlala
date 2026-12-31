@@ -14,7 +14,10 @@ Asked.joined.cfg	13	action property Joined		2
 Asked.not.cfg	13	action property HoldsNot		2
 Asked.notlater.cfg	13	action property HoldsNotLater		2
 Asked.step.cfg	12	invariant Zero		2
+Asked.stepeither.cfg	0	pass	3	0
+Asked.stepmixed.cfg	0	pass	2	0
 Asked.stepnot.cfg	0	pass	1	0
+Asked.swappednot.cfg	13	action property SwappedNot		2
 Assume.cfg	0	pass	2	0
 Assume.false.cfg	10	error		0
 Assume.fault.cfg	255	error		1

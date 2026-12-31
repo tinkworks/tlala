@@ -31,13 +31,29 @@ Long(A) == /\ x + 1 > 0 /\ x + 2 > 0 /\ x + 3 > 0 /\ x + 4 > 0 /\ x + 5 > 0 /\ x
 Local(A, k) == LET RECURSIVE R(_, _)
                    R(B, n) == IF n = 0 THEN ENABLED (B /\ x' = k) ELSE R(B, n - 1)
                IN R(A, 2)
+\* They give themselves an argument with primes and one without, in both orders.
+Mixed(A, k) == LET RECURSIVE R(_, _)
+                   R(B, n) == IF n = 0 THEN B \/ ENABLED (x' = 9) ELSE R(TRUE, n - 1) /\ R(x' = 1 - x, n - 1)
+               IN R(A, k)
+Swapped(A, k) == LET RECURSIVE R(_, _, _)
+                     R(B, C, n) == IF n = 0 THEN ENABLED B /\ C ELSE R(C, B, n - 1)
+                 IN R(A, TRUE, k)
 
 Init == x = 0
 Next == x' = 1 - x
 Holds == [][/\ Can(x' = 5, 2) /\ CanLater(x' = 5, 2) /\ Both(x' = 5, 2) /\ More(x' = 5, 3, 2) /\ Joins(x' = 1, 1)
             /\ Turn(x' = 5, 2) /\ Outer(x' = 5, 2) /\ InLet(x' = 5, 2) /\ Two(x' = 5, x' = 6, 2) /\ Plain(x' = 1 - x, 2)
             /\ Long(x' = 5) /\ Local(x' = 5, 5) /\ J!Asks(x' = 5, 2) /\ Can(x' \in 4..5 /\ x' > 4, 2)
-            /\ \E i \in 4..5 : Can(x' = i /\ i = 5, 2)]_x
+            /\ \E i \in 4..5 : Can(x' = i /\ i = 5, 2)
+            /\ Mixed(x' = 1 - x, 2) /\ Swapped(x' = 5, 2)]_x
+SwappedNot == [][Swapped(x' = 5, 1)]_x
+StepMixed == LET RECURSIVE R(_, _)
+                 R(B, n) == IF n = 0 THEN B ELSE R(TRUE, n - 1) /\ R(x' = 1 - x, n - 1)
+             IN R(x' = 1 - x, 2)
+StepEither == x < 6 /\ LET RECURSIVE R(_, _)
+                           R(B, n) == IF n = 0 THEN B ELSE R(x' = n + 3, n - 1) \/ (R(TRUE, n - 1) /\ x' = n)
+                       IN R(x' = 5, 2)
+Small == x < 5
 HoldsNot == [][Cannot(x' = 5, 2)]_x
 HoldsNotLater == [][CannotLater(x' = 5, 2)]_x
 Joined == [][Joins(x' = 1, 2)]_x
