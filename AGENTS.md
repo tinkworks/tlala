@@ -39,7 +39,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
 - `src/pluscal.rs`: `tlala translate`, PlusCal to TLA+ as `pcal.trans` 1.7.4 has it. `tests/pluscal.rs` holds it to TLC's
   answers on `pcal.trans`'s translations of `tests/pluscal/`, which `compare/pluscal.py` writes. A new construct gets an
-  algorithm there.
+  algorithm there. `kept` is what `check` asks whether a translation is the algorithm's: it compares what the two say (`print::meaning`), so
+  tlala's must be `pcal.trans`'s but for layout. After a change, run `compare/random_pluscal.py` with new seeds.
 - `src/prove.rs`: `tlala prove`. Runs Lean with a program that also notes each `example` it comes to (`COMPILE`), then asks it
   what each theorem rests on (`AUDIT`). CI has no Lean: `tests/prove.rs` uses
   stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.
@@ -69,6 +70,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
   how TLC takes `Next` apart, and `nest_steps` the order of a step's choices. After a change to either, or to how `Next` is compiled, `tests/checks/simulate.tsv`
   must still hold; a new row there is a config and its first five columns.
+- `src/coverage.rs`, `src/dump.rs`: how often each action is taken, and the files of the states and steps. What asks for either, or for `--continue`,
+  is searched in TLC's order (`Options::is_in_order`). `tests/reports.rs` holds them to `tests/checks/reports/`, which `compare/small.py` writes too.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
 - `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.

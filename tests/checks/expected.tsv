@@ -521,6 +521,14 @@ RegistersOnce.endif.cfg	0	pass	2	0
 RegistersOnce.endor.cfg	0	pass	3	0
 RegistersOnce.if.cfg	0	pass	2	0
 RegistersOnce.or.cfg	0	pass	3	0
+Reports.bad.cfg	12	invariant Flat		2
+Reports.cfg	0	pass	30	0
+Reports.climb.cfg	12	invariant Zero		1
+Reports.first.cfg	12	invariant Zero		1
+Reports.live.cfg	12	invariant Low		3
+Reports.loop.cfg	13	temporal property		3
+Reports.small.cfg	0	pass	20	0
+Reports.zero.cfg	12	invariant Zero		1
 Rounds.bound.cfg	12	invariant BoundAll		3
 Rounds.inside.cfg	0	pass	4	0
 Rounds.insidefew.cfg	12	invariant CountedFewAll		3

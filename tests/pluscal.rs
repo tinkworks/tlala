@@ -14,6 +14,9 @@ fn copied(test: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).expect("make the test directory");
     for entry in std::fs::read_dir(algorithms()).expect("read tests/pluscal") {
         let path = entry.expect("read tests/pluscal").path();
+        if path.is_dir() {
+            continue;
+        }
         std::fs::copy(&path, dir.join(path.file_name().expect("a file"))).expect("copy");
     }
     dir
@@ -86,7 +89,8 @@ fn what_cannot_be_translated_leaves_the_module_as_it_was() {
     std::fs::create_dir_all(&dir).expect("make the test directory");
     for (name, body, code, says) in [
         ("None", "x == 1", 17, "no `--algorithm`"),
-        ("Calls", "(* --algorithm C variables x = 0; begin L: call p(); end algorithm *)", 4, "T.tla:3:44: `call`"),
+        ("Calls", "(* --algorithm C variables x = 0; begin L: call p(); end algorithm *)", 1, "T.tla:3:49: there is no procedure `p`"),
+        ("Option", "\\* PlusCal options (version 1.5)\n(* --algorithm C { variables x = 0; { L: skip } } *)", 4, "T.tla:3:21: the option"),
         ("Twice", "(* --algorithm C variables x = 0; begin L: x := 1; x := 2; end algorithm *)", 1, "assigned twice"),
         ("Expression", "(* --algorithm C variables x = 0; begin L: x := 1 + ; end algorithm *)", 1, "doesn't parse"),
     ] {
@@ -99,6 +103,57 @@ fn what_cannot_be_translated_leaves_the_module_as_it_was() {
     }
     let out = tlala(&dir, &["translate", "Absent.tla"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// `check` takes what `pcal.trans` wrote for the translation that it is, and says so when it no longer is, or isn't there.
+#[test]
+fn check_says_when_the_translation_is_old_or_missing() {
+    let dir = copied("stale");
+    let mut modules = 0;
+    for entry in std::fs::read_dir(algorithms().join("translated")).expect("read what pcal.trans wrote") {
+        let path = entry.expect("read what pcal.trans wrote").path();
+        let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+        let module = std::fs::read_to_string(&path).expect("read a module");
+        // Nothing is checked: only what comes before counts.
+        std::fs::write(dir.join("Nothing.cfg"), "INIT NoSuchInit\nNEXT Next\n").expect("write a config");
+        let check = |module: &str| {
+            std::fs::write(dir.join(name), module).expect("write the module");
+            text(&tlala(&dir, &["check", name, "--config", "Nothing.cfg"]))
+        };
+        let said = check(&module);
+        assert!(!said.contains("warning") && said.contains(name), "{name}: {said}");
+
+        let (algorithm, rest) = module.split_once("\\* BEGIN TRANSLATION").expect("a translation");
+        let line = algorithm.lines().count() + 1;
+        let said = check(&format!(
+            "{algorithm}\\* BEGIN TRANSLATION{}",
+            rest.replacen("pc' = ", "pc' # ", 1).replacen("Next == ", "Next == FALSE \\/ ", 1)
+        ));
+        assert!(said.contains(&format!("{name}:{line}: warning: this isn't the translation")), "{name}: {said}");
+
+        let said = check(&format!("{algorithm}===="));
+        assert!(said.contains("warning: the PlusCal algorithm isn't translated"), "{name}: {said}");
+        assert!(said.contains(&format!("`tlala translate {name}` first")), "{name}: {said}");
+        modules += 1;
+    }
+    assert!(modules > 10, "{modules} modules");
+
+    // It is said of a module that the spec extends too, and changes no answer.
+    let spec = "MCPublishCrates.tla";
+    let out = tlala(&dir, &["check", spec, "--config", "Nothing.cfg"]);
+    let said = text(&out);
+    // The spec's own name ends the same way.
+    assert!(
+        said.lines().any(|l| l.starts_with("PublishCrates.tla:") && l.contains("warning: the PlusCal algorithm isn't translated")),
+        "{said}"
+    );
+    assert!(said.contains("`tlala translate PublishCrates.tla` first"), "{said}");
+    std::fs::copy(algorithms().join("translated/Peterson.tla"), dir.join("Peterson.tla")).expect("copy");
+    let module = std::fs::read_to_string(dir.join("Peterson.tla")).expect("read it");
+    std::fs::write(dir.join("Peterson.tla"), module.replacen("Terminating == ", "Terminating == TRUE /\\ ", 1)).expect("write it");
+    let out = tlala(&dir, &["check", "Peterson.tla"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 

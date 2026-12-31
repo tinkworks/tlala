@@ -40,6 +40,8 @@ pub(crate) struct Config {
     pub(crate) may_run: bool,
     /// Whether random behaviors are looked at, and not every state.
     pub(crate) simulates: bool,
+    /// Whether to note which definitions and alternatives each step goes through (`--coverage`).
+    pub(crate) coverage: bool,
 }
 
 #[derive(Debug, PartialEq)]
