@@ -67,6 +67,10 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A spec that sets a register, changes files or asks
   how much is done (`recall::is_in_order`) is searched on one, in TLC's order. A state is kept
   whole, in rows it shares with others, never as a fingerprint.
+- `src/disk.rs`: the files of `--metadir`: rows by number, which only get longer, and the sorted keys of the states that aren't in the table. `src/checkpoint.rs`:
+  `--checkpoint` and `--recover`. Values are read back with the numbers that they had, so compiling a spec must make the same ones in the same order each time.
+  The threads stop between two batches for either (`Search::pause`): nothing else writes these files. What a search keeps from one level to the next must be in `Saved`: a test in
+  `src/check.rs` stops each small spec at every checkpoint. `tests/disk.rs` kills a check.
 - `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
   how TLC takes `Next` apart, and `nest_steps` the order of a step's choices. After a change to either, or to how `Next` is compiled, `tests/checks/simulate.tsv`
   must still hold; a new row there is a config and its first five columns.

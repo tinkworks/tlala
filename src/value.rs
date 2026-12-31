@@ -149,6 +149,21 @@ impl Key<'_> {
         }
     }
 
+    /// What finds this value.
+    fn of(data: &Data) -> Option<Key<'_>> {
+        Some(match data {
+            // These have their numbers from the start.
+            Data::Bool(_) => return None,
+            Data::Big(n) => Key::Big(*n),
+            Data::Str(s) => Key::Str(s),
+            Data::Model(s) => Key::Model(s),
+            Data::Set(v) => Key::Set(v),
+            Data::Seq(v) => Key::Seq(v),
+            Data::Fun(d, v) => Key::Fun(*d, v),
+            Data::Sym(s) => Key::Sym(&s.0),
+        })
+    }
+
     fn is(&self, data: &Data) -> bool {
         match (self, data) {
             (Key::Big(a), Data::Big(b)) => a == b,
@@ -262,6 +277,26 @@ impl Values {
             values.items.push(data);
         }
         values
+    }
+
+    /// How many values there are that have a number.
+    pub(crate) fn len(&self) -> u32 {
+        self.items.len()
+    }
+
+    /// The value with this number.
+    pub(crate) fn numbered(&self, n: u32) -> &Data {
+        self.items.get(n)
+    }
+
+    /// Adds a value that a check had, in the order of their numbers, so that it gets the number that it had. Nothing else may be
+    /// adding any.
+    pub(crate) fn restore(&self, data: Data) {
+        let hash = Key::of(&data).map(|key| key.hash());
+        let n = self.items.push(data);
+        if let Some(Err(gap)) = hash.map(|hash| self.index.find_or_add(hash, |_| false)) {
+            gap.fill(n);
+        }
     }
 
     fn keep(&self, key: Key) -> Val {

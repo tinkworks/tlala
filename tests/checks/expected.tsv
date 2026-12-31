@@ -140,6 +140,7 @@ Given.twice.cfg	12	invariant K		2
 Given.twiceup.cfg	0	pass	4	0
 Given.unknown.cfg	0	pass	4	0
 Given.valueover.cfg	0	pass	4	0
+Grid.cfg	0	pass	3125	0
 Grow.cfg	0	pass	4	0
 Halves.cfg	0	pass	1	0
 Handed.can.cfg	12	invariant Can		2

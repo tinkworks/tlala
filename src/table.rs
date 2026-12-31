@@ -1,7 +1,10 @@
 //! Tables that threads fill together: items that get a number and stay where they are, and an index that
 //! finds the number of an item by its hash.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use crate::disk::{Failure, RowFile};
+use crate::lexer::small;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// A hash of some numbers. Its high half and its low half are both good.
@@ -16,7 +19,10 @@ pub(crate) fn hash(seed: u32, parts: impl IntoIterator<Item = u32>) -> u64 {
 }
 
 const CHUNK: usize = 1 << 14;
-const ROWS: usize = 1 << 16;
+/// Rows in a chunk: a multiple of those that a [`RowFile`] reads at a time.
+pub(crate) const ROWS: usize = 1 << 16;
+/// Enough for every `u32`.
+const ROW_CHUNKS: usize = 1 << 16;
 /// Enough for every number a [`crate::value::Val`] can hold.
 const CHUNKS: usize = (1 << 17) - 1;
 
@@ -38,16 +44,27 @@ impl<T> Items<T> {
         n
     }
 
+    pub(crate) fn len(&self) -> u32 {
+        self.len.load(Ordering::Acquire)
+    }
+
     pub(crate) fn get(&self, n: u32) -> &T {
         let item = self.chunks[n as usize / CHUNK].get().and_then(|c| c[n as usize % CHUNK].get());
         item.expect("a number is given out once its item is in place")
     }
 }
 
-/// Rows of `W` numbers.
+type Chunk<const W: usize> = Box<[[AtomicU32; W]]>;
+
+/// Rows of `W` numbers. Those that are in a file too needn't stay in memory.
 pub(crate) struct Rows<const W: usize> {
-    chunks: Vec<OnceLock<Box<[[AtomicU32; W]]>>>,
+    chunks: Vec<OnceLock<Chunk<W>>>,
     len: AtomicU32,
+    /// How many chunks are in memory.
+    held: AtomicUsize,
+    file: Option<RowFile<W>>,
+    /// How many rows are in the file: the first ones.
+    written: u32,
     /// What each number of a row is until the row is put in place.
     empty: u32,
 }
@@ -59,7 +76,14 @@ impl<const W: usize> Rows<W> {
 
     /// The same where each number of a row that isn't there yet is `empty`.
     pub(crate) fn of(empty: u32) -> Self {
-        Self { chunks: (0..1 << 15).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0), empty }
+        Self {
+            chunks: (0..ROW_CHUNKS).map(|_| OnceLock::new()).collect(),
+            len: AtomicU32::new(0),
+            held: AtomicUsize::new(0),
+            file: None,
+            written: 0,
+            empty,
+        }
     }
 
     pub(crate) fn len(&self) -> u32 {
@@ -68,11 +92,7 @@ impl<const W: usize> Rows<W> {
 
     pub(crate) fn push(&self, row: [u32; W]) -> u32 {
         let n = self.len.fetch_add(1, Ordering::Relaxed);
-        let new = || (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect();
-        let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
-        for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
-            to.store(from, Ordering::Relaxed);
-        }
+        self.put(n, row);
         n
     }
 
@@ -87,7 +107,10 @@ impl<const W: usize> Rows<W> {
     }
 
     pub(crate) fn put(&self, n: u32, row: [u32; W]) {
-        let new = || (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect();
+        let new = || {
+            self.held.fetch_add(1, Ordering::Relaxed);
+            (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect()
+        };
         let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
         for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
             to.store(from, Ordering::Relaxed);
@@ -96,12 +119,76 @@ impl<const W: usize> Rows<W> {
 
     /// Whether no row was put in place for the number `n`, or one that is all `empty`.
     pub(crate) fn is_new(&self, n: u32) -> bool {
-        self.chunks[n as usize / ROWS].get().is_none() || self.get(n) == [self.empty; W]
+        // A chunk that isn't in memory may be in the file.
+        n >= self.written && self.chunks[n as usize / ROWS].get().is_none() || self.get(n) == [self.empty; W]
     }
 
     pub(crate) fn get(&self, n: u32) -> [u32; W] {
-        let row = &self.chunks[n as usize / ROWS].get().expect("a number is given out once its row is in place")[n as usize % ROWS];
+        let Some(chunk) = self.chunks[n as usize / ROWS].get() else {
+            return self.file.as_ref().expect("a number is given out once its row is in place").get(n);
+        };
+        let row = &chunk[n as usize % ROWS];
         std::array::from_fn(|i| row[i].load(Ordering::Relaxed))
+    }
+
+    /// The bytes of the rows that are in memory.
+    pub(crate) fn bytes(&self) -> u64 {
+        (self.held.load(Ordering::Relaxed) * ROWS * W * 4) as u64
+    }
+
+    /// Has the file at `path` for its rows: a new one, or one with `len` rows, which are all there are then. None of them is
+    /// in memory before [`Rows::load`], and all must be loaded before one is added.
+    pub(crate) fn keep_in(&mut self, path: PathBuf, len: Option<u32>) -> Result<(), Failure> {
+        self.file = Some(RowFile::open(path, len)?);
+        if let Some(len) = len {
+            self.written = len;
+            *self.len.get_mut() = len;
+        }
+        Ok(())
+    }
+
+    /// The numbers of the rows, by the chunk that they are in.
+    pub(crate) fn by_chunk(&self) -> impl Iterator<Item = std::ops::Range<u32>> + use<W> {
+        let len = self.len();
+        (0..len).step_by(ROWS).map(move |from| from..len.min(from.saturating_add(small(ROWS))))
+    }
+
+    /// Reads one of [`Rows::by_chunk`] into memory.
+    pub(crate) fn load(&self, chunk: std::ops::Range<u32>) -> Result<(), Failure> {
+        if let Some(file) = &self.file {
+            for (n, row) in chunk.clone().zip(file.rows(chunk.start, chunk.len())?) {
+                self.put(n, row);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the rows that aren't in the file yet. No thread may be adding any.
+    pub(crate) fn write(&mut self) -> Result<(), Failure> {
+        let (from, to) = (self.written, self.len());
+        if let Some(mut file) = self.file.take() {
+            let done = file.append((from..to).map(|n| if self.is_new(n) { [self.empty; W] } else { self.get(n) }));
+            self.file = Some(file);
+            done?;
+            self.written = to;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), Failure> {
+        self.file.as_ref().map_or(Ok(()), RowFile::sync)
+    }
+
+    /// Frees chunks whose rows are all in the file, the oldest first, until at most so many bytes are in memory.
+    pub(crate) fn free(&mut self, most: u64) {
+        for at in 0..self.written as usize / ROWS {
+            if self.bytes() <= most {
+                break;
+            }
+            if self.chunks[at].take().is_some() {
+                *self.held.get_mut() -= 1;
+            }
+        }
     }
 }
 

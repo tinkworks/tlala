@@ -140,6 +140,17 @@ fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
 }
 
+/// The same with as few states in memory as can be: all others are looked for in files. Nothing of them is left after an answer.
+#[test]
+fn small_specs_have_tlcs_answers_with_their_states_on_disk() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("on-disk");
+    let _ = std::fs::remove_dir_all(&dir);
+    all_have_tlcs_answers_with(&checks(), &["--memory", "0", "--metadir", dir.to_str().expect("a path")]);
+    let left: Vec<_> = std::fs::read_dir(&dir).expect("list the folder").map(|f| f.expect("a file").file_name()).collect();
+    assert_eq!(left, ["lock"]);
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 /// What no TLC can check, `\EE` in the specification: the answers are Spot's, which `compare/hidden.py --record` writes.
 #[test]
 fn hidden_variables_have_spots_answers() {
@@ -942,13 +953,17 @@ fn same_by_any_threads(test: &str, spec: &str, config: &str) -> String {
 }
 
 fn all_have_tlcs_answers(folder: &Path) {
+    all_have_tlcs_answers_with(folder, &[]);
+}
+
+fn all_have_tlcs_answers_with(folder: &Path, more: &[&str]) {
     let table = std::fs::read_to_string(folder.join("expected.tsv")).expect("read the answers");
     let mut seen = 0;
     for line in table.lines().skip(1) {
         let row: Vec<&str> = line.split('\t').collect();
         let [config, exit, verdict, states, length] = row[..] else { panic!("{line}") };
         let spec = format!("{}.tla", config.split('.').next().expect("a name"));
-        let out = check(&folder.join(spec), &folder.join(config), &[]);
+        let out = check(&folder.join(spec), &folder.join(config), more);
         let said = text(&out);
         let code = out.status.code().expect("an exit code").to_string();
         let found = match verdict {
