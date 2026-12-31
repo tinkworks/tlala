@@ -114,6 +114,28 @@ Given.unknown.cfg	0	pass	4	0
 Given.valueover.cfg	0	pass	4	0
 Grow.cfg	0	pass	4	0
 Halves.cfg	0	pass	1	0
+Handed.can.cfg	12	invariant Can		2
+Handed.initargument.cfg	0	pass	2	0
+Handed.initor.cfg	0	pass	3	0
+Handed.initreads.cfg	0	pass	1	0
+Handed.other.cfg	0	pass	2	0
+Handed.otherself.cfg	0	pass	2	0
+Handed.otherstep.cfg	0	pass	2	0
+Handed.primed.cfg	0	pass	2	0
+Handed.step.cfg	0	pass	2	0
+Handed.stepadds.cfg	0	pass	2	0
+Handed.stepchoice.cfg	0	pass	4	0
+Handed.stepin.cfg	0	pass	2	0
+Handed.steplet.cfg	0	pass	5	0
+Handed.stepletops.cfg	0	pass	6	0
+Handed.stepnew.cfg	0	pass	4	0
+Handed.stepops.cfg	0	pass	4	0
+Handed.stepor.cfg	0	pass	5	0
+Handed.stepreads.cfg	0	pass	2	0
+Handed.turns.cfg	0	pass	2	0
+Handed.turnsnot.cfg	13	action property TurnsNot		2
+Handed.values.cfg	0	pass	2	0
+Handed.wrong.cfg	12	invariant Wrong		2
 Hidden.constant.cfg	151	error		0
 Hidden.everywhere.cfg	12	invariant Ranged		4
 Hidden.everywheremember.cfg	0	pass	9	0
@@ -225,6 +247,10 @@ Mail.never.cfg	75	error		2
 Mail.rest.cfg	75	error		0
 Mail.some.cfg	13	temporal property		3
 Mail.typed.cfg	75	error		1
+Many.cfg	0	pass	45	0
+Many.fewer.cfg	12	invariant Fewer		4
+Many.last.cfg	13	temporal property		8
+Many.stays.cfg	13	action property Stays		4
 Member.both.cfg	0	pass	4	0
 Member.bothmore.cfg	12	invariant Named		3
 Member.copied.cfg	0	pass	4	0

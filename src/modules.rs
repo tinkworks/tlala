@@ -43,6 +43,22 @@ pub(crate) enum Builtin {
     Lib(Lib),
 }
 
+impl Builtin {
+    /// How many arguments it takes.
+    pub(crate) fn takes(self) -> usize {
+        match self {
+            Self::Nat | Self::Int | Self::Env | Self::Lib(Lib::JavaTime) => 0,
+            Self::Neg | Self::Seqs => 1,
+            Self::Lib(l) => match l {
+                Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet | Lib::RandomPick => 2,
+                Lib::SubSeq => 3,
+                _ => 1,
+            },
+            _ => 2,
+        }
+    }
+}
+
 const NATURALS: &[(&str, Builtin)] = &[
     ("+", Builtin::Arith(Arith::Add)),
     ("-", Builtin::Arith(Arith::Sub)),

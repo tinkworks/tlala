@@ -73,8 +73,8 @@ or from some point on (`[]<>`, `<>[]`, `WF`, `SF`), as TLC's answer then depends
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; `\cdot` but as a
 step of `Next`, after its conditions and with nothing after it, whose first action gives each variable a value, and that uses
 no definition or argument from around it that reads variables, and not in a step that uses itself or in a module that is instantiated; decimal numbers; what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; `\AA` and
-`\EE`, where the check comes to one; more than 128 variables; a recursive operator that gives itself another operator than it was given, or
-has primes in its body and an argument that reads variables, or as a step is given an argument that is a step, or that reads what it only then gives a value; operators that take operators and, by a line of the config, use each other; and a
+`\EE`, where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; one of an
+instance with arguments, or in a `LET`, as a step inside itself; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` reads PlusCal as the comment it is, and does not yet say that a translation is missing or older than its
 algorithm: [translate](#pluscal) first. A state that `A \cdot B` leads nowhere from, though `A` does, is a deadlock
@@ -101,6 +101,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   cut. TLC takes only records for points, tlala functions too.
 - A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
   states and the depth are the same, but `TLCGet("stats").generated` may be lower.
+- A `LAMBDA` that a recursive operator gives itself (`R(LAMBDA a : a + n, n - 1)`) has the `n` of where it is written. TLC has the one of where it
+  is used, and runs out of stack where the `LAMBDA` uses the operator that it takes the place of (`R(LAMBDA a : T(a), n - 1)`).
 - With a `VIEW` that hides what `[]<>`, `<>[]`, `WF` or `SF` reads, it has the steps that TLC has in its graph, and so its verdict, which may not be
   what the spec says. A counterexample then may have a step that isn't one from the very state before it, only from one with the same view: there
   TLC says that the property is violated and then fails to write the behavior.
@@ -148,7 +150,7 @@ spec takes with `Op!1` or a label, whether there is one, and its level.
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 558 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 584 small
 configs in `tests/checks`, which of 180 small modules it refuses for a name that is used twice or a label, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

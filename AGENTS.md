@@ -53,6 +53,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   operators written out where they are used, and each action is split from what it tests.
   `src/inputs.rs` finds what each part reads, so that `src/eval.rs` works a part out once for the same inputs,
   and parts that are the same but for the numbers of their slots together.
+  Operators are written out for those they are given; one that gives itself another is a function that is given it at run time (`Op::Pass`).
+- `src/vars.rs`: sets of variables, however many.
 - `src/json.rs`: files of JSON as values, for the CommunityModules' `Json`.
 - `src/value.rs`, `src/table.rs`: values. Equal values have one number, so comparing them is comparing
   numbers, and sets are sorted in TLC's order. Large sets (`SUBSET S`, `Nat`) stay unwritten until listed.
