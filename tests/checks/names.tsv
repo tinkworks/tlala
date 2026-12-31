@@ -115,3 +115,68 @@ Naturals	RECURSIVE G(_) ;; B == 1	refused
 Naturals	---- MODULE Inner ---- ;; Q == 1 ;; ==== ;; EXT == INSTANCE Inner ;; Q == 2	ok
 Naturals	---- MODULE Inner ---- ;; Q == 1 ;; ==== ;; Inner == 2	ok
 Naturals	B == LET RECURSIVE x(_) x(n) == 1 IN 1	refused
+Naturals	D == (l :: 1) + (l :: 2)	refused
+Naturals	D == k :: (l :: 1) + (l :: 2)	refused
+Naturals	D == (a :: (l :: 2)) + (b :: (l :: 2))	ok
+Naturals	D == l :: (l :: 2)	ok
+Naturals	D == l :: 1 ;; E == l :: 2	ok
+Naturals	D == LET E == l :: 1 IN l :: E	ok
+Naturals	l == 1 ;; D == l :: 2	ok
+Naturals	ASSUME l :: TRUE	refused
+Naturals	THEOREM l :: TRUE	refused
+Naturals	ASSUME A == l :: TRUE	ok
+Naturals	THEOREM A == l :: TRUE	ok
+Naturals	ASSUME LET E == l :: 1 IN TRUE	ok
+Naturals	ASSUME LET E == 1 IN l :: TRUE	refused
+Naturals	ASSUME \A i \in {1} : l(i) :: TRUE	refused
+Naturals	D == \A i \in {1} : l(i) :: TRUE	ok
+Naturals	D == \A i \in {1} : l :: TRUE	refused
+Naturals	D == l(i) :: TRUE	refused
+Naturals	D == \A i \in {1} : l(j) :: TRUE	refused
+Naturals	D == \A i, j \in {1} : l(j, i) :: TRUE	ok
+Naturals	D == \A i, j \in {1} : l(i, i) :: TRUE	refused
+Naturals	D(a) == l :: a	ok
+Naturals	D(a) == l(a) :: a	refused
+Naturals	D == \A i \in {1} : a(i) :: \A j \in {1} : b(j) :: TRUE	ok
+Naturals	D == \A i \in {1} : a(i) :: \A j \in {1} : b(i, j) :: TRUE	refused
+Naturals	D == \A i \in {1} : LET E == l :: i IN E	ok
+Naturals	D == \A i \in {1} : LET E == l(i) :: i IN E	refused
+Naturals	F(G(_)) == G(1) ;; D == F(LAMBDA a : l(a) :: a)	ok
+Naturals	F(G(_)) == G(1) ;; D == F(LAMBDA a : l :: a)	refused
+Naturals	F(G(_), H(_)) == G(1) ;; D == F(LAMBDA a : l(a) :: a, LAMBDA b : l(b) :: b)	refused
+Naturals	D[i \in {1}] == l(i) :: i	ok
+Naturals	D[i \in {1}] == l :: i	refused
+Naturals	D == {l(i) :: i : i \in {1}}	ok
+Naturals	D == CHOOSE i \in {1} : l :: TRUE	refused
+Naturals	D == [<<1>> EXCEPT ![1] = l :: 2]	refused
+Naturals	D == [<<1>> EXCEPT ![1] = LET E == l :: 2 IN E]	refused
+Naturals	D == [<<1>> EXCEPT ![l :: 1] = 2]	ok
+Naturals	D == [l :: <<1>> EXCEPT ![1] = 2]	ok
+Naturals	THEOREM T == ASSUME NEW a PROVE l :: a	ok
+Naturals	THEOREM T == ASSUME ASSUME NEW y PROVE l :: y PROVE TRUE	refused
+Naturals	THEOREM T == ASSUME l :: TRUE PROVE l :: TRUE	refused
+Naturals	INSTANCE NamesTwo	ok
+Naturals	Two == 5 ;; INSTANCE NamesTwo	ok
+Naturals	Two(a) == a ;; INSTANCE NamesTwo	refused
+Naturals	Op == 5 ;; INSTANCE NamesTwo	refused
+Naturals	Op == 5 ;; LOCAL INSTANCE NamesTwo	refused
+Naturals	Op == 5 ;; I == INSTANCE NamesTwo	ok
+Naturals	CONSTANT Two ;; INSTANCE NamesTwo	refused
+Naturals	VARIABLE Two ;; INSTANCE NamesTwo	refused
+Naturals	THEOREM Two == TRUE ;; INSTANCE NamesTwo	refused
+Naturals	ASSUME Two == TRUE ;; INSTANCE NamesTwo	refused
+Naturals	RECURSIVE Op ;; INSTANCE NamesTwo ;; Op == 1	refused
+Naturals	INSTANCE NamesTwo ;; CONSTANT Two	refused
+Naturals	INSTANCE NamesTwo ;; INSTANCE NamesTwo	ok
+NamesTwo	INSTANCE NamesTwo	ok
+Naturals	THEOREM l :: TRUE PROOF OBVIOUS	refused
+Naturals	INSTANCE NamesInstance	ok
+Naturals	I == 1 ;; INSTANCE NamesInstance	ok
+Naturals	I == INSTANCE NamesTwo ;; INSTANCE NamesInstance	ok
+Naturals	I == INSTANCE NamesTwo ;; INSTANCE NamesInstance ;; A == 1	ok
+Naturals	Two == INSTANCE NamesTwo ;; INSTANCE NamesInstance	refused
+Naturals	I(a) == INSTANCE NamesTwo ;; INSTANCE NamesInstance	refused
+Naturals	RECURSIVE Op(_) ;; INSTANCE NamesTwo ;; Op(a) == 1	ok
+Naturals	RECURSIVE Two ;; INSTANCE NamesTwo ;; Two == 1	ok
+Sequences	INSTANCE NamesLen	refused
+Naturals	INSTANCE NamesLen	ok

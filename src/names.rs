@@ -1,5 +1,9 @@
 //! Whether each name means one thing: SANY's rule that nothing is given a name that is already in use where it
 //! stands. Two definitions of one name are an error, not a choice between them.
+//!
+//! And SANY's rules for labels, which name parts of a definition: one is in a definition or in a named assumption or
+//! theorem, its arguments are the names that are bound between it and the definition or label around it, no two
+//! beside each other have one name, and there is none in the new value of an `EXCEPT`.
 
 use crate::ast::{
     AssumeId, Assumption, BoundId, Decl, Def, DefId, Expr, ExprId, Id, InstanceId, LetPart, List, ModuleId, Name, Stmt, Tree, Unit,
@@ -43,6 +47,24 @@ enum Do<'t> {
     Drop(&'t str),
     /// A `RECURSIVE` name must be defined by now.
     Defined(&'t str, u32),
+    /// What a label's name is new in starts: a definition.
+    Open,
+    Close,
+    /// The end of a label, by its name, which is then one of what is around it.
+    Labeled(&'t str, u32),
+    /// A name that a label inside must have as an argument.
+    Bind(&'t str),
+    Unbind,
+    /// Starts (true) or ends a part where no label may stand, and why.
+    Bar(bool, &'static str),
+}
+
+/// What labels are in: a definition or a label.
+#[derive(Default)]
+struct Scope<'t> {
+    labels: HashSet<&'t str>,
+    /// What is bound since it started.
+    bound: Vec<&'t str>,
 }
 
 /// Operators that are part of the language, which no module can define.
@@ -93,7 +115,7 @@ impl<'t> Checker<'t> {
         let sources: &'t [Source] = self.sources;
         let t = &sources[source].tree;
         let m = &t[module];
-        let mut w = Walk { t, source, names: around.clone(), todo: Vec::new() };
+        let mut w = Walk { t, source, names: around.clone(), todo: Vec::new(), scopes: Vec::new(), barred: Vec::new() };
         for &e in &m.extends {
             w.import(self.names_of(t.text(e), source));
         }
@@ -113,7 +135,9 @@ impl<'t> Checker<'t> {
                     }
                 }
                 Unit::Assume(name, e) => {
-                    w.run(vec![Do::Look(*e)])?;
+                    let mut steps = vec![Do::Look(*e)];
+                    scoped(name.is_some(), &mut steps);
+                    w.run(steps)?;
                     if let Some(n) = name {
                         w.name(t.text(*n), n.from, Kind::Fact)?;
                     }
@@ -122,8 +146,9 @@ impl<'t> Checker<'t> {
                     let mut steps = Vec::new();
                     match theorem.stmt {
                         Stmt::Expr(e) => steps.push(Do::Look(e)),
-                        Stmt::AssumeProve(a) => w.assume(a, &mut steps),
+                        Stmt::AssumeProve(a) => w.assume(a, false, &mut steps),
                     }
+                    scoped(theorem.name.is_some(), &mut steps);
                     w.run(steps)?;
                     if let Some(n) = theorem.name {
                         w.name(t.text(n), n.from, Kind::Fact)?;
@@ -198,6 +223,10 @@ struct Walk<'t> {
     source: usize,
     names: Names<'t>,
     todo: Vec<Do<'t>>,
+    /// The definitions and labels that are open, the innermost last.
+    scopes: Vec<Scope<'t>>,
+    /// Why no label may stand here.
+    barred: Vec<&'static str>,
 }
 
 impl<'t> Walk<'t> {
@@ -248,6 +277,18 @@ impl<'t> Walk<'t> {
                 Do::Name(name, at, kind) => self.name(name, at, kind)?,
                 Do::Drop(name) => _ = self.names.remove(name),
                 Do::Defined(name, at) => self.defined(name, at)?,
+                Do::Open => self.scopes.push(Scope::default()),
+                Do::Close => _ = self.scopes.pop(),
+                Do::Labeled(name, at) => {
+                    self.scopes.pop();
+                    if self.scopes.last_mut().is_some_and(|s| !s.labels.insert(name)) {
+                        return Err(self.wrong(at, format!("the label `{name}` is given twice")));
+                    }
+                }
+                Do::Bind(name) => self.scopes.last_mut().into_iter().for_each(|s| s.bound.push(name)),
+                Do::Unbind => self.scopes.last_mut().into_iter().for_each(|s| _ = s.bound.pop()),
+                Do::Bar(true, why) => self.barred.push(why),
+                Do::Bar(false, _) => _ = self.barred.pop(),
                 Do::Look(e) => {
                     let mut steps = Vec::new();
                     self.look(e, &mut steps)?;
@@ -256,6 +297,34 @@ impl<'t> Walk<'t> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the label may stand here, with these arguments.
+    fn label(&self, label: ExprId) -> Result<&'t str, Wrong> {
+        let t = self.t;
+        let (head, args) = match t[label] {
+            Expr::Call(head, args) => (head, t.list(args).map(|a| t.word(a)).collect()),
+            _ => (label, Vec::new()),
+        };
+        let (name, at) = (t.word(head), t.at(head));
+        let Some(scope) = self.scopes.last() else {
+            return Err(self.wrong(at, format!("the label `{name}` isn't in a definition or a named assumption or theorem")));
+        };
+        if let Some(why) = self.barred.last() {
+            return Err(self.wrong(at, format!("the label `{name}` is {why}, where there can be none")));
+        }
+        // Names bound where one is bound already are refused, so there are no two alike among them.
+        let mut given: HashSet<&str> = HashSet::new();
+        if let Some(twice) = args.iter().find(|a| !given.insert(a)) {
+            return Err(self.wrong(at, format!("the label `{name}` has the argument `{twice}` twice")));
+        }
+        if let Some(missing) = scope.bound.iter().find(|b| !given.remove(*b)) {
+            return Err(self.wrong(at, format!("the label `{name}` must have `{missing}`, which is bound around it, as an argument")));
+        }
+        if let Some(extra) = args.iter().find(|a| given.contains(*a)) {
+            return Err(self.wrong(at, format!("the label `{name}` has the argument `{extra}`, which nothing binds around it")));
+        }
+        Ok(name)
     }
 
     fn look(&self, e: ExprId, steps: &mut Vec<Do<'t>>) -> Result<(), Wrong> {
@@ -269,7 +338,18 @@ impl<'t> Walk<'t> {
                 self.bound(t.list(b), Vec::new(), body, steps);
             }
             Expr::Choose(b, body) | Expr::SetFilter(b, body) => self.bound([b].into_iter(), Vec::new(), body, steps),
-            Expr::Lambda(names, body) => within(&t.list(names).map(|n| (t.word(n), t.at(n))).collect::<Vec<_>>(), body, steps),
+            Expr::Lambda(names, body) => within(&[], &t.list(names).map(|n| (t.word(n), t.at(n))).collect::<Vec<_>>(), body, steps),
+            Expr::Label(label, body) => {
+                let name = self.label(label)?;
+                steps.extend([Do::Open, Do::Look(body), Do::Labeled(name, t.at(e))]);
+            }
+            Expr::Except(f, updates) => {
+                steps.push(Do::Look(f));
+                for u in t.list(updates) {
+                    steps.extend(t.list(t[u].path).map(Do::Look));
+                    steps.extend([Do::Bar(true, "in the new value of an `EXCEPT`"), Do::Look(t[u].value), Do::Bar(false, "")]);
+                }
+            }
             Expr::Let(parts, body) => {
                 let mut names = Vec::new();
                 let mut recursive = Vec::new();
@@ -305,33 +385,41 @@ impl<'t> Walk<'t> {
         steps.extend(self.t[i].with.iter().map(|&(_, e)| Do::Look(e)));
     }
 
-    /// The sets of `bounds`, which don't see what these bind, then `body` with that and `names`.
-    fn bound(&self, bounds: impl Iterator<Item = BoundId>, mut names: Vec<(&'t str, u32)>, body: ExprId, steps: &mut Vec<Do<'t>>) {
+    /// The sets of `bounds`, which don't see what these bind, then `body` with that and `params`.
+    fn bound(&self, bounds: impl Iterator<Item = BoundId>, params: &[(&'t str, u32)], body: ExprId, steps: &mut Vec<Do<'t>>) {
         let t = self.t;
+        let mut names = Vec::new();
         for b in bounds {
             steps.extend(t[b].set.map(Do::Look));
             names.extend(bound_by(t, b));
         }
-        within(&names, body, steps);
+        within(params, &names, body, steps);
     }
 
-    /// `ASSUME ... PROVE ...`, with the names that it declares in use.
-    fn assume(&self, a: AssumeId, steps: &mut Vec<Do<'t>>) {
+    /// `ASSUME ... PROVE ...`, with the names that it declares in use. SANY takes no label in one that is in
+    /// another once it, or one around it but the first, has declared a name.
+    fn assume(&self, a: AssumeId, nested: bool, steps: &mut Vec<Do<'t>>) {
         let t = self.t;
         let mut names = Vec::new();
+        let mut barred = 0;
         for part in &t[a].assume {
             match part {
                 Assumption::Expr(e) => steps.push(Do::Look(*e)),
-                Assumption::Nested(inner) => self.assume(*inner, steps),
+                Assumption::Nested(inner) => self.assume(*inner, true, steps),
                 Assumption::New(new) => {
                     steps.extend(new.set.map(Do::Look));
                     let name = t.name(new.decl.name);
                     steps.push(Do::Name(name, place(new.decl.name, 0), Kind::New));
                     names.push(name);
+                    if nested {
+                        steps.push(Do::Bar(true, "under a `NEW` of a nested `ASSUME`"));
+                        barred += 1;
+                    }
                 }
             }
         }
         steps.push(Do::Look(t[a].prove));
+        steps.extend((0..barred).map(|_| Do::Bar(false, "")));
         steps.extend(names.into_iter().map(Do::Drop));
     }
 
@@ -347,10 +435,17 @@ impl<'t> Walk<'t> {
         if let Some((_, at)) = params.iter().copied().chain(own).find(|p| p.0 == name) {
             return Err(self.wrong(at, format!("`{name}` is what is being defined here")));
         }
-        self.bound(t.list(bounds), params, def.body, steps);
+        // What is in an instance's `WITH` is in what is around it.
+        let instance = matches!(t[def.body], Expr::Instance(_));
+        let from = steps.len();
+        self.bound(t.list(bounds), &params, def.body, steps);
+        if !instance {
+            steps.insert(from, Do::Open);
+            steps.push(Do::Close);
+        }
         // `RECURSIVE F(_)` says nothing of which of its parameters are operators, but SANY doesn't take one as the last.
         let arity = if def.params.last().is_some_and(|p| p.arity > 0) { u32::MAX } else { crate::lexer::small(def.params.len()) };
-        let kind = if here && !matches!(t[def.body], Expr::Instance(_)) { Kind::Def(arity) } else { Kind::Other };
+        let kind = if here && !instance { Kind::Def(arity) } else { Kind::Other };
         steps.push(Do::Name(name, place(def.name, def.at), kind));
         Ok(())
     }
@@ -368,11 +463,22 @@ fn bound_by(t: &Tree, b: BoundId) -> Vec<(&str, u32)> {
     names
 }
 
-/// `body` with these names in use.
-fn within<'t>(names: &[(&'t str, u32)], body: ExprId, steps: &mut Vec<Do<'t>>) {
-    steps.extend(names.iter().map(|&(name, at)| Do::Name(name, at, Kind::Other)));
+/// `body` with these names in use: a definition's `params`, and what is `bound` there.
+fn within<'t>(params: &[(&'t str, u32)], bound: &[(&'t str, u32)], body: ExprId, steps: &mut Vec<Do<'t>>) {
+    let all = || params.iter().chain(bound);
+    steps.extend(all().map(|&(name, at)| Do::Name(name, at, Kind::Other)));
+    steps.extend(bound.iter().map(|&(name, _)| Do::Bind(name)));
     steps.push(Do::Look(body));
-    steps.extend(names.iter().map(|&(name, _)| Do::Drop(name)));
+    steps.extend(bound.iter().map(|_| Do::Unbind));
+    steps.extend(all().map(|&(name, _)| Do::Drop(name)));
+}
+
+/// In a scope for labels, if it has one.
+fn scoped(yes: bool, steps: &mut Vec<Do<'_>>) {
+    if yes {
+        steps.insert(0, Do::Open);
+        steps.push(Do::Close);
+    }
 }
 
 /// Where a name is; an operator's symbol is at `or`.

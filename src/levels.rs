@@ -265,6 +265,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         busy: HashSet::new(),
         symbols: vec![Symbol::Open],
         instances: 0,
+        facts: HashSet::new(),
         names: HashMap::new(),
         tree: 0,
         open: false,
@@ -274,7 +275,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         kept: HashMap::new(),
         module_asks: Info::default(),
     };
-    (0..sources.len()).try_for_each(|i| c.file(i).map(drop))
+    (0..sources.len()).try_for_each(|i| c.file(i, 0).map(drop))
 }
 
 type Names = HashMap<Rc<str>, Sym>;
@@ -291,6 +292,8 @@ struct Checker<'t> {
     busy: HashSet<usize>,
     symbols: Vec<Symbol>,
     instances: u32,
+    /// The names of assumptions and theorems.
+    facts: HashSet<Sym>,
     /// What is in scope, in the tree that is looked at.
     names: Names,
     tree: usize,
@@ -418,14 +421,16 @@ impl<'t> Checker<'t> {
         }
     }
 
-    /// The module of a file or a standard one.
-    fn file(&mut self, source: usize) -> Out<Rc<Has>> {
+    /// The module of a file or a standard one, which is used at `at`.
+    fn file(&mut self, source: usize, at: u32) -> Out<Rc<Has>> {
         let main = self.trees[source].main_module();
         if let Some(m) = self.modules.get(&(source, main.number().get())) {
             return Ok(m.clone());
         }
         if !self.busy.insert(source) {
-            return Ok(Rc::new(Has { open: true, ..Has::default() }));
+            let tree = self.trees[source];
+            let name = tree.text(tree[main].name);
+            return self.wrong(at, format!("`{name}` and this module extend or instantiate each other in a circle"));
         }
         let names = std::mem::take(&mut self.names);
         let (tree, open) = (std::mem::replace(&mut self.tree, source), std::mem::take(&mut self.open));
@@ -436,16 +441,16 @@ impl<'t> Checker<'t> {
         made
     }
 
-    /// The module `name` stands for in the tree that is looked at.
-    fn named(&mut self, name: &str) -> Out<Rc<Has>> {
+    /// The module `name` stands for in the tree that is looked at, where it is at `at`.
+    fn named(&mut self, name: &str, at: u32) -> Out<Rc<Has>> {
         if standard(name).is_some() {
             return match self.standard.get(name) {
                 Some(&i) => {
-                    let own = self.file(i)?;
+                    let own = self.file(i, at)?;
                     if name != "Integers" {
                         return Ok(own);
                     }
-                    let mut names = self.named("Naturals")?.names.clone();
+                    let mut names = self.named("Naturals", at)?.names.clone();
                     names.extend(own.names.iter().cloned());
                     Ok(Rc::new(Has { names, constant: true, ..Has::default() }))
                 }
@@ -459,7 +464,7 @@ impl<'t> Checker<'t> {
             return Ok(m.clone());
         }
         match self.by_name.get(name) {
-            Some(&i) => self.file(i),
+            Some(&i) => self.file(i, at),
             None => Ok(Rc::new(Has { open: true, ..Has::default() })),
         }
     }
@@ -470,7 +475,7 @@ impl<'t> Checker<'t> {
         let mut given = Has { constant: true, ..Has::default() };
         let before = std::mem::take(&mut self.module_asks);
         for &e in &m.extends {
-            let from = self.named(t.text(e))?;
+            let from = self.named(t.text(e), e.from)?;
             self.import(&from.names);
             for d in &from.declared {
                 self.names.entry(d.0.clone()).or_insert(d.1);
@@ -597,6 +602,7 @@ impl<'t> Checker<'t> {
             }
             Unit::Instance { local, instance } => {
                 let names = self.instance(*instance, &[], None)?;
+                self.agrees(&names, t[*instance].module.from)?;
                 self.import(&names);
                 for (_, s) in &names {
                     if let Symbol::Op(op) = &self.symbols[*s as usize] {
@@ -637,8 +643,32 @@ impl<'t> Checker<'t> {
         let mut op = Op::new(Vec::new(), info);
         op.of = of.map(|e| (self.tree, e));
         let s = self.symbol(Symbol::Op(Rc::new(op)));
+        self.facts.insert(s);
         let (name, _) = self.give(name, s);
         given.names.push((name, s));
+    }
+
+    /// Whether what an instance gives may stand beside what has the same name here: SANY takes another of the same
+    /// kind with as many arguments, and nothing else.
+    fn agrees(&self, names: &[(Rc<str>, Sym)], at: u32) -> Out<()> {
+        // Of two with one name the first counts.
+        let mut seen = HashSet::new();
+        for (name, s) in names.iter().filter(|n| seen.insert(&n.0)) {
+            let Some(&old) = self.names.get(name) else { continue };
+            // An instance doesn't give the names of the instances in its module, only what these have.
+            if matches!(self.symbols[*s as usize], Symbol::Instance { .. }) {
+                continue;
+            }
+            let same = match (&self.symbols[old as usize], &self.symbols[*s as usize]) {
+                (Symbol::Open, _) | (_, Symbol::Open) => true,
+                (Symbol::Op(a), Symbol::Op(b)) => a.params.len() == b.params.len() && self.facts.contains(&old) == self.facts.contains(s),
+                _ => false,
+            };
+            if !same {
+                return self.wrong(at, format!("`{name}` of this module isn't what `{name}` is here already"));
+            }
+        }
+        Ok(())
     }
 
     /// Declares a `RECURSIVE` operator: until it is defined any argument may matter to it, and none may be primed.
@@ -1493,7 +1523,7 @@ impl<'t> Checker<'t> {
         let instance = &t[id];
         let at = instance.module.from;
         let module = t.text(instance.module);
-        let m = self.named(module)?;
+        let m = self.named(module, at)?;
         self.open |= m.open && own.is_none();
         let mut with: HashMap<&str, ExprId> = HashMap::new();
         for &(name, e) in &instance.with {
@@ -1551,7 +1581,11 @@ impl<'t> Checker<'t> {
                 Symbol::Instance { arity, open } => Symbol::Instance { arity: arity + crate::lexer::small(params.len()), open },
                 other => other,
             };
-            made.push((name, self.symbol(given)));
+            let given = self.symbol(given);
+            if self.facts.contains(s) {
+                self.facts.insert(given);
+            }
+            made.push((name, given));
         }
         if let Some(own) = own {
             let s = self.symbol(Symbol::Instance { arity: crate::lexer::small(params.len()), open: m.open });
