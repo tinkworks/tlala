@@ -234,6 +234,23 @@ fn what_is_never_taken_is_named_inside_an_action_too() {
 }
 
 #[test]
+fn a_step_that_ends_the_check_with_an_error_was_taken() {
+    let dir = folder("fault");
+    let spec =
+        "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nWrong == x' = \"a\"\nNext == Wrong\nSmall == x < 3\n====\n";
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\nCONSTRAINT Small\n").expect("write the config");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    let out = run.current_dir(&dir).args(["check", "T.tla", "--coverage"]).output().expect("run tlala");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    let line = said.lines().find(|l| l.ends_with("  Wrong, T.tla:5:1")).unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(line.split_whitespace().take(2).collect::<Vec<_>>(), ["1", "0"], "{said}");
+    assert!(!said.contains("ot taken up to there") && !said.contains("Never taken"), "{said}");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+#[test]
 fn a_simulation_counts_the_steps_that_tlc_counts() {
     // TLC 1.7.4: -simulate num=20 -depth 30 -seed 1 -coverage 1.
     let said = text(&check("Reports.cfg", &["--simulate", "20", "--depth", "30", "--seed", "1", "--coverage"]));

@@ -648,6 +648,9 @@ impl Search<'_> {
     /// `Next` that it is of, and its name.
     fn step(&self, w: &mut Worker, (n, state): (u32, &[Val]), next: &[Val], by: (usize, ActId), to: &mut Vec<u32>) -> Result<(), Stop> {
         let p = self.p;
+        if let Some((coverage, _)) = &self.coverage {
+            coverage.take(by);
+        }
         put(&mut w.state, next);
         let mut in_model = self.broken(w, &p.constraints).map_err(Err)?.is_none();
         put(&mut w.state, state);
@@ -661,14 +664,14 @@ impl Search<'_> {
             if new {
                 let level = u64::from(w.level) + 1;
                 count(w, |c| (c.distinct, c.diameter) = (c.distinct + 1, c.diameter.max(level)));
+                if let Some((coverage, _)) = &self.coverage {
+                    coverage.find(by);
+                }
                 self.dump_state(at, next, false);
             }
             if let Some(dump) = self.dump {
                 lock(dump).step(n, at, named(p, by.1).unwrap_or("Next"));
             }
-        }
-        if let Some((coverage, _)) = &self.coverage {
-            coverage.count(by, in_model && new);
         }
         if new {
             put(&mut w.state, next);

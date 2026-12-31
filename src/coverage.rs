@@ -31,11 +31,6 @@ impl Row {
     pub(crate) fn found(&self) -> u64 {
         self.found.load(Ordering::Relaxed)
     }
-
-    fn count(&self, new: bool) {
-        self.taken.fetch_add(1, Ordering::Relaxed);
-        self.found.fetch_add(u64::from(new), Ordering::Relaxed);
-    }
 }
 
 pub(crate) struct Coverage {
@@ -93,10 +88,24 @@ impl Coverage {
         }
     }
 
-    /// Counts a step of a choice, given with the name that the step has.
-    pub(crate) fn count(&self, (choice, named): (usize, ActId), new: bool) {
-        self.rows[self.of[choice]].count(new);
-        self.inside.get(&named).into_iter().flatten().for_each(|&row| self.rows[row].count(new));
+    /// The rows that a step counts for, given with its choice and the name that it has.
+    fn rows_of(&self, (choice, named): (usize, ActId)) -> impl Iterator<Item = &Row> {
+        let inside = self.inside.get(&named).into_iter().flatten();
+        [self.of[choice]].into_iter().chain(inside.copied()).map(|row| &self.rows[row])
+    }
+
+    /// Counts a step.
+    pub(crate) fn take(&self, step: (usize, ActId)) {
+        for row in self.rows_of(step) {
+            row.taken.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Counts the new state that a step came to.
+    pub(crate) fn find(&self, step: (usize, ActId)) {
+        for row in self.rows_of(step) {
+            row.found.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// The rows in the order to show them, each after the one that it is inside of and with how deep it is.
