@@ -6,7 +6,11 @@
     python3 -I compare/small.py <a newer jar> --newer      write those of tests/checks/newer/
 
 tests/checks/newer/ has what TLC 1.7.4 can't check. Its answers are of the TLC that its tlc.txt names: upstream replaces
-the file of its 1.8.0 release with each change. More jars go with it after a `:`, like that of the CommunityModules.
+the file of its 1.8.0 release with each change. More jars go with it after a `:`, like that of the CommunityModules and those
+of its `lib` folder, which `Json`, `Statistics` and `SVG` need.
+tests/checks/newer/values.tsv: expressions with modules that read, write or run something or that only Java works out, each
+in an empty folder, with the value as `ToString` has it in a string. tests/checks/newer/writes/expected.tsv: for each config
+there the exit code, and every file that the check leaves in its folder, with its text or bytes as Python writes them.
 
 tests/checks/values.tsv: an expression, a tab, and its value as TLC's `ToString` writes it, which is
 TLA+ too, or `error`. `m1` and `m2` are model values.
@@ -45,6 +49,12 @@ VARIABLE x, y
 {}
 Init == x = 0 /\\ y = 0
 Next == UNCHANGED <<x, y>>
+====
+"""
+NEWER = """---- MODULE T ----
+EXTENDS Integers, Sequences, FiniteSets, TLC, Json, CSV, IOUtils, SVG, Statistics, CBOR
+CONSTANT m1
+ASSUME PrintT("=" \\o ToString({}))
 ====
 """
 NAMES_CONFIG = "INIT Init\nNEXT Next\n"
@@ -165,8 +175,45 @@ def again(row, recorded, ask):
     return row
 
 
+def newer_value(jar, expr):
+    with tempfile.TemporaryDirectory() as d:
+        for f in (CHECKS / "newer").glob("*.tla"):
+            shutil.copy(f, d)
+        Path(d, "T.tla").write_text(NEWER.format(expr), encoding="utf-8")
+        Path(d, "T.cfg").write_text("CONSTANT m1 = m1\n")
+        text, code = tlc(jar, "T.tla", "T.cfg", d, ["-noGenerateSpecTE"])
+    said = re.search(r'^"=(.*)"$', text, re.M)
+    if "Parsing or semantic analysis failed" in text or (code == 0) != bool(said):
+        sys.exit(f"TLC can't read {expr}: {text}")
+    return said[1] if said else "error"
+
+
+def writes(jar, cfg):
+    """TLC's exit code, and the files that it leaves."""
+    with tempfile.TemporaryDirectory() as d:
+        for f in [*(CHECKS / "newer").glob("*.tla"), cfg.with_name("Writes.tla"), cfg]:
+            shutil.copy(f, d)
+        given = set(Path(d).iterdir())
+        text, code = tlc(jar, "Writes.tla", cfg.name, d, ["-noGenerateSpecTE"])
+        files = [f for f in sorted(Path(d).rglob("*")) if f.is_file() and f not in given]
+        rows = [[cfg.name, code, f.relative_to(d).as_posix(), repr(f.read_bytes())[2:-1]] for f in files]
+    if not rows:
+        sys.exit(f"{cfg.name} leaves no file: {text}")
+    return rows
+
+
 def newer(jar):
     folder = CHECKS / "newer"
+    lines = (folder / "values.tsv").read_text(encoding="utf-8").splitlines()
+    exprs = [ln.split("\t")[0] for ln in lines if not ln.startswith("# ")]
+    about = [ln for ln in lines if ln.startswith("# ")]
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(lambda e: newer_value(jar, e), exprs))
+        left = list(pool.map(lambda c: writes(jar, c), sorted((folder / "writes").glob("*.cfg"))))
+    text = "\n".join(about + [f"{e}\t{v}" for e, v in zip(exprs, found)]) + "\n"
+    (folder / "values.tsv").write_text(text, encoding="utf-8")
+    rows = [["config", "exit", "file", "contents"], *(r for rows in left for r in rows)]
+    (folder / "writes" / "expected.tsv").write_text("".join("\t".join(map(str, r)) + "\n" for r in rows))
     more = ["-noGenerateSpecTE"]
     with ThreadPoolExecutor(4) as pool:
         rows = list(pool.map(lambda c: answer(jar, c, more), sorted(folder.glob("*.cfg"))))

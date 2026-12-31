@@ -210,43 +210,267 @@ fn a_composition_that_is_not_checked_is_an_error() {
     }
 }
 
-/// The `CommunityModules` define what TLC reads, writes or runs as `TRUE` or as anything at all: tlala doesn't do it, so where
-/// a check comes to one that is an error. What the environment has is there.
-#[test]
-fn what_works_with_files_and_programs_is_an_error() {
-    let modules = [
-        ("IOUtils", "LOCAL INSTANCE Integers\nIOSerialize(val, absoluteFilename, compress) == TRUE\nIOEnv == CHOOSE r \\in [STRING -> STRING] : TRUE"),
-        ("CSV", "LOCAL INSTANCE Integers\nCSVRecords(file) ==\n  CHOOSE n : n \\in Nat\n\nCSVWrite(template, val, file) ==\n  TRUE"),
-        ("Json", "JsonSerialize(absoluteFilename, value) ==\n  TRUE\n\nLOCAL IsAny(x) == x\nToJsonArrayString(F, D) == \"\"\n\
-             ToJsonArray(value) ==\n  IF DOMAIN value = {} THEN\n    \"[]\"\n  ELSE\n    ToJsonArrayString(value, DOMAIN value)"),
-        ("Statistics", "ChiSquare(expected, actual, alpha) ==\n    TRUE"),
-        ("GraphViz", "DotDiGraph(G, VL(_), EL(_)) ==\n\tTRUE"),
-        ("SVG", "SVGElemToString(elem) == \n    TRUE    \nNodeOfRingNetwork(cx, cy, r, n, m) ==\n    [ x |-> 0, y |-> 0 ]"),
-    ]
-    .map(|(name, text)| (name, format!("---- MODULE {name} ----\n{text}\n====\n")));
-    let modules: Vec<_> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
-    for (is, exit, says) in [
-        ("x = 0 \\/ FALSE", 0, "1 distinct states found"),
-        ("x = 1 /\\ CSVWrite(\"\", <<>>, \"f\")", 12, "Is is violated"),
-        ("CSVWrite(\"\", <<>>, \"f\")", 5, "CSVWrite reads or writes a file"),
-        ("CSVRecords(\"f\") >= 0", 5, "CSVRecords reads or writes a file"),
-        ("JsonSerialize(\"f\", <<>>)", 5, "JsonSerialize reads or writes a file"),
-        ("IOSerialize(1, \"f\", FALSE)", 5, "IOSerialize reads or writes a file"),
-        ("ToJsonArray(<<1, 2>>) # \"[1,2]\"", 5, "ToJsonArray is worked out by code of TLC's own"),
-        ("ChiSquare(<<1>>, <<2>>, <<1, 2>>)", 5, "ChiSquare is worked out"),
-        ("DotDiGraph(x, LAMBDA v : v, LAMBDA e : e) = TRUE", 5, "DotDiGraph is worked out"),
-        ("SVGElemToString(<<>>) = TRUE", 5, "SVGElemToString is worked out"),
-        ("NodeOfRingNetwork(1, 1, 1, 1, 1).x = 0", 5, "NodeOfRingNetwork is worked out"),
-        ("IOEnv.CARGO_PKG_NAME = \"tlala\"", 0, "1 distinct states found"),
-    ] {
-        let spec = format!(
-            "---- MODULE T ----\nEXTENDS Integers, IOUtils, CSV, Json, Statistics, GraphViz, SVG\nVARIABLE x\nInit == x = 0\nNext == x' = x\nIs == {is}\n====\n"
-        );
-        let out = check_texts("files", &spec, "INIT Init\nNEXT Next\nINVARIANT Is\n", &modules);
-        let said = text(&out);
-        assert_eq!(out.status.code(), Some(exit), "{is}: {said}");
-        assert!(said.contains(says), "{is}: {said}");
+/// The modules of `tests/checks/newer/` that a spec can be given.
+fn community(names: &[&str]) -> Vec<(String, String)> {
+    let read = |name: &&str| std::fs::read_to_string(checks().join(format!("newer/{name}.tla"))).expect("read the module");
+    names.iter().map(|name| ((*name).to_owned(), read(name))).collect()
+}
+
+const JAVAS: [&str; 7] = ["CBOR", "CSV", "GraphViz", "IOUtils", "Json", "Statistics", "SVG"];
+
+/// Checks `spec` in an empty folder with the modules that have to do with files and what else TLC works out in Java, and gives
+/// what is said and the files that are left, each with its bytes.
+fn leaves(test: &str, spec: (&str, &str), config: &str, more: &[&str]) -> (Output, Vec<(String, Vec<u8>)>) {
+    fn files(dir: &Path, all: &mut Vec<PathBuf>) {
+        for f in std::fs::read_dir(dir).expect("list the folder") {
+            let f = f.expect("list the folder").path();
+            if f.is_dir() { files(&f, all) } else { all.push(f) }
+        }
     }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("leaves-{test}"));
+    // One that failed left its files.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let (tla, cfg) = (dir.join(format!("{}.tla", spec.0)), dir.join("T.cfg"));
+    std::fs::write(&tla, spec.1).expect("write the spec");
+    std::fs::write(&cfg, config).expect("write the config");
+    for (name, module) in community(&JAVAS) {
+        std::fs::write(dir.join(format!("{name}.tla")), module).expect("write a module");
+    }
+    let mut given = Vec::new();
+    files(&dir, &mut given);
+    let out = check(&tla, &cfg, more);
+    let mut left = Vec::new();
+    files(&dir, &mut left);
+    left.retain(|f| !given.contains(f));
+    left.sort();
+    let named = |f: &PathBuf| f.strip_prefix(&dir).expect("it is in the folder").to_string_lossy().replace('\\', "/");
+    let left = left.iter().map(|f| (named(f), std::fs::read(f).expect("read a file"))).collect();
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    (out, left)
+}
+
+/// A spec that only works out `e`.
+fn only(e: &str) -> String {
+    format!(
+        "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC, {}\nCONSTANT m1\nASSUME PrintT(\"=\" \\o ToString({e}))\n====\n",
+        JAVAS.join(", ")
+    )
+}
+
+const ONE_MODEL_VALUE: &str = "CONSTANT m1 = m1\n";
+
+/// What TLC works out in Java, and does with files and programs: each expression has its value, or is an error where it is one.
+#[test]
+fn what_only_java_works_out_has_tlcs_values() {
+    let table = std::fs::read_to_string(checks().join("newer/values.tsv")).expect("read the values");
+    let rows: Vec<(&str, &str)> = table.lines().filter(|l| !l.starts_with("# ")).filter_map(|l| l.split_once('\t')).collect();
+    assert!(rows.len() > 150);
+    std::thread::scope(|s| {
+        for part in 0..4 {
+            let rows = &rows;
+            s.spawn(move || {
+                for (e, v) in rows.iter().skip(part).step_by(4) {
+                    let (out, _) = leaves(&format!("value{part}"), ("T", &only(e)), ONE_MODEL_VALUE, &["--allow-exec"]);
+                    let said = text(&out);
+                    if *v == "error" {
+                        assert_eq!(out.status.code(), Some(5), "{e}: {said}");
+                    } else {
+                        let is = said.lines().find_map(|l| l.strip_prefix("\"=")?.strip_suffix('"'));
+                        assert_eq!(is, Some(*v), "{e}: {said}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// What a spec writes is written as often and in the order as by TLC with one worker, and what runs a program runs it as often.
+#[test]
+fn a_check_leaves_tlcs_files() {
+    let folder = checks().join("newer/writes");
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).expect("read a file of the test");
+    let (spec, table) = (read("Writes.tla"), read("expected.tsv"));
+    let rows: Vec<Vec<&str>> = table.lines().skip(1).map(|l| l.split('\t').collect()).collect();
+    let mut seen = 0;
+    for f in std::fs::read_dir(&folder).expect("list the configs") {
+        let f = f.expect("list the configs").path();
+        if f.extension().is_none_or(|e| e != "cfg") {
+            continue;
+        }
+        let name = f.file_name().expect("a name").to_string_lossy().into_owned();
+        let (out, left) = leaves(&format!("files-{name}"), ("Writes", &spec), &read(&name), &["--allow-exec"]);
+        let code = out.status.code().expect("an exit code").to_string();
+        // Only what isn't ASCII, or ends a line, is written with a `\`.
+        let shown = |bytes: &[u8]| {
+            let each = |&b: &u8| match b {
+                b'\n' => "\\n".to_owned(),
+                b' '..=b'~' => char::from(b).to_string(),
+                b => format!("\\x{b:02x}"),
+            };
+            bytes.iter().map(each).collect::<String>()
+        };
+        let is: Vec<_> = left.iter().map(|(f, bytes)| [name.clone(), code.clone(), f.clone(), shown(bytes)]).collect();
+        let expected: Vec<_> = rows.iter().filter(|r| r[0] == name).collect();
+        assert!(!expected.is_empty(), "{name} has no line in expected.tsv");
+        assert_eq!(is, expected.iter().map(|r| r.as_slice()).collect::<Vec<_>>(), "{}", text(&out));
+        seen += expected.len();
+    }
+    assert_eq!(seen, rows.len());
+}
+
+/// Where the answer isn't TLC's, as README says.
+#[test]
+fn what_java_works_out_otherwise_is_as_the_readme_says() {
+    for (e, code, says) in [
+        // The order of fields is that of `ToString`, and a value has one form however it is written.
+        (r#"ToJson("b" :> 1 @@ "a" :> 2)"#, 0, r#"{"a":2,"b":1}"#),
+        (r"ToJsonObject([i \in 1..2 |-> i])", 0, r#"{"0":1,"1":2}"#),
+        (r#"ToJsonArray([i \in {"a"} |-> 1])"#, 5, "ToJsonArray of [a |-> 1]"),
+        (
+            "DotDiGraph([node |-> {7, 5}, edge |-> {<<7, 5>>}], LAMBDA v : v, LAMBDA e : <<e>>)",
+            0,
+            "digraph MyGraph {1[label=5];2[label=7];2->1[label=<<<<7, 5>>>>];}",
+        ),
+        ("NodesOfDirectedMultiGraph({1}, {}, <<>>)", 5, "a library of Java's"),
+        (r#"IOSerialize(1, "f", FALSE)"#, 5, "IOSerialize writes a form of values that is TLC's own"),
+        (r#"IODeserialize("f", FALSE)"#, 5, "IODeserialize reads a form of values that is TLC's own"),
+        (r#"<<CSVWrite("a|b", <<>>, "f"), CSVRead(<<"a", "b">>, "|", "f")>>"#, 5, "a regular expression"),
+        (r#"<<CSVWrite("ab", <<>>, "f"), CSVRead(<<"a", "b">>, "", "f")>>"#, 5, "an empty separator"),
+        (r#"<<CSVWrite("a,b", <<>>, "f"), CSVRead(<<"c", "c">>, ",", "f")>>"#, 5, "two columns named \"c\""),
+        (r#"Serialize(5, "f", [format |-> "TXT", charset |-> "UTF-8", openOptions |-> <<>>])"#, 5, "5 isn't a string"),
+        (
+            r#"Serialize("a", "f", [format |-> "TXT", charset |-> "UTF-16", openOptions |-> <<>>])"#,
+            5,
+            "the charset UTF-16 can't be used yet",
+        ),
+        (r#"IOExec([i \in 1..2 |-> "echo"]).stdout"#, 0, r#""echo\n""#),
+    ] {
+        let (out, _) = leaves("otherwise", ("T", &only(e)), ONE_MODEL_VALUE, &["--allow-exec"]);
+        // A string in a string has more of these.
+        let said = text(&out).replace("\\\\\\", "\\").replace("\\\"", "\"").replace("\\\\", "\\");
+        assert_eq!(out.status.code(), Some(code), "{e}: {said}");
+        assert!(said.contains(says), "{e}: {said}");
+    }
+}
+
+const WRITES: &str = "---- MODULE T ----\nEXTENDS Integers, TLC, CSV, IOUtils, Json\nVARIABLE x\nInit == x = 0\n\
+    Next == x < 3 /\\ x' = x + 1 /\\ CSVWrite(\"%s\", <<x>>, \"f\")\nSpec == Init /\\ [][Next]_x\nFair == Spec /\\ WF_x(Next)\n\
+    View == x\nBelow == x < 2\nUp == <>(x > 0)\nLogged == []<>(CSVRecords(\"f\") >= 0)\nUnused == CSVWrite(\"u\", <<>>, \"u\")\n\
+    Run == IOExec(<<\"touch\", \"ran\">>).exitValue = 0\nEnv == IOExec(<<\"sh\", \"-c\", \"echo $CARGO_PKG_NAME\">>).stdout = 1\n====\n";
+
+/// A program is run only if the command line says so.
+#[test]
+fn a_program_is_run_only_if_it_may_be() {
+    let config = "SPECIFICATION Spec\nINVARIANT Run\nCHECK_DEADLOCK FALSE\n";
+    let (out, left) = leaves("exec", ("T", WRITES), config, &[]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("may do so only with `--allow-exec`"), "{}", text(&out));
+    assert!(left.is_empty(), "{left:?}");
+    let (out, left) = leaves("exec", ("T", WRITES), config, &["--allow-exec"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["f", "ran"]);
+    // It has the environment, which may hold secrets: an error doesn't show what it says of that.
+    let config = config.replace("Run", "Env");
+    let (out, _) = leaves("exec", ("T", WRITES), &config, &["--allow-exec"]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("(hidden IOEnv.") && !text(&out).contains("tlala\\n"), "{}", text(&out));
+}
+
+/// TLC writes once more what the steps of a counterexample write, and what a constant that nothing uses does. tlala doesn't.
+#[test]
+fn a_counterexample_writes_nothing_more() {
+    let (out, left) = leaves("again", ("T", WRITES), "SPECIFICATION Spec\nINVARIANT Below\n", &[]);
+    assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+    assert!(text(&out).contains("State 3: <Next>"), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n".to_vec())]);
+}
+
+/// A simulation writes and runs what its behaviors do, one worker after the other, and nothing more for the steps it shows.
+#[test]
+fn a_simulation_writes_what_its_behaviors_do() {
+    let config = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n";
+    let simulated = ["--simulate", "20", "--seed", "1", "--workers", "4"];
+    let (out, left) = leaves("simulated", ("T", WRITES), config, &simulated);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n2\n".repeat(4 * 20))]);
+    let (out, left) = leaves("simulated", ("T", WRITES), &format!("{config}INVARIANT Below\n"), &["--simulate", "20"]);
+    assert_eq!(out.status.code(), Some(12), "{}", text(&out));
+    assert!(text(&out).contains("State 3: <Next>"), "{}", text(&out));
+    assert_eq!(left, [("f".to_owned(), b"0\n1\n".to_vec())]);
+    // A program is run only if the command line says so here too.
+    let config = format!("{config}INVARIANT Run\n");
+    let (out, left) = leaves("simulated", ("T", WRITES), &config, &simulated);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("may do so only with `--allow-exec`"), "{}", text(&out));
+    assert!(left.is_empty(), "{left:?}");
+    let (out, left) = leaves("simulated", ("T", WRITES), &config, &["--simulate", "2", "--allow-exec"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(left.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["f", "ran"]);
+}
+
+/// What TLC asks more often than it says, or in an order that it doesn't say.
+#[test]
+fn files_where_the_order_is_not_said_are_refused() {
+    for (config, says) in [
+        ("SPECIFICATION Fair\nPROPERTY Up\n", "fairness that writes files"),
+        ("SPECIFICATION Spec\nPROPERTY Logged\n", "a temporal property or fairness that writes files, runs programs, or reads"),
+        ("SPECIFICATION Spec\nVIEW View\nPROPERTY Up\n", "a temporal property and a `VIEW` in a spec that writes files"),
+    ] {
+        let (out, left) = leaves("refused", ("T", WRITES), config, &["--allow-exec"]);
+        assert_eq!(out.status.code(), Some(5), "{config}: {}", text(&out));
+        assert!(text(&out).contains(says), "{config}: {}", text(&out));
+        assert!(left.is_empty(), "{config}: {left:?}");
+    }
+}
+
+/// Only what is used counts: a spec that names what writes, or has an operator of its own with such a name, isn't one that writes.
+#[test]
+fn a_writer_that_nothing_uses_changes_nothing() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, TLC, CSV, Json\nVARIABLE x\nSerialize(a) == a\nUnused == JsonSerialize(\"u\", <<x>>)\n\
+        Lines == CSVRecords(\"none\")\nInit == x = Lines\nNext == x < Lines + 3 /\\ x' = Serialize(x) + 1\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\nUp == <>(x > Lines)\nShown == PrintT(\"once\")\n====\n";
+    for config in ["SPECIFICATION Spec\nPROPERTY Up\n", "SPECIFICATION Spec\nVIEW x\nINVARIANT Shown\n"] {
+        // A line of a config names a definition.
+        let (spec, config) = (spec.replace("Up ==", "View == x\nUp =="), config.replace("VIEW x", "VIEW View"));
+        let (out, left) = leaves("unused", ("T", &spec), &format!("{config}CHECK_DEADLOCK FALSE\n"), &[]);
+        assert_eq!(out.status.code(), Some(0), "{config}: {}", text(&out));
+        assert!(left.is_empty(), "{config}: {left:?}");
+        // What is worked out to see what is used says nothing.
+        let without = spec.replace("Unused == JsonSerialize(\"u\", <<x>>)\n", "").replace("Serialize", "Same");
+        let (plain, _) = leaves("unused", ("T", &without), &format!("{config}CHECK_DEADLOCK FALSE\n"), &[]);
+        let shown = |out: &Output| text(out).matches("once").count();
+        assert_eq!(shown(&out), shown(&plain), "{}", text(&out));
+    }
+}
+
+/// The steps of a counterexample have their names and are steps, and what they run isn't run once more.
+#[test]
+fn a_counterexample_knows_what_its_programs_said() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, Sequences, TLC, IOUtils\nCONSTANT P\nVARIABLES at, n\n\
+        Runs(what) == IOExec(<<\"sh\", \"-c\", \"echo \" \\o what \\o \" >> ran\">>).exitValue = 0\nInit == at \\in P /\\ n = 0\n\
+        Never == Runs(\"never\") /\\ n > 9 /\\ UNCHANGED <<at, n>>\nMove == Runs(\"move\") /\\ at' \\in P \\ {at} /\\ n' = n + 1\n\
+        Next == Never \\/ Move\nLow == n < 2\nSame == Permutations(P)\n====\n";
+    let config = "INIT Init\nNEXT Next\nINVARIANT Low\nCONSTANTS\n a = a\n b = b\n P = {a, b}\n";
+    for (more, runs) in [("", 3), ("SYMMETRY Same\n", 2)] {
+        let (out, left) = leaves("said", ("T", spec), &format!("{config}{more}"), &["--allow-exec"]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(12), "{said}");
+        assert_eq!(said.matches(": <Move>").count(), 2, "{said}");
+        let at: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("/\\ at = ")).collect();
+        assert!(at.len() == 3 && at[0] != at[1] && at[1] != at[2], "{said}");
+        // Once for each state that a step is looked for from, up to the one that breaks the invariant.
+        let ran = String::from_utf8_lossy(&left[0].1).lines().filter(|l| *l == "move").count();
+        assert_eq!(ran, runs, "{said}");
+    }
+}
+
+/// Where the text of a definition is another than that of the `CommunityModules`, it is what counts.
+#[test]
+fn a_json_module_with_another_text_is_what_it_says() {
+    let module = "---- MODULE Json ----\nToJson(value) == \"mine\"\n====\n";
+    let out = check_texts("own-json", &format!("{HEAD}INSTANCE Json\nASSUME ToJson(1) = \"mine\"\n====\n"), "", &[("Json", module)]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
 /// TLC prints the whole environment in such an error, and with it any secret there. `CARGO_PKG_NAME` is `tlala` here.

@@ -1,10 +1,12 @@
 //! Reads JSON as the `Json` module of the `CommunityModules` does: an array is a sequence, an object a record.
 //! TLC also reads what isn't JSON, like `[a, 'b']`, and cuts `1.5` to `1`: both are errors here.
 //!
+//! It writes a value as that module does too ([`text`]).
+//!
 //! And reads the states of a run ([`state`]), where an object with one name that starts with `#` is a value that JSON has none
 //! for, as in the Informal Trace Format of Apalache.
 
-use crate::value::{Out, Val, Values, fault};
+use crate::value::{Data, Out, Val, Values, fault};
 use std::collections::HashMap;
 
 /// The most arrays and objects inside each other.
@@ -64,6 +66,99 @@ fn value(vals: &Values, j: &Json) -> Out<Val> {
         Json::Array(all) => vals.seq(&all.iter().map(|j| value(vals, j)).collect::<Out<Vec<_>>>()?),
         Json::Object(all) => vals.fun_of(&all.iter().map(|(name, j)| Ok((vals.str(name), value(vals, j)?))).collect::<Out<Vec<_>>>()?)?,
     })
+}
+
+/// What a value is written as: `ToJson` has no say in it, `ToJsonArray` and `ToJsonObject` do for the outermost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum As {
+    Any,
+    Array,
+    Object,
+}
+
+/// The JSON of a value, without a space: a sequence and a set are arrays, a function an object with its arguments as TLA+ for
+/// names, and a model value its name.
+pub(crate) fn text(vals: &Values, v: Val, to: As) -> Out<String> {
+    let mut out = String::new();
+    let record = |dom: Val| -> Out<bool> { Ok(vals.elems(dom)?.iter().all(|&x| vals.as_str(x).is_some())) };
+    match (to, vals.data(v)) {
+        (As::Object, Some(Data::Seq(all))) => {
+            object(vals, &mut out, all.iter().enumerate().map(|(i, &v)| (i.to_string(), v)).collect())?;
+        }
+        (As::Any, _) | (As::Array, Some(Data::Seq(_) | Data::Set(_) | Data::Sym(_))) | (As::Object, Some(Data::Fun(..))) => {
+            put(vals, &mut out, v)?;
+        }
+        (As::Array, Some(Data::Fun(dom, _))) if !record(*dom)? => put(vals, &mut out, v)?,
+        _ => {
+            let what = if to == As::Array {
+                "ToJsonArray of {}, which isn't a sequence or a set"
+            } else {
+                "ToJsonObject of {}, which isn't a function"
+            };
+            return fault(what.replace("{}", &vals.show(v)));
+        }
+    }
+    Ok(out)
+}
+
+fn put(vals: &Values, out: &mut String, v: Val) -> Out<()> {
+    match vals.data(v) {
+        // What is no data is an integer.
+        None | Some(Data::Big(_)) => out.push_str(&vals.show(v)),
+        Some(Data::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+        Some(Data::Str(s) | Data::Model(s)) => put_string(out, s),
+        Some(Data::Fun(dom, to)) => {
+            let name = |x: Val| vals.as_str(x).map_or_else(|| vals.show(x), str::to_owned);
+            object(vals, out, vals.elems(*dom)?.iter().map(|&x| name(x)).zip(to.iter().copied()).collect())?;
+        }
+        Some(Data::Seq(_) | Data::Set(_) | Data::Sym(_)) => {
+            let all = if let Some(all) = vals.as_seq(v) { all } else { vals.elems(v)? };
+            for (i, &v) in all.iter().enumerate() {
+                out.push(if i == 0 { '[' } else { ',' });
+                put(vals, out, v)?;
+            }
+            out.push_str(if all.is_empty() { "[]" } else { "]" });
+        }
+    }
+    Ok(())
+}
+
+/// Two arguments may be the same text, as a model value and a string: the first has the place and the last the value.
+fn object(vals: &Values, out: &mut String, fields: Vec<(String, Val)>) -> Out<()> {
+    let last: HashMap<&str, Val> = fields.iter().map(|(name, v)| (name.as_str(), *v)).collect();
+    let mut had = std::collections::HashSet::new();
+    out.push('{');
+    for (name, _) in &fields {
+        if !had.insert(name) {
+            continue;
+        }
+        if had.len() > 1 {
+            out.push(',');
+        }
+        put_string(out, name);
+        out.push(':');
+        put(vals, out, last[name.as_str()])?;
+    }
+    out.push('}');
+    Ok(())
+}
+
+fn put_string(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\0'..' ' | '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// A state of a run: the object in `text`, with a value for each variable that it names.

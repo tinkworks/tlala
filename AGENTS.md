@@ -55,10 +55,12 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   and parts that are the same but for the numbers of their slots together.
   Operators are written out for those they are given; one that gives itself another is a function that is given it at run time (`Op::Pass`).
 - `src/vars.rs`: sets of variables, however many.
-- `src/json.rs`: files of JSON as values, for the CommunityModules' `Json`.
+- `src/json.rs`: files of JSON as values and values as JSON, for the CommunityModules' `Json`; `src/cbor.rs`: the same for `CBOR`.
+- `src/files.rs`: what the CommunityModules do with files and programs. What writes, runs, or reads what may have changed (`Lib::is_outside`)
+  is worked out in TLC's order on one thread, as `TLCSet` is. `src/drawn.rs`: `SVG` and `ChiSquare`.
 - `src/value.rs`, `src/table.rs`: values. Equal values have one number, so comparing them is comparing
   numbers, and sets are sorted in TLC's order. Large sets (`SUBSET S`, `Nat`) stay unwritten until listed.
-- `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A spec that sets a register or asks
+- `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A spec that sets a register, changes files or asks
   how much is done (`recall::is_in_order`) is searched on one, in TLC's order. A state is kept
   whole, in rows it shares with others, never as a fingerprint.
 - `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
@@ -77,7 +79,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
   difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there; what only a newer TLC
-  can check, a config in `tests/checks/newer/`.
+  can check, a config in `tests/checks/newer/`. What the CommunityModules have in Java gets a line in `values.tsv` there, and what a check
+  writes, a config in `writes/`: `compare/small.py --newer` records both.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.

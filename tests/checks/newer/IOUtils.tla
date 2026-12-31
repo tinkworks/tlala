@@ -4,7 +4,24 @@ LOCAL INSTANCE TLC
 LOCAL INSTANCE Integers
 IOSerialize(val, absoluteFilename, compress) == TRUE
 
+IODeserialize(absoluteFilename, compressed) == CHOOSE val : TRUE
+
+Serialize(value, dest, options) ==
+  CHOOSE r \in [exitValue : Int, stdout : STRING, stderr : STRING] : TRUE
+
+Deserialize(src, options) ==
+  CHOOSE val : TRUE
+
 IOExec(command) ==
+  CHOOSE r \in [exitValue : Int, stdout : STRING, stderr : STRING] : TRUE
+
+IOEnvExec(env, command) ==
+  CHOOSE r \in [exitValue : Int, stdout : STRING, stderr : STRING] : TRUE
+
+IOExecTemplate(commandTemplate, parameters) ==
+  CHOOSE r \in [exitValue : Int, stdout : STRING, stderr : STRING] : TRUE
+
+IOEnvExecTemplate(env, commandTemplate, parameters) ==
   CHOOSE r \in [exitValue : Int, stdout : STRING, stderr : STRING] : TRUE
 
 IOEnv ==

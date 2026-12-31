@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::Tok;
-use crate::modules::{Builtin, Source, coded, in_code, standard};
+use crate::modules::{Builtin, Source, coded, in_code, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -225,11 +225,12 @@ const ENABLED_PRIMES: u8 = 8;
 /// before the first state, so it is no constant.
 const REGISTERS: u8 = 16;
 
-fn sets_registers(p: &Program, t: &Temporal) -> bool {
+/// Whether working out a part of `t` does what `does` says.
+fn some_part(t: &Temporal, does: &impl Fn(Root) -> bool) -> bool {
     match t {
-        Temporal::Holds(root, _) => recall::sets_registers(p, *root),
-        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => sets_registers(p, a),
-        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| sets_registers(p, a)),
+        Temporal::Holds(root, _) => does(*root),
+        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => some_part(a, does),
+        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| some_part(a, does)),
     }
 }
 /// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
@@ -262,10 +263,22 @@ struct Leveling {
     more: bool,
 }
 
+/// What a spec is compiled for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Only to see what is compiled in: what is worked out then prints, writes and runs nothing.
+    Trial,
+    /// To check a spec that changes no files.
+    Steady,
+    /// To check one that does, so that they are read each time.
+    Changing,
+}
+
 struct Compiler<'t> {
     sources: &'t [Source],
     by_name: &'t HashMap<String, usize>,
     config: &'t Config,
+    pass: Pass,
     p: Program,
     ctxs: Vec<HashMap<&'t str, Entry<'t>>>,
     /// Contexts made already: a module's own, and an instance's.
@@ -371,6 +384,19 @@ fn key(g: &Global) -> Key {
 
 /// Compiles the first module of `sources` as `config` says.
 pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config) -> Out<Program> {
+    // What a file says may change only if something that changes files is used, and that is known once all is compiled.
+    // An error in the trial that comes before any such use is one without it too.
+    let changing = names_changers(sources, config) && compiled(sources, by_name, config, Pass::Trial).1.changes_files();
+    let (done, mut p) = compiled(sources, by_name, config, if changing { Pass::Changing } else { Pass::Steady });
+    done?;
+    p.number_mapped();
+    crate::inputs::remember(&mut p);
+    p.note_kept();
+    Ok(p)
+}
+
+/// The program as far as it was compiled, and the error that ended that, if one did.
+fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Config, pass: Pass) -> (Out<()>, Program) {
     let none = Root { id: 0, frame: 0 };
     let p = Program {
         values: crate::modules::values(sources, by_name, config),
@@ -387,12 +413,15 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         kept_as: Vec::new(),
         once: Vec::new(),
         once_each: Vec::new(),
+        ran: Mutex::default(),
         texts: Vec::new(),
         vars: Vec::new(),
         mapped: 0,
         unused: Vec::new(),
         no_behavior: false,
         constants: Vec::new(),
+        early: Vec::new(),
+        may_run: config.may_run,
         assumes: Vec::new(),
         init: none,
         next: None,
@@ -413,6 +442,7 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         sources,
         by_name,
         config,
+        pass,
         p,
         ctxs: Vec::new(),
         modules: HashMap::new(),
@@ -461,17 +491,21 @@ pub(crate) fn compile(sources: &[Source], by_name: &HashMap<String, usize>, conf
         assumes: Vec::new(),
         put_in: Vec::new(),
     };
-    c.all().map_err(|mut e| {
+    let done = c.all().map_err(|mut e| {
         e.at.get_or_insert(c.at);
         e
-    })?;
-    c.p.number_mapped();
-    crate::inputs::remember(&mut c.p);
-    c.p.note_kept();
-    Ok(c.p)
+    });
+    (done, c.p)
 }
 
 impl<'t> Compiler<'t> {
+    /// Works out what has to be known to compile the rest.
+    fn worker(&self) -> Worker {
+        let mut w = Worker::new(&self.p);
+        (w.quiet, w.again) = (self.pass == Pass::Trial, self.pass == Pass::Trial);
+        w
+    }
+
     fn tree(&self, tree: usize) -> &'t Tree {
         &self.sources[tree].tree
     }
@@ -607,7 +641,23 @@ impl<'t> Compiler<'t> {
         }
         let live = self.p.fairness.iter().chain(self.p.temporal.iter().map(|t| &t.1));
         // Without a temporal property nothing asks the fairness.
-        if !self.p.temporal.is_empty() && self.p.sets_registers() && live.into_iter().any(|t| sets_registers(&self.p, t)) {
+        if self.p.temporal.is_empty() {
+            return Ok(());
+        }
+        let any = |does: &dyn Fn(Root) -> bool| live.clone().any(|t| some_part(t, &does));
+        if self.p.goes_outside() {
+            if self.p.view.is_some() {
+                return fault(
+                    "a temporal property and a `VIEW` in a spec that writes files or runs programs can't be checked: its steps are worked out twice",
+                );
+            }
+            if any(&|root| recall::goes_outside(&self.p, root)) {
+                return fault(
+                    "a temporal property or fairness that writes files, runs programs, or reads what those may change, can't be checked: when TLC asks one, and how often, isn't said",
+                );
+            }
+        }
+        if self.p.sets_registers() && any(&|root| recall::sets_registers(&self.p, root)) {
             return fault(
                 "`TLCSet` in a temporal property or the fairness can't be checked: how often TLC does it depends on the steps that it compares",
             );
@@ -620,7 +670,7 @@ impl<'t> Compiler<'t> {
     fn holds_or_varies(&mut self, what: &str, e: ExprId, scope: &Scope<'t>) -> Out<()> {
         if self.level(e, scope)? & !UNSTEADY == 0 {
             let root = self.root(|c| c.expr(e, scope))?;
-            let mut w = Worker::new(&self.p);
+            let mut w = self.worker();
             // One that has no value fails when a state asks for it, if there is one.
             if let Ok(v) = self.p.value(&mut w, root)
                 && v != TRUE
@@ -633,7 +683,7 @@ impl<'t> Compiler<'t> {
 
     /// Every way to rename model values that the functions in a `SYMMETRY` set make together.
     fn symmetry(&mut self, name: &str, set: Root) -> Out<Vec<Vec<(Val, Val)>>> {
-        let set = self.p.value(&mut Worker::new(&self.p), set)?;
+        let set = self.p.value(&mut self.worker(), set)?;
         let vals = &self.p.values;
         let mut of: Vec<Vec<(Val, Val)>> = Vec::new();
         for &f in vals.elems(set)? {
@@ -1153,7 +1203,8 @@ impl<'t> Compiler<'t> {
             None => Global { ctx, tree, def },
         };
         let t = self.tree(of.tree);
-        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name)).map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
+        Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name), self.pass == Pass::Changing)
+            .map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
     }
 
     /// The context of a standard module.
@@ -1680,7 +1731,8 @@ impl<'t> Compiler<'t> {
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
             Bind::Def(g) => return self.global_level(g),
-            Bind::Builtin(Builtin::Lib(Lib::TlcGet | Lib::TlcSet)) => REGISTERS | UNSTEADY,
+            // TLC runs no program before the first state either.
+            Bind::Builtin(Builtin::Lib(l)) if l.is_register() || matches!(l, Lib::Run(_)) => REGISTERS | UNSTEADY,
             Bind::Builtin(Builtin::Lib(l)) if !l.is_steady() => UNSTEADY,
             _ => 0,
         })
@@ -2460,6 +2512,17 @@ impl<'t> Compiler<'t> {
         false
     }
 
+    /// The constant definition that `call` works out once, as `once` says. If it changes a file, or reads one that may change, that
+    /// is before the first state.
+    fn early(&mut self, once: Op, call: NodeId) -> NodeId {
+        let node = self.node(once, &[call]);
+        let (mut funcs, mut used) = (HashSet::new(), HashMap::new());
+        if self.reaches(call, &mut used, |op| matches!(op, Op::Lib(l) if l.is_outside()), &mut |f| funcs.insert(f)) {
+            self.p.early.push(Root { id: node, frame: 0 });
+        }
+        node
+    }
+
     /// Whether the value of `node` may depend on the next state: an argument counts where the function uses it.
     fn reads_next(&self, node: NodeId) -> bool {
         let (mut funcs, mut used) = (HashSet::new(), HashMap::new());
@@ -3207,7 +3270,7 @@ impl<'t> Compiler<'t> {
                 let f = &mut self.p.funcs[func as usize];
                 (f.body, f.frame) = (body?, frame);
                 let call = self.node(Op::Call(func), &[]);
-                return Ok(self.node(once, &[call]));
+                return Ok(self.early(once, call));
             }
         }
         if let Some(made) = self.recursive_function(g, scope)? {
@@ -4411,7 +4474,7 @@ impl<'t> Compiler<'t> {
                 for b in t.list(bounds) {
                     let Some(set) = t[b].set else { return fault("a bound without a set can't be checked") };
                     let root = self.root(|c| c.expr(set, scope))?;
-                    let mut w = Worker::new(&self.p);
+                    let mut w = self.worker();
                     let vals = self.p.elements(&mut w, root)?;
                     for v in t.list(t[b].vars) {
                         if matches!(t[v], Expr::Tuple(_)) {
