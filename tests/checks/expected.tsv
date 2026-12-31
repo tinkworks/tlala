@@ -81,6 +81,22 @@ Depth.near.cfg	0	pass	3	0
 Doors.cfg	0	pass	2116	0
 Doubled.cfg	0	pass	3	0
 Doubled.local.cfg	0	pass	3	0
+Drawn.again.cfg	0	pass	127	0
+Drawn.alone.cfg	11	deadlock		3
+Drawn.falls.cfg	13	action property Falls		3
+Drawn.inside.cfg	0	pass	60	0
+Drawn.let.cfg	0	pass	130	0
+Drawn.low.cfg	12	invariant Low		4
+Drawn.near.cfg	0	pass	127	0
+Drawn.pairs.cfg	0	pass	27	0
+Drawn.pairsin.cfg	0	pass	49	0
+Drawn.reads.cfg	0	pass	130	0
+Drawn.shallow.cfg	0	pass	27	0
+Drawn.short.cfg	0	pass	96	0
+Drawn.stops.cfg	11	deadlock		3
+Drawn.subsets.cfg	0	pass	19	0
+Drawn.unlike.cfg	12	invariant Unlike		3
+Drawn.ways.cfg	0	pass	127	0
 First.cfg	12	invariant Ranged		4
 Fixed.above.cfg	0	pass	2	0
 Fixed.all.cfg	0	pass	2	0

@@ -151,13 +151,52 @@ in an `EXCEPT`; two instances that give one name with different numbers of argum
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 584 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 600 small
 configs in `tests/checks`, which of 115 small modules it refuses for a name that is used twice, which of 589 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
 check, with random modules and with real specs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+### Simulation
+
+```bash
+tlala check tests/specs/JobLease.tla --simulate 2000               # and --depth 100 --seed 1 --workers 4
+```
+
+For a spec with too many states to look at all, `--simulate N` looks at `N` random behaviors, each of at most `--depth` states (100). It
+checks the states that each step can lead to, the action properties, and the temporal properties on the ways to go round for ever in what the
+behavior went through. **A pass says only that nothing is wrong in these behaviors.** It takes one thread unless `--workers` says otherwise, and each
+worker looks at `N`. The last lines have the `--seed` that does the same again.
+
+It draws as TLC 1.7.4 does: with the same seed, depth and workers it goes through the behaviors of `-simulate num=N -depth D -seed S`. `cargo t` holds
+it to 64 of those that `compare/small.py` records in `tests/checks/simulate.tsv`, those of the target specs included. 2,000 behaviors with seed 1, on one thread:
+
+| | states generated | tlala | TLC 1.7.4 |
+|---|---:|---:|---:|
+| `JobLease.cfg` | 199,837 | 0.22 s | 0.9 s |
+| `Provenance.cfg` | 10,908 | 0.04 s | 0.8 s |
+| `JobLease.liveness.cfg` | 200,001 | 1.6 s | 1.8 s |
+
+Measured 2026-12-31 on a cloud machine with 4 cores of an Intel Xeon at 2.3 GHz, the median of three runs of
+`tlala check JobLease.tla --config JobLease.cfg --simulate 2000 --seed 1` and `tlc2.TLC -workers 1 -simulate num=2000 -depth 100 -seed 1`.
+
+Other than in TLC 1.7.4, on purpose:
+
+- It needs a number of behaviors, where TLC goes on until it is stopped. A spec without an initial state is an error.
+- A property of the first state is checked. TLC says nothing of one.
+- `<>[]P` and the like are asked of the state itself. TLC asks some of them of the state before, so it finds violations that aren't there and misses some
+  that are. Newer TLCs don't. Of the ways to break a property in a behavior, the shown one may be another.
+- `VIEW` isn't used: TLC takes states with one view for the same in a temporal property, and leaves them out of the behavior it shows.
+- A step that changes nothing is shown, where TLC leaves it out.
+- `TLCSet("exit", TRUE)` stops it once the steps from the state are checked, as in newer TLCs. TLC 1.7.4 fails.
+- What `RandomElement` picks isn't what TLC picks. A step that is [generated once where TLC counts two](#check), and
+  `\E <<a, b>> \in S` with several actions in it, make for other behaviors with the same seed.
+
+`TLCGet` of how much of a search is done (`"distinct"`, `"queue"`, `"diameter"`, `"generated"`, `"stats"`) has no value here, as in TLC, and any `TLCGet`
+in a temporal property or the fairness is refused. A `POSTCONDITION` isn't checked, which is said. `TLCGet("config").mode` is `"simulate"`, as in newer TLCs.
+TLC's `-simulate file=...` and `-aril` aren't there.
 
 ### TLCGet and TLCSet
 
