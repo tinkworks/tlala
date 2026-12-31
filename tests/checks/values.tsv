@@ -667,3 +667,11 @@ IsFiniteSet({m \in [bodyS0 : {1, 2}, typeS0 : {"data"}] \cup [bodyS0 : {"none"},
 [bU6 |-> 3, cU6 |-> 1] \in UNION {[bU6 : {3}, cU6 : {"a"}], [bU6 : {2}, cU6 : {1}]}	error
 [bU7 |-> 3, cU7 |-> 1] \in UNION {[bU7 : {3}, cU7 : {"a"}], [bU7 : {3}, cU7 : {1}]}	error
 [bU8 |-> 3, cU8 |-> 1] \in UNION {[bU8 : {3}, cU8 : {1}], [bU8 : {3}, cU8 : {"a"}]}	error
+TLCGet("nothing")	error
+TLCGet({1})	error
+TLCGet(-1)	error
+TLCSet({1}, 2)	error
+TLCSet(-1, 2)	error
+TLCSet("nothing", 2)	error
+TLCSet("pause", 2)	TRUE
+TLCSet("exit", "a")	TRUE

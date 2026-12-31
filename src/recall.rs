@@ -16,7 +16,7 @@
 
 use crate::eval::Worker;
 use crate::lexer::small;
-use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root};
+use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root, Temporal};
 use crate::states::{Key, Lately, Path, ROWS, States};
 use crate::table::hash;
 use crate::value::{Data, FALSE, Out, TRUE, UNSET, Val, Values};
@@ -1649,11 +1649,50 @@ fn goes_through(p: &Program, a: ActId) -> bool {
     }
 }
 
-/// Whether working out `root` can read or set a register.
-pub(crate) fn uses_registers(p: &Program, root: Root) -> bool {
+/// Whether working out `root` can set a register.
+pub(crate) fn sets_registers(p: &Program, root: Root) -> bool {
     let mut reach = Reach::new(p);
     reach.node(root.id);
-    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet | Lib::TlcSet)))
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcSet)))
+}
+
+/// Whether working out `root` can read a register, or how much of the check is done.
+pub(crate) fn reads_progress(p: &Program, root: Root) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(root.id);
+    reach.progress()
+}
+
+/// Whether working out `root` can use `TLCGet`.
+pub(crate) fn uses_get(p: &Program, root: Root) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(root.id);
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)))
+}
+
+/// Whether what the search works out depends on the order in which it does so: it sets registers, or asks how much is
+/// done. The assumptions come before it, and the postconditions after it.
+pub(crate) fn is_in_order(p: &Program) -> bool {
+    if p.sets_registers() {
+        return true;
+    }
+    let mut reach = Reach::new(p);
+    for a in [Some(p.init), p.next].into_iter().flatten() {
+        reach.act(a.id);
+    }
+    let conditions = [&p.invariants, &p.first, &p.steps, &p.constraints, &p.action_constraints].into_iter().flatten();
+    for (_, root) in conditions.chain(&p.view).chain(&p.alias) {
+        reach.node(root.id);
+    }
+    let mut temporal: Vec<&Temporal> = p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).collect();
+    while let Some(t) = temporal.pop() {
+        match t {
+            Temporal::Holds(root, _) => reach.node(root.id),
+            Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => temporal.push(t),
+            Temporal::And(all) | Temporal::Or(all) => temporal.extend(all),
+        }
+    }
+    reach.progress()
 }
 
 /// Whether actions do the same each time they are done in one state.
@@ -1865,6 +1904,17 @@ impl<'p> Reach<'p> {
     /// The variables that are read, with those that a step's value is compared with.
     fn reads(&self) -> u128 {
         self.vars | if self.twice { self.same } else { self.same & self.set }
+    }
+
+    /// Whether it can read a register or how much of the check is done: not the level and the time, which don't depend on
+    /// what was worked out before.
+    fn progress(&self) -> bool {
+        let p = self.p;
+        let other = |n: NodeId| match p.nodes[p.kids(n)[0] as usize].op {
+            Op::Const(name) => !matches!(p.values.as_str(name), Some("level" | "duration")),
+            _ => true,
+        };
+        self.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)) && other(n))
     }
 
     /// Whether all of it is the same in every state and step.
@@ -2213,7 +2263,7 @@ pub(crate) mod tests {
 
     /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` and
     /// `Checked` that have one.
-    /// Not those with registers, which hold what was evaluated before, or that pick something else at random in each step.
+    /// Not those that are checked in order, where nothing is remembered: what they read depends on what was evaluated before. Nor those that pick something else at random in each step.
     #[test]
     fn remembering_finds_the_steps_of_the_small_specs() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
@@ -2223,14 +2273,14 @@ pub(crate) mod tests {
             let row: Vec<&str> = line.split('\t').collect();
             let (config, name) = (row[0], row[0].split('.').next().expect("a name"));
             let again = name.starts_with("RandomOnce") && (row[1] != "0" || name.starts_with("RandomOnce.sets"));
-            if again
-                || name.starts_with("Registers")
-                || (!["Taking", "Checked"].contains(&name) && !["0", "11", "12", "13"].contains(&row[1]))
-            {
+            if again || (!["Taking", "Checked"].contains(&name) && !["0", "11", "12", "13"].contains(&row[1])) {
+                continue;
+            }
+            let p = load(&dir.join(format!("{name}.tla")), &dir.join(config));
+            if is_in_order(&p) {
                 continue;
             }
             specs += 1;
-            let p = load(&dir.join(format!("{name}.tla")), &dir.join(config));
             for limits in TRIED {
                 limit::NOW.set(limits);
                 compare(&p, 300, &format!("{config} live {}", limits.live), false, &mut reached);

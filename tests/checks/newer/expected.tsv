@@ -50,6 +50,15 @@ Later.odd.cfg	12	invariant Other		4
 Lines.cfg	0	pass	6	0
 Lines.kind.cfg	76	error		2
 Lines.left.cfg	12	invariant Left		4
+Loops.again.cfg	0	pass	5	0
+Loops.four.cfg	13	temporal property		4
+Loops.never.cfg	13	temporal property		4
+Loops.settles.cfg	0	pass	5	0
+Loops.three.cfg	0	pass	5	0
+Loops.view.cfg	0	pass	5	0
+Loops.viewends.cfg	0	pass	5	0
+Loops.viewfour.cfg	13	temporal property		4
+Loops.viewtired.cfg	13	temporal property		4
 Paths.cfg	0	pass	512	0
 Paths.joined.cfg	12	invariant Connected		2
 Paths.missing.cfg	255	error		2
@@ -57,7 +66,17 @@ Paths.missingparts.cfg	255	error		2
 Paths.missingpath.cfg	255	error		2
 Paths.primed.cfg	13	action property Primed		3
 Run.looks.cfg	11	deadlock		4
+Run.named.cfg	0	pass	4	0
 Run.not.cfg	12	invariant Not		3
 Run.off.cfg	0	pass	4	0
+Stats.cfg	0	pass	4	0
+Stats.fails.cfg	75	error		3
+Stats.few.cfg	0	pass	3	0
+Stats.later.cfg	12	invariant Later		4
+Stats.missing.cfg	76	error		3
+Stats.none.cfg	0	pass	0	0
+Stats.quit.cfg	0	pass	3	0
+Stats.same.cfg	12	invariant NotTwo		3
+Stats.stuck.cfg	11	deadlock		3
 Timed.cfg	0	pass	4	0
 Timed.plain.cfg	0	pass	2	0
