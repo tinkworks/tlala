@@ -2083,8 +2083,8 @@ fn tlcget_is_refused_where_it_has_no_one_answer() {
 
 #[test]
 fn a_view_without_a_variable_is_refused() {
-    let spec = "---- MODULE T ----\nCONSTANT P\nVARIABLE x\nInit == x \\in P\nNext == x' \\in P\nSame == P\nZero == 0\n====\n";
-    for (view, code) in [("Same", 5), ("Zero", 0)] {
+    let spec = "---- MODULE T ----\nCONSTANT P\nVARIABLE x\nInit == x \\in P\nNext == x' \\in P\nSame == P\nZero == 0\nWord == \"a\"\nAlso == Zero\n====\n";
+    for (view, code) in [("Same", 5), ("Zero", 0), ("Word", 0), ("Also", 5)] {
         let out = check_text("same-view", spec, &format!("CONSTANT P = {{a, b}}\nINIT Init\nNEXT Next\nVIEW {view}\n"));
         assert_eq!(out.status.code(), Some(code), "{view}: {}", text(&out));
     }
