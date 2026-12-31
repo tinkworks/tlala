@@ -424,7 +424,7 @@ impl Program {
     /// The state that stands for all that are the same as `state` but for the names of model values.
     pub(crate) fn stands_for(&self, w: &mut Worker, state: &[Val]) -> Out<Vec<Val>> {
         let renaming = w.renaming.get_or_insert_with(|| Box::new(Renaming::new(self.symmetry.len())));
-        renaming.stands_for(&self.values, &self.symmetry, state)
+        renaming.stands_for(&self.values, &self.symmetry, &self.order, state)
     }
 
     /// The arguments that a named action has now, for a counterexample.

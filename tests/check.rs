@@ -1138,16 +1138,15 @@ fn modules_are_found_in_a_library() {
     assert!(none.0 == Some(3) && none.1.contains("three: `--library` takes a folder"), "{}", none.1);
 }
 
-/// TLC's answer depends there on which of the states with one view it found first, or is wrong.
+/// Where a property has to be followed along the way, what TLC says depends on what it found first, and that on the hash that it
+/// picks at random for each run: of the last of these it says with `-fp 3` that it is violated, and with `-fp 0` that it isn't.
 #[test]
-fn a_view_that_hides_what_a_property_reads_is_refused() {
+fn a_view_that_hides_what_a_followed_property_reads_is_refused() {
     for (init, next, property, says) in [
-        ("x = 0", "x' = 1 - x", "[]<>(x = 1)", "makes one state of two that"),
-        // No step leads to the initial state that isn't kept.
-        ("x \\in {0, 1}", "x' = x", "<>(x = 0)", "makes one state of two that"),
-        ("x = 1 \\/ x = 0", "x' = x", "<>(x = 0)", "makes one state of two that"),
-        ("x = 0", "x' \\in 0..2", "[]<><<x' = 1>>_x", "makes one step of two that"),
-        ("x = 0", "x' = 1 - x", "[]<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
+        ("x \\in {0, 1}", "x' = x", "<>(x = 0)", "makes one of states or steps that the property `P`"),
+        ("x = 1 \\/ x = 0", "x' = x", "<>(x = 0)", "makes one of states or steps that the property `P`"),
+        ("x = 0", "x' \\in 0..2", "(x = 0) ~> (x = 1)", "makes one of states or steps that the property `P`"),
+        ("x = 0", "x' = 1 - x", "<>(x = 5) \\/ []<><<TRUE>>_x", "is violated only where a step leads to a state with the same `VIEW`"),
     ] {
         let spec =
             format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == {init}\nNext == {next}\nV == 0\nP == {property}\n====\n");
@@ -1156,6 +1155,25 @@ fn a_view_that_hides_what_a_property_reads_is_refused() {
         assert_eq!(out.status.code(), Some(5), "{init}, {property}: {said}");
         assert!(said.contains(says), "{init}, {property}: {said}");
     }
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y, z\nInit == x \\in 0..1 /\\ y = 0 /\\ z \\in BOOLEAN\n\
+                A == x' = x /\\ y' \\in 0..2 /\\ z' \\in BOOLEAN\nB == y = 0 /\\ x' = x /\\ y' = x % 2 /\\ z' \\in BOOLEAN\n\
+                V == x\nF == Init /\\ [][A \\/ B]_<<x, y, z>> /\\ WF_<<x, y, z>>(A \\/ B)\nP == <>(x = 0)\n====\n";
+    let out = check_text("view-hash", spec, "SPECIFICATION F\nVIEW V\nPROPERTY P\n");
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("makes one of states or steps that the property `P`"), "{said}");
+}
+
+/// The order that TLC has the variables in follows from how many names there are, and tlala doesn't know those of `TLAPS`.
+#[test]
+fn a_view_with_a_symmetry_needs_to_know_every_name() {
+    let spec = "---- MODULE T ----\nEXTENDS TLC, TLAPS\nCONSTANT P\nVARIABLES x, y\nInit == x \\in P /\\ y \\in P\nNext == UNCHANGED <<x, y>>\n\
+                V == x\nS == Permutations(P)\n====\n";
+    let config = "CONSTANT P = {a, b}\nINIT Init\nNEXT Next\nVIEW V\nSYMMETRY S\n";
+    let out = check_text("view-names", spec, config);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("in a spec that uses `TLAPS`"), "{said}");
 }
 
 /// Two initial states with one view are fine where nothing that is checked tells them apart.

@@ -35,6 +35,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   each other by number, with no pointers and no copied text: read an item with `tree[id]`. Nothing walks
   it by recursion: a chain like `1 + 1 + …` is as deep as it is long.
   The tree has no node for parentheses: its shape says what they group (`src/ast.rs`).
+- `src/pluscal.rs`: `tlala translate`, PlusCal to TLA+ as `pcal.trans` 1.7.4 has it. `tests/pluscal.rs` holds it to TLC's
+  answers on `pcal.trans`'s translations of `tests/pluscal/`, which `compare/pluscal.py` writes. A new construct gets an
+  algorithm there.
 - `src/prove.rs`: `tlala prove`. Runs Lean with a program that also notes each `example` it comes to (`COMPILE`), then asks it
   what each theorem rests on (`AUDIT`). CI has no Lean: `tests/prove.rs` uses
   stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.
@@ -59,6 +62,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
 - `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.
+- `src/order.rs`: TLC's order of the variables, which says what a `VIEW` sees with a `SYMMETRY`: SANY's table of names, played through.
+  After a change there or to views in `live.rs`, run `compare/random_views.py` with new seeds.
 - `src/trace.rs`: `tlala trace`, whether a run keeps to a spec. It looks for a step to a known state (`Worker::wanted`) with what `check`
   finds steps with; its unit test holds that to all the steps there are, on the target and the small specs. `src/json.rs` reads the states.
 - `crates/tlala-trace`: the crate that a program writes its states with, in the same workspace but not released yet. It has no dependencies, and what it writes is what `src/json.rs` reads.

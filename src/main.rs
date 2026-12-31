@@ -13,7 +13,9 @@ mod lexer;
 mod live;
 mod modules;
 mod names;
+mod order;
 mod parser;
+mod pluscal;
 #[cfg_attr(not(test), expect(dead_code, reason = "tear models (#8) show a spec's state with it"))]
 mod print;
 mod program;
@@ -49,6 +51,8 @@ const UNPROVED: u8 = 14;
 const STRAYS: u8 = 15;
 /// For `trace`: a run without a state in it.
 const EMPTY: u8 = 16;
+/// For `translate`: a module without a `PlusCal` algorithm.
+const NO_ALGORITHM: u8 = 17;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -68,6 +72,11 @@ enum Cmd {
         /// it, with tabs between them.
         #[arg(long)]
         table: bool,
+    },
+    /// Write the TLA+ of a module's `PlusCal` algorithm into it, between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`.
+    Translate {
+        /// The `.tla` file, which is changed.
+        spec: PathBuf,
     },
     /// Check a spec as a TLC config says: every state it can reach, or a shortest way to one that is wrong.
     Check {
@@ -116,6 +125,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
+        Cmd::Translate { spec } => translate_one(&spec),
         Cmd::Check { spec, config, workers, no_deadlock, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library)
@@ -126,6 +136,77 @@ fn main() -> ExitCode {
         }
         Cmd::Prove { files, allow_axiom } => prove_all(&files, &allow_axiom),
     })
+}
+
+/// Writes a module's translation into it; returns the exit code.
+fn translate_one(spec: &Path) -> u8 {
+    let shown = spec.display();
+    let unreadable = |e: std::io::Error| {
+        eprintln!("{shown}: {e}");
+        UNREADABLE
+    };
+    let bytes = match std::fs::read(spec) {
+        Ok(b) => b,
+        Err(e) => return unreadable(e),
+    };
+    let Ok(module) = String::from_utf8(bytes) else {
+        eprintln!("{shown}: it can't be translated: it has bytes that aren't UTF-8");
+        return SYNTAX;
+    };
+    let new = match pluscal::translate(&module) {
+        Ok(new) => new,
+        Err(pluscal::Fail::NoAlgorithm) => {
+            eprintln!("{shown}: there is no `--algorithm` or `--fair algorithm` in it");
+            return NO_ALGORITHM;
+        }
+        Err(pluscal::Fail::Wrong(line, col, msg)) => {
+            eprintln!("{shown}:{line}:{col}: {msg}");
+            return SYNTAX;
+        }
+        Err(pluscal::Fail::Unsupported(line, col, msg)) => {
+            eprintln!("{shown}:{line}:{col}: {msg}");
+            return UNSUPPORTED;
+        }
+    };
+    if let Err(e) = parser::parse(new.as_str(), module_name(spec).as_deref()) {
+        // A wrong expression of the algorithm is a wrong one of the translation, and the place is there.
+        eprintln!("{shown}: not written: the translation doesn't parse, at line {} of it: {}", e.line, e.msg);
+        return SYNTAX;
+    }
+    if new == module {
+        println!("{shown}: the translation is already there");
+        return 0;
+    }
+    if let Err(e) = rewrite(spec, new.as_bytes()) {
+        return unreadable(e);
+    }
+    println!("{shown}: translated");
+    0
+}
+
+/// Gives a file new contents, whole or not at all, as it may be the only copy of what is in it. A link stays a link to
+/// the file that is changed, which keeps its permissions; one that is read-only is left alone.
+fn rewrite(file: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = std::fs::canonicalize(file)?;
+    let permissions = std::fs::metadata(&file)?.permissions();
+    if permissions.readonly() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "it is read-only"));
+    }
+    let mut name = file.clone().into_os_string();
+    name.push(format!(".translating-{}", std::process::id()));
+    let beside = PathBuf::from(name);
+    // A new file: one that is there is someone else's.
+    let mut new = std::fs::File::create_new(&beside)?;
+    let done = new
+        .write_all(contents)
+        .and_then(|()| new.set_permissions(permissions))
+        .and_then(|()| new.sync_all())
+        .and_then(|()| std::fs::rename(&beside, &file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    done
 }
 
 /// Checks each file of proofs; the highest exit code is the answer.
