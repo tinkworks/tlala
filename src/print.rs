@@ -19,18 +19,31 @@ use crate::lexer::{Span, Tok};
 use crate::parser::{Order, Prec, infix, order, postfix, postfix_prec, prefix_prec};
 
 /// The module that holds all else, and all that is in it.
+#[cfg_attr(not(test), expect(dead_code, reason = "tear models (#8) show a spec's state with it"))]
 pub(crate) fn module(tree: &Tree) -> String {
     print(tree, Piece::Units(tree.module()))
 }
 
+/// Text that two modules have the same of exactly if they say the same but for how `/\` and `\/` are written: as a list or
+/// between operands, and in which of the two an item is that is a list itself. `v' = v` is `UNCHANGED v`, and the place that
+/// an `assert` of `PlusCal` says it is at doesn't count. It isn't TLA+.
+pub(crate) fn meaning(tree: &Tree) -> String {
+    print_as(tree, Piece::Units(tree.module()), true)
+}
+
 /// One expression, as it can stand after a definition's `==`. Lines after its first are laid out for it to
 /// start in the first column.
+#[cfg_attr(not(test), expect(dead_code, reason = "tear models (#8) show a spec's state with it"))]
 pub(crate) fn expr(tree: &Tree, e: ExprId) -> String {
     print(tree, Piece::Expr(e, Place::Alone))
 }
 
 fn print(tree: &Tree, all: Piece<'_>) -> String {
-    let mut p = Printer { t: tree, out: String::new(), col: 0, todo: vec![all] };
+    print_as(tree, all, false)
+}
+
+fn print_as(tree: &Tree, all: Piece<'_>, flat: bool) -> String {
+    let mut p = Printer { t: tree, out: String::new(), col: 0, flat, todo: vec![all] };
     while let Some(piece) = p.todo.pop() {
         let mark = p.todo.len();
         p.piece(piece);
@@ -99,6 +112,8 @@ struct Printer<'a> {
     out: String,
     /// How many characters the last line has: a junction list's bullets go under each other.
     col: usize,
+    /// For [`meaning`].
+    flat: bool,
     todo: Vec<Piece<'a>>,
 }
 
@@ -116,6 +131,9 @@ impl<'a> Printer<'a> {
     /// A string's text in quotes; a tab is escaped, so that a column is a count of characters.
     fn string(&mut self, inside: Span) {
         let (t, mut quoted) = (self.t, String::from("\""));
+        if self.flat && t.string(inside).starts_with("Failure of assertion at line ") {
+            return self.write("\"Failure of assertion\"");
+        }
         for c in t.string(inside).chars() {
             match c {
                 '"' => quoted.push_str("\\\""),
@@ -198,6 +216,46 @@ impl<'a> Printer<'a> {
         self.text(if bare { "" } else { ")" });
     }
 
+    /// The variable that `v' = v` or `UNCHANGED v` leaves as it is.
+    fn unchanged(&self, e: ExprId) -> Option<&'a str> {
+        let t = self.t;
+        let name = |e: ExprId| if let Expr::Name(v) = t[e] { Some(t.text(v)) } else { None };
+        match t[e] {
+            Expr::Infix(Tok::Eq, a, b) if let Expr::Prime(a) = t[a] => name(a).filter(|&v| name(b) == Some(v)),
+            Expr::Prefix(Tok::Unchanged, a) => name(a),
+            _ => None,
+        }
+    }
+
+    /// Whether an expression is a `/\` or `\/` of others, and which.
+    fn joins(&self, e: ExprId) -> Option<Tok> {
+        match self.t[e] {
+            Expr::And(_) | Expr::Infix(Tok::And, ..) => Some(Tok::And),
+            Expr::Or(_) | Expr::Infix(Tok::Or, ..) => Some(Tok::Or),
+            _ => None,
+        }
+    }
+
+    /// The items of a `/\` or `\/`, and of those that are the same themselves, in brackets that nothing else has. A list
+    /// of one item is that item.
+    fn flattened(&mut self, e: ExprId, op: Tok) {
+        let t = self.t;
+        let (mut todo, mut items) = (vec![e], Vec::new());
+        while let Some(e) = todo.pop() {
+            match t[e] {
+                Expr::And(list) | Expr::Or(list) if self.joins(e) == Some(op) || t.only(list).is_some() => todo.extend(t.list(list).rev()),
+                Expr::Infix(_, a, b) if self.joins(e) == Some(op) => todo.extend([b, a]),
+                _ => items.push(e),
+            }
+        }
+        if let [only] = items[..] {
+            return self.alone(only);
+        }
+        self.text(if op == Tok::And { "/\\(" } else { "\\/(" });
+        self.commas(items.into_iter().map(|e| Piece::Expr(e, Place::Alone)));
+        self.text(")");
+    }
+
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of piece")]
     fn piece(&mut self, piece: Piece<'a>) {
         let t = self.t;
@@ -214,6 +272,19 @@ impl<'a> Printer<'a> {
                 self.out.push('\n');
                 self.out.extend(std::iter::repeat_n(' ', col));
                 self.col = col;
+            }
+            Piece::Expr(e, _)
+                if self.flat
+                    && let Some(op) = self.joins(e) =>
+            {
+                self.flattened(e, op);
+            }
+            Piece::Expr(e, _)
+                if self.flat
+                    && let Some(v) = self.unchanged(e) =>
+            {
+                self.text("UNCHANGED ");
+                self.text(v);
             }
             Piece::Expr(e, place) if self.in_parentheses(e, place) => {
                 self.text("(");
