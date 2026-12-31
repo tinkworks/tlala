@@ -801,7 +801,7 @@ impl Memory {
                 && acts[at + 1..].iter().all(of_step);
             let apart = last && (end || checked || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
-                Act::Named(_, _, a) => acts[at] = *a,
+                Act::Named(_, _, a) | Act::Inside(_, _, a) => acts[at] = *a,
                 Act::Let(slot, a) => {
                     lets.push(*slot);
                     acts[at] = *a;
@@ -1639,7 +1639,7 @@ impl By {
 /// Whether one of the ways of an action begins with going through a variable's elements, but for tests.
 fn goes_through(p: &Program, a: ActId) -> bool {
     match &p.acts[a as usize] {
-        Act::Named(_, _, a) | Act::Let(_, a) => goes_through(p, *a),
+        Act::Named(_, _, a) | Act::Inside(_, _, a) | Act::Let(_, a) => goes_through(p, *a),
         Act::All(all) => {
             let first = all.iter().find(|&&a| !tests(p, a) && !matches!(p.acts[a as usize], Act::Same(_)));
             first.is_some_and(|&a| goes_through(p, a))
@@ -1763,7 +1763,7 @@ fn branches(p: &Program, a: ActId) -> bool {
     match &p.acts[a as usize] {
         Act::Guard(_) | Act::Set(..) | Act::Same(_) => false,
         Act::All(all) => all.iter().any(|&a| branches(p, a)),
-        Act::Let(_, a) | Act::Named(_, _, a) => branches(p, *a),
+        Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => branches(p, *a),
         _ => !tests(p, a),
     }
 }
@@ -2032,7 +2032,7 @@ impl<'p> Reach<'p> {
                 self.act(*body);
             }
             // The arguments' values of a named one are only for a counterexample.
-            Act::Let(_, a) | Act::Named(_, _, a) => self.act(*a),
+            Act::Let(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => self.act(*a),
             Act::Guard(n) => self.node(*n),
             Act::Late(n, a) => {
                 self.node(*n);

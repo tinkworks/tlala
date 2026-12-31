@@ -3,10 +3,12 @@
 //! A level in which something is wrong is done to its end too: what is reported is then the same however
 //! the threads took turns ([`Search::sooner`]).
 
-use crate::eval::{Counts, Worker};
+use crate::coverage::Coverage;
+use crate::dump::Dump;
+use crate::eval::{Choice, Counts, Worker};
 use crate::lexer::small;
 use crate::live::{self, Looked, Steps};
-use crate::program::{Act, Named, Program, Root};
+use crate::program::{Act, ActId, Named, Program, Root};
 use crate::recall::{self, Here, Kind, Memory, Next};
 use crate::states::{Key, Lately, NONE, Path, States};
 use crate::value::{Data, Fault, Out, UNSET, Val};
@@ -57,11 +59,39 @@ pub(crate) struct Report {
     pub(crate) depth: u32,
     /// If `TLCSet("exit", TRUE)` stopped the search: how many states were found whose steps weren't looked at.
     pub(crate) left: Option<u64>,
+    /// With [`Options::goes_on`], what was wrong and didn't stop the search.
+    pub(crate) passed_over: Vec<Wrong>,
+    pub(crate) coverage: Option<Coverage>,
+    /// Whether all states were found and gone on from.
+    pub(crate) is_whole: bool,
+    /// The file that couldn't be written, which stopped the search.
+    pub(crate) unwritten: Option<(std::path::PathBuf, std::io::Error)>,
 }
 
 pub(crate) struct Options {
     pub(crate) workers: usize,
     pub(crate) deadlock: bool,
+    /// Whether to count how often each action is taken.
+    pub(crate) coverage: bool,
+    /// Whether to go on after an invariant or an action property that doesn't hold.
+    pub(crate) goes_on: bool,
+    /// The files for the states and the steps.
+    pub(crate) dump: Mutex<Dump>,
+}
+
+impl Options {
+    /// Whether what is asked for is that of a search in TLC's order, on one thread: which action finds a state first, what a
+    /// state's number is, and in which order things are wrong would else depend on how the threads take turns.
+    pub(crate) fn is_in_order(&self) -> bool {
+        self.coverage || self.goes_on || lock(&self.dump).is_wanted()
+    }
+}
+
+/// What a check that goes on says of each thing that is wrong: that, and the behavior that shows it.
+pub(crate) type Tell<'t> = dyn FnMut(&Wrong, &[(String, Shown)]) + Send + 't;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The stack of a thread that evaluates: a spec's recursive operators take it.
@@ -145,6 +175,9 @@ impl Batch {
     }
 }
 
+/// What is wrong and didn't stop the search, the last state before it, and the one that shows it.
+type PassedOver = (Wrong, u32, Vec<Val>);
+
 /// What the threads of a check share.
 struct Search<'p> {
     p: &'p Program,
@@ -158,6 +191,11 @@ struct Search<'p> {
     steps: Option<Mutex<Vec<Steps>>>,
     /// For such a property, the initial states that have the `VIEW` of one found before, each with that one's number.
     merged: Mutex<Vec<(u32, Vec<Val>)>>,
+    /// What is wrong and doesn't stop the search, if anything may be, each with the state before it and the one that shows it.
+    passed_over: Option<Mutex<Vec<PassedOver>>>,
+    /// The steps of each action, with the choices that `Next` is.
+    coverage: Option<(Coverage, Vec<Choice>)>,
+    dump: Option<&'p Mutex<Dump>>,
 }
 
 /// What a thread stopped for: what is wrong, the last state that was found before it, and the one after it.
@@ -170,8 +208,8 @@ struct Found {
 /// Why a check stops: what is wrong, or that it can't go on.
 type Stop = Result<Wrong, Box<Fault>>;
 
-pub(crate) fn check(p: &Program, options: &Options) -> Report {
-    on_a_large_stack(|| run(p, options))
+pub(crate) fn check(p: &Program, options: &Options, tell: &mut Tell) -> Report {
+    on_a_large_stack(|| run(p, options, tell))
 }
 
 /// Does `run` on a thread that a spec's recursion has room on.
@@ -186,7 +224,8 @@ pub(crate) fn on_a_large_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-fn run(p: &Program, options: &Options) -> Report {
+#[expect(clippy::too_many_lines, reason = "one part of the check after the other")]
+fn run(p: &Program, options: &Options, tell: &mut Tell) -> Report {
     let started = std::time::Instant::now();
     let worker = || {
         let mut w = Worker::new(p);
@@ -195,7 +234,7 @@ fn run(p: &Program, options: &Options) -> Report {
     };
     // Each thread has registers of its own, and what they hold depends on the order in which all is worked out, as does what is
     // in a file.
-    let mut in_order = recall::is_in_order(p).then(worker);
+    let mut in_order = (options.is_in_order() || recall::is_in_order(p)).then(worker);
     let threads = if in_order.is_some() { 1 } else { options.workers.max(1) };
     let mut workers: Vec<Worker> = (0..threads).map(|_| worker()).collect();
     let order = Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len());
@@ -209,7 +248,16 @@ fn run(p: &Program, options: &Options) -> Report {
         found: Mutex::new(None),
         steps: (!p.temporal.is_empty()).then(|| Mutex::new(Vec::new())),
         merged: Mutex::default(),
+        passed_over: options.goes_on.then(Mutex::default),
+        coverage: options.coverage.then(|| {
+            let choices = p.next.map_or_else(Vec::new, |next| p.choices(next));
+            (Coverage::new(p, &choices), choices)
+        }),
+        dump: Some(&options.dump).filter(|d| lock(d).is_wanted()),
     };
+    if let Some(dump) = s.dump {
+        lock(dump).start();
+    }
     let mut initial = 0;
     let mut first_generated = 0;
     let mut depth = 0;
@@ -221,9 +269,11 @@ fn run(p: &Program, options: &Options) -> Report {
         .and_then(|()| if p.no_behavior { Ok(()) } else { s.initial(first, in_order.as_mut()) })
     {
         s.stopped(stop, NONE, Some(first.state.clone()));
+        s.count_initial();
     } else {
         initial = s.states.len();
         first_generated = s.generated.load(Ordering::Relaxed);
+        s.count_initial();
         depth = match &mut in_order {
             Some(other) => s.levels_in_order(&mut workers[0], other, &mut looked),
             None => s.levels(&mut workers, &mut looked),
@@ -248,15 +298,26 @@ fn run(p: &Program, options: &Options) -> Report {
         distinct: s.states.count(),
         depth,
         left,
+        passed_over: Vec::new(),
+        coverage: s.coverage.take().map(|c| c.0),
+        is_whole: found.is_none() && left.is_none(),
+        unwritten: s.dump.and_then(|dump| lock(dump).end(s.states.len()).err()),
     };
+    if report.unwritten.is_some() {
+        return report;
+    }
+    for (wrong, from, next) in
+        s.passed_over.take().map(|all| all.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).into_iter().flatten()
+    {
+        // What is asked after the search reads the registers as that left them.
+        let registers = workers[0].registers.clone();
+        tell(&wrong, &s.behavior(&mut workers[0], from, Some(next)));
+        workers[0].registers = registers;
+        report.passed_over.push(wrong);
+    }
     if let Some(found) = found {
         if !matches!(found.wrong, Ok(Wrong::Assumption(_))) {
-            let numbers = if found.from == NONE { Vec::new() } else { s.states.trace(found.from) };
-            let mut states: Vec<Vec<Val>> = numbers.into_iter().map(|n| s.states.state(n)).collect();
-            states.extend(found.next.filter(|s| !s.contains(&UNSET)));
-            let states = s.real(&mut workers[0], states);
-            let depths: Vec<u32> = (1..=small(states.len())).collect();
-            report.trace = explain(p, &mut workers[0], &states, &depths);
+            report.trace = s.behavior(&mut workers[0], found.from, found.next);
         }
         match found.wrong {
             Ok(wrong) => report.wrong = Some(wrong),
@@ -329,6 +390,46 @@ pub(crate) fn assumed(p: &Program, w: &mut Worker) -> Out<Option<Wrong>> {
 }
 
 impl Search<'_> {
+    fn count_initial(&mut self) {
+        if let Some((coverage, _)) = &mut self.coverage {
+            coverage.initial = (self.generated.load(Ordering::Relaxed), self.states.len().into());
+        }
+    }
+
+    /// The behavior up to the state `from`, and `next` after it.
+    fn behavior(&self, w: &mut Worker, from: u32, next: Option<Vec<Val>>) -> Vec<(String, Shown)> {
+        let numbers = if from == NONE { Vec::new() } else { self.states.trace(from) };
+        let mut states: Vec<Vec<Val>> = numbers.into_iter().map(|n| self.states.state(n)).collect();
+        states.extend(next.filter(|s| !s.contains(&UNSET)));
+        let states = self.real(w, states);
+        let depths: Vec<u32> = (1..=small(states.len())).collect();
+        explain(self.p, w, &states, &depths)
+    }
+
+    /// Stops the search for what is wrong with the state `next`, or notes it if the search is to go on.
+    fn wrong(&self, wrong: Wrong, from: u32, next: &[Val]) -> Result<(), Stop> {
+        let Some(all) = &self.passed_over else { return Err(Ok(wrong)) };
+        lock(all).push((wrong, from, next.to_vec()));
+        Ok(())
+    }
+
+    /// Writes the new state `n` to the files that are asked for.
+    fn dump_state(&self, n: u32, state: &[Val], is_initial: bool) {
+        if let Some(dump) = self.dump {
+            let vals = &self.p.values;
+            let mut shown = String::new();
+            for (name, &v) in self.p.vars.iter().zip(state) {
+                shown += &format!("/\\ {name} = {}\n", vals.show(v));
+            }
+            lock(dump).state(n, &shown, is_initial);
+        }
+    }
+
+    /// Whether a file can't be written, so that going on is of no use.
+    fn cannot_write(&self) -> bool {
+        self.dump.is_some_and(|d| lock(d).has_failed())
+    }
+
     fn assumptions(&self, w: &mut Worker) -> Result<(), Stop> {
         assumed(self.p, w).map_err(Err)?.map_or(Ok(()), |wrong| Err(Ok(wrong)))
     }
@@ -449,10 +550,14 @@ impl Search<'_> {
                 return Ok(());
             }
             count(w, |c| (c.distinct, c.queue) = (c.distinct + 1, c.queue + 1));
+            self.dump_state(at, state, true);
         }
         put(&mut w.state, state);
-        if let Some(name) = self.broken(w, &self.p.invariants).map_err(Err)? {
-            return Err(Ok(Wrong::Invariant(name.to_owned())));
+        // As in TLC, all that don't hold in an initial state are told if the search goes on, and in a later one the first.
+        for invariant in self.p.invariants.chunks(1) {
+            if let Some(name) = self.broken(w, invariant).map_err(Err)? {
+                self.wrong(Wrong::Invariant(name.to_owned()), NONE, state)?;
+            }
         }
         if let Some(name) = self.broken(w, &self.p.first).map_err(Err)? {
             return Err(Ok(Wrong::First(name.to_owned())));
@@ -471,6 +576,9 @@ impl Search<'_> {
             let to = self.states.len();
             depth += 1;
             looked.levels.push(from);
+            if let Some(dump) = self.dump {
+                lock(dump).level(to);
+            }
             (w.level, other.level) = (depth, depth);
             for n in from..to {
                 if w.registers.exit {
@@ -479,7 +587,7 @@ impl Search<'_> {
                 }
                 count(w, |c| c.queue -= 1);
                 self.expand_in_order(w, other, n, &mut steps);
-                if self.stop.load(Ordering::Relaxed) {
+                if self.stop.load(Ordering::Relaxed) || self.cannot_write() {
                     break 'search;
                 }
                 if keeps {
@@ -504,17 +612,29 @@ impl Search<'_> {
         if let Some(next) = self.next {
             let mut any = false;
             put(&mut w.state, &state);
-            let done = self.p.steps(w, next, &mut |w| {
+            let mut found = |choice: usize, w: &mut Worker| {
                 any = true;
                 self.generated.fetch_add(1, Ordering::Relaxed);
                 count(w, |c| c.generated += 1);
                 std::mem::swap(&mut w.registers, &mut other.registers);
-                let checked = self.step(other, n, &state, &w.next, &mut to);
+                let checked = self.step(other, (n, &state), &w.next, (choice, w.named, &w.inside_of), &mut to);
                 std::mem::swap(&mut w.registers, &mut other.registers);
                 let Err(stop) = checked else { return Ok(false) };
                 self.stopped(stop, n, Some(w.next.clone()));
                 Ok(true)
-            });
+            };
+            let done = if let Some((_, choices)) = &self.coverage {
+                // One after the other they are all steps, in the same order.
+                choices.iter().enumerate().try_for_each(|(i, choice)| {
+                    if self.stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    put(&mut w.state, &state);
+                    self.p.steps_of_choice(w, next, choice, &mut |w| found(i, w))
+                })
+            } else {
+                self.p.steps(w, next, &mut |w| found(0, w))
+            };
             if let Err(e) = done {
                 self.stopped(Err(e), n, None);
             } else if !any && self.deadlock {
@@ -527,9 +647,20 @@ impl Search<'_> {
         steps.to.append(&mut to);
     }
 
-    /// Adds the state that a step leads to, and checks it and the step, in TLC's order.
-    fn step(&self, w: &mut Worker, n: u32, state: &[Val], next: &[Val], to: &mut Vec<u32>) -> Result<(), Stop> {
+    /// Adds the state that a step leads to, and checks it and the step, in TLC's order. The step is given with the choice of
+    /// `Next` that it is of, its name, and what it goes through.
+    fn step(
+        &self,
+        w: &mut Worker,
+        (n, state): (u32, &[Val]),
+        next: &[Val],
+        by: (usize, ActId, &[ActId]),
+        to: &mut Vec<u32>,
+    ) -> Result<(), Stop> {
         let p = self.p;
+        if let Some((coverage, _)) = &self.coverage {
+            coverage.take((by.0, by.2));
+        }
         put(&mut w.state, next);
         let mut in_model = self.broken(w, &p.constraints).map_err(Err)?.is_none();
         put(&mut w.state, state);
@@ -543,18 +674,25 @@ impl Search<'_> {
             if new {
                 let level = u64::from(w.level) + 1;
                 count(w, |c| (c.distinct, c.diameter) = (c.distinct + 1, c.diameter.max(level)));
+                if let Some((coverage, _)) = &self.coverage {
+                    coverage.find((by.0, by.2));
+                }
+                self.dump_state(at, next, false);
+            }
+            if let Some(dump) = self.dump {
+                lock(dump).step(n, at, named(p, by.1).unwrap_or("Next"));
             }
         }
         if new {
             put(&mut w.state, next);
             if let Some(name) = self.broken(w, &p.invariants).map_err(Err)? {
-                return Err(Ok(Wrong::Invariant(name.to_owned())));
+                self.wrong(Wrong::Invariant(name.to_owned()), n, next)?;
             }
         }
         put(&mut w.state, state);
         put(&mut w.next, next);
         if let Some(name) = self.broken(w, &p.steps).map_err(Err)? {
-            return Err(Ok(Wrong::Step(name.to_owned())));
+            self.wrong(Wrong::Step(name.to_owned()), n, next)?;
         }
         if in_model && new {
             count(w, |c| c.queue += 1);
@@ -906,6 +1044,14 @@ fn shown(p: &Program, w: &mut Worker, state: &[Val], next: &[Val]) -> Shown {
         }
     }
     p.vars.iter().zip(state).map(|(name, &v)| (name.clone(), vals.show(v))).collect()
+}
+
+/// The name of an action that has one.
+fn named(p: &Program, a: ActId) -> Option<&str> {
+    match p.acts.get(a as usize) {
+        Some(Act::Named(name, ..)) => Some(name),
+        _ => None,
+    }
 }
 
 /// The name and the arguments of the action that leads from one state to another.

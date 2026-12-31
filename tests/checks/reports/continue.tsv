@@ -1,0 +1,13 @@
+config	exit	violated
+Reports.bad.cfg	0	Flat 2, Flat 2, Flat 3, Flat 3, Low 3, Low 3, Flat 3, Low 3, Flat 3, Flat 3, Flat 4, Flat 4, Flat 4, Low 4, Low 4, Low 4, Flat 5, Flat 5
+Reports.cfg	0	
+Reports.climb.cfg	11	Zero 1, Zero 2, Zero 3, Deadlock 3
+Reports.first.cfg	13	Zero 1, Property 1
+Reports.live.cfg	13	Low 3, Temporal 3
+Reports.loop.cfg	13	Temporal 3
+Reports.small.cfg	0	
+Reports.zero.cfg	0	Zero 1, Zero 2, Zero 2, Flat 2, Zero 2, Zero 2, NoDown 2, Zero 2, NoDown 2, Zero 2, Zero 3, NoDown 3, Zero 3, NoDown 3, NoDown 3, Zero 3, NoDown 3, Zero 3, Zero 3, NoDown 3, Zero 3, NoDown 3, Zero 3, NoDown 3, Zero 3, NoDown 3, NoDown 3, NoDown 3, NoDown 3, Zero 3, NoDown 3, NoDown 3, Zero 4, NoDown 4, Zero 4, NoDown 4, Flat 4, NoDown 4, NoDown 4, NoDown 4, Flat 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, Zero 4, NoDown 4, NoDown 4, NoDown 4, Zero 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, Zero 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 4, NoDown 5, Zero 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, Flat 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 5, NoDown 6, NoDown 6, NoDown 6
+Clock.stops.cfg	11	Deadlock 4
+Clock.early.cfg	0	Early 4, Early 8, Early 12
+Clock.step.cfg	0	NeverBack 5, NeverBack 9, NeverBack 13
+ModelSwap.cfg	0	

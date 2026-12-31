@@ -320,6 +320,9 @@ pub(crate) enum Act {
     Same(u32),
     /// A named part of `Next`, for the steps of a counterexample; its arguments with their names.
     Named(String, Vec<(String, NodeId)>, ActId),
+    /// A definition inside an action that is counted on its own, or without a name an alternative there, with the place where it
+    /// starts. Only for `--coverage`: it does what its part does.
+    Inside(Option<String>, (u32, u32), ActId),
     /// The body of an operator that uses itself, in a frame of its own: which of [`Program::step_funcs`], and its
     /// arguments. `true` in that body itself: what it captured is passed on.
     Call(u32, Vec<NodeId>, bool),
@@ -345,6 +348,17 @@ pub(crate) struct StepFunc {
     pub(crate) captured: u32,
     pub(crate) frame: u32,
     pub(crate) body: ActId,
+}
+
+/// Where an expression is in the text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Start {
+    /// The number of its module.
+    pub(crate) tree: u32,
+    /// The byte it starts at.
+    pub(crate) from: u32,
+    /// The byte it is at ([`crate::ast::Tree::at`]), which tells `A \/ B` from its `A`.
+    pub(crate) at: u32,
 }
 
 /// An expression or an action to evaluate, and how many slots its frame has.
@@ -386,8 +400,15 @@ pub(crate) struct Program {
     /// For [`crate::recall`], which takes actions apart. Of an [`Act::If`]: what says that its condition holds, and what
     /// says that it doesn't. Of an [`Act::Exists`] over a filter of a variable: the filter's test, twice.
     pub(crate) tests: HashMap<ActId, [ActId; 2]>,
-    /// The [`Act::Any`]s and [`Act::Exists`]s of `Next` that TLC takes apart before the first state, each way an action of its own.
+    /// The [`Act::Any`]s, [`Act::Exists`]s and [`Act::Named`]s of `Next` that TLC takes apart before the first state, each way
+    /// an action of its own.
     pub(crate) apart: HashSet<ActId>,
+    /// Where the parts of `Next` are that are between it and its steps.
+    pub(crate) starts: HashMap<ActId, Start>,
+    /// Whether each [`Act::Named`] and [`Act::Inside`] that a step goes through is noted.
+    pub(crate) coverage: bool,
+    /// For each [`Act::Named`], where its definition starts, by the module's number and the byte, and where what that says is.
+    pub(crate) defined: HashMap<ActId, ((u32, u32), Start)>,
     pub(crate) memos: Vec<Memo>,
     /// How TLC keeps the set that each node gives ([`Program::note_kept`]). Empty until all nodes are there.
     pub(crate) kept_as: Vec<u8>,

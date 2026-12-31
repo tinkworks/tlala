@@ -70,6 +70,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
   how TLC takes `Next` apart, and `nest_steps` the order of a step's choices. After a change to either, or to how `Next` is compiled, `tests/checks/simulate.tsv`
   must still hold; a new row there is a config and its first five columns.
+- `src/coverage.rs`, `src/dump.rs`: how often each action is taken, and the files of the states and steps. What asks for either, or for `--continue`,
+  is searched in TLC's order (`Options::is_in_order`). `tests/reports.rs` holds them to `tests/checks/reports/`, which `compare/small.py` writes too.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
 - `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.
