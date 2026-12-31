@@ -172,7 +172,7 @@ struct Again<'t> {
     of: Rc<Recursive<'t>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
     Expr(ExprId),
     /// `f[x \in S] == ...`.
@@ -1580,8 +1580,12 @@ impl<'t> Compiler<'t> {
             None => self.module_ctx(tree, around)?,
         };
         self.see_also(ctx, outer, true);
+        // What the one with the instance has of that module's own is that one's here: it may extend the module that
+        // declares a name, or one that reads it, and have other values for them.
+        let holder = with.map(|w| &self.ctxs[w.scope.ctx]);
         let before = self.before.get(&(tree, module.number().get()));
         let around = self.ctxs[outer].iter().map(|(&n, b)| {
+            let b = holder.and_then(|h| h.get(n)).filter(|had| had.is_same(b)).unwrap_or(b);
             let of = if before.is_some_and(|all| all.contains(n)) { Of::Kept } else { Of::Around };
             (n, Entry { of, ..b.around() })
         });
@@ -5336,6 +5340,20 @@ impl<'t> Entry<'t> {
         };
         let parts: Rc<[_]> = parts.iter().filter(|p| !p.local).cloned().collect();
         (!parts.is_empty()).then(|| Entry::instances(parts))
+    }
+
+    /// Whether it is the same declaration or definition as `other`, in whatever context.
+    fn is_same(&self, other: &Self) -> bool {
+        if self.site.is_some() || other.site.is_some() {
+            return self.site == other.site;
+        }
+        let part = |p: &Part<'t>| (p.of.scope.tree, p.of.body);
+        match (&self.own, &other.own) {
+            (Bind::Def(a), Bind::Def(b)) => (a.tree, a.def) == (b.tree, b.def),
+            (Bind::Op(a), Bind::Op(b)) => (a.scope.tree, a.body) == (b.scope.tree, b.body),
+            (Bind::Instance(a), Bind::Instance(b)) => a.iter().map(part).eq(b.iter().map(part)),
+            _ => false,
+        }
     }
 
     /// What a nested module sees of it.
