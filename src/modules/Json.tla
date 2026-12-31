@@ -1,6 +1,5 @@
 ---- MODULE Json ----
-\* As in Graphs.tla: what TLC has code of its own for, and after the line what tlala has. What writes a file
-\* isn't done, and that is an error: the definition alone would say that it was.
+\* As in Graphs.tla: what TLC has code of its own for. The code for what is after the line is in src/json.rs and src/files.rs.
 EXTENDS TLC
 
 \* The names in these three are LOCAL there. Java writes other text than what these say.
@@ -15,11 +14,11 @@ JsonDeserialize(absoluteFilename) == CHOOSE val : TRUE
 ndJsonSerialize(absoluteFilename, value) == TRUE
 ndJsonDeserialize(absoluteFilename) == CHOOSE val : TRUE
 -----------------------------------------------------------------------------
-ToJsonCode(value) == Assert(FALSE, "ToJson is worked out by code of TLC's own: that can't be checked yet")
-ToJsonArrayCode(value) == Assert(FALSE, "ToJsonArray is worked out by code of TLC's own: that can't be checked yet")
-ToJsonObjectCode(value) == Assert(FALSE, "ToJsonObject is worked out by code of TLC's own: that can't be checked yet")
-JsonSerializeCode(absoluteFilename, value) == Assert(FALSE, "JsonSerialize reads or writes a file: that can't be checked yet")
+ToJsonCode(value) == ToJson(value)
+ToJsonArrayCode(value) == ToJsonArray(value)
+ToJsonObjectCode(value) == ToJsonObject(value)
+JsonSerializeCode(absoluteFilename, value) == JsonSerialize(absoluteFilename, value)
 JsonDeserializeCode(absoluteFilename) == JsonDeserialize(absoluteFilename)
-ndJsonSerializeCode(absoluteFilename, value) == Assert(FALSE, "ndJsonSerialize reads or writes a file: that can't be checked yet")
+ndJsonSerializeCode(absoluteFilename, value) == ndJsonSerialize(absoluteFilename, value)
 ndJsonDeserializeCode(absoluteFilename) == ndJsonDeserialize(absoluteFilename)
 ====

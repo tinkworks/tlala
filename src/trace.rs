@@ -93,6 +93,9 @@ pub(crate) fn refused(p: &Program) -> Option<&'static str> {
     if uses(|l| matches!(l, Lib::TlcGet | Lib::TlcSet)) {
         return Some("a run of a spec that uses `TLCGet` or `TLCSet` can't be checked: what they say is about a search");
     }
+    if uses(Lib::is_outside) {
+        return Some("a run of a spec that writes files or runs programs can't be checked: more steps are looked at than the run took");
+    }
     uses(|l| matches!(l, Lib::RandomElement | Lib::RandomPick | Lib::JavaTime))
         .then_some("a run of a spec that uses the time or picks values at random can't be checked: they may be others than in the run")
 }

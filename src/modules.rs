@@ -3,9 +3,10 @@
 
 use crate::ast::{Def, DefId, Tree, Unit};
 use crate::config::{Config, Constant, Given};
+use crate::json::As;
 use crate::lexer::{self, Tok, Token, Tokens};
 use crate::parser::{self, ParseError};
-use crate::program::{Arith, Lib};
+use crate::program::{Arith, Java, Lib, Read, Run, Write};
 use crate::value::Values;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
     pub(crate) tree: Tree,
-    /// Whether it is one of tlala's own ([`bundled`]), and not a file.
+    /// Whether it is one of tlala's own, for what TLC has in Java, and not a file or a module whose text is all that TLC
+    /// has too ([`bundled`]).
     pub(crate) own: bool,
     /// The one with tlala's code for some of its definitions ([`code_for`]).
     code: Option<usize>,
@@ -47,13 +49,9 @@ impl Builtin {
     /// How many arguments it takes.
     pub(crate) fn takes(self) -> usize {
         match self {
-            Self::Nat | Self::Int | Self::Env | Self::Lib(Lib::JavaTime) => 0,
+            Self::Nat | Self::Int | Self::Env => 0,
             Self::Neg | Self::Seqs => 1,
-            Self::Lib(l) => match l {
-                Lib::Append | Lib::Concat | Lib::Print | Lib::Assert | Lib::Pair | Lib::Merge | Lib::TlcSet | Lib::RandomPick => 2,
-                Lib::SubSeq => 3,
-                _ => 1,
-            },
+            Self::Lib(l) => l.takes(),
             _ => 2,
         }
     }
@@ -115,26 +113,80 @@ pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, 
     })
 }
 
-/// The text of a standard module that is written in TLA+. A file of that name beside the spec comes first.
-fn bundled(name: &str) -> Option<&'static str> {
+/// The text of a standard module that is written in TLA+, and whether TLC has it in Java. A file of that name beside the
+/// spec comes first.
+fn bundled(name: &str) -> Option<(&'static str, bool)> {
     match name {
-        "Bags" => Some(include_str!("modules/Bags.tla")),
-        "Randomization" => Some(include_str!("modules/Randomization.tla")),
+        "Bags" => Some((include_str!("modules/Bags.tla"), true)),
+        "Randomization" => Some((include_str!("modules/Randomization.tla"), true)),
+        // What the config says of `Real` counts inside it too, and its names are met in the order of its text.
+        "Reals" => Some((include_str!("modules/Reals.tla"), false)),
         _ => None,
     }
 }
 
 /// The code that tlala has for a definition in one of its own modules, whose text says only what it means.
-pub(crate) fn in_code(source: &Source, name: &str) -> Option<Builtin> {
-    match name {
-        _ if !source.own => None,
-        "RandomPick" => Some(Builtin::Lib(Lib::RandomPick)),
-        "IOEnvCode" => Some(Builtin::Env),
-        "atoiCode" => Some(Builtin::Lib(Lib::Atoi)),
-        "JsonDeserializeCode" => Some(Builtin::Lib(Lib::JsonFile)),
-        "ndJsonDeserializeCode" => Some(Builtin::Lib(Lib::JsonLines)),
-        _ => None,
+///
+/// `changing` says that the spec changes files, so that they are read each time.
+pub(crate) fn in_code(source: &Source, name: &str, changing: bool) -> Option<Builtin> {
+    if !source.own {
+        return None;
     }
+    let read = |r| Lib::Read(r, changing);
+    Some(Builtin::Lib(match name {
+        "RandomPick" => Lib::RandomPick,
+        "IOEnvCode" => return Some(Builtin::Env),
+        "atoiCode" => Lib::Atoi,
+        "ToJsonCode" => Lib::Java(Java::ToJson(As::Any)),
+        "ToJsonArrayCode" => Lib::Java(Java::ToJson(As::Array)),
+        "ToJsonObjectCode" => Lib::Java(Java::ToJson(As::Object)),
+        "ToCBORCode" => Lib::Java(Java::ToCbor),
+        "FromCBORCode" => Lib::Java(Java::FromCbor),
+        "SVGElemToStringCode" => Lib::Java(Java::Svg),
+        "NodeOfRingNetworkCode" => Lib::Java(Java::Ring),
+        "ChiSquareCode" => Lib::Java(Java::ChiSquare),
+        "JsonDeserializeCode" => read(Read::Json),
+        "ndJsonDeserializeCode" => read(Read::JsonLines),
+        "CBORDeserializeCode" => read(Read::Cbor),
+        "CSVReadCode" => read(Read::Csv),
+        "CSVRecordsCode" => read(Read::CsvRecords),
+        "DeserializeCode" => read(Read::Text),
+        "JsonSerializeCode" => Lib::Write(Write::Json),
+        "ndJsonSerializeCode" => Lib::Write(Write::JsonLines),
+        "CBORSerializeCode" => Lib::Write(Write::Cbor),
+        "CSVWriteCode" => Lib::Write(Write::Csv),
+        "CSVWriteRecordCode" => Lib::Write(Write::CsvRecord),
+        "SerializeCode" => Lib::Write(Write::Text),
+        "IOExecCode" => Lib::Run(Run::Plain),
+        "IOEnvExecCode" => Lib::Run(Run::Env),
+        "IOExecTemplateCode" => Lib::Run(Run::Template),
+        "IOEnvExecTemplateCode" => Lib::Run(Run::EnvTemplate),
+        _ => return None,
+    }))
+}
+
+/// What changes files, or may do so.
+const CHANGERS: &[&str] = &[
+    "JsonSerialize",
+    "ndJsonSerialize",
+    "CBORSerialize",
+    "CSVWrite",
+    "CSVWriteRecord",
+    "Serialize",
+    "IOExec",
+    "IOEnvExec",
+    "IOExecTemplate",
+    "IOEnvExecTemplate",
+];
+
+/// Whether a spec or its config names anything that changes files, used or not. The modules that define those don't count.
+pub(crate) fn names_changers(sources: &[Source], config: &Config) -> bool {
+    let named = |name: &str| CHANGERS.contains(&name);
+    config.constants.iter().any(|(_, c, _)| matches!(c, Constant::Is { name, .. } if named(name)))
+        || sources.iter().filter(|s| !s.own && s.code.is_none()).any(|s| {
+            let source = lexer::Source::new(s.tree.source().as_bytes());
+            tokens(&source).any(|t| t.tok == Tok::Ident && named(t.text(&source.text)))
+        })
 }
 
 /// tlala's module for one of the `CommunityModules` that TLC has code for: it says in definitions of its own what those of
@@ -146,6 +198,7 @@ fn code_for(name: &str) -> Option<&'static str> {
         "IOUtils" => Some(include_str!("modules/IOUtils.tla")),
         "CSV" => Some(include_str!("modules/CSV.tla")),
         "Json" => Some(include_str!("modules/Json.tla")),
+        "CBOR" => Some(include_str!("modules/CBOR.tla")),
         "Statistics" => Some(include_str!("modules/Statistics.tla")),
         "GraphViz" => Some(include_str!("modules/GraphViz.tla")),
         "SVG" => Some(include_str!("modules/SVG.tla")),
@@ -394,10 +447,10 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
             let source = if let Some(file) = files.find(|f| f.exists()) {
                 let tree = read(&file, Some(&name), bytes(&file)?)?;
                 Source { path: file, tree, own: false, code: None }
-            } else if let Some(text) = bundled(&name) {
+            } else if let Some((text, own)) = bundled(&name) {
                 let path = PathBuf::from(format!("tlala's {name}.tla"));
                 let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
-                Source { path, tree, own: true, code: None }
+                Source { path, tree, own, code: None }
             } else if let Some(text) = later(&main, &name) {
                 Source { path: path.to_owned(), tree: read(path, Some(&name), text)?, own: false, code: None }
             } else {

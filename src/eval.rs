@@ -3,7 +3,7 @@
 #![expect(clippy::many_single_char_names, reason = "short names for the sets, functions and elements of short rules")]
 
 use crate::lexer::small;
-use crate::program::{Act, ActId, Arith, INPUTS, Input, Lib, NodeId, Op, PassedOp, Program, Root};
+use crate::program::{Act, ActId, Arith, INPUTS, Input, Java, Lib, NodeId, Op, PassedOp, Program, Root};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
 use crate::symmetry::Renaming;
 use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sym, TRUE, UNSET, Val, Values, each_subset, fault};
@@ -137,6 +137,8 @@ pub(crate) struct Worker {
     random: u64,
     /// Whether `Print` and `PrintT` write nothing: what is worked out again has said it before.
     pub(crate) quiet: bool,
+    /// Whether it works out once more what it has done, only to say more of it: that changes no file and runs no program.
+    pub(crate) again: bool,
     /// Whether it takes steps for a simulation, in the order that TLC has them in.
     pub(crate) simulates: bool,
     /// What `TLCGet("level")` is: how deep the state is that a step is from, and 0 before the first step. None where
@@ -293,6 +295,7 @@ impl Worker {
             registers: Registers::default(),
             random: 0x9E37_79B9_7F4A_7C15,
             quiet: false,
+            again: false,
             simulates: false,
             level: Some(0),
             renaming: None,
@@ -2490,14 +2493,14 @@ impl Program {
         if l == Lib::IsFiniteSet && self.has_test(kids[0]) && self.kept(w, kids[0], false)?.is_some_and(|set| self.can_list(&set)) {
             return Ok(TRUE);
         }
-        let mut args = [UNSET; 3];
+        let mut args = [UNSET; 5];
         for (to, &k) in args.iter_mut().zip(kids) {
             *to = match self.eval(w, k) {
                 Err(e) if l == Lib::IsFiniteSet && e.held.as_deref().is_some_and(|set| self.can_list(set)) => return Ok(TRUE),
                 v => v?,
             };
         }
-        let [a, b, c] = args;
+        let [a, b, c, ..] = args;
         let size = |n: usize| vals.int(i32::try_from(n).unwrap_or(i32::MAX));
         Ok(match l {
             Lib::Len => match vals.as_str(a) {
@@ -2664,10 +2667,36 @@ impl Program {
                 Some(n) => vals.int(n),
                 None => return fault(format!("atoi of {}, which isn't a string that is a number", vals.show(a))),
             },
-            Lib::JsonFile | Lib::JsonLines => match vals.as_str(a) {
-                Some(path) => crate::json::file(vals, path, l == Lib::JsonLines)?,
-                None => return fault(format!("{} isn't a string that names a file", vals.show(a))),
+            Lib::Java(j) => match j {
+                Java::ToJson(to) => vals.str(&crate::json::text(vals, a, to)?),
+                Java::ToCbor => vals.seq(&crate::cbor::encode(vals, a)?.into_iter().map(|b| vals.int(b.into())).collect::<Vec<_>>()),
+                Java::FromCbor => crate::cbor::of_seq(vals, a)?,
+                Java::Svg => {
+                    let mut out = String::new();
+                    crate::drawn::svg(vals, a, &mut out)?;
+                    vals.str(&out)
+                }
+                Java::Ring => crate::drawn::ring(vals, &args)?,
+                Java::ChiSquare => Val::bool(crate::drawn::chi_square(vals, a, b, c)?),
             },
+            Lib::Read(r, _) => crate::files::read(vals, r, &args)?,
+            Lib::Write(to) => crate::files::write(vals, to, &args, w.again)?,
+            Lib::Run(_) if !self.may_run => {
+                return fault("the spec runs a program here, and may do so only with `--allow-exec`");
+            }
+            Lib::Run(r) => {
+                let given = (r, args.iter().map(|&v| vals.full(v)).collect::<Out<Vec<_>>>()?);
+                let ran = || self.ran.lock().unwrap_or_else(PoisonError::into_inner);
+                if w.again {
+                    let Some(&said) = ran().get(&given) else {
+                        return fault("a program isn't run once more to say more of a step");
+                    };
+                    return Ok(said);
+                }
+                let said = crate::files::run(vals, r, &given.1)?;
+                ran().insert(given, said);
+                said
+            }
             Lib::JavaTime => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 vals.int(i32::try_from(now & 0x7FFF_FFFF).unwrap_or(0))

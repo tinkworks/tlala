@@ -223,6 +223,8 @@ impl Simulation<'_> {
             })
             .collect();
         let ends = Mutex::new(Vec::new());
+        // What is in a file depends on the order in which they write: then each waits for the one before it.
+        let in_turn = self.p.goes_outside();
         std::thread::scope(|s| {
             for (me, (w, random)) in workers.iter_mut().enumerate() {
                 let ends = &ends;
@@ -232,8 +234,10 @@ impl Simulation<'_> {
                         ends.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((me, ended));
                     }
                 };
-                if let Err(e) = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work) {
-                    panic!("start a thread to simulate on: {e}");
+                match std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work) {
+                    Err(e) => panic!("start a thread to simulate on: {e}"),
+                    Ok(thread) if in_turn => thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                    Ok(_) => {}
                 }
             }
         });

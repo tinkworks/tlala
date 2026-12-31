@@ -182,6 +182,12 @@ fn what_a_run_cannot_be_checked_against() {
         (with("Reset == TLCGet(\"level\") > 0 /\\ "), CONFIG, "`TLCGet`"),
         (with("Reset == n = RandomElement({0, 1}) /\\ "), CONFIG, "at random"),
         (with("Is(x) == n = x\nReset == Is(RandomElement({0, 1})) /\\ "), CONFIG, "at random"),
+        (
+            with("Reset == CSVWrite(\"\", <<>>, \"never\") /\\ ").replace(", TLC\n", ", TLC, CSV\n")
+                + "---- MODULE CSV ----\nCSVWrite(template, val, file) == TRUE\n====\n",
+            CONFIG,
+            "writes files or runs programs",
+        ),
         (COUNTER.to_owned(), "CONSTANT Most = 9\n", "names no behavior"),
     ] {
         let (code, said) = trace("refused", &spec, config, run);
@@ -194,6 +200,17 @@ fn what_a_run_cannot_be_checked_against() {
         &["{\"n\": 1, \"had\": []}\n{\"n\": 0, \"had\": []}"],
     );
     assert!(code == Some(5) && said.contains("1.ndjson:2: Error:"), "{code:?} {said}");
+}
+
+/// A spec that names what writes a file, and doesn't use it, may read one.
+#[test]
+fn a_run_of_a_spec_with_a_writer_that_nothing_uses() {
+    let spec = COUNTER
+        .replace("Sequences\n", "Sequences, CSV\n")
+        .replace("Reset == ", "Unused == CSVWrite(\"\", <<>>, \"never\")\nReset == CSVRecords(\"none\") = 0 /\\ ")
+        + "---- MODULE CSV ----\nEXTENDS Naturals\nCSVWrite(template, val, file) == TRUE\nCSVRecords(file) == CHOOSE n : n \\in Nat\n====\n";
+    let (code, said) = trace("unused", &spec, CONFIG, &["{\"n\": 1, \"had\": []}\n{\"n\": 0, \"had\": []}"]);
+    assert!(code == Some(0) && said.contains("Steps: Reset 1."), "{code:?} {said}");
 }
 
 /// A run of mek's log against its spec, with the values that JSON has no way to write.
