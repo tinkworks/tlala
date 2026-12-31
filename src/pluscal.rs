@@ -358,6 +358,8 @@ impl Parser {
     }
 
     fn algorithm(&mut self, fair: bool) -> Result<Algorithm> {
+        // What the lexer read before the algorithm is the module's first line.
+        self.i = self.t.iter().position(|t| t.tok == Tok::Dashes).map_or(0, |at| at + 1);
         self.name()?;
         self.c = self.eat(Tok::LBrace);
         if self.is("options") {
