@@ -3,11 +3,11 @@
 //! A level in which something is wrong is done to its end too: what is reported is then the same however
 //! the threads took turns ([`Search::sooner`]).
 
-use crate::eval::Worker;
+use crate::eval::{Counts, Worker};
 use crate::lexer::small;
-use crate::live::{self, Steps};
+use crate::live::{self, Looked, Steps};
 use crate::program::{Act, Named, Program, Root};
-use crate::recall::{Here, Kind, Memory, Next};
+use crate::recall::{self, Here, Kind, Memory, Next};
 use crate::states::{Key, Lately, NONE, Path, States};
 use crate::value::{Data, Fault, Out, UNSET, Val};
 use std::sync::Mutex;
@@ -55,6 +55,8 @@ pub(crate) struct Report {
     pub(crate) distinct: u32,
     /// The levels of the search: the length of the longest shortest way to a state.
     pub(crate) depth: u32,
+    /// If `TLCSet("exit", TRUE)` stopped the search: how many states were found whose steps weren't looked at.
+    pub(crate) left: Option<u64>,
 }
 
 pub(crate) struct Options {
@@ -186,10 +188,15 @@ pub(crate) fn on_a_large_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
 
 fn run(p: &Program, options: &Options) -> Report {
     let started = std::time::Instant::now();
+    let worker = || {
+        let mut w = Worker::new(p);
+        (w.registers.counts, w.registers.pauses) = (Some(Counts::new(started)), true);
+        w
+    };
     // Each thread has registers of its own, and what they hold depends on the order in which all is worked out.
-    let mut in_order = p.sets_registers().then(|| Worker::new(p));
+    let mut in_order = recall::is_in_order(p).then(worker);
     let threads = if in_order.is_some() { 1 } else { options.workers.max(1) };
-    let mut workers: Vec<Worker> = (0..threads).map(|_| Worker::new(p)).collect();
+    let mut workers: Vec<Worker> = (0..threads).map(|_| worker()).collect();
     let order = Memory::new(p, &mut workers[0], p.next, &vec![0; p.vars.len()]).order(p.vars.len());
     let mut s = Search {
         p,
@@ -205,6 +212,7 @@ fn run(p: &Program, options: &Options) -> Report {
     let mut initial = 0;
     let mut first_generated = 0;
     let mut depth = 0;
+    let mut looked = Looked::default();
     let first = &mut workers[0];
     if let Err(stop) = live::can_fail(p, first)
         .map_err(Err)
@@ -216,10 +224,19 @@ fn run(p: &Program, options: &Options) -> Report {
         initial = s.states.len();
         first_generated = s.generated.load(Ordering::Relaxed);
         depth = match &mut in_order {
-            Some(other) => s.levels_in_order(&mut workers[0], other),
-            None => s.levels(&mut workers),
+            Some(other) => s.levels_in_order(&mut workers[0], other, &mut looked),
+            None => s.levels(&mut workers, &mut looked),
         };
     }
+    let w = &mut workers[0];
+    w.registers.pauses = false;
+    if in_order.is_none() {
+        // The threads didn't count for each other.
+        count(w, |c| (c.initial, c.generated) = (first_generated, s.generated.load(Ordering::Relaxed)));
+        count(w, |c| (c.distinct, c.diameter) = (s.states.count().into(), depth.max(1).into()));
+        count(w, |c| c.queue = 0);
+    }
+    let left = w.registers.counts.filter(|_| w.registers.exit).map(|c| c.queue);
     let found = s.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let mut report = Report {
         wrong: None,
@@ -229,6 +246,7 @@ fn run(p: &Program, options: &Options) -> Report {
         generated: s.generated.load(Ordering::Relaxed),
         distinct: s.states.count(),
         depth,
+        left,
     };
     if let Some(found) = found {
         if !matches!(found.wrong, Ok(Wrong::Assumption(_))) {
@@ -246,12 +264,9 @@ fn run(p: &Program, options: &Options) -> Report {
     } else if let Some(steps) = s.steps.take() {
         let steps = steps.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
         let merged = std::mem::take(s.merged.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for w in &mut workers {
-            w.level = None;
-        }
-        // With a `VIEW` the steps are worked out once more, which sets the registers again.
+        // They are set to what they were at each state, and with a `VIEW` the steps, which may set them, are worked out again.
         let registers = workers[0].registers.clone();
-        let live = live::check(p, &s.states, (initial, merged), &steps, &mut workers);
+        let live = live::check(p, &s.states, (initial, merged), &steps, &looked, &mut workers);
         workers[0].registers = registers;
         match live {
             Ok(None) => {}
@@ -266,13 +281,19 @@ fn run(p: &Program, options: &Options) -> Report {
         }
     }
     if report.wrong.is_none() && report.fault.is_none() && !p.postconditions.is_empty() {
-        let seconds = started.elapsed().as_secs();
-        match s.postconditions(&mut workers[0], &report, first_generated, seconds) {
+        match s.postconditions(&mut workers[0]) {
             Ok(wrong) => report.wrong = wrong,
             Err(fault) => report.fault = Some(fault),
         }
     }
     report
+}
+
+/// Notes how much of the check is done, for `TLCGet`.
+fn count(w: &mut Worker, note: impl FnOnce(&mut Counts)) {
+    if let Some(counts) = &mut w.registers.counts {
+        note(counts);
+    }
 }
 
 fn put(place: &mut Vec<Val>, state: &[Val]) {
@@ -309,21 +330,8 @@ impl Search<'_> {
 
     /// The first postcondition that doesn't hold. `TLCGet` has what TLC says of a check that is done, and the registers are
     /// those of the first thread, as in TLC.
-    fn postconditions(&self, w: &mut Worker, report: &Report, initial: u64, seconds: u64) -> Out<Option<Wrong>> {
-        let vals = &self.p.values;
-        let int = |n: u64| vals.int(i32::try_from(n).unwrap_or(i32::MAX));
-        let mut stats = vec![
-            (vals.str("queue"), int(0)),
-            (vals.str("distinct"), int(report.distinct.into())),
-            (vals.str("generated"), int(report.generated)),
-            (vals.str("diameter"), int(report.depth.into())),
-            (vals.str("duration"), int(seconds)),
-        ];
-        // TLC cuts a number that is too large in `stats`, and fails where one is asked for by its name.
-        let counts = [0, report.distinct.into(), report.generated, report.depth.into(), seconds];
-        w.registers.extend(stats.iter().zip(counts).filter(|(_, n)| i32::try_from(*n).is_ok()).map(|(s, _)| *s));
-        stats.extend([(vals.str("initial"), int(initial)), (vals.str("worker"), int(0))]);
-        w.registers.push((vals.str("stats"), vals.fun_of(&stats)?));
+    fn postconditions(&self, w: &mut Worker) -> Out<Option<Wrong>> {
+        w.registers.pauses = true;
         w.level = Some(0);
         w.state.clear();
         w.state.resize(self.p.vars.len(), UNSET);
@@ -413,6 +421,7 @@ impl Search<'_> {
                     return Ok(false);
                 };
                 self.generated.fetch_add(1, Ordering::Relaxed);
+                count(w, |c| (c.generated, c.initial) = (c.generated + 1, c.initial + 1));
                 std::mem::swap(&mut w.registers, &mut other.registers);
                 let checked = self.first(other, &w.state);
                 std::mem::swap(&mut w.registers, &mut other.registers);
@@ -440,6 +449,7 @@ impl Search<'_> {
                 }
                 return Ok(());
             }
+            count(w, |c| (c.distinct, c.queue) = (c.distinct + 1, c.queue + 1));
         }
         put(&mut w.state, state);
         if let Some(name) = self.broken(w, &self.p.invariants).map_err(Err)? {
@@ -453,21 +463,35 @@ impl Search<'_> {
 
     /// The same as [`Search::levels`] in the order of TLC with one worker, for a spec that sets registers: each step is
     /// checked, by the other worker, before the next is made, everything is worked out once, and the first that is wrong is
-    /// the last.
-    fn levels_in_order(&self, w: &mut Worker, other: &mut Worker) -> u32 {
+    /// the last. `TLCSet("exit", TRUE)` stops it before the next state.
+    fn levels_in_order(&self, w: &mut Worker, other: &mut Worker, looked: &mut Looked) -> u32 {
         let (mut from, mut depth) = (0, 0);
         let mut steps = Steps::default();
-        while from < self.states.len() && !self.stop.load(Ordering::Relaxed) {
+        let keeps = live::reads_progress(self.p);
+        'search: while from < self.states.len() {
             let to = self.states.len();
             depth += 1;
+            looked.levels.push(from);
             (w.level, other.level) = (Some(depth), Some(depth));
             for n in from..to {
+                if w.registers.exit {
+                    looked.until = Some(n);
+                    break 'search;
+                }
+                count(w, |c| c.queue -= 1);
                 self.expand_in_order(w, other, n, &mut steps);
                 if self.stop.load(Ordering::Relaxed) {
-                    break;
+                    break 'search;
+                }
+                if keeps {
+                    looked.registers.push(w.registers.clone());
                 }
             }
             from = to;
+        }
+        // The states that are left may be deeper than those that were looked at.
+        if let Some(counts) = w.registers.counts.filter(|_| looked.until.is_some()) {
+            depth = u32::try_from(counts.diameter).unwrap_or(depth);
         }
         if let Some(all) = &self.steps {
             all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(steps);
@@ -484,6 +508,7 @@ impl Search<'_> {
             let done = self.p.steps(w, next, &mut |w| {
                 any = true;
                 self.generated.fetch_add(1, Ordering::Relaxed);
+                count(w, |c| c.generated += 1);
                 std::mem::swap(&mut w.registers, &mut other.registers);
                 let checked = self.step(other, n, &state, &w.next, &mut to);
                 std::mem::swap(&mut w.registers, &mut other.registers);
@@ -516,6 +541,10 @@ impl Search<'_> {
             let at;
             (at, new) = self.add_one(w, next, n).map_err(Err)?;
             to.push(at);
+            if new {
+                let level = u64::from(w.level.unwrap_or(0)) + 1;
+                count(w, |c| (c.distinct, c.diameter) = (c.distinct + 1, c.diameter.max(level)));
+            }
         }
         if new {
             put(&mut w.state, next);
@@ -525,14 +554,17 @@ impl Search<'_> {
         }
         put(&mut w.state, state);
         put(&mut w.next, next);
-        match self.broken(w, &p.steps).map_err(Err)? {
-            Some(name) => Err(Ok(Wrong::Step(name.to_owned()))),
-            None => Ok(()),
+        if let Some(name) = self.broken(w, &p.steps).map_err(Err)? {
+            return Err(Ok(Wrong::Step(name.to_owned())));
         }
+        if in_model && new {
+            count(w, |c| c.queue += 1);
+        }
+        Ok(())
     }
 
     /// Goes through the levels; how many there were.
-    fn levels(&self, workers: &mut [Worker]) -> u32 {
+    fn levels(&self, workers: &mut [Worker], looked: &mut Looked) -> u32 {
         let mut from = 0;
         let mut depth = 0;
         // The states of the level, as the thread that found them has them: a thread goes on from its own
@@ -544,6 +576,7 @@ impl Search<'_> {
                 return depth;
             }
             depth += 1;
+            looked.levels.push(from);
             if lists.iter().all(Vec::is_empty) {
                 // They were numbered one by one.
                 lists[0] = (from..to).step_by(BATCH as usize).map(|n| (n, (n + BATCH).min(to))).collect();

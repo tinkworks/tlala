@@ -225,11 +225,11 @@ const ENABLED_PRIMES: u8 = 8;
 /// before the first state, so it is no constant.
 const REGISTERS: u8 = 16;
 
-fn uses_registers(p: &Program, t: &Temporal) -> bool {
+fn sets_registers(p: &Program, t: &Temporal) -> bool {
     match t {
-        Temporal::Holds(root, _) => crate::recall::uses_registers(p, *root),
-        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => uses_registers(p, a),
-        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| uses_registers(p, a)),
+        Temporal::Holds(root, _) => recall::sets_registers(p, *root),
+        Temporal::Not(a) | Temporal::Always(a) | Temporal::Eventually(a) => sets_registers(p, a),
+        Temporal::And(all) | Temporal::Or(all) => all.iter().any(|a| sets_registers(p, a)),
     }
 }
 /// It may say something else, or do something, each time that it is asked: a register, a random value, what prints.
@@ -606,9 +606,9 @@ impl<'t> Compiler<'t> {
         }
         let live = self.p.fairness.iter().chain(self.p.temporal.iter().map(|t| &t.1));
         // Without a temporal property nothing asks the fairness.
-        if !self.p.temporal.is_empty() && self.p.sets_registers() && live.into_iter().any(|t| uses_registers(&self.p, t)) {
+        if !self.p.temporal.is_empty() && self.p.sets_registers() && live.into_iter().any(|t| sets_registers(&self.p, t)) {
             return fault(
-                "`TLCGet` or `TLCSet` in a temporal property or the fairness, in a spec that sets registers, can't be checked: what it says depends on when TLC asks",
+                "`TLCSet` in a temporal property or the fairness can't be checked: how often TLC does it depends on the steps that it compares",
             );
         }
         Ok(())
@@ -3606,11 +3606,39 @@ impl<'t> Compiler<'t> {
         }
     }
 
-    /// The field `name` of `r`, if that is `TLCGet("config")`: what TLC says there of the run. Those that say how TLC picks
-    /// its hash or where its files are have no answer here.
+    /// What a name without parameters stands for, through as many as ten names, and where that is written.
+    fn written_out(&self, mut e: ExprId, scope: &Scope<'t>) -> (ExprId, Scope<'t>) {
+        let mut scope = scope.clone();
+        for _ in 0..10 {
+            let t = self.tree(scope.tree);
+            if !matches!(t[e], Expr::Name(_)) {
+                break;
+            }
+            let (body, at) = match self.find(t.word(e), &scope) {
+                Some(Bind::Lazy(_, _, c) | Bind::Op(c)) if c.params.is_empty() => match c.body {
+                    Body::Expr(body) => (body, c.scope.clone()),
+                    Body::Function(_) | Body::Instance(_) => break,
+                },
+                Some(Bind::Def(g)) => {
+                    let def = &self.tree(g.tree)[g.def];
+                    if !def.params.is_empty() || !def.fn_bounds.is_empty() {
+                        break;
+                    }
+                    (def.body, Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false })
+                }
+                _ => break,
+            };
+            (e, scope) = (body, at);
+        }
+        (e, scope)
+    }
+
+    /// The field `name` of `r`, if that is `TLCGet("config")`, itself or by a name: what TLC says there of the run. Those
+    /// that say how TLC picks its hash or where its files are have no answer here.
     fn of_run(&mut self, r: ExprId, name: &str, scope: &Scope<'t>) -> Out<Option<Val>> {
+        let (r, scope) = &self.written_out(r, scope);
         let t = self.tree(scope.tree);
-        let Expr::Call(head, args) = t[r] else { return Ok(None) };
+        let Expr::Call(head, args) = t[*r] else { return Ok(None) };
         let config = t.list(args).next().is_some_and(|a| matches!(t[a], Expr::Str(s) if t.string(s) == "config"));
         if !config || !matches!(self.resolve(head, scope)?, Bind::Builtin(Builtin::Lib(Lib::TlcGet))) {
             return Ok(None);
@@ -3619,7 +3647,7 @@ impl<'t> Compiler<'t> {
             ("mode", _) => Some(self.p.values.str("bfs")),
             ("deadlock", Some((_, deadlock))) => Some(Val::bool(deadlock)),
             ("worker", Some((workers, _))) => Some(self.p.values.int(i32::try_from(workers).unwrap_or(i32::MAX))),
-            _ => return fault(format!("TLCGet(\"config\").{name} can't be checked yet")),
+            _ => return fault(format!("TLCGet(\"config\").{name} can't be checked: it is about TLC itself, or no field that it has")),
         })
     }
 

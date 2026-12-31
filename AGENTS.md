@@ -58,7 +58,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/json.rs`: files of JSON as values, for the CommunityModules' `Json`.
 - `src/value.rs`, `src/table.rs`: values. Equal values have one number, so comparing them is comparing
   numbers, and sets are sorted in TLC's order. Large sets (`SUBSET S`, `Nat`) stay unwritten until listed.
-- `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A state is kept
+- `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A spec that sets a register or asks
+  how much is done (`recall::is_in_order`) is searched on one, in TLC's order. A state is kept
   whole, in rows it shares with others, never as a fingerprint.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
