@@ -1635,6 +1635,33 @@ fn a_pass_says_what_was_checked() {
     assert!(!text(&out).contains("Checked "), "{}", text(&out));
 }
 
+/// Where nothing is checked there is no pass: TLC finds no error in an empty config, or one whose behavior was forgotten.
+#[test]
+fn a_config_that_gives_nothing_to_check_is_an_error() {
+    for (test, config) in [("empty", ""), ("constraint", "CONSTRAINT OK\n"), ("deadlock", "CHECK_DEADLOCK FALSE\n")] {
+        let out = check_text(&format!("nothing-{test}"), SPEC, config);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("T.cfg: nothing to check: ") && said.contains("Add `SPECIFICATION Spec`"), "{test}: {said}");
+        assert!(!said.contains("No error has been found"), "{test}: {said}");
+    }
+    let out = check_text("nothing-assumed", &SPEC.replace("OK ==", "ASSUME 1 < 2\nOK =="), "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("\nChecked only the assumptions: the config names no behavior.\n"), "{}", text(&out));
+}
+
+/// A specification that no state begins passes, as in TLC, and the answer says that it means nothing.
+#[test]
+fn a_pass_without_a_first_state_says_so() {
+    let warned = |spec: &str| {
+        let out = check_text("no-first-state", spec, CONFIG);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        text(&out).contains("Warning: the specification allows no first state")
+    };
+    assert!(warned(&SPEC.replace("Init == x = 0", "Init == x = 0 /\\ x = 1")));
+    assert!(!warned(SPEC));
+}
+
 /// One of an instance with arguments that passes itself on is refused by name, whether it uses a name from around it or not:
 /// it was opened without end.
 #[test]

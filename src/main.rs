@@ -714,6 +714,14 @@ fn check_one(
         eprintln!("{}: it names no behavior, so there is no state or action to report on", config.display());
         return EVALUATION;
     }
+    if p.no_behavior && p.assumes.is_empty() {
+        eprintln!(
+            "{}: nothing to check: the config names no behavior, and the spec has no `ASSUME`. Add `SPECIFICATION Spec`, or `INIT Init` and `NEXT Next`, \
+             with the spec's own names",
+            config.display()
+        );
+        return EVALUATION;
+    }
     let store = match storage.open(&loaded, deadlock) {
         Ok(store) => store,
         Err(code) => return code,
@@ -757,6 +765,9 @@ fn check_one(
     };
     if code == 0 {
         println!("{}", checked(p));
+        if report.distinct == 0 && !p.no_behavior {
+            println!("Warning: the specification allows no first state, so nothing was checked in any state.");
+        }
     }
     print_rest(&report, reports.difftrace);
     if let Some(coverage) = &report.coverage {
@@ -1041,6 +1052,9 @@ fn print_coverage(loaded: &Loaded, coverage: &coverage::Coverage, new: bool, who
 /// How many of the config's names were checked, by kind, so that a run that checked nothing can be told from one that
 /// found nothing wrong. A property counts as each kind that a part of it is: `[]P` is an invariant.
 fn checked(p: &program::Program) -> String {
+    if p.no_behavior {
+        return "Checked only the assumptions: the config names no behavior.".to_owned();
+    }
     let count = |names: &mut dyn Iterator<Item = &String>| names.collect::<std::collections::HashSet<_>>().len();
     let kinds = [
         (count(&mut p.invariants.iter().map(|n| &n.0)), "invariant", "invariants"),
