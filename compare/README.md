@@ -150,12 +150,17 @@ its rules, not accidents:
   is another invariant than the one in TLC's record, with a counterexample of the same length; they
   are listed in [same-depth.tsv](same-depth.tsv), and `compare.py report` fails if tlala names any
   other. The report says "another invariant at the same depth" for these, for any tool.
-- **Which counterexample to a temporal property.** Of the loops that break it, tlala shows the one
-  fewest steps from an initial state, and goes around it by the nearest step each fairness condition
-  asks for. Of loops and steps that are as near, it takes the first in the order of the states' values as
-  text, never of the numbers that threads gave them. On the one such config and the 15 such broken specs it shows 2 to 17 states where TLC
+- **Which counterexample to a temporal property.** Of the loops that break it, tlala takes the one
+  fewest steps from an initial state, and goes around it by the nearest step that each fairness condition
+  still asks for. A strong one (`SF`) asks for its action only if the loop comes to a state where that can be taken:
+  a loop that doesn't is shown if it is shorter. Where staying in a state for ever is fair and takes fewer
+  lines, that is shown instead. This is not always the shortest counterexample there is, so it can be longer
+  than TLC's.
+  Of loops and steps that are as near, it takes the first in the order of the states' values as
+  text, never of the numbers that threads gave them. On the one such config and the 15 such broken specs it showed 2 to 17 states where TLC
   shows 8 to 34, never more than TLC. TLC, given only the states of tlala's counterexample (a
-  `CONSTRAINT`), finds the property violated in each of the 16.
+  `CONSTRAINT`), found the property violated in each of the 16. Both are from before
+  [#209](https://github.com/tinkworks/tlala/pull/209), which made some counterexamples shorter, so some of these may have fewer states now.
 
 Measured 2026-12-25 on an Apple M3 Max, 16 cores, macOS, with `TLALA=target/release/tlala python3 -I
 compare/compare.py run --tools tlala --jobs 3 --workers 3` and `... mutants --tools tlala --jobs 4
