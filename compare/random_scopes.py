@@ -34,7 +34,7 @@ def module(name, units):
 class Spec:
     def __init__(self, r):
         self.r = r
-        self.files = {"C": module("C", ["CONSTANTS c, H(_)"])}
+        self.files = {"Ch": module("Ch", ["CONSTANT H(_)"]), "C": module("C", ["EXTENDS Ch", "CONSTANT c"])}
         self.reads = []
 
     def library(self):
@@ -88,6 +88,14 @@ class Spec:
         # Of the spec's constant, as a module that the spec and a nested one may both extend.
         self.files["Shared"] = module("Shared", ["EXTENDS C", "S0 == INSTANCE Lib WITH n <- c", "Mine == c", "Mine2(a) == <<a, c>>"])
 
+        # Gives an operator that the config replaces to instances, before the spec's module has what is in its place.
+        self.files["Oper"] = module("Oper", ["CONSTANT O(_)", "Og == O(1)", "Oh(a) == <<O(a), Og>>", "Ol == LET y == O(2) IN y"])
+        self.files["Same"] = module("Same", ["CONSTANT H(_)", "Hg == H(1)", "Hh(a) == <<a, H(a)>>"])
+        put = ["INSTANCE Oper WITH O <- H", "INSTANCE Same", "Oi == INSTANCE Oper WITH O <- H", "Pu(a) == <<Og, Hg, a>>"]
+        # `Put` doesn't see the `c` that an instance of `Puts` has something else for.
+        self.files["Put"] = module("Put", ["EXTENDS Ch", *put])
+        self.files["Puts"] = module("Puts", ["EXTENDS " + r.choice(["C, Put", "Put, C"])])
+
     def value(self, variable):
         r = self.r
         some = ["c", "c + 1", "<<c, 7>>", "7", "H(c)"]
@@ -98,13 +106,17 @@ class Spec:
     def instance(self, at, local_ok=True):
         """An instance in a module, and the expressions that read through it."""
         r = self.r
-        of = r.choice(["Lib", "Lib", "More", "Un", "Named", "Twice", "Args", "Both", "Plain", "Idle", "Vover"])
+        of = r.choice(["Lib", "Lib", "More", "Un", "Named", "Twice", "Args", "Both", "Plain", "Idle", "Vover", "Puts"])
         name = {"Lib": "n", "More": "n", "Un": "m", "Named": "k", "Twice": "t", "Args": "k", "Both": "k"}.get(of, "w")
         value = self.value(self.kind == "VARIABLE" or r.random() < 0.3)
         shape = r.choice(["named", "named", "unnamed", "unnamed", "local", "param"])
         if of == "Vover":
             value = f"{r.choice(['5', 'c', 'c + 1'])}, u <- {r.choice(['2', 'c'])}"
             name, shape = "c", "named" if shape == "param" else shape
+        elif of == "Puts":
+            value, name = r.choice(["5", "c", "c + 1"]), "c"
+            value += r.choice(["", "", ", H <- H", ", H <- LAMBDA z : <<z, c>>"])
+            shape = "named" if shape == "param" else shape
         elif of in ("Plain", "Idle"):
             value = r.choice(["5", "c", "c + 1"])
         elif "<<" in value or "H(" in value:
@@ -119,6 +131,7 @@ class Spec:
             "Twice": ["Tw", "Zm", "Top", "Via(8)"],
             "Args": ["Q1", "Q2(3)", "Q(2)!Top", "Q(c)!InLet"],
             "Both": ["B1", "Deep", "Top", "N!Via(2)"],
+            "Puts": ["Og", "Oh(3)", "Ol", "Hg", "Hh(3)", "Oi!Og", "Oi!Oh(3)", "Pu(3)"],
             "Vover": ["Vd", "Vs", "Vi", "Vf", "Vc", "Vg", "Vl", "Vq", "Vj!P", "Vj!Q", "Vj!R", "Vr(1)"],
         }[of]
         if shape == "named":
@@ -168,13 +181,16 @@ class Spec:
     def build(self):
         r = self.r
         self.library()
-        top = ["EXTENDS C, Naturals, TLC" + (", Shared" if r.random() < 0.3 else ""), "VARIABLE x", "HDef(a) == <<a>>", "CDef == 1"]
+        top = ["EXTENDS C, Naturals, TLC" + (", Shared" if r.random() < 0.3 else ""), "VARIABLE x", r.choice(["HDef(a) == <<a>>", "HDef(a) == <<a, c>>"]), "CDef == 1"]
         shared = "Shared" in top[0]
         known = ["c", "c", "H(2)"]
         extended = r.choice([None, None, None, "Plain", "Above", "Idle"])
         if extended:
             top[0] += ", " + extended
             known += {"Plain": ["w", "Wi!R", "Wi!B(2)", "Wd", "Seven"], "Above": ["w", "Wi!P", "Wi!R", "Wd"], "Idle": ["w", "Own", "Ig", "Iu", "Wd"]}[extended]
+        if r.random() < 0.3:
+            top[0] += ", Put"
+            known += r.sample(["Og", "Oh(3)", "Ol", "Hg", "Hh(3)", "Oi!Og", "Oi!Oh(3)", "Pu(3)"], 4)
         if shared:
             known += ["Mine", "Mine2(1)", "S0!Top", "S0!Via(1)", "S0!Fun[1]"]
         taken = False
