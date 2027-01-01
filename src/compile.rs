@@ -60,13 +60,23 @@ enum Bind<'t> {
     Unread,
 }
 
+/// The definitions of a `LET`, and of those around it, for [`Compiler::refuse_what_waits`].
+struct Lets {
+    tree: usize,
+    defs: Vec<DefId>,
+    around: Option<Rc<Lets>>,
+}
+
+/// The most contexts that [`Compiler::refuse_what_waits`] makes before it gives up on the spec.
+const WALKED: usize = 4096;
+
 /// What an expression reads, for [`Compiler::what_is_read`].
 enum Read {
     Nothing,
     /// A part of what can't be followed.
     Unknown,
     /// An `INSTANCE` in a `LET`.
-    Instance(InstanceId),
+    Instance,
     /// A constant or a variable, by where it is declared, and whether an instance that was gone into puts it there.
     Declared {
         site: (usize, u32),
@@ -469,6 +479,10 @@ struct Compiler<'t> {
     overridden: HashMap<(usize, Option<ModuleAt>), Vec<Overridden<'t>>>,
     /// Of each of those, the context that the first of them was made of.
     made_of: HashMap<usize, usize>,
+    /// The `LET`s around what [`Compiler::refuse_what_waits`] is at.
+    walk_lets: Option<Rc<Lets>>,
+    /// The contexts that it has made for instances, by what is around them and the `INSTANCE`.
+    walk_instances: HashMap<(usize, usize, u32), usize>,
     /// The bodies of the definitions that the config asks for, and where each is read.
     asked_of: Vec<(ExprId, Scope<'t>)>,
     /// The declared names of each context, and of how many names they were found.
@@ -657,6 +671,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         overridden: HashMap::new(),
         made_of: HashMap::new(),
         declared: HashMap::new(),
+        walk_lets: None,
+        walk_instances: HashMap::new(),
         asked_of: Vec::new(),
         part_modules: HashMap::new(),
         part_ctxs: HashMap::new(),
@@ -1962,7 +1978,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             match self.what_is_read((ctx, tree, e), g.ctx, &mut todo)? {
-                Read::Unknown | Read::Instance(_) => return Ok(true),
+                Read::Unknown | Read::Instance => return Ok(true),
                 Read::Declared { site, put_there } if !put_there && moved.contains(&site) => return Ok(true),
                 Read::Declared { .. } | Read::Nothing => {}
                 Read::Def(d, ..) => {
@@ -2002,7 +2018,7 @@ impl<'t> Compiler<'t> {
             ref other => {
                 t.parts(e, &mut |p| todo.push((ctx, tree, p)));
                 match other {
-                    Expr::Instance(i) => return Ok(Read::Instance(*i)),
+                    Expr::Instance(_) => return Ok(Read::Instance),
                     // What is called isn't among the parts.
                     Expr::Call(head, _) => {
                         todo.push((ctx, tree, *head));
@@ -2053,6 +2069,33 @@ impl<'t> Compiler<'t> {
         })
     }
 
+    /// The definition that the walk has under `name` in the `LET`s around it, and the `LET`s that one is in.
+    fn in_lets(&self, name: &str) -> Option<(DefId, Rc<Lets>)> {
+        let mut lets = self.walk_lets.as_ref();
+        while let Some(l) = lets {
+            let t = self.tree(l.tree);
+            if let Some(&d) = l.defs.iter().find(|&&d| t.name(t[d].name) == name) {
+                return Some((d, l.clone()));
+            }
+            lets = l.around.as_ref();
+        }
+        None
+    }
+
+    /// The `INSTANCE` in a `LET` that `head` starts with, as `L` does `L(1)!J`.
+    fn instance_in_lets(&self, tree: usize, mut head: ExprId) -> Option<(InstanceId, Rc<Lets>)> {
+        let t = self.tree(tree);
+        while let Expr::Call(inner, _) | Expr::Member(inner, _) = t[head] {
+            head = inner;
+        }
+        let (d, lets) = self.in_lets(t.word(head))?;
+        let t = self.tree(lets.tree);
+        match t[t[d].body] {
+            Expr::Instance(i) => Some((i, lets)),
+            _ => None,
+        }
+    }
+
     /// Refuses what [`Compiler::def_here`] can't follow: a definition of a module that is nested and has no constant or
     /// variable of its own is worked out before the first state, but what reads it by its name before that. A definition
     /// that is worked out then does. One with arguments or of a state doesn't, and reads what TLC worked out, with the
@@ -2075,41 +2118,54 @@ impl<'t> Compiler<'t> {
                 todo.push((scope.ctx, scope.tree, e));
             }
         }
+        // Only what is read is followed: what a `LET` has where it is named, in `walk_lets`. That ends: there is one
+        // context for each instance and each way of reading a definition, no more than `WALKED` of them, and each
+        // expression is looked at once in each.
+        let mut todo: Vec<_> = todo.into_iter().map(|at| (at, None::<Rc<Lets>>)).collect();
         let mut seen = HashSet::new();
-        while let Some((ctx, tree, e)) = todo.pop() {
+        let mut read_in = HashMap::new();
+        let made = self.ctxs.len();
+        let mut more = Vec::new();
+        while let Some(((ctx, tree, e), lets)) = todo.pop() {
             if !seen.insert((ctx, tree, e.number().get())) {
                 continue;
             }
-            let (d, copy, given) = match self.what_is_read((ctx, tree, e), usize::MAX, &mut todo)? {
-                Read::Def(d, copy, given) => (d, copy, given),
-                // Nothing of an instance in a `LET` is worked out before.
-                Read::Instance(i) => {
-                    let mut all = vec![self.instance_ctx(i, &Scope { names: None, ctx, tree, primed: false })?];
-                    let mut gone = HashSet::new();
-                    while let Some(of) = all.pop() {
-                        if !gone.insert(of) {
-                            continue;
-                        }
-                        let binds: Vec<_> = self.ctxs[of].values().map(|n| n.bind.clone()).collect();
-                        for bind in binds {
-                            match bind {
-                                Bind::Def(d) => {
-                                    let inside = self.tree(d.tree).inside(d.def);
-                                    todo.extend(inside.into_iter().map(|e| (d.ctx, d.tree, e)));
-                                }
-                                Bind::Instance(parts) => {
-                                    for part in parts.iter() {
-                                        all.extend(self.gone_into(&part.of)?);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    continue;
-                }
-                _ => continue,
+            if self.ctxs.len() - made > WALKED {
+                return fault("there are too many instances of instances here to check what reads a nested module's definitions");
+            }
+            let t = self.tree(tree);
+            if let Expr::Let(parts, body) = t[e] {
+                let lets = Rc::new(Lets { tree, defs: t.let_defs(parts).collect(), around: lets });
+                todo.push(((ctx, tree, body), Some(lets)));
+                continue;
+            }
+            self.walk_lets.clone_from(&lets);
+            // What a `LET` defines is read where it is named.
+            let name = match t[e] {
+                Expr::Name(_) => Some(t.word(e)),
+                ref other => symbol(other),
             };
+            if let Some((d, of)) = name.and_then(|n| self.in_lets(n)) {
+                let inside = self.tree(of.tree).inside(d);
+                todo.extend(inside.into_iter().map(|e| ((ctx, of.tree, e), Some(of.clone()))));
+            }
+            let read = self.what_is_read((ctx, tree, e), usize::MAX, &mut more)?;
+            todo.extend(more.drain(..).map(|at| (at, lets.clone())));
+            let local = match t[e] {
+                Expr::Member(head, _) => self.instance_in_lets(tree, head),
+                _ => None,
+            };
+            self.walk_lets = None;
+            let Read::Def(d, copy, given) = read else { continue };
+            // Nothing of an instance in a `LET` is worked out before.
+            if let Some((i, of)) = local {
+                let inside = self.tree(d.tree).inside(d.def);
+                todo.extend(inside.into_iter().map(|e| ((d.ctx, d.tree, e), None)));
+                // Last, to be looked at first: they may name what the `LET` has.
+                let t = self.tree(of.tree);
+                todo.extend(t[i].with.iter().map(|&(_, e)| ((ctx, of.tree, e), Some(of.clone()))));
+                continue;
+            }
             let def = &self.tree(d.tree)[d.def];
             let owner = d.owner.or_else(|| self.module_of(d.ctx));
             let may_be_first = def.params.is_empty()
@@ -2118,10 +2174,18 @@ impl<'t> Compiler<'t> {
                 && !owner.is_some_and(|owner| self.is_instanced(owner))
                 && self.is_constant_level(&d)?;
             // A copy is a definition of its own, which has what the instance says.
-            let read = if copy { d.ctx } else { self.under(d.ctx, ctx, d.owner)? };
+            let read = if copy {
+                d.ctx
+            } else if let Some(&read) = read_in.get(&(d.ctx, ctx, d.owner)) {
+                read
+            } else {
+                let read = self.under(d.ctx, ctx, d.owner)?;
+                read_in.insert((d.ctx, ctx, d.owner), read);
+                read
+            };
             if !may_be_first {
                 let inside = self.tree(d.tree).inside(d.def);
-                todo.extend(inside.into_iter().map(|e| (read, d.tree, e)));
+                todo.extend(inside.into_iter().map(|e| ((read, d.tree, e), None)));
                 continue;
             }
             if copy || d.owner.is_some() || !self.waits_and_comes(&d, ctx) {
@@ -2179,7 +2243,17 @@ impl<'t> Compiler<'t> {
                 Some(of) => self.instance_part(of, t.word(part))?,
                 None => None,
             },
-            _ => self.within(ctx, t.word(head)).cloned(),
+            _ => match self.instance_in_lets(tree, head) {
+                Some((i, of)) => {
+                    let t = self.tree(of.tree);
+                    let named = self.in_lets(t.word(head)).map_or_else(Vec::new, |(d, _)| params(t, &t[d]));
+                    let scope = Scope { names: None, ctx, tree: of.tree, primed: false };
+                    let of = Closure { params: named, body: Body::Instance(i), scope };
+                    let part = Part { of: Rc::new(of), names: None, unnamed: false, local: false, owner: None, around: false };
+                    Some(Bind::Instance(Rc::new([part])))
+                }
+                None => self.within(ctx, t.word(head)).cloned(),
+            },
         };
         Ok(match bind {
             Some(Bind::Instance(parts)) => Some(parts.to_vec()),
@@ -2190,8 +2264,15 @@ impl<'t> Compiler<'t> {
     /// The context of an instance, whatever its arguments.
     fn gone_into(&mut self, c: &Closure<'t>) -> Out<Option<usize>> {
         let Body::Instance(i) = c.body else { return Ok(None) };
+        // One for each, whatever it is given: with arguments, `instance_ctx` would make a new one every time.
+        let at = (c.scope.ctx, c.scope.tree, i.number().get());
+        if let Some(&ctx) = self.walk_instances.get(&at) {
+            return Ok(Some(ctx));
+        }
         let inside = c.params.iter().fold(c.scope.clone(), |s, &(n, _)| s.with(n, Bind::Const(FALSE)));
-        self.instance_ctx(i, &inside).map(Some)
+        let ctx = self.instance_ctx(i, &inside)?;
+        self.walk_instances.insert(at, ctx);
+        Ok(Some(ctx))
     }
 
     /// What the instance has under `name`.

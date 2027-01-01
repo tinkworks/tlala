@@ -53,6 +53,10 @@ class Spec:
             "Ap(F(_)) == <<F(0), n>>",
             module("Deep", ["P == n", "R == P", "A(a) == <<a, P>>"]).rstrip(),
             "Dp == INSTANCE Deep",
+            # An instance with an argument, which a `LET` may go through, and an instance in a `LET` that nothing reads.
+            module("Rn", ["R(a) == <<a, n>>"]).rstrip(),
+            "Ip(p) == INSTANCE Rn",
+            "Unused == LET L == INSTANCE Rn IN L!R(1)",
         ]
         self.files["Lib"] = module("Lib", body)
         self.files["More"] = module("More", ["EXTENDS Lib", "Further == <<Top, n>>"])
@@ -94,7 +98,7 @@ class Spec:
         elif "<<" in value or "H(" in value:
             shape = shape if of == "Lib" else "named"
         inside = {
-            "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Dp!P", "Dp!R", "Dp!A(1)"],
+            "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Ip(1)!R(2)", "Dp!P", "Dp!R", "Dp!A(1)"],
             "Plain": ["Wi!P", "Wi!R", "Wi!A(1)", "Wd", "Seven"],
             "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wd"],
             "More": ["Top", "Further", "Via(8)"],
@@ -111,14 +115,27 @@ class Spec:
         local = "LOCAL " if shape == "local" and local_ok else ""
         return f"{local}INSTANCE {of} WITH {name} <- {value}", inside
 
+    def in_let(self):
+        """What is read through an instance in a `LET`, of a module that may have instances with arguments."""
+        r = self.r
+        of = self.value(self.kind == "VARIABLE")
+        read = r.choice(["Top", "Via(2)", "Fun[1]", "Ip(2)!R(3)", "Dp!R", "Dp!A(1)"])
+        shape = r.choice(["lib", "lib", "args", "param", "twice"])
+        if shape == "args":
+            return f"LET L == INSTANCE Args WITH k <- {of} IN L!{r.choice(['Q1', 'Q2(3)', 'Q(2)!Top', 'Q(c)!Ip(1)!R(2)'])}"
+        if shape == "param":
+            return f"LET L(p) == INSTANCE Lib WITH n <- <<p, {of}>> IN L(4)!{read}"
+        if shape == "twice":
+            return f"LET L == INSTANCE Lib WITH n <- {of} M == INSTANCE Lib WITH n <- L!{read} IN M!{r.choice(['Top', 'Ip(1)!R(2)'])}"
+        return f"LET L == INSTANCE Lib WITH n <- {of} IN L!{read}"
+
     def around(self, at, known, outer):
         """Definitions that read what is known, with and without arguments."""
         r, units, names = self.r, [], []
         for i in range(r.choice([1, 2, 3])):
             what = r.choice(known)
-            if r.random() < 0.1:
-                of = self.value(self.kind == "VARIABLE")
-                what = f"LET L == INSTANCE Lib WITH n <- {of} IN L!{r.choice(['Top', 'Via(2)', 'Fun[1]'])}"
+            if r.random() < 0.15:
+                what = self.in_let()
             name = f"D{at}{i}"
             shape = r.choice(["plain", "plain", "arg", "fun", "pair"])
             if shape == "arg":
