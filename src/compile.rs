@@ -2193,7 +2193,7 @@ impl<'t> Compiler<'t> {
             return Ok(Early::Works);
         }
         // First whether it is sure to take one.
-        if self.surely_takes((g.ctx, g.tree, self.tree(g.tree)[g.def].body), top, &none)? {
+        if self.surely_takes(g, top, &none)? {
             return Ok(Early::Fails);
         }
         // Then whether it names one at all, or may.

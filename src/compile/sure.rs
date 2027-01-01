@@ -4,11 +4,11 @@
 //! given, and what a `LET` defines, only where that is used. `tests/checks/ScopeSure.tla` holds the forms to TLC's answers.
 //! What isn't known to be evaluated is left out: it then counts as what TLC may get by without.
 
-use super::{Compiler, Out, Read, mentions, symbol};
+use super::{Compiler, Global, Out, Read, mentions, symbol};
 use crate::ast::{Bound, BoundId, DefId, Expr, ExprId, List, Tree};
 use crate::lexer::Tok;
 use crate::modules::Builtin;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// An expression, by its context and tree.
 type Place = (usize, usize, ExprId);
@@ -34,7 +34,8 @@ struct Sure {
     args: Option<usize>,
 }
 
-/// Parameters with what they are given, or the definitions of a `LET`, and the number of those around.
+/// Parameters with what they are given, the definitions of a `LET`, or what a quantifier, a set or a function binds, and the
+/// number of those around.
 struct Names<'t> {
     all: Vec<(&'t str, Named)>,
     around: Option<usize>,
@@ -46,10 +47,12 @@ enum Named {
     Given(Place, usize),
     /// What a `LET` defines, with its context and tree.
     Def(usize, usize, DefId),
+    /// It is bound: no constant, and nothing more to look at.
+    Bound,
 }
 
 /// The most [`Names`] in one walk. Each call has its own, and a few operators that use each other twice make any number of
-/// calls. After that what is called is looked at without what it is given.
+/// calls. After that what has names of its own isn't looked at: they would be taken for others.
 const CALLED: usize = 256;
 
 /// What is still to look at, and the names and arguments there.
@@ -58,6 +61,8 @@ struct Walk<'t> {
     /// The first has none.
     names: Vec<Names<'t>>,
     args: Vec<Vec<(Place, usize)>>,
+    /// The names bound for a body, by that and the number of those around: the same each time that the walk comes to it.
+    bound: HashMap<(Place, usize), usize>,
 }
 
 impl<'t> Walk<'t> {
@@ -85,8 +90,23 @@ impl<'t> Walk<'t> {
     fn call(&mut self, params: Vec<&'t str>, body: Place, around: usize, from: Sure) {
         let Some(args) = from.args.map(|n| &self.args[n]).filter(|args| args.len() == params.len()) else { return };
         let all = params.into_iter().zip(args).map(|(name, &(at, names))| (name, Named::Given(at, names))).collect();
-        let names = self.add_names(all, around).unwrap_or(0);
+        let Some(names) = self.add_names(all, around) else { return };
         self.todo.push(Sure { at: body, names, used: from.used, args: None });
+    }
+
+    /// The body `from`, where the names of the bounds stand for what is bound.
+    fn bind(&mut self, t: &'t Tree, bounds: impl Iterator<Item = BoundId>, from: Sure) {
+        let known = self.bound.get(&(from.at, from.names)).copied();
+        let names = known.or_else(|| {
+            let vars = bounds.flat_map(|b| t.list(t[b].vars)).flat_map(|v| match t[v] {
+                Expr::Tuple(all) => t.list(all).collect(),
+                _ => vec![v],
+            });
+            self.add_names(vars.map(|v| (t.word(v), Named::Bound)).collect(), from.names)
+        });
+        let Some(names) = names else { return };
+        self.bound.insert((from.at, from.names), names);
+        self.todo.push(Sure { names, args: None, ..from });
     }
 
     /// What a definition says, where `from` names it.
@@ -106,11 +126,11 @@ impl<'t> Walk<'t> {
 
     /// A function over the bounds, whose body `body` is: it is worked out for what the function is applied to, or for all
     /// that it is over if that is written out.
-    fn function(&mut self, t: &Tree, bounds: List<BoundId>, body: Sure) {
+    fn function(&mut self, t: &'t Tree, bounds: List<BoundId>, body: Sure) {
         self.sets(t, t.list(bounds), body);
         match body.used {
-            Use::Applied => self.todo.push(Sure { used: Use::Value, args: None, ..body }),
-            Use::Whole if t.list(bounds).all(|b| has_some(t, t[b])) => self.todo.push(Sure { args: None, ..body }),
+            Use::Applied => self.bind(t, t.list(bounds), Sure { used: Use::Value, ..body }),
+            Use::Whole if t.list(bounds).all(|b| has_some(t, t[b])) => self.bind(t, t.list(bounds), body),
             Use::Whole | Use::Value => {}
         }
     }
@@ -123,10 +143,11 @@ impl<'t> Walk<'t> {
     }
 
     /// What binds names for `body`, which is evaluated at least once if there is something for each.
-    fn each(&mut self, t: &Tree, bounds: impl Iterator<Item = BoundId> + Clone, body: ExprId, from: Sure) {
+    fn each(&mut self, t: &'t Tree, bounds: impl Iterator<Item = BoundId> + Clone, body: ExprId, from: Sure) {
         self.sets(t, bounds.clone(), from);
         if bounds.clone().all(|b| has_some(t, t[b])) {
-            self.value(body, from);
+            let (ctx, tree, _) = from.at;
+            self.bind(t, bounds, Sure { at: (ctx, tree, body), used: Use::Value, ..from });
         }
     }
 
@@ -181,10 +202,13 @@ fn of_language(op: Tok) -> Option<usize> {
 }
 
 impl<'t> Compiler<'t> {
-    /// Whether working out `body`, a whole definition, is sure to take one of the constants in `none`.
-    pub(super) fn surely_takes(&mut self, body: Place, top: usize, none: &HashSet<(usize, u32)>) -> Out<bool> {
-        let first = Sure { at: body, names: 0, used: Use::Whole, args: None };
-        let mut walk = Walk { todo: vec![first], names: vec![Names { all: Vec::new(), around: None }], args: Vec::new() };
+    /// Whether working out `g`, which has no parameters, is sure to take one of the constants in `none`.
+    pub(super) fn surely_takes(&mut self, g: &Global, top: usize, none: &HashSet<(usize, u32)>) -> Out<bool> {
+        let t = self.tree(g.tree);
+        let names = vec![Names { all: Vec::new(), around: None }];
+        let mut walk = Walk { todo: Vec::new(), names, args: Vec::new(), bound: HashMap::new() };
+        let first = Sure { at: (g.ctx, g.tree, t[g.def].body), names: 0, used: Use::Whole, args: None };
+        walk.def(t, (g.ctx, g.tree, g.def), 0, first);
         let mut seen = HashSet::new();
         while let Some(it) = walk.todo.pop() {
             if seen.insert(it) && self.adds(it, top, none, &mut walk)? {
@@ -222,8 +246,9 @@ impl<'t> Compiler<'t> {
             }
             Expr::Let(parts, body) => {
                 let all = t.let_defs(parts).map(|d| (t.name(t[d].name), Named::Def(ctx, tree, d))).collect();
-                let names = walk.add_names(all, it.names).unwrap_or(it.names);
-                walk.todo.push(Sure { at: (ctx, tree, body), names, ..it });
+                if let Some(names) = walk.add_names(all, it.names) {
+                    walk.todo.push(Sure { at: (ctx, tree, body), names, ..it });
+                }
             }
             Expr::Label(_, a) => walk.part(a, it, it.used),
             Expr::Tuple(all) | Expr::SetEnum(all) => t.list(all).for_each(|a| walk.part(a, it, inside)),
@@ -295,6 +320,7 @@ impl<'t> Compiler<'t> {
                 walk.def(self.tree(tree), (ctx, tree, d), names, it);
                 return false;
             }
+            Some((Named::Bound, _)) => return false,
             None => {}
         }
         let (ctx, ..) = it.at;

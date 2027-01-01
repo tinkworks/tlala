@@ -93,11 +93,18 @@ fn a_constant_without_a_value_that_may_not_be_taken_is_refused() {
         "[<<1, c>> EXCEPT ![3] = k]",
         // TLC leaves a function that uses itself as it is written.
         "<<c, LET f[i \\in {0, 1}] == <<k, IF i = 0 THEN 0 ELSE f[i - 1]>> IN f>>",
+        // What is bound isn't the definition of that name after it.
+        "<<c, \\E i \\in {1} : i = 1>>\ni == k",
+        "<<c, {<<i, j>> \\in {<<1, 2>>} : j = 2}>>\nj == k",
+        "<<c, [i \\in {1} |-> i]>>\ni == k",
     ];
+    // The definition is a function itself, over nothing with the config's `c`, or uses itself.
+    let functions = ["D[i \\in 1..7 - c] == k + i", "D[i \\in 0..c] == IF i = k THEN 0 ELSE D[i + 1]"];
+    let all = forms.iter().map(|form| format!("D == {form}")).chain(functions.map(String::from));
     let spec = "---- MODULE T ----\nEXTENDS A\nVARIABLE x\nZ == INSTANCE C WITH c <- 5, k <- 2\nInit == x = 2\nNext == UNCHANGED x\n\
                 Show == Z!G = Z!G\n====\n";
-    for form in forms {
-        let b = format!("---- MODULE B ----\nEXTENDS Integers, Sequences, A\nCONSTANT k\nSnd(a, b) == b\nD == {form}\n====\n");
+    for form in all {
+        let b = format!("---- MODULE B ----\nEXTENDS Integers, Sequences, A\nCONSTANT k\nSnd(a, b) == b\n{form}\n====\n");
         let more =
             [("A", "---- MODULE A ----\nCONSTANT c\n====\n"), ("B", b.as_str()), ("C", "---- MODULE C ----\nEXTENDS B\nG == D\n====\n")];
         let out = check_texts("may-not-take", spec, "INIT Init\nNEXT Next\nINVARIANT Show\nCONSTANT c = 7\n", &more);

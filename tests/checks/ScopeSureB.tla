@@ -44,4 +44,5 @@ D36 == <<c, With(LAMBDA a, b : b, 1, k)>>
 D37 == With(Append, <<k>>, c)
 D38 == <<c, Of>>
 D39 == <<c, Of[1]>>
+D40[i \in {1}] == <<k, c>>
 ====
