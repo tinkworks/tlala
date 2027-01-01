@@ -525,6 +525,9 @@ name = "proofs"
 name = "Dep"
 ```
 
+For a dotted name the place is the directory that the name starts from: for `import Proofs.Dep` in `Proofs/Main.lean`, the one that
+has `Proofs/`, with `name = "Proofs"` for the library.
+
 Or compile `Dep.lean` yourself, again after each change, and name the directory in `LEAN_PATH`: a `Dep.olean` that is older than its
 source is taken as it is, and the answer is about that one.
 
