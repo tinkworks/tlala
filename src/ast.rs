@@ -43,7 +43,7 @@ pub(crate) trait Item: Sized {
 macro_rules! tables {
     ($($id:ident $item:ident $table:ident $what:literal)*) => { $(
         #[doc = concat!("The number of ", $what, " in its [`Tree`].")]
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub(crate) struct $id(NonZeroU32);
 
         impl Id for $id {
@@ -475,6 +475,8 @@ pub(crate) struct Module {
     pub(crate) name: Span,
     pub(crate) extends: Vec<Span>,
     pub(crate) units: Vec<Unit>,
+    /// Where the `====` that ends it starts.
+    pub(crate) end: u32,
 }
 
 pub(crate) enum Unit {
