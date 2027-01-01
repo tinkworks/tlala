@@ -1569,11 +1569,15 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             "T.tla:9:26: the module `N` of line 6 is inside this one",
         ),
         (
-            "nested-found",
-            SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nJ == INSTANCE N\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
+            "through-another",
+            SPEC.replace(
+                "OK ==",
+                "---- MODULE N ----\nCONSTANT D\nRECURSIVE R(_), S(_)\nR(n) == IF n = 0 THEN D ELSE S(n - 1)\n\
+                 S(n) == IF n = 0 THEN D ELSE R(n - 1)\n====\nP(D) == INSTANCE N\nOK == P(x)!R(2) = x /\\",
+            ),
             CONFIG,
             5,
-            "an instance in a LET of a module within this one",
+            "the recursive `R` of an instance in a LET can't be checked yet",
         ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
