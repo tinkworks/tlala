@@ -472,13 +472,62 @@ type Take<'a> = dyn FnMut(&mut Worker, &Next) -> Out<()> + 'a;
 /// A place, and where its value was the last time.
 struct Spot {
     place: Place,
-    dom: Val,
-    at: u32,
+    outer: Slot,
+    /// In the value there, for [`Part::In`].
+    inner: Slot,
     /// The variable's value the last time.
     whole: Val,
     /// The state it was read in last, and what it was.
     stamp: u32,
     val: Val,
+}
+
+/// Where an argument was in a function's domain the last time.
+struct Slot {
+    dom: Val,
+    at: u32,
+}
+
+impl Spot {
+    /// What is at `f[x][y]`. On its own, as most places are read without it.
+    #[inline(never)]
+    fn within(&mut self, vals: &Values, f: Val, x: Val, y: Val) -> Val {
+        match self.outer.at(vals, f, x) {
+            ABSENT => ABSENT,
+            f => self.inner.at(vals, f, y),
+        }
+    }
+}
+
+impl Slot {
+    const NEW: Self = Self { dom: UNSET, at: 0 };
+
+    /// What [`read`] has for `f[x]`.
+    #[inline]
+    fn at(&mut self, vals: &Values, f: Val, x: Val) -> Val {
+        match vals.data(f) {
+            // A function's domain is nearly always the one it had.
+            Some(Data::Fun(d, v)) if *d == self.dom => v[self.at as usize],
+            Some(Data::Seq(v)) if x.is_small() => v.get((x.0 as usize >> 1).wrapping_sub(1)).copied().unwrap_or(ABSENT),
+            _ => self.find(vals, f, x),
+        }
+    }
+
+    fn find(&mut self, vals: &Values, f: Val, x: Val) -> Val {
+        if let Some(Data::Fun(d, v)) = vals.data(f)
+            && let Some(names) = vals.as_set(*d)
+        {
+            if let Some(i) = vals.find(names, x) {
+                (self.dom, self.at) = (*d, small(i));
+                return v[i];
+            }
+            // `read` would have it be an error first, and write out the message.
+            if vals.as_sym(x).is_none() {
+                return ABSENT;
+            }
+        }
+        read(vals, f, Part::At(x))
+    }
 }
 
 /// Numbers by a pair of numbers.
@@ -917,18 +966,12 @@ impl Memory {
         s.whole = whole;
         s.val = match s.place.part {
             Part::Whole => whole,
-            // A function's domain is nearly always the one it had.
+            // Most often it is this, so it is here too.
             Part::At(x) => match vals.data(whole) {
-                Some(Data::Fun(d, v)) if *d == s.dom => v[s.at as usize],
-                Some(Data::Fun(d, v)) => match vals.as_set(*d).and_then(|names| vals.find(names, x)) {
-                    Some(i) => {
-                        (s.dom, s.at) = (*d, small(i));
-                        v[i]
-                    }
-                    None => ABSENT,
-                },
-                _ => read(vals, whole, s.place.part),
+                Some(Data::Fun(d, v)) if *d == s.outer.dom => v[s.outer.at as usize],
+                _ => s.outer.at(vals, whole, x),
             },
+            Part::In(x, y) => s.within(vals, whole, x, y),
             Part::Unchanged => Val::bool(w.state[s.place.var as usize] == whole),
             part => read(vals, whole, part),
         };
@@ -978,7 +1021,7 @@ impl Memory {
     fn note_way(&mut self, w: &Worker) {
         for &(place, v) in &w.notes.reads {
             let spot = self.spots.iter().position(|s| s.place == place).unwrap_or_else(|| {
-                self.spots.push(Spot { place, dom: UNSET, at: 0, whole: UNSET, stamp: 0, val: UNSET });
+                self.spots.push(Spot { place, outer: Slot::NEW, inner: Slot::NEW, whole: UNSET, stamp: 0, val: UNSET });
                 self.spots.len() - 1
             });
             self.way.push((small(spot), v));
@@ -2127,6 +2170,46 @@ pub(crate) mod tests {
         failed: usize,
         /// Pieces and wholes that were looked up again after a rest.
         again: usize,
+    }
+
+    /// A place is read as [`read`] has it, whatever function was there the last time.
+    #[test]
+    fn a_spot_is_what_is_read_there() {
+        let vals = Values::new();
+        let ints = [-1, 0, 1, 2, 3, 4, i32::MAX].map(|n| vals.int(n));
+        let names = ["a", "b", "c"].map(|s| vals.str(s));
+        let range = vals.sym(&crate::value::Sym::Range(1, 2));
+        let ab = vals.sorted_set(&names[..2]);
+        let set = vals.set(&mut vec![ints[2], ints[3]]).expect("a set");
+        let record = vals.fun(ab, &[ints[3], ints[4]]);
+        let other = vals.fun_of(&[(names[0], ints[5]), (names[2], ints[6])]).expect("a function");
+        let one = vals.sorted_set(&ints[4..5]);
+        let of_sets = vals.fun_of(&[(set, ints[1]), (one, ints[2])]).expect("a function");
+        let all = vals.seq(&[record, other, ints[2], of_sets]);
+        let nested = vals.fun(ab, &[all, record]);
+        let functions = [record, other, of_sets, all, nested, vals.seq(&[]), set, ab, range, ints[2], names[0], TRUE, record];
+        let args: Vec<Val> = ints.into_iter().chain(names).chain([set, one, ab, range, TRUE, all]).collect();
+        let mut found = 0;
+        for &x in &args {
+            for &y in &args {
+                let mut nested_in = Spot {
+                    place: Place { var: 0, next: false, part: Part::In(x, y) },
+                    outer: Slot::NEW,
+                    inner: Slot::NEW,
+                    whole: UNSET,
+                    stamp: 0,
+                    val: UNSET,
+                };
+                let mut slot = Slot::NEW;
+                for f in functions.into_iter().chain(functions) {
+                    assert_eq!(slot.at(&vals, f, x), read(&vals, f, Part::At(x)), "{}[{}]", vals.show(f), vals.show(x));
+                    let is = nested_in.within(&vals, f, x, y);
+                    assert_eq!(is, read(&vals, f, Part::In(x, y)), "{}[{}][{}]", vals.show(f), vals.show(x), vals.show(y));
+                    found += usize::from(is != ABSENT);
+                }
+            }
+        }
+        assert!(found > 20, "only {found} were there");
     }
 
     pub(crate) fn load(spec: &File, cfg: &File) -> Program {

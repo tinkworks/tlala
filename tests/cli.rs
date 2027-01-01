@@ -619,6 +619,10 @@ fn a_command_line_that_is_not_sure_gets_no_suggestion() {
         ("check -recover states Up.tla", "what a check of tlala's wrote"),
         ("check -simulate num=5 -continue Up.tla", "cannot be used with"),
         ("check -config Up.tla", "`--config FILE`"),
+        ("check -config Other -deadlock Up.tla", "here there is `--config FILE`"),
+        ("check -deadlock Up.cfg", "here it is `--no-deadlock`"),
+        ("check -deadlock Up.TLA", "here it is `--no-deadlock`"),
+        ("check -deadlock Other", "here it is `--no-deadlock`"),
         ("check -maxSetSize 5 -deadlock Up.tla", "tlala has no option `-maxSetSize`"),
     ] {
         let args: Vec<&str> = args.split(' ').collect();
@@ -664,7 +668,7 @@ fn what_is_suggested_for_a_config_is_right() {
     let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAINT Few\nCONSTANT Max = 3\n{begin}{rest}"));
     assert_eq!(exit, Some(0), "{said}");
     let (_, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN\nCONSTANT Max = 3\n{begin}{rest}"));
-    assert!(said.ends_with("line 2 names `CONSTRAIN`, which the spec doesn't define\n"), "{said}");
+    assert!(said.contains("line 2 names `CONSTRAIN`, which the spec doesn't define\n") && !said.contains("did you mean"), "{said}");
     let (exit, said) = run(&format!("INIT x = 0\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
     assert!(exit == Some(1) && said.contains("`INIT` takes the name of a definition, and no expression"), "{said}");
     let (exit, said) = run(&format!("INIT Init\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
@@ -771,4 +775,237 @@ fn symbols_that_are_not_ascii_are_errors_and_no_panic() {
             assert!(exit == Some(2) && said.contains("error: "), "{args:?}: {exit:?} {said}");
         }
     }
+}
+
+/// What a config names and the spec doesn't have, or the other way round, keeps its words and its exit code, and the line after
+/// them says what to do. Done as it says, the error is gone.
+#[test]
+fn what_is_suggested_for_names_is_right() {
+    let rest = "CONSTANTS Max = 3 Step = 1 Op <- Id\n";
+    for (test, wrong, says, help, right) in [
+        (
+            "invariant",
+            format!("SPECIFICATION Spec\nINVARIANT TypeOk\n{rest}"),
+            "names `TypeOk`, which the spec doesn't define\n",
+            "help: did you mean `TypeOK`? The check then uses `TypeOK`, not `TypeOk`.\n",
+            format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{rest}"),
+        ),
+        (
+            "constants",
+            "SPECIFICATION Spec\n".to_owned(),
+            "no value\n",
+            "help: give a value to `Max`, `Step`, `Op` in Up.cfg, such as `CONSTANT Max = 3`, or `CONSTANT Max = {a, b}` if it is a set\n",
+            "SPECIFICATION Spec\nCONSTANT Max = 3\nStep = 1\nOp <- Id\n".to_owned(),
+        ),
+        (
+            "operator",
+            "SPECIFICATION Spec\nCONSTANTS Max = 3 Step = 1\n".to_owned(),
+            "no value\n",
+            "help: give a value to `Op` in Up.cfg, such as `CONSTANT Op <- MyOp`, where the spec defines `MyOp(a)`\n",
+            format!("SPECIFICATION Spec\n{rest}"),
+        ),
+        (
+            "misspelled",
+            "SPECIFICATION Spec\nCONSTANTS Max = 3\nStpe = 1\nOp <- Id\n".to_owned(),
+            "no value\n",
+            "help: did you mean `Step` where line 3 of Up.cfg has `Stpe`?\n",
+            "SPECIFICATION Spec\nCONSTANTS Max = 3\nStep = 1\nOp <- Id\n".to_owned(),
+        ),
+    ] {
+        let (exit, said) = newcomer(&format!("names-{test}"), UP, Some(&wrong), &["check", "Up.tla", "--no-deadlock"]);
+        assert!(exit == Some(5) && said.contains(says) && said.contains(help), "{test}: {exit:?} {said}");
+        let (exit, said) = newcomer(&format!("names-{test}"), UP, Some(&right), &["check", "Up.tla", "--no-deadlock"]);
+        assert!(exit == Some(0) && !said.contains("help: "), "{test}: {exit:?} {said}");
+    }
+    // What a translation would define isn't misspelled.
+    let algorithm = "---- MODULE Up ----\n(* --algorithm up\nvariables x = 0;\nbegin A: x := 1;\nend algorithm; *)\nSpac == 1\n====\n";
+    let (exit, said) = newcomer("names-pluscal", algorithm, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+    assert!(exit == Some(5) && !said.contains("help: "), "{exit:?} {said}");
+}
+
+/// For a file or a module that isn't there, the one that may have been meant is named, if there is one.
+#[test]
+fn what_is_suggested_for_files_is_right() {
+    let good = format!("SPECIFICATION Spec\n{GIVEN}");
+    let after = ["check", "Up.tla", "--config", "Up.cfg"];
+    for (test, args, says, help) in [
+        ("other", &["check", "Up.tla", "--config", "Upp.cfg"][..], "Upp.cfg: there is no such file\n", "did you mean `Up.cfg`?"),
+        ("spec", &["check", "Upp.tla", "--config", "Up.cfg"], "Upp.tla: there is no such file\n", "did you mean `Up.tla`?"),
+        ("ending", &["check", "Up"], "Up: there is no such file\n", "did you mean `Up.tla`?"),
+        ("none", &["check", "Else.tla"], "Else.tla: there is no such file\n", ""),
+    ] {
+        let (exit, said) = newcomer(&format!("files-{test}"), UP, Some(&good), args);
+        let wanted = if help.is_empty() { says.to_owned() } else { format!("{says}help: {help}\n") };
+        assert_eq!((exit, said), (Some(3), wanted), "{test}");
+    }
+    assert_eq!(newcomer("files-right", UP, Some(&good), &after).0, Some(11));
+    for (module, help) in [
+        ("SequencesX", "help: did you mean `Sequences`?\n"),
+        (
+            "FiniteSetsExt",
+            "help: get the CommunityModules with `git clone https://github.com/tlaplus/CommunityModules`, and add `--library CommunityModules/modules`\n",
+        ),
+        ("Nothing", "has no module `Nothing`\n"),
+    ] {
+        let (exit, said) = newcomer(module, &UP.replace("Naturals", module), Some(&good), &["check", "Up.tla"]);
+        assert!(exit == Some(4) && said.contains(&format!("there is no `{module}.tla`")) && said.contains(help), "{exit:?} {said}");
+        assert_eq!(said.contains("help: "), module != "Nothing", "{said}");
+    }
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-configs");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("Up.tla"), UP).expect("write the spec");
+    std::fs::write(dir.join("Up.small.cfg"), &good).expect("write the config");
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check", "Up.tla"]).current_dir(&dir).output().expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(3) && said.ends_with("help: name one with `--config`: `Up.small.cfg`\n"), "{said}");
+}
+
+/// Where it can't be told which one is meant, or another would be checked in its place, none is suggested.
+#[test]
+fn a_name_that_is_not_sure_gets_no_suggestion() {
+    let spec = UP.replace("Id(a)", "Safe1 == x < 9\nAllSafe == x < 9\nLock == x < 9\nRock == x < 9\nId(a)");
+    for (test, lines) in [
+        ("digit", "INVARIANT Safe2"),
+        ("two", "INVARIANT Sock"),
+        ("named", "INVARIANTS AllSafe AllSave"),
+        ("symbols", "INVARIANT Ünsäfe≤"),
+        ("arguments", "INVARIANT Idd"),
+    ] {
+        let config = format!("SPECIFICATION Spec\n{GIVEN}{lines}\n");
+        let (exit, said) = newcomer(&format!("sure-{test}"), &spec, Some(&config), &["check", "Up.tla"]);
+        assert!(matches!(exit, Some(1 | 5)) && !said.contains("did you mean"), "{test}: {exit:?} {said}");
+    }
+    // Two names in the config for one constant, and the config of another spec.
+    let (_, said) =
+        newcomer("sure-constants", UP, Some("SPECIFICATION Spec\nCONSTANTS Max = 3 Stepp = 1 Steep = 2\n"), &["check", "Up.tla"]);
+    assert!(said.contains("give a value to `Step`, `Op`") && !said.contains("did you mean"), "{said}");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-others");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    for (file, text) in
+        [("Upper.tla", UP), ("Uppers.tla", UP), ("Upper.cfg", ""), ("Uppers.x.cfg", ""), ("Upper_two.tla", UP), ("Upper_two.cfg", "")]
+    {
+        std::fs::write(dir.join(file), text).expect("write a file");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check", "Uppers.tla", "--config", "Uppe.cfg"]).current_dir(&dir).output();
+    let said = String::from_utf8_lossy(&out.expect("run tlala").stderr).into_owned();
+    std::fs::remove_file(dir.join("Upper.cfg")).expect("remove the config");
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check", "Upper.tla"]).current_dir(&dir).output();
+    let other = String::from_utf8_lossy(&out.expect("run tlala").stderr).into_owned();
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    assert!(said.ends_with("Uppe.cfg: there is no such file\n"), "{said}");
+    assert!(other.contains("there is no such file") && !other.contains("help: "), "{other}");
+}
+
+/// Only a check that is misspelled by a slip gets a name, and one that is sure to be usable in its place: never another check, and
+/// nothing that could make a run pass that fails without it.
+#[test]
+fn what_is_suggested_fits_the_key() {
+    let spec = UP.replace(
+        "Id(a)",
+        "Forward == x' = x\nBounds == 3\nLiveness == <>(x = 3)\nBase == INSTANCE Naturals\nInvB == x < 9\nSafe == x < 9\nDeadlock == x < 9\n\
+         Count == x + 1\nFixed == 1 < 2\nWaiting == x < 9\nSmall == x < 2\nFair == WF_x(Next)\nLOCAL INSTANCE FiniteSets\nId(a)",
+    );
+    let run = |config: &str| newcomer("fits", &spec, Some(&format!("{GIVEN}CHECK_DEADLOCK FALSE\n{config}\n")), &["check", "Up.tla"]);
+    for (key, wrong, right) in [
+        ("INVARIANT", "TyypeOK", "TypeOK"),
+        ("INVARIANT", "typeok", "TypeOK"),
+        ("PROPERTY", "Livness", "Liveness"),
+        ("PROPERTY", "Livenes", "Liveness"),
+    ] {
+        let (exit, said) = run(&format!("SPECIFICATION Spec\n{key} {wrong}"));
+        let help = format!("help: did you mean `{right}`? The check then uses `{right}`, not `{wrong}`.\n");
+        assert!(exit == Some(5) && said.ends_with(&format!("names `{wrong}`, which the spec doesn't define\n{help}")), "{key}: {said}");
+        let (exit, said) = run(&format!("SPECIFICATION Spec\n{key} {right}"));
+        assert!(matches!(exit, Some(0 | 13)) && !said.contains("help: "), "{key}: {exit:?} {said}");
+    }
+    let spec = "SPECIFICATION Spec\n";
+    let init = "INIT Init\nNEXT Next\n";
+    for config in [
+        // Another level, no TRUE or FALSE, an instance.
+        format!("{spec}INVARIANT Forwadr"),
+        format!("{spec}INVARIANT Boundss"),
+        format!("{spec}INVARIANT Livenses"),
+        format!("{spec}INVARIANT Bsae"),
+        format!("{spec}INVARIANT Conut"),
+        format!("{spec}INVARIANT Fixde"),
+        format!("{spec}PROPERTY TyypeOK"),
+        // Names that aren't this one misspelled.
+        format!("{spec}INVARIANT InvA"),
+        format!("{spec}INVARIANT Unsafe"),
+        format!("{spec}INVARIANT NoDeadlock"),
+        format!("{spec}INVARIANT Writing"),
+        format!("{spec}INVARIANT Other"),
+        // One that the config has already, and what it makes something else of.
+        format!("{init}INVARIANT Inti"),
+        format!("{spec}INVARIANTS TypeOK TyypeOK"),
+        format!("{spec}INVARIANT TyypeOK\nCONSTANT TypeOK <- Count"),
+        // These say what is looked at: another one could make a run pass that fails.
+        format!("{spec}INVARIANT Small\nCONSTRAINT StateLimit"),
+        format!("{spec}INVARIANT Small\nCONSTRAINT Inti"),
+        format!("{spec}ACTION_CONSTRAINT Nxet"),
+        "SPECIFICATION LiveSpec".to_owned(),
+        "SPECIFICATION Fiar".to_owned(),
+        "SPECIFICATION Spce".to_owned(),
+        "INIT Smalll\nNEXT Next".to_owned(),
+        "INIT Init\nNEXT Nxet".to_owned(),
+        format!("{spec}SYMMETRY Boundss"),
+        format!("{spec}VIEW Conut"),
+    ] {
+        let (exit, said) = run(&config);
+        assert!(exit == Some(5) && said.ends_with("which the spec doesn't define\n"), "{config}: {exit:?} {said}");
+    }
+}
+
+/// A constant that is a set has an example too, and what a config can't give, or what isn't misspelled, has none.
+#[test]
+fn what_is_suggested_for_constants_is_right() {
+    let sets = "---- MODULE Up ----\nCONSTANT Proc\nVARIABLE x\nInit == x \\in Proc\nNext == \\A p \\in Proc : x' = x\n====\n";
+    let behavior = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+    let (exit, said) = newcomer("constants-set", sets, Some(behavior), &["check", "Up.tla"]);
+    let set = "CONSTANT Proc = {a, b}";
+    assert!(exit == Some(5) && said.contains(&format!("such as `CONSTANT Proc = 3`, or `{set}` if it is a set\n")), "{said}");
+    let (exit, said) = newcomer("constants-set", sets, Some(&format!("{behavior}{set}\n")), &["check", "Up.tla"]);
+    assert_eq!(exit, Some(0), "{said}");
+
+    let symbol = sets.replace("CONSTANT Proc", "CONSTANTS Proc, _++_").replace("x' = x", "x' = x ++ x");
+    let (exit, said) = newcomer("constants-symbol", &symbol, Some(&format!("{behavior}{set}\n")), &["check", "Up.tla"]);
+    assert!(exit == Some(5) && said.contains("no value\n") && !said.contains("help: "), "{exit:?} {said}");
+
+    let naturals =
+        sets.replace("CONSTANT Proc", "EXTENDS Naturals\nCONSTANT Mat").replace("Proc", "{1}").replace("====", "My == {1}\n====");
+    let (exit, said) = newcomer("constants-nat", &naturals, Some(&format!("{behavior}CONSTANT Nat <- My\n")), &["check", "Up.tla"]);
+    assert!(exit == Some(5) && said.contains("help: give a value to `Mat` in Up.cfg") && !said.contains("did you mean"), "{said}");
+}
+
+/// A file is named as it has to be given from the folder that the command was run in, and is there.
+#[test]
+fn what_is_suggested_has_its_folder() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-folder");
+    std::fs::create_dir_all(dir.join("specs")).expect("make the test directory");
+    std::fs::write(dir.join("specs/Up.tla"), UP).expect("write the spec");
+    let good = format!("SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n{GIVEN}");
+    std::fs::write(dir.join("specs/Up.small.cfg"), good).expect("write the config");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).current_dir(&dir).output().expect("run tlala");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (exit, said) = run(&["check", "specs/Up.tla"]);
+    assert!(exit == Some(3) && said.ends_with("help: name one with `--config`: `specs/Up.small.cfg`\n"), "{said}");
+    for config in ["specs/Up.small", "specs/Up.smalll.cfg"] {
+        let (exit, said) = run(&["check", "specs/Up.tla", "--config", config]);
+        assert!(exit == Some(3) && said.ends_with("help: did you mean `specs/Up.small.cfg`?\n"), "{config}: {said}");
+    }
+    let (exit, said) = run(&["check", "specs/Up.tla", "-config", "Up.small"]);
+    let missing = "error: `-config Up.small` is an option of TLC's: here there is `--config FILE`, and there is no `Up.small.cfg`\n";
+    assert!(exit == Some(2) && said.starts_with(missing), "{said}");
+    assert_eq!(run(&["check", "specs/Up.tla", "--config", "specs/Up.small.cfg"]), (Some(0), String::new()));
+    let (exit, said) = run(&["check", "specs/Upp.tla"]);
+    assert!(exit == Some(3) && !said.contains("`Up.tla`"), "{said}");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+
+    // It needs a module that the CommunityModules don't have.
+    let (exit, said) = newcomer("shiviz", &UP.replace("Naturals", "Naturals, ShiViz"), Some(GIVEN), &["check", "Up.tla"]);
+    assert!(exit == Some(4) && !said.contains("help: "), "{said}");
 }

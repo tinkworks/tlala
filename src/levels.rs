@@ -23,9 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 const CONSTANT: u8 = 0;
-const STATE: u8 = 1;
+pub(crate) const STATE: u8 = 1;
 const STEP: u8 = 2;
-const TEMPORAL: u8 = 3;
+pub(crate) const TEMPORAL: u8 = 3;
 /// What is nested deeper isn't looked at.
 const DEEPEST: usize = 10_000;
 
@@ -244,6 +244,23 @@ const STANDARD: &[(&str, &str)] = &[
 
 /// Checks every module.
 pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out<()> {
+    checked(sources, by_name, |_| ())
+}
+
+/// The names that the spec has in the end, its own and those of other modules, and the level of each that is an operator without
+/// arguments. Of an operator of a module that is known only by name nothing is said.
+pub(crate) fn names(sources: &[Source], by_name: &HashMap<String, usize>) -> Out<Vec<(String, Option<u8>)>> {
+    checked(sources, by_name, |c| {
+        let has = &c.modules[&(0, c.trees[0].main_module().number().get())];
+        let defined = has.names.iter().map(|(name, s)| {
+            let level = if let Symbol::Op(op) = &c.symbols[*s as usize] { op.params.is_empty().then_some(op.body.level) } else { None };
+            (name.to_string(), level)
+        });
+        defined.chain(has.declared.iter().map(|d| (d.0.to_string(), None))).collect()
+    })
+}
+
+fn checked<T>(sources: &[Source], by_name: &HashMap<String, usize>, then: impl FnOnce(&Checker<'_>) -> T) -> Out<T> {
     let known: Vec<(&str, Tree)> = STANDARD
         .iter()
         .map(|&(name, text)| {
@@ -284,7 +301,8 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         loaded: HashSet::new(),
     };
     c.loaded = c.loaded();
-    (0..sources.len()).try_for_each(|i| c.file(i, 0).map(drop))
+    (0..sources.len()).try_for_each(|i| c.file(i, 0).map(drop))?;
+    Ok(then(&c))
 }
 
 type Names = HashMap<Rc<str>, Sym>;
