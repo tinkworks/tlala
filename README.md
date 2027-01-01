@@ -82,7 +82,8 @@ a variable in it, but for a plain number or string, as TLC does; with a temporal
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
 in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
 `\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; an argument with primes that a recursive operator gives to an operator with an `ENABLED` that it was given too, or one like `x'` that an `ENABLED` in it compares (`ENABLED (v = 5)`), which TLC checks; one of an
-instance with arguments, or in a `LET`, as a step inside itself, or where it passes itself on in its own body; and a
+instance with arguments, or in a `LET`, as a step inside itself, where it passes itself on in its own body, or where it uses itself only through another
+definition; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` checks the [translation](#pluscal) of a PlusCal algorithm, and warns if there is none, or if it isn't the algorithm's, as one of
 the two has changed. One that `pcal.trans` wrote is fine too: what it says is compared, not the text or its checksums. TLC warns of a change by
@@ -168,8 +169,6 @@ Refused by name, as TLC's answer there isn't what the spec says:
   is refused, and giving it to an instance: `WITH N <- B`, or as the constant of that name. `I!B` is what the line for `B` says.
   Where `B` is only a number or a string, both are what `B = [N]5` says; with `B <- [N]C` TLC fails, and using `A` is an error.
 - A constant or variable that two extended modules both declare: only one of them has a value in TLC.
-- `INSTANCE` in a `LET` of a module that is written inside this one. SANY refuses it too, unless a unit of this module is an
-  `INSTANCE` of that one as well: TLC takes that.
 
 Of lines `[M]` and `[N]` about one definition that both modules have, `<-` counts before `=`, and then the line for the module that TLC
 goes through last: one that extends or instances the other, or else the later in the order in which they are named.
@@ -193,7 +192,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 678 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 682 small
 configs in `tests/checks`, which of 233 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
@@ -381,12 +380,13 @@ tlala check Spec.tla --recover states --checkpoint 30                    # goes 
 Without these options nothing is written, and the states stay in memory. The answer is the same with them. States on disk are compared whole too, so
 none is taken for another, where TLC compares fingerprints there as well. A checkpoint replaces the last one only once it is on disk whole, so a check can be killed at any time.
 
-- `--memory` is for the states, the initial ones too, which are worked out twice for it. The values that they are made of stay in memory, each once, and so does the index of the
+- `--memory` is for the states, the initial ones too, which are worked out twice for it, unless `Init` uses what is random, the time or `TLCGet`: then they are all in memory until they are checked. The values that they are made of stay in memory, each once, and so does the index of the
   rows of values that states share: 13 to 26 bytes for each row, which `--memory` counts but can't free. With a temporal property the steps between the states stay too: 4 bytes for
   each and 8 for each state, and more while the property is checked.
 - The first checkpoint comes once all initial states are found.
 - There are 2,147,483,648 (2^31) numbers for states, and as many for the rows that they are made of, with these options or without. Once either are given out the check ends with
   an error that says so, and exit code 5. Threads take numbers for states 8 to 256 at a time and may leave some unused, so it can end a little before there are that many.
+- There are 2,147,467,264 (2^31 - 2^14) numbers for values other than small integers. Once they are given out the check ends at once with an error that says so, and exit code 5. The last checkpoint is still there.
 - Go on with the same spec, modules, config, `--no-deadlock` and version of tlala: with any other the exit code is 18. A folder that has a checkpoint
   isn't written over, two checks can't use one folder at once, and a folder that has a file with the name of one of a check's, as `values`, but no `lock` isn't used (exit code 2).
 - If the disk is full the exit code is 3, and the last checkpoint is still there.

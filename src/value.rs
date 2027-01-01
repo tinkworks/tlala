@@ -12,8 +12,8 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
 
 /// What went wrong while a spec was evaluated, and where: the module's number and the byte in its text.
 #[derive(Debug, Clone)]
@@ -274,9 +274,23 @@ impl Values {
         static IDS: AtomicU32 = AtomicU32::new(1);
         let values = Self { items: Items::new(), index: Index::new(), id: IDS.fetch_add(1, Relaxed) };
         for data in [Data::Bool(false), Data::Bool(true), Data::Seq([].into()), Data::Set([].into())] {
-            values.items.push(data);
+            values.add(data);
         }
         values
+    }
+
+    fn add(&self, data: Data) -> u32 {
+        self.items.push(data).unwrap_or_else(|| self.out_of_numbers())
+    }
+
+    /// Ends the process with an error: nothing can be said of the spec without the value, and it may be wanted anywhere.
+    #[cold]
+    fn out_of_numbers(&self) -> ! {
+        static ONCE: Mutex<()> = Mutex::new(());
+        // Of the threads that come here one says so, and the others wait for the end.
+        let _said = ONCE.lock();
+        println!("Error: there are too many values: tlala has {} numbers for them", crate::check::grouped(self.items.most.into()));
+        std::process::exit(crate::EVALUATION.into())
     }
 
     /// How many values there are that have a number.
@@ -293,7 +307,7 @@ impl Values {
     /// adding any.
     pub(crate) fn restore(&self, data: Data) {
         let hash = Key::of(&data).map(|key| key.hash());
-        let n = self.items.push(data);
+        let n = self.add(data);
         if let Some(Err(gap)) = hash.map(|hash| self.index.find_or_add(hash, |_| false)) {
             gap.fill(n);
         }
@@ -310,7 +324,7 @@ impl Values {
             }
             let n = match self.index.find_or_add(hash, |n| key.is(self.items.get(n))) {
                 Ok(n) => n,
-                Err(gap) => gap.fill(self.items.push(key.data())),
+                Err(gap) => gap.fill(self.add(key.data())),
             };
             near.set((self.id, n));
             Val(n << 1)
@@ -1388,6 +1402,32 @@ pub(crate) fn each_subset(of: &[Val], f: &mut dyn FnMut(&[Val]) -> Out<bool>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a number for the next value the process ends with an error and its code, whichever thread comes there: the test
+    /// runs itself once more for that.
+    #[test]
+    fn a_value_without_a_number_ends_the_check() {
+        const AGAIN: &str = "TLALA_TEST_OUT_OF_VALUES";
+        if std::env::var_os(AGAIN).is_some() {
+            let mut vals = Values::new();
+            vals.items.most = 5000;
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| (0..10_000).for_each(|n| _ = vals.seq(&[vals.int(n)])));
+                }
+            });
+            return;
+        }
+        let name = "value::tests::a_value_without_a_number_ends_the_check";
+        let run = std::process::Command::new(std::env::current_exe().expect("the path of the tests"))
+            .args(["--exact", name, "--nocapture"])
+            .env(AGAIN, "1")
+            .output()
+            .expect("run the test again");
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(run.status.code(), Some(crate::EVALUATION.into()), "{said}{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(said.matches("Error: there are too many values: tlala has 5,000 numbers for them").count(), 1, "{said}");
+    }
 
     /// Each kind of set has as many elements as when it is listed, and any of them may be chosen, listed or not.
     #[test]
