@@ -2492,6 +2492,14 @@ fn an_operator_constant_given_to_an_instance_is_found_where_it_is_used() {
     ];
     let t = spec("Con, Hs, Naturals", &format!("{gives}\n{n}J == INSTANCE N WITH k <- 4"), "<<J!Got, x>>");
     run("lambda-nested", cfg, t, &more, Ok("<<<<<<3, 5>>, 4>>, 2>>"));
+    // An instance that leaves it alone has nothing else for what a definition reads that the config replaces too.
+    let more = [
+        ("Ch", "CONSTANT H(_)\nFoo == 1".to_owned()),
+        ("Lib", "EXTENDS Ch\nOne == <<H(1), Foo>>".to_owned()),
+        ("N", "Val == 7".to_owned()),
+    ];
+    let t = spec("Ch", "HDef(a) == <<a>>\nJ == INSTANCE N\nFooDef == J!Val\nI == INSTANCE Lib", "<<I!One, x>>");
+    run("operator-left-alone", "CONSTANT H <- HDef\nCONSTANT Foo <- FooDef", t, &more, Ok("<<<<<<1>>, 7>>, 2>>"));
 }
 
 /// What TLC 1.7.4 prints for each of these, or a refusal where tlala can't have that (#259, #262).

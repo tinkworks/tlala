@@ -1285,7 +1285,7 @@ impl<'t> Compiler<'t> {
     /// Whether what an instance has for a constant or a variable is what the spec's module has.
     fn is_same(&self, name: &str, bind: &Bind<'t>) -> bool {
         let Some(root) = self.ctxs[0].get(name).and_then(|n| self.standing(&n.bind)) else { return false };
-        stand_for_same(bind, &root)
+        self.standing(bind).is_some_and(|bind| stand_for_same(&bind, &root))
     }
 
     /// Notes that the instance has something else in place of a constant or a variable of the spec's module.
