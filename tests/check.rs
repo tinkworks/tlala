@@ -747,6 +747,24 @@ fn a_counterexample_knows_what_its_programs_said() {
     }
 }
 
+/// With a `SYMMETRY` a program is given only the names of the state that stands for the others. A step from another of them can't be
+/// worked out once more, and that is said.
+#[test]
+fn a_step_whose_program_was_given_another_name_is_said_to_be_lost() {
+    let spec = "---- MODULE T ----\nEXTENDS Integers, TLC, IOUtils\nCONSTANT P\nVARIABLES at, n\n\
+        Init == at \\in P /\\ n = 0\nMove == IOExec(<<\"echo\", ToString(at)>>).exitValue = 0 /\\ at' \\in P \\ {at} /\\ n' = n + 1\n\
+        Low == n < 2\nSame == Permutations(P)\n====\n";
+    let config = "INIT Init\nNEXT Move\nINVARIANT Low\nCONSTANTS\n a = a\n b = b\n P = {a, b}\n";
+    for (more, actions, lost) in [("", ["Move", "Move"], false), ("SYMMETRY Same\n", ["Move", "Next"], true)] {
+        let (out, _) = leaves("lost", ("T", spec), &format!("{config}{more}"), &["--allow-exec"]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(12), "{said}");
+        let shown: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("State ")?.split_once(": ").map(|s| s.1)).collect();
+        assert_eq!(shown, ["<Initial predicate>".to_owned(), format!("<{}>", actions[0]), format!("<{}>", actions[1])], "{said}");
+        assert_eq!(said.contains("couldn't be worked out once more, to name their actions: to state 3."), lost, "{said}");
+    }
+}
+
 /// Where the text of a definition is another than that of the `CommunityModules`, it is what counts.
 #[test]
 fn a_json_module_with_another_text_is_what_it_says() {
