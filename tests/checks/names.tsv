@@ -1,5 +1,5 @@
 # What a module extends, its units (` ;; ` between lines), and whether TLC takes it or says that a name is
-# used twice. Each also declares `VARIABLE x` before them, and an Init and a Next after.
+# used twice or that a nested module can't be found. Each also declares `VARIABLE x` before them, and an Init and a Next after.
 Naturals	A == 1 ;; A == 2	refused
 Naturals	A == 1 ;; A == 1	refused
 Naturals	x == 1	refused
@@ -198,3 +198,29 @@ Naturals	INSTANCE NamesInstance ;; I(p) == INSTANCE NamesTwo	refused
 Naturals	INSTANCE NamesInstance ;; LOCAL I == 2 ;; D == I + 1	ok
 Naturals	INSTANCE NamesInstance ;; D == LET I == INSTANCE NamesTwo IN I!Two	ok
 Naturals	INSTANCE NamesInstance ;; D == LET I(p) == INSTANCE NamesTwo IN 1	refused
+Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; I == INSTANCE N	ok
+Naturals	I == INSTANCE N ;; ---- MODULE N ---- ;; V == 1 ;; ====	refused
+Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; ---- MODULE B ---- ;; I == INSTANCE N ;; ====	ok
+Naturals	---- MODULE B ---- ;; I == INSTANCE N ;; ==== ;; ---- MODULE N ---- ;; V == 1 ;; ====	refused
+Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; ---- MODULE B ---- ;; ---- MODULE C ---- ;; I == INSTANCE N ;; ==== ;; ====	ok
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; I == INSTANCE N	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; I == INSTANCE N ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS N ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; W == LET K == INSTANCE N IN K!V ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; THEOREM TRUE ;; <1> INSTANCE N ;; <1> QED ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; INSTANCE A ;; I == INSTANCE N	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A ;; I == INSTANCE N ;; ====	ok
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A ;; ---- MODULE C ---- ;; I == INSTANCE N ;; ==== ;; ====	ok
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A, N ;; ====	ok
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS N, A ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A ;; ==== ;; ---- MODULE C ---- ;; EXTENDS B ;; I == INSTANCE N ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A ;; ---- MODULE Z ---- ;; ==== ;; ==== ;; ---- MODULE C ---- ;; EXTENDS B ;; I == INSTANCE N ;; ====	ok
+Naturals	---- MODULE A ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A ;; ==== ;; ---- MODULE C ---- ;; EXTENDS B, N, A ;; ====	ok
+Naturals	---- MODULE A ---- ;; ---- MODULE P ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A ;; I == INSTANCE N ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE P ---- ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; ==== ;; ==== ;; ---- MODULE B ---- ;; EXTENDS A, P ;; I == INSTANCE N ;; ====	ok
+Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; W == LET K == INSTANCE N IN K!V	refused
+Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; W == LET K == INSTANCE N IN K!V ;; I == INSTANCE N	ok
+Naturals	W == LET K == INSTANCE N IN K!V ;; ---- MODULE N ---- ;; V == 1 ;; ==== ;; I == INSTANCE N	refused
+Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; THEOREM TRUE ;; <1> INSTANCE N ;; <1> QED	refused
+Naturals	---- MODULE A ---- ;; J == INSTANCE A ;; ====	refused
+Naturals	---- MODULE A ---- ;; ---- MODULE NamesTwo ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; J == INSTANCE NamesTwo ;; ====	refused

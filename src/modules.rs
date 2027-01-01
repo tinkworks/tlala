@@ -5,6 +5,7 @@ use crate::ast::{Def, DefId, Tree, Unit};
 use crate::config::{Config, Constant, Given};
 use crate::json::As;
 use crate::lexer::{self, Tok, Token, Tokens};
+use crate::nested;
 use crate::parser::{self, ParseError};
 use crate::program::{Arith, Java, Lib, Read, Run, Write};
 use crate::value::Values;
@@ -489,5 +490,11 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
         }
         at += 1;
     }
+    nested::check(&sources, &by_name).map_err(|h| {
+        let s = &sources[h.source];
+        let (line, col) = s.tree.place(h.at);
+        let more = if h.elsewhere { ". A file that is extended has one of that name, which tlala can't find yet" } else { "" };
+        LoadError::Wrong(s.path.clone(), ParseError { line, col, msg: h.msg + more, unsupported: h.elsewhere })
+    })?;
     Ok((sources, by_name))
 }
