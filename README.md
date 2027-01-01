@@ -80,7 +80,8 @@ missed by chance.
 | 18 | the checkpoint to [go on from](#more-states-than-memory-holds-and-going-on-later) is of another check |
 
 TLC has other codes (75, 77, 151, 255) where tlala has 1 to 5, and 10 for an assumption or a postcondition that has no value. A `POSTCONDITION`
-with no behavior to check is an error, where TLC says nothing of it and exits 0. What tlala refuses, by name: a `VIEW` without
+with no behavior to check is an error, where TLC says nothing of it and exits 0. A config that names no behavior is an error (exit code 5) for a spec with a variable, as in TLC, and
+for one with neither a variable nor an `ASSUME`, where nothing is checked and TLC exits 0. What tlala refuses, by name: a `VIEW` without
 a variable in it, but for a plain number or string, as TLC does; with a temporal property, one that makes one state of two, as the property could then pass though the spec breaks it, where TLC passes it (an invariant or `[][A]_v` is still checked as TLC does, on the states that are searched); one with
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
 in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
