@@ -100,7 +100,7 @@ enum Cmd {
         #[arg(long)]
         config: Option<PathBuf>,
         /// How many threads to use; without it, one for each core, or one with `--simulate`.
-        #[arg(long)]
+        #[arg(long, value_parser = threads)]
         workers: Option<usize>,
         /// Look at so many random behaviors for each worker, and not at every state: for a spec with too many. What is
         /// wrong may not be found.
@@ -132,7 +132,7 @@ enum Cmd {
         /// The list: on each line a spec, a config and its result, with a tab between them. The files are found from the list's folder.
         list: PathBuf,
         /// How many threads to use, as for `check`.
-        #[arg(long)]
+        #[arg(long, value_parser = threads)]
         workers: Option<usize>,
         /// Don't mind a state without a next one, as for `check`, in all of them.
         #[arg(long)]
@@ -356,6 +356,15 @@ fn main() -> ExitCode {
         }
         Cmd::Prove { files, allow_axiom } => prove_all(&files, &allow_axiom),
     })
+}
+
+/// What `--workers` is given. TLC refuses 0 too.
+fn threads(given: &str) -> Result<usize, String> {
+    match given.parse() {
+        Ok(0) => Err("at least one is needed; without `--workers` there is one for each core, or one with `--simulate`".to_owned()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Writes a module's translation into it; returns the exit code.
