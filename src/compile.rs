@@ -1344,8 +1344,14 @@ impl<'t> Compiler<'t> {
                     None => continue,
                 },
             };
-            match self.within(ctx, name).and_then(|b| self.standing(b)).as_ref() {
+            let bind = self.within(ctx, name);
+            match bind.and_then(|b| self.standing(b)).as_ref() {
                 Some(Bind::Def(g)) => {
+                    // A constant that the config has a definition for: an instance may have something else for it.
+                    let declared = self.ctxs[ctx].get(name).is_some_and(|n| n.site.is_some());
+                    if declared && bind.is_some_and(|b| self.is_same(name, b)) {
+                        all.entry(name).or_insert(false);
+                    }
                     let t = self.tree(g.tree);
                     for e in t.inside(g.def) {
                         self.reads(e, g.tree, g.ctx, seen, all);

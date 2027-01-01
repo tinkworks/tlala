@@ -2023,6 +2023,42 @@ fn what_tlc_reads_otherwise_is_refused() {
     }
 }
 
+/// #278: a definition that the config puts in place of another may read a constant that the config has a definition for
+/// too. In an instance that gives something else for that constant, TLC 1.7.4 reads what the instance has. What each `Inv`
+/// says holds there.
+#[test]
+fn a_replaced_definition_that_reads_a_replaced_constant_is_refused_where_an_instance_has_another() {
+    let constants = "---- MODULE Ch ----\nCONSTANT H(_), N\nFoo == 1\n====\n";
+    let lib = "---- MODULE Lib ----\nEXTENDS Ch\nOne == <<H(1), N, Foo>>\n====\n";
+    let own = "---- MODULE Own ----\nCONSTANT H(_)\nOwnFoo == H(2)\n====\n";
+    let head = "EXTENDS Ch\nVARIABLE x\nHDef(a) == <<a>>\nG(a) == <<a, a>>\nNDef == 5\n";
+    let refused = "in an instance that has something else for what it reads";
+    let holds = "No error has been found";
+    for (test, foo, units, code, said) in [
+        ("operator", "FooDef", "FooDef == H(2)\nI == INSTANCE Lib WITH H <- G\nInv == I!One = <<<<1, 1>>, 5, <<2, 2>>>>", 5, refused),
+        ("value", "FooDef", "FooDef == <<N>>\nI == INSTANCE Lib WITH N <- 9\nInv == I!One = <<<<1>>, 9, <<9>>>>", 5, refused),
+        // Another module's constant of that name, which is the spec's.
+        ("through", "OwnFoo", "INSTANCE Own\nI == INSTANCE Lib WITH H <- G\nInv == I!One = <<<<1, 1>>, 5, <<2, 2>>>>", 5, refused),
+        // One that isn't.
+        (
+            "other",
+            "OwnFoo",
+            "INSTANCE Own WITH H <- G\nI == INSTANCE Lib WITH H <- LAMBDA a : 7\nInv == I!One = <<7, 5, <<2, 2>>>>",
+            0,
+            holds,
+        ),
+        ("same", "FooDef", "FooDef == H(2)\nI == INSTANCE Lib WITH H <- HDef\nInv == I!One = <<<<1>>, 5, <<2>>>>", 0, holds),
+        ("unread", "FooDef", "FooDef == <<N>>\nI == INSTANCE Lib WITH H <- G\nInv == I!One = <<<<1, 1>>, 5, <<5>>>>", 0, holds),
+    ] {
+        let spec = format!("---- MODULE T ----\n{head}{units}\nInit == x = 2\nNext == UNCHANGED x\n====\n");
+        let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT H <- HDef\nCONSTANT N <- NDef\nCONSTANT Foo <- {foo}\n");
+        let out = check_texts(&format!("replaced-constant-{test}"), &spec, &config, &[("Ch", constants), ("Lib", lib), ("Own", own)]);
+        let all = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{test}: {all}");
+        assert!(all.contains(said), "{test}: {all}");
+    }
+}
+
 #[test]
 fn a_file_that_is_not_utf_8_is_an_error() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-utf-8.json");
