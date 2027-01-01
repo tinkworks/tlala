@@ -116,6 +116,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   - What a step writes is written once, where TLC writes it again for the steps of a counterexample. A program isn't run again for those either: what it
     said the last time that it was given the same is used. If that, or a file that a step reads, says something else by then, the step may be shown
     without its action's name, as `<Next>`, and with a `SYMMETRY` its state may be another that is the same but for the names.
+    So it is, whatever the program says, if with a `SYMMETRY` a program is given a model value: it was run only with the names of the state
+    that stands for the others, and the counterexample may have other names. The steps that this happens to are listed after the states.
   - A definition that is a constant and that nothing uses writes nothing, where TLC works it out before the first state.
 - `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
   hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,

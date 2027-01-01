@@ -1053,9 +1053,9 @@ fn checked(p: &program::Program) -> String {
 
 /// Prints the behavior that shows what is wrong:
 /// with `only_changes`, a state after the first without what is as before.
-fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>, only_changes: bool) {
+fn print_trace(trace: &[(Option<String>, check::Shown)], lasso: Option<check::Lasso>, only_changes: bool) {
     for (i, (action, state)) in trace.iter().enumerate() {
-        println!("State {}: <{action}>", i + 1);
+        println!("State {}: <{}>", i + 1, action.as_deref().unwrap_or("Next"));
         let before = i.checked_sub(1).filter(|_| only_changes).map(|before| &trace[before].1);
         for shown in state.iter().filter(|s| before.is_none_or(|b| !b.contains(s))) {
             println!("/\\ {} = {}", shown.0, shown.1);
@@ -1066,6 +1066,14 @@ fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>, on
         Some(check::Lasso::Stays) => println!("State {}: Stuttering\n", trace.len() + 1),
         Some(check::Lasso::Back(at)) => println!("Back to state {}.\n", at + 1),
         None => {}
+    }
+    let lost: Vec<String> = (1..).zip(trace).filter(|(_, (action, _))| action.is_none()).map(|(n, _)| format!("{n}")).collect();
+    if !lost.is_empty() {
+        println!(
+            "Steps that couldn't be worked out once more, to name their actions: to state {}. With a `SYMMETRY`, such a state may not \
+             follow from the one before.\n",
+            lost.join(", ")
+        );
     }
 }
 

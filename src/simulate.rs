@@ -5,7 +5,7 @@
 //! ([`Program::choices`]) are tried from a random one on, until one has steps. All states that these lead to are checked, and
 //! one of them is the next. The temporal properties are asked of the states and steps of each behavior once it ends.
 
-use crate::check::{self, Lasso, STACK, Shown, Wrong, broken};
+use crate::check::{self, Lasso, STACK, Wrong, broken};
 use crate::coverage::Coverage;
 use crate::eval::{Choice, Counts, Worker};
 use crate::lexer::small;
@@ -34,7 +34,7 @@ pub(crate) struct Report {
     pub(crate) wrong: Option<Wrong>,
     pub(crate) fault: Option<Box<Fault>>,
     /// The states up to what is wrong, each with the action that led to it.
-    pub(crate) trace: Vec<(String, Shown)>,
+    pub(crate) trace: check::Trace,
     pub(crate) lasso: Option<Lasso>,
     /// The states that were checked, as often as they were.
     pub(crate) generated: u64,
