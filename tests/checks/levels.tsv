@@ -1053,3 +1053,16 @@ THEOREM TT == ASSUME ASSUME m :: C = 1 PROVE C = 3, C = 1 PROVE TRUE ;; D == TT!
 THEOREM TT == ASSUME l :: C = 1 PROVE TRUE ;; HIDE TT!l	refused
 THEOREM TT == ASSUME l :: ASSUME C = 1 PROVE C = 3 PROVE TRUE ;; HIDE TT!l	refused
 THEOREM TT == ASSUME ASSUME C = 1 PROVE C = 3 PROVE TRUE ;; HIDE TT!1	ok
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; Two == 5 ;; ---- MODULE Ne ---- ;; INSTANCE I ;; ==== ;; N == INSTANCE Ne ;; D == N!Two	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE Ne ---- ;; INSTANCE I ;; ==== ;; Two == 5 ;; N == INSTANCE Ne ;; D == N!Two	ok
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; Two == 5 ;; ---- MODULE Ne ---- ;; EXTENDS I ;; ==== ;; N == INSTANCE Ne ;; D == N!Two	ok
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; Two == 5 ;; ---- MODULE Ne ---- ;; EXTENDS I ;; INSTANCE I ;; ==== ;; N == INSTANCE Ne ;; D == N!Two	ok
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; Two == 5 ;; ---- MODULE Mid ---- ;; ---- MODULE Ne ---- ;; INSTANCE I ;; ==== ;; N == INSTANCE Ne ;; D == N!Two ;; ====	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE Mid ---- ;; Two == 5 ;; ---- MODULE Ne ---- ;; INSTANCE I ;; ==== ;; N == INSTANCE Ne ;; D == N!Two ;; ====	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; INSTANCE I ;; ---- MODULE Ne ---- ;; INSTANCE I ;; ==== ;; N == INSTANCE Ne ;; D == N!Two	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; Two == 5 ;; ---- MODULE Ne ---- ;; INSTANCE I ;; ==== ;; ---- MODULE Ex ---- ;; EXTENDS Ne ;; ==== ;; N == INSTANCE Ex ;; D == N!Two	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE H ---- ;; I1 == INSTANCE I ;; ==== ;; INSTANCE H ;; ---- MODULE Ne ---- ;; INSTANCE H ;; ==== ;; N == INSTANCE Ne ;; D == N!I1!Two	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE J ---- ;; Three == 2 ;; ==== ;; ---- MODULE H ---- ;; I1 == INSTANCE I ;; ==== ;; I1 == INSTANCE J ;; ---- MODULE Ne ---- ;; INSTANCE H ;; ==== ;; N == INSTANCE Ne ;; D == N!I1!Two	ok
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE Ne ---- ;; RECURSIVE F(_) ;; INSTANCE I ;; F(n) == Two ;; ==== ;; N == INSTANCE Ne ;; D == N!Two	ok
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE H ---- ;; I1 == INSTANCE I ;; ==== ;; INSTANCE H ;; ---- MODULE Ne ---- ;; I1 == INSTANCE I ;; ==== ;; N == INSTANCE Ne ;; D == N!I1!Two	refused
+---- MODULE I ---- ;; Two == 2 ;; ==== ;; ---- MODULE H ---- ;; I1 == INSTANCE I ;; ==== ;; ---- MODULE Ne ---- ;; I1 == INSTANCE I ;; ==== ;; INSTANCE H ;; N == INSTANCE Ne ;; D == N!I1!Two	ok
