@@ -423,6 +423,13 @@ fn translate_one(spec: &Path) -> u8 {
     0
 }
 
+/// Says what to do about an error that was just printed.
+fn help(advice: Option<String>) {
+    if let Some(advice) = advice {
+        eprintln!("help: {advice}");
+    }
+}
+
 /// Says so if a module has a `PlusCal` algorithm and not its translation, which is all of it that is checked.
 fn translated(source: &modules::Source) {
     let shown = source.path.display();
@@ -559,6 +566,7 @@ impl Loaded {
         };
         if let Some(wrong) = wrong {
             eprintln!("{}: {wrong}", spec.display());
+            help(if spec.exists() { None } else { advice::no_spec(spec) });
             return Err(UNREADABLE);
         }
         let text = std::fs::read_to_string(config_file).map_err(|e| {
@@ -574,6 +582,7 @@ impl Loaded {
             } else {
                 eprintln!("{}: there is no such file", config_file.display());
             }
+            help(if missing(&e) { advice::no_config(spec, config_file) } else { None });
             UNREADABLE
         })?;
         let mut config = config::parse(&text).map_err(|e| {
@@ -592,6 +601,7 @@ impl Loaded {
             }
             modules::LoadError::Missing(name, path) => {
                 eprintln!("{}: there is no `{name}.tla` beside it or in a `--library`, and tlala has no module `{name}`", path.display());
+                help(advice::no_module(&name, &path, library));
                 UNSUPPORTED
             }
         })?;
@@ -621,6 +631,11 @@ impl Loaded {
             };
             let meant = config.meant.iter().find(|m| of(m.0)).map_or("", |m| &m.1);
             eprintln!("{said}{meant}");
+            // What isn't there for want of a translation isn't misspelled.
+            let untranslated = |s: &modules::Source| !s.own && matches!(pluscal::kept(&s.tree), pluscal::Kept::Nothing(_));
+            if meant.is_empty() && !sources.iter().any(untranslated) {
+                help(advice::unfit(&e.msg, &config, config_file, &sources, &by_name));
+            }
             EVALUATION
         })?;
         for (name, line) in &p.unused {
