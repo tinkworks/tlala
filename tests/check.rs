@@ -2873,10 +2873,10 @@ fn a_variable_that_a_shared_definition_reads_is_the_specs_of_that_name() {
         let text = text.replace("UNCHANGED x", "UNCHANGED <<x, v, d>>");
         run(test, "", text, &more, Ok(want));
     };
-    read("variable-through-a-chain", "B", "VARIABLE v\nIZ == INSTANCE C WITH d <- v", "<<IZ!Q, x>>", "<<<<57, 57>>, 2>>");
+    read("variable-through-a-chain", "B", "VARIABLE v\nZed == INSTANCE C WITH d <- v", "<<Zed!Q, x>>", "<<<<57, 57>>, 2>>");
     let own = "VARIABLE v, d\n";
-    let units = format!("{own}IZ == INSTANCE C WITH d <- v");
-    read("variable-of-the-spec", "Naturals", &units, "<<IZ!Q, IZ!P, x>>", "<<<<57, 57>>, 57, 2>>");
+    let units = format!("{own}Zed == INSTANCE C WITH d <- v");
+    read("variable-of-the-spec", "Naturals", &units, "<<Zed!Q, Zed!P, x>>", "<<<<57, 57>>, 57, 2>>");
     let units = format!("{own}Z == INSTANCE B WITH d <- d");
     read("variable-beside", "Naturals", &units, "<<Z!Q, x>>", "<<<<57, 57>>, 2>>");
     let units = "VARIABLE d\nZ == INSTANCE B WITH d <- d\nVARIABLE v";
