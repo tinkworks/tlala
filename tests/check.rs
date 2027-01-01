@@ -1922,6 +1922,40 @@ fn a_module_from_further_away_is_extended_only_with_a_file_of_its_name() {
     }
 }
 
+/// The file that SANY reads for such a name is refused where it needs the one that asks, by way of others too, though nothing
+/// of it is used. The codes are TLC 1.7.4's answers: it refuses the first group with 150, as a circular dependency, and takes
+/// the second.
+#[test]
+fn a_file_read_for_a_module_from_further_away_is_not_in_a_circle() {
+    let nested = |name: &str, body: &str| format!("---- MODULE {name} ----\n{body}\n====\n");
+    let asks = nested("B", "EXTENDS O, A");
+    let inner = nested("Z", "EXTENDS P");
+    for (test, uses, p, a, r, said) in [
+        ("extends", "EXTENDS A", asks.as_str(), "EXTENDS P", "", Some("P.tla:3:12")),
+        ("from-the-other", "EXTENDS P", &asks, "EXTENDS P", "", Some("P.tla:3:12")),
+        ("instance", "EXTENDS A", &asks, "I == INSTANCE P", "", Some("P.tla:3:12")),
+        ("let", "EXTENDS A", &asks, "D == LET I == INSTANCE P IN 1", "", Some("P.tla:3:12")),
+        ("nested", "EXTENDS P", &asks, &inner, "", Some("P.tla:3:12")),
+        ("through-another", "EXTENDS P", &asks, "EXTENDS R", "EXTENDS P", Some("P.tla:3:12")),
+        ("not-nested", "EXTENDS P", "EXTENDS O, A", "EXTENDS R", "EXTENDS P", Some("P.tla:2:12")),
+        ("spec", &asks, "", "EXTENDS R", "EXTENDS T", Some("T.tla:3:12")),
+        ("none", "EXTENDS P", &asks, "EXTENDS R", "W == 2", None),
+        ("same-file", "EXTENDS P", &asks, "EXTENDS O", "", None),
+        ("unread", &format!("EXTENDS O\n{asks}"), "", "EXTENDS R", "EXTENDS T", None),
+    ] {
+        let spec = nested("T", &format!("{uses}\nVARIABLE x\nInit == x = 0\nNext == x' = x"));
+        let far = nested("Q", &nested("A", "V == 1"));
+        let more = [("O", &nested("O", "EXTENDS Q")), ("Q", &far), ("P", &nested("P", p)), ("A", &nested("A", a)), ("R", &nested("R", r))];
+        let more = more.map(|(name, text)| (name, text.as_str()));
+        let out = check_texts(&format!("far-circle-{test}"), &spec, "INIT Init\nNEXT Next\n", &more);
+        assert_eq!(out.status.code(), Some(i32::from(said.is_some())), "{test}: {}", text(&out));
+        if let Some(place) = said {
+            assert!(text(&out).contains(&format!("{place}: the module `A` in ")), "{test}: {}", text(&out));
+            assert!(text(&out).contains("which is in a circle with this one"), "{test}: {}", text(&out));
+        }
+    }
+}
+
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
 #[test]
 fn what_cannot_be_checked_has_its_own_exit_code() {
