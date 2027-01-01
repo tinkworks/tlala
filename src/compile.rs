@@ -1163,8 +1163,17 @@ impl<'t> Compiler<'t> {
     }
 
     /// The constants and variables that `e` may read, by name, and whether each is a variable; `!` for what isn't
-    /// followed, a part of an instance.
-    fn reads(&self, e: ExprId, tree: usize, ctx: usize, seen: &mut HashSet<(usize, usize, u32)>, all: &mut HashMap<&'t str, bool>) {
+    /// followed, a part of an instance. `through` is whether to go by what an instance puts for a variable, which
+    /// may read none: otherwise that is a variable whatever stands there.
+    fn reads(
+        &self,
+        e: ExprId,
+        tree: usize,
+        ctx: usize,
+        through: bool,
+        seen: &mut HashSet<(usize, usize, u32)>,
+        all: &mut HashMap<&'t str, bool>,
+    ) {
         let t = self.tree(tree);
         let mut todo = vec![e];
         while let Some(e) = todo.pop() {
@@ -1202,12 +1211,18 @@ impl<'t> Compiler<'t> {
             if let Some(Bind::Other(other)) = bind {
                 bind = self.stands_for(other);
             }
+            while through && let Some(Bind::Mapped(.., of)) = bind {
+                bind = Some(of);
+            }
             match bind {
                 Some(Bind::Def(g)) => {
                     let t = self.tree(g.tree);
                     for e in t.inside(g.def) {
-                        self.reads(e, g.tree, g.ctx, seen, all);
+                        self.reads(e, g.tree, g.ctx, through, seen, all);
                     }
+                }
+                Some(Bind::Op(of)) if through && let Body::Expr(e) = of.body => {
+                    self.reads(e, of.scope.tree, of.scope.ctx, through, seen, all);
                 }
                 Some(Bind::Var(_) | Bind::Mapped(..)) => _ = all.insert(name, true),
                 Some(Bind::Instance(_) | Bind::Other(_)) => _ = all.insert("!", true),
@@ -1255,7 +1270,7 @@ impl<'t> Compiler<'t> {
                 let mut reads = HashMap::new();
                 let mut seen = HashSet::new();
                 for e in t.inside(g.def) {
-                    self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+                    self.reads(e, g.tree, g.ctx, false, &mut seen, &mut reads);
                 }
                 let varies = reads.iter().any(|(&n, &v)| v && n != "!");
                 if !varies && (reads.contains_key("!") || reads.keys().any(|n| moved.contains(n))) {
@@ -1285,7 +1300,7 @@ impl<'t> Compiler<'t> {
             let mut reads = HashMap::new();
             let mut seen = HashSet::new();
             for e in self.tree(g.tree).inside(g.def) {
-                self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+                self.reads(e, g.tree, g.ctx, false, &mut seen, &mut reads);
             }
             if reads.contains_key("!") || reads.keys().any(|n| moved.contains(n)) {
                 return fault(format!(
@@ -1860,9 +1875,12 @@ impl<'t> Compiler<'t> {
         if tree != 0 && self.instanced.contains(&tree) || module != self.tree(tree).main_module().number().get() {
             return Ok(false);
         }
+        // An instanced module's own definition is `I!Op`, and TLC takes that to read what the instance puts for a
+        // variable. One of a module that it extends reads the variable, as it is written.
+        let through = self.origins.contains_key(&g.ctx);
         let (mut reads, mut seen) = (HashMap::new(), HashSet::new());
         for e in t.inside(g.def) {
-            self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+            self.reads(e, g.tree, g.ctx, through, &mut seen, &mut reads);
         }
         if reads.iter().any(|(&n, &varies)| varies && n != "!" && n != "?") {
             return Ok(false);
@@ -1886,46 +1904,67 @@ impl<'t> Compiler<'t> {
         parts.iter().all(|p| {
             let Body::Instance(i) = p.of.body else { return false };
             let own = self.tree(p.of.scope.tree);
-            let with = own[i].with.iter().all(|&(_, e)| {
-                let (mut reads, mut seen) = (HashMap::new(), HashSet::new());
-                self.reads(e, p.of.scope.tree, p.of.scope.ctx, &mut seen, &mut reads);
-                reads.iter().all(|(&n, &varies)| !varies || n == "!")
-            });
-            with && self.has_no_variables(own.text(own[i].module), p.of.scope.tree)
+            let with = &own[i].with;
+            if with.iter().any(|&(_, e)| self.may_vary(e, p.of.scope.tree, p.of.scope.ctx)) {
+                return false;
+            }
+            let Some(variables) = self.variables_of(own.text(own[i].module), p.of.scope.tree) else { return false };
+            variables.into_iter().all(|v| {
+                if with.iter().any(|&(n, _)| own.name(n) == v) {
+                    return true;
+                }
+                let mut bind = self.within(p.of.scope.ctx, v);
+                while let Some(Bind::Mapped(.., of)) = bind {
+                    bind = Some(of);
+                }
+                match bind {
+                    Some(Bind::Const(_)) => true,
+                    Some(Bind::Op(of)) if let Body::Expr(e) = of.body => !self.may_vary(e, of.scope.tree, of.scope.ctx),
+                    _ => false,
+                }
+            })
         })
     }
 
-    /// Whether the module `name`, as `tree` sees it, is a file's that has no variable and needs none: nor does one
-    /// that it extends or instances.
-    fn has_no_variables(&self, name: &str, tree: usize) -> bool {
-        let (mut todo, mut seen) = (vec![(name, tree)], HashSet::new());
-        while let Some((name, tree)) = todo.pop() {
+    /// Whether `e` may read a variable, going by what instances put for theirs.
+    fn may_vary(&self, e: ExprId, tree: usize, ctx: usize) -> bool {
+        let (mut reads, mut seen) = (HashMap::new(), HashSet::new());
+        self.reads(e, tree, ctx, true, &mut seen, &mut reads);
+        reads.iter().any(|(&n, &varies)| varies && n != "!")
+    }
+
+    /// The variables that the module `name`, as `tree` sees it, and those that it extends declare, if that is a file's
+    /// and no module that they instance has one.
+    fn variables_of(&self, name: &str, tree: usize) -> Option<Vec<&'t str>> {
+        let (mut todo, mut seen, mut all) = (vec![(name, tree, false)], HashSet::new(), Vec::new());
+        while let Some((name, tree, instanced)) = todo.pop() {
             if standard(name).is_some() {
                 continue;
             }
-            let Some((tree, module)) = self.module(name, tree) else { return false };
+            let (tree, module) = self.module(name, tree)?;
             let t = self.tree(tree);
             if module != t.main_module() {
-                return false;
+                return None;
             }
-            if !seen.insert(tree) {
+            if !seen.insert((tree, instanced)) {
                 continue;
             }
-            todo.extend(t[module].extends.iter().map(|&e| (t.text(e), tree)));
+            todo.extend(t[module].extends.iter().map(|&e| (t.text(e), tree, instanced)));
             for unit in &t[module].units {
                 match unit {
-                    Unit::Variables(_) => return false,
-                    Unit::Instance { instance, .. } => todo.push((t.text(t[*instance].module), tree)),
+                    Unit::Variables(_) if instanced => return None,
+                    Unit::Variables(names) => all.extend(names.iter().map(|&v| t.text(v))),
+                    Unit::Instance { instance, .. } => todo.push((t.text(t[*instance].module), tree, true)),
                     Unit::Def(d) => {
                         if let Expr::Instance(i) = t[t[*d].body] {
-                            todo.push((t.text(t[i].module), tree));
+                            todo.push((t.text(t[i].module), tree, true));
                         }
                     }
                     _ => {}
                 }
             }
         }
-        true
+        Some(all)
     }
 
     /// For a context that is made again, what it has for the constant or variable `name`, which is declared at `site`.
