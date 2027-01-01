@@ -1635,6 +1635,43 @@ fn a_pass_says_what_was_checked() {
     assert!(!text(&out).contains("Checked "), "{}", text(&out));
 }
 
+/// Where nothing is checked there is no pass. TLC 1.7.4 refuses a config without a behavior too if the spec has a variable
+/// (exit 151), whatever it assumes; for a spec without one it checks the assumptions, and passes if there are none.
+#[test]
+fn a_config_that_gives_nothing_to_check_is_an_error() {
+    let assumes = SPEC.replace("OK ==", "ASSUME 1 < 2\nOK ==");
+    for (test, spec, config, hint) in [
+        ("empty", SPEC, "", "Add `SPECIFICATION Spec`"),
+        ("constraint", SPEC, "CONSTRAINT OK\n", "Add `SPECIFICATION Spec`"),
+        ("deadlock", SPEC, "CHECK_DEADLOCK FALSE\n", "Add `SPECIFICATION Spec`"),
+        ("assumed", &assumes, "", "Add `SPECIFICATION Spec`"),
+        ("constant", "---- MODULE T ----\nF == 1\n====\n", "", "no variable and no `ASSUME`"),
+    ] {
+        let out = check_text(&format!("nothing-{test}"), spec, config);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("nothing to check: ") && said.contains(hint), "{test}: {said}");
+        assert!(!said.contains("No error has been found"), "{test}: {said}");
+    }
+    let out = check_text("only-assumed", "---- MODULE T ----\nEXTENDS Naturals\nASSUME 1 < 2\n====\n", "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("\nChecked only the assumptions: the spec has no variable.\n"), "{}", text(&out));
+}
+
+/// A specification that no state begins passes, as in TLC, and the answer says that it means nothing. First states that a
+/// constraint leaves out were checked.
+#[test]
+fn a_pass_without_a_first_state_says_so() {
+    let warned = |spec: &str, config: &str| {
+        let out = check_text("no-first-state", spec, config);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        text(&out).contains("\nChecked 1 invariant. Warning: the specification allows no first state")
+    };
+    assert!(warned(&SPEC.replace("Init == x = 0", "Init == x = 0 /\\ x = 1"), CONFIG));
+    assert!(!warned(SPEC, CONFIG));
+    assert!(!warned(&SPEC.replace("OK ==", "Big == x > 7\nOK =="), &format!("{CONFIG}CONSTRAINT Big\n")));
+}
+
 /// One of an instance with arguments that passes itself on is refused by name, whether it uses a name from around it or not:
 /// it was opened without end.
 #[test]
