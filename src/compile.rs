@@ -2193,7 +2193,7 @@ impl<'t> Compiler<'t> {
         // A constant or a variable of an instance that is gone into is what that puts there, read around it.
         while let Some(entry) = self.ctxs[ctx].get(name)
             && entry.site.is_some()
-            && ctx != top
+            && !self.is_around(ctx, top)
             && let Some((i, around)) = self.origins.get(&self.made_of(ctx))
         {
             let t = self.tree(around.tree);
@@ -2205,8 +2205,9 @@ impl<'t> Compiler<'t> {
         }
         let Some(entry) = self.ctxs[ctx].get(name) else { return Ok(Read::Nothing) };
         if let Some(site) = entry.site {
-            let put_there = ctx != top && self.origins.contains_key(&self.made_of(ctx));
-            let stopped = ctx != top && self.parts.contains_key(&self.made_of(ctx));
+            let inside = !self.is_around(ctx, top);
+            let put_there = inside && self.origins.contains_key(&self.made_of(ctx));
+            let stopped = inside && self.parts.contains_key(&self.made_of(ctx));
             return Ok(Read::Declared { site, put_there, stopped });
         }
         let mut bind = self.within(ctx, name);
@@ -2223,6 +2224,16 @@ impl<'t> Compiler<'t> {
             }
             _ => Read::Nothing,
         })
+    }
+
+    /// Whether `ctx` is `top`, or that of an instance that `top` is in: a nested module reads by its name what is defined
+    /// around it, and what an instance puts for a constant there was put before `top`.
+    fn is_around(&self, ctx: usize, mut top: usize) -> bool {
+        while ctx != top {
+            let Some((_, around)) = self.origins.get(&self.made_of(self.instance_of(top))) else { return false };
+            top = around.ctx;
+        }
+        true
     }
 
     /// The definition that the walk has under `name` in the `LET`s around it, and the `LET`s that one is in.
