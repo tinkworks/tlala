@@ -1165,6 +1165,29 @@ fn a_depth_or_a_seed_is_only_for_a_simulation() {
     }
 }
 
+/// What README says `cargo t` holds tlala to is as many as the tables have: a new row there changes that sentence too.
+#[test]
+fn the_readme_counts_the_recorded_answers() {
+    let rows = |table: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(checks().join(table)).expect("read the table");
+        text.lines().filter(|l| !l.starts_with("# ")).map(str::to_owned).collect()
+    };
+    let values = rows("values.tsv");
+    let errors = values.iter().filter(|l| l.ends_with("\terror")).count();
+    // The first line of `expected.tsv` names its columns.
+    let configs = rows("expected.tsv").len() - 1;
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let readme = std::fs::read_to_string(readme).expect("read the README").replace(',', "");
+    let readme = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        format!("the value of {} expressions {errors} of them errors {configs} small configs in `tests/checks`", values.len()),
+        format!("which of {} small modules it refuses for a name that is used twice", rows("names.tsv").len()),
+        format!("which of {} for one that isn't known", rows("levels.tsv").len()),
+    ] {
+        assert!(readme.contains(&said), "README.md doesn't say (without commas): {said}");
+    }
+}
+
 /// A name that is used twice is refused where TLC refuses it, as a syntax error, and taken where TLC takes it.
 #[test]
 fn names_are_refused_where_tlc_refuses_them() {
