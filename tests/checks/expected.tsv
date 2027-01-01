@@ -683,6 +683,8 @@ Taking.nobody.cfg	75	error		1
 Taking.nobodylast.cfg	75	error		1
 Taking.none.cfg	0	pass	6	0
 Taking.testfails.cfg	75	error		2
+Text.cfg	0	pass	29	0
+Text.short.cfg	12	invariant Short		4
 Toggle.strong.cfg	0	pass	4	0
 Toggle.weak.cfg	13	temporal property		2
 Unbuilt.cfg	255	error		0

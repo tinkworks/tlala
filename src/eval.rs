@@ -2582,6 +2582,12 @@ impl Program {
                 Some(s) => size(s.chars().count()),
                 None => size(self.seq(a)?.len()),
             },
+            // TLC has the first character of a string, and the rest of it.
+            Lib::Head | Lib::Tail if vals.as_str(a).is_some_and(|s| !s.is_empty()) => {
+                let s = vals.as_str(a).unwrap_or_default();
+                let (first, rest) = s.split_at(s.chars().next().map_or(0, char::len_utf8));
+                vals.str(if l == Lib::Head { first } else { rest })
+            }
             Lib::Head => match self.seq(a)?.first() {
                 Some(&v) => v,
                 None => return spec_fault("Head of an empty sequence"),
@@ -2590,7 +2596,7 @@ impl Program {
                 Some((_, rest)) => vals.seq(rest),
                 None => return spec_fault("Tail of an empty sequence"),
             },
-            Lib::Append => vals.seq(&[self.seq(a)?, &[vals.full(b)?]].concat()),
+            Lib::Append => vals.append(a, b)?,
             Lib::Concat => match (vals.as_str(a), vals.as_str(b)) {
                 (Some(x), Some(y)) => vals.str(&format!("{x}{y}")),
                 _ => vals.seq(&[self.seq(a)?, self.seq(b)?].concat()),

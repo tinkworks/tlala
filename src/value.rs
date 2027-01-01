@@ -615,6 +615,18 @@ impl Values {
         Ok(*s.1.get_or_init(|| full))
     }
 
+    /// `Append(s, x)`. In TLC that of two strings is one string.
+    pub(crate) fn append(&self, s: Val, x: Val) -> Out<Val> {
+        let x = self.full(x)?;
+        if let (Some(s), Some(x)) = (self.as_str(s), self.as_str(x)) {
+            return Ok(self.str(&format!("{s}{x}")));
+        }
+        match self.as_seq(s) {
+            Some(s) => Ok(self.seq(&[s, &[x]].concat())),
+            None => spec_fault(format!("expected a sequence, found {}", self.show(s))),
+        }
+    }
+
     fn too_large<T>(&self, s: &Sym) -> Out<T> {
         fault(format!("the set {} has too many elements to write out", self.show_sym(s)))
     }

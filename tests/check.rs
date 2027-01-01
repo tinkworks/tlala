@@ -1418,10 +1418,16 @@ fn what_tlc_may_not_fail_at_is_not_worked_out_again() {
         ("D == <<{i \\in Nat : 12 \\div c > i}, c>>", 5),
         ("D == <<{i \\in Nat : i > c}, c>>", 5),
         ("D == <<{s \\in SUBSET {1} : 12 \\div c > 0}, c>>", 5),
+        // These have a value with the spec's constant, so `Inv` is false.
+        ("D == <<Head(IF c = 0 THEN \"ab\" ELSE <<1, 2>>), c>>", 12),
+        ("D == <<Tail(IF c = 0 THEN \"ab\" ELSE <<1, 2>>), c>>", 12),
+        ("D == <<Append(IF c = 0 THEN \"a\" ELSE <<1>>, \"b\"), c>>", 12),
+        // TLC fails at the first of an empty string.
+        ("D == <<Head(IF c = 0 THEN \"\" ELSE <<1, 2>>), c>>", 0),
     ] {
         let nested = "---- MODULE N ----\nEXTENDS C, Naturals\nG == D[2]\n====\nJ == INSTANCE N WITH c <- 4";
         let rest = "Init == x = 1\nNext == UNCHANGED x\nInv == <<J!G, x>> = <<4, 1>>";
-        let spec = format!("---- MODULE T ----\nEXTENDS C, Naturals\nVARIABLE x\n{units}\n{nested}\n{rest}\n====\n");
+        let spec = format!("---- MODULE T ----\nEXTENDS C, Naturals, Sequences\nVARIABLE x\n{units}\n{nested}\n{rest}\n====\n");
         std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
         let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
         assert_eq!(out.status.code(), Some(code), "{units}: {}", text(&out));
