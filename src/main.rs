@@ -584,7 +584,12 @@ impl Loaded {
             }
         });
         let p = program.map_err(|w| misnamed(&w))?.map_err(|e| {
-            eprintln!("{}", placed(spec, &sources, &e));
+            let said = placed(spec, &sources, &e);
+            let of = |line: usize| {
+                said.contains(&format!(": the config's line {line} names `")) && said.ends_with(", which the spec doesn't define")
+            };
+            let meant = config.meant.iter().find(|m| of(m.0)).map_or("", |m| &m.1);
+            eprintln!("{said}{meant}");
             EVALUATION
         })?;
         for (name, line) in &p.unused {

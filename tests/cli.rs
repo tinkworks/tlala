@@ -629,6 +629,16 @@ fn what_is_suggested_for_a_config_is_right() {
         let (exit, said) = run(&format!("{right}\n{begin}{rest}"));
         assert_eq!(exit, Some(0), "{right}: {said}");
     }
+    // In a list of names a key that is misspelled is one of them, and known only from the spec.
+    let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN Few\nCONSTANT Max = 3\n{begin}{rest}"));
+    assert!(
+        exit == Some(5) && said.ends_with("line 2 names `CONSTRAIN`, which the spec doesn't define: did you mean `CONSTRAINT`?\n"),
+        "{said}"
+    );
+    let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAINT Few\nCONSTANT Max = 3\n{begin}{rest}"));
+    assert_eq!(exit, Some(0), "{said}");
+    let (_, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN\nCONSTANT Max = 3\n{begin}{rest}"));
+    assert!(said.ends_with("line 2 names `CONSTRAIN`, which the spec doesn't define\n"), "{said}");
     let (exit, said) = run(&format!("INIT x = 0\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
     assert!(exit == Some(1) && said.contains("`INIT` takes the name of a definition, and no expression"), "{said}");
     let (exit, said) = run(&format!("INIT Init\nNEXT Next\nCONSTANT Max = 3\n{rest}"));

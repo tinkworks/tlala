@@ -45,6 +45,8 @@ pub(crate) struct Config {
     pub(crate) simulates: bool,
     /// Whether to note which definitions and alternatives each step goes through (`--coverage`).
     pub(crate) coverage: bool,
+    /// The lines that start with a name in a list that is near to a key, and what to say of one if the spec doesn't define it.
+    pub(crate) meant: Vec<(usize, String)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -252,8 +254,12 @@ impl Parser {
         Ok(())
     }
 
-    fn many(&mut self, into: &mut Vec<(String, usize)>) {
+    fn many(&mut self, into: &mut Vec<(String, usize)>, keys: &mut Vec<(usize, String)>) {
         while let Some(name) = self.name() {
+            let key = meant(&name.0, &self.toks, self.pos - 1);
+            if !key.is_empty() {
+                keys.push((name.1, key));
+            }
             into.push(name);
             if *self.peek() == Tok::Sign(',') {
                 self.pos += 1;
@@ -364,11 +370,11 @@ pub(crate) fn parse(src: &str) -> Result<Config> {
             "SYMMETRY" => p.one(&key, &mut c.symmetry)?,
             "VIEW" => p.one(&key, &mut c.view)?,
             "ALIAS" => p.one(&key, &mut c.alias)?,
-            "INVARIANT" | "INVARIANTS" => p.many(&mut c.invariants),
-            "PROPERTY" | "PROPERTIES" => p.many(&mut c.properties),
-            "CONSTRAINT" | "CONSTRAINTS" => p.many(&mut c.constraints),
-            "POSTCONDITION" | "POSTCONDITIONS" => p.many(&mut c.postconditions),
-            "ACTION_CONSTRAINT" | "ACTION_CONSTRAINTS" => p.many(&mut c.action_constraints),
+            "INVARIANT" | "INVARIANTS" => p.many(&mut c.invariants, &mut c.meant),
+            "PROPERTY" | "PROPERTIES" => p.many(&mut c.properties, &mut c.meant),
+            "CONSTRAINT" | "CONSTRAINTS" => p.many(&mut c.constraints, &mut c.meant),
+            "POSTCONDITION" | "POSTCONDITIONS" => p.many(&mut c.postconditions, &mut c.meant),
+            "ACTION_CONSTRAINT" | "ACTION_CONSTRAINTS" => p.many(&mut c.action_constraints, &mut c.meant),
             "CONSTANT" | "CONSTANTS" => p.constants(&mut c.constants)?,
             "CHECK_DEADLOCK" => match p.next() {
                 Tok::Word(w) if w == "TRUE" || w == "FALSE" => c.check_deadlock = Some(w == "TRUE"),
