@@ -1157,28 +1157,27 @@ fn wanted<'p>(p: &'p Program, w: &mut Worker) -> (Formulas, Vec<(&'p String, Wan
     (f, each)
 }
 
-/// Whether the properties or the fairness read registers, or how much of the check is done.
-pub(crate) fn reads_progress(p: &Program) -> bool {
-    fn reads(p: &Program, t: &Temporal) -> bool {
+/// Whether `asks` holds of an expression in the properties or the fairness.
+fn any_asks(p: &Program, asks: fn(&Program, Root) -> bool) -> bool {
+    fn any(p: &Program, t: &Temporal, asks: fn(&Program, Root) -> bool) -> bool {
         match t {
-            Temporal::Holds(root, _) => recall::reads_progress(p, *root),
-            Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => reads(p, t),
-            Temporal::And(all) | Temporal::Or(all) => all.iter().any(|t| reads(p, t)),
+            Temporal::Holds(root, _) => asks(p, *root),
+            Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => any(p, t, asks),
+            Temporal::And(all) | Temporal::Or(all) => all.iter().any(|t| any(p, t, asks)),
         }
     }
-    !p.temporal.is_empty() && p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).any(|t| reads(p, t))
+    !p.temporal.is_empty() && p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).any(|t| any(p, t, asks))
+}
+
+/// Whether the properties or the fairness read registers, or how much of the check is done but for the duration, which
+/// needs no order.
+pub(crate) fn reads_progress(p: &Program) -> bool {
+    any_asks(p, recall::reads_progress)
 }
 
 /// Refuses `TLCGet` in what a simulation asks of the states of a behavior: it says how far a search is.
 pub(crate) fn asks_the_search(p: &Program) -> Out<()> {
-    fn asks(p: &Program, t: &Temporal) -> bool {
-        match t {
-            Temporal::Holds(root, _) => recall::uses_get(p, *root),
-            Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => asks(p, t),
-            Temporal::And(all) | Temporal::Or(all) => all.iter().any(|t| asks(p, t)),
-        }
-    }
-    if !p.temporal.is_empty() && p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).any(|t| asks(p, t)) {
+    if any_asks(p, recall::uses_get) {
         return fault(
             "`TLCGet` in a temporal property or the fairness can't be checked in a simulation: a behavior is looked at once it has ended",
         );
@@ -1189,7 +1188,7 @@ pub(crate) fn asks_the_search(p: &Program) -> Out<()> {
 /// Refuses `TLCGet` where it has no one answer: TLC asks what is followed along the way of a state once for each step that
 /// leads there, with what `TLCGet` has at that step.
 fn one_answer(p: &Program, w: &mut Worker) -> Out<()> {
-    if p.view.is_some() && reads_progress(p) {
+    if p.view.is_some() && (reads_progress(p) || any_asks(p, recall::reads_duration)) {
         return fault(
             "`TLCGet` of a register or of how much is checked, in a temporal property or the fairness and with a `VIEW`, can't be checked: the steps are worked out once more then",
         );
