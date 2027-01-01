@@ -4,7 +4,7 @@
     python3 -I compare/random_scopes.py <tla2tools.jar> <tlala> [<another tlala>] --seed 1 --count 400
 
 Each spec reads a few constants and variables, some of which the config replaces (`<-`), through what an `INSTANCE` (named, unnamed, `LOCAL`, with an argument, of a
-module that instances or extends others) and modules nested one or two deep give, and prints what it finds. tlala may
+module that instances or extends others) and modules nested one or two deep give, some of it without a value for the spec's constants, and prints what it finds. tlala may
 refuse one, but may not find something else than TLC. With another build, say that of `main`, it also says where that
 one has a value right that this one doesn't.
 
@@ -206,6 +206,16 @@ class Spec:
         units, names = self.around("t", known, None)
         top += units
         around = known + names
+        # Definitions that have no value with the spec's constant, 1, but may have one with what an instance has for it: TLC
+        # works those out again where they are used. Only the modules nested in the spec's read them.
+        if r.random() < 0.3:
+            of, fails = r.choice(known), "12 \\div (c - 1)"
+            top += [f"Z0 == {fails}", "Z1 == <<Z0, c>>", "Z2(a) == <<a, Z0>>"]
+            top.append("Z3 == " + r.choice([f"<<{fails}, {of}>>", f"[i \\in {{1, 2}} |-> {fails} + i]", f"{{i \\in {{1, 2}} : {fails} > i}}"]))
+            lazy = f"[i \\in {{1, 2}} |-> IF i = 1 THEN {fails} ELSE c]"
+            top.append("Z4 == " + r.choice([f"LET y == {of} IN <<y, {fails}>>", f"<<{lazy}[2], c>>", f"<<{{i \\in Nat : {fails} > i}}, c>>[2]"]))
+            top += [f"Z5[i \\in 0..1] == IF i = 0 THEN {fails} ELSE Z5[i - 1]", "Z6 == <<Z5, c>>"]
+            around += r.sample(["Z0", "Z1", "Z2(4)", "Z3", "Z4", "Z6[2]"], 2)
 
         # The modules nested in the spec's, the second maybe in the first.
         mids = []

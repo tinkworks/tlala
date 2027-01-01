@@ -1895,10 +1895,7 @@ pub(crate) fn apply(vals: &Values, old: Val, how: How) -> Out<Val> {
             }
             Ok(vals.sorted_set(&vals.elems(old)?.iter().copied().filter(|&v| v != x).collect::<Vec<_>>()))
         }
-        How::Push(x) => match vals.as_seq(old) {
-            Some(s) => Ok(vals.seq(&s.iter().copied().chain([x]).collect::<Vec<_>>())),
-            None => crate::value::fault("Append to what isn't a sequence"),
-        },
+        How::Push(x) => vals.append(old, x),
     }
 }
 
