@@ -39,6 +39,15 @@ Swapped(A, k) == LET RECURSIVE R(_, _, _)
                      R(B, C, n) == IF n = 0 THEN ENABLED B /\ C ELSE R(C, B, n - 1)
                  IN R(A, TRUE, k)
 
+\* Onward and OnwardNot pass themselves on, Ping and Pong each other, to one with an ENABLED of the other argument it is given.
+RECURSIVE Hand(_, _, _), HandNot(_, _, _), Onward(_), OnwardNot(_), Ping(_), Pong(_)
+Hand(T(_), A, n) == IF n = 0 THEN ENABLED A /\ T(0) ELSE Hand(T, A, n - 1)
+HandNot(T(_), A, n) == IF n = 0 THEN ~ENABLED A /\ T(0) ELSE HandNot(T, A, n - 1)
+Onward(a) == IF a = 0 THEN x < 2 ELSE Hand(Onward, x' = 5, a - 1)
+OnwardNot(a) == IF a = 0 THEN x < 2 ELSE HandNot(OnwardNot, x' = 5, a - 1)
+Ping(a) == IF a = 0 THEN x' = 1 - x ELSE Hand(Pong, x' = a, a)
+Pong(a) == IF a = 0 THEN x < 2 ELSE Hand(Ping, x' = a /\ x' > 1, a)
+
 Init == x = 0
 Next == x' = 1 - x
 Holds == [][/\ Can(x' = 5, 2) /\ CanLater(x' = 5, 2) /\ Both(x' = 5, 2) /\ More(x' = 5, 3, 2) /\ Joins(x' = 1, 1)
@@ -56,6 +65,8 @@ StepEither == x < 6 /\ LET RECURSIVE R(_, _)
 Small == x < 5
 HoldsNot == [][Cannot(x' = 5, 2)]_x
 HoldsNotLater == [][CannotLater(x' = 5, 2)]_x
+PassedOn == [][Onward(2) /\ Ping(2) /\ Pong(2) /\ ~Pong(1)]_x
+PassedOnNot == [][OnwardNot(2)]_x
 Joined == [][Joins(x' = 1, 2)]_x
 Step == x' = 1 - x /\ Can(x' = 5, 2)
 StepNot == x' = 1 - x /\ Cannot(x' = 5, 2)
