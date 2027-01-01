@@ -1692,6 +1692,66 @@ fn an_operator_of_an_instance_with_arguments_that_passes_itself_on_is_refused() 
     }
 }
 
+/// Definitions around a nested module that use each other are those of the spec in an instance of it with arguments only if they
+/// read nothing that the instance has something else for, by any way: then `AroundEachOther.tla` has them, else they are refused
+/// by name. In the comments is what TLC 1.7.4 has for `P(5)!G`, where the spec's `c` is 1: none of these is a value to guess.
+#[test]
+fn definitions_that_use_each_other_and_read_what_an_instance_changes_are_refused() {
+    let con = ("Con", "---- MODULE Con ----\nCONSTANT c\n====\n");
+    let library = "---- MODULE Lib ----\nEXTENDS Naturals\nCONSTANT k\nRECURSIVE R(_), S(_)\nR(n) == IF n = 0 THEN k ELSE S(n - 1)\n\
+                   S(n) == IF n = 0 THEN 8 ELSE R(n - 1)\nQ(a) == k\n====\n";
+    let pair =
+        |end: &str| format!("RECURSIVE R(_), S(_)\nR(n) == IF n = 0 THEN {end} ELSE S(n - 1)\nS(n) == IF n = 0 THEN 8 ELSE R(n - 1)\n");
+    let given = |name: &str, units: String| units + &format!("---- MODULE N ----\nEXTENDS Con\nG == <<{name}(2), c>>\n====\n");
+    for (test, units, config) in [
+        // <<5, 5>>
+        ("itself", given("R", pair("c")), ""),
+        // <<5, 5>>
+        ("through-another", given("R", "Via(a) == c\n".to_owned() + &pair("Via(n)")), ""),
+        // <<1, 5>>: TLC works `Top` out before the first state. It would have the 5 if that failed.
+        ("worked-out", given("R", "Top == c\n".to_owned() + &pair("Top")), ""),
+        // <<5, 5>>, through what the config has in place of a constant.
+        ("config-operator", given("R", "CONSTANT H(_)\nOwn(a) == a + c\n".to_owned() + &pair("H(n)")), "CONSTANT H <- Own\n"),
+        // <<9, 5>>
+        ("config-constant", given("R", "CONSTANT d\nOwn == c + 4\n".to_owned() + &pair("d")), "CONSTANT d <- Own\n"),
+        // <<5, 5>>, by what an instance has for its constant.
+        ("named", given("J!R", "J == INSTANCE Lib WITH k <- c\n".to_owned()), ""),
+        ("unnamed", given("R", "INSTANCE Lib WITH k <- c\n".to_owned()), ""),
+        ("let", given("R", pair("LET J == INSTANCE Lib2 WITH k <- c IN J!Q(1)")), ""),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Con, Naturals\nVARIABLE x\n{units}P(z) == INSTANCE N WITH c <- z\nInit == x = 0\n\
+             Next == UNCHANGED x\nInv == P(5)!G # 0\n====\n"
+        );
+        let other = "---- MODULE Lib2 ----\nCONSTANT k\nQ(a) == k\n====\n";
+        let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT c = 1\n{config}");
+        let out = check_texts(&format!("each-other-{test}"), &spec, &config, &[con, ("Lib", library), ("Lib2", other)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("the recursive `R` of an instance in a LET can't be checked yet"), "{test}: {said}");
+    }
+}
+
+/// To find what an instance in a `LET` puts for a constant may take a look at what another definition reads. What the `LET` has is
+/// still found after that: `Top` reads `c` through `y`, so TLC, which can't work it out with the spec's `c`, has it with the 5.
+#[test]
+fn what_a_let_has_is_still_found_after_its_instance_puts_in_another_definition() {
+    let con = ("Con", "---- MODULE Con ----\nCONSTANT c\n====\n");
+    let library = ("Lib", "---- MODULE Lib ----\nCONSTANTS k, m\nQ == m\n====\n");
+    // Of a state, and of constant level.
+    for (test, other) in [("state", "x"), ("constant", "c")] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Con, Naturals\nVARIABLE x\nf == {other}\n\
+             Top == LET y == 12 \\div c\n           J == INSTANCE Lib WITH k <- f, m <- y\n       IN J!Q\n\
+             ---- MODULE N ----\nEXTENDS Con\nG == Top\n====\nP(z) == INSTANCE N WITH c <- z\n\
+             Init == x = 0\nNext == UNCHANGED x\nInv == P(5)!G = 2\n====\n"
+        );
+        let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT c = 0\n";
+        let out = check_texts(&format!("let-after-{test}"), &spec, config, &[con, library]);
+        assert_eq!(out.status.code(), Some(0), "{test}: {}", text(&out));
+    }
+}
+
 /// A nested module that can't be seen where it is used is said with its place, also where there is a file of that name: SANY
 /// reads that and then refuses the nested one. Where a file that is extended there has one of that name too, it is that one,
 /// and an `EXTENDS` somewhere else doesn't help.
