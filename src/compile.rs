@@ -60,12 +60,15 @@ enum Bind<'t> {
     Unread,
 }
 
-/// The definitions of a `LET`, and of those around it, for [`Compiler::refuse_what_waits`].
+/// The definitions of a `LET`, and of those around it, for [`Compiler::what_is_read_in`].
 struct Lets {
     tree: usize,
     defs: Vec<DefId>,
     around: Option<Rc<Lets>>,
 }
+
+/// An expression to look at, by its context and tree, and the `LET`s around it.
+type Reading = ((usize, usize, ExprId), Option<Rc<Lets>>);
 
 /// The most contexts that [`Compiler::refuse_what_waits`] makes before it gives up on the spec.
 const WALKED: usize = 4096;
@@ -75,6 +78,21 @@ enum Early {
     Works,
     Fails,
     Unsure,
+}
+
+/// Where TLC is when it works something out before the first state: at the definitions of the file's module, or at those of
+/// the modules nested there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Reader {
+    file: usize,
+    nested: bool,
+}
+
+/// Whether TLC has worked a definition out by the time that something reads it, for [`Compiler::refuse_what_waits`].
+enum Had {
+    Yes,
+    No,
+    Maybe,
 }
 
 /// What an expression reads, for [`Compiler::what_is_read`].
@@ -92,8 +110,9 @@ enum Read {
         stopped: bool,
     },
     /// A definition, whether it is an instance's copy, as in `I!Op`, and whether that instance has arguments, as in
-    /// `I(1)!Op`. Last, the module with the first `INSTANCE` that leads to a copy, as [`Compiler::member`] has it.
-    Def(Rc<Global>, bool, bool, Option<ModuleAt>),
+    /// `I(1)!Op`. Last, for `I!Op`, the module with the first `INSTANCE` that leads to a copy, as [`Compiler::member`] has
+    /// it, and [`Compiler::home`].
+    Def(Rc<Global>, bool, bool, Option<(Option<ModuleAt>, Option<ModuleAt>)>),
 }
 
 /// A definition of a module, in the context that says what the module's names are.
@@ -490,8 +509,12 @@ struct Compiler<'t> {
     overridden: HashMap<(usize, Option<ModuleAt>), Vec<Overridden<'t>>>,
     /// Of each of those, the context that the first of them was made of.
     made_of: HashMap<usize, usize>,
-    /// The `LET`s around what [`Compiler::refuse_what_waits`] is at.
+    /// The sources of the files in the order that TLC goes through their modules, the spec's last.
+    file_order: Vec<usize>,
+    /// The `LET`s around what [`Compiler::what_is_read_in`] is at.
     walk_lets: Option<Rc<Lets>>,
+    /// The `LET`s around what an `INSTANCE` in one puts for a constant or a variable, by its tree.
+    walk_withs: HashMap<(usize, u32), Rc<Lets>>,
     /// The contexts that it has made for instances, by what is around them and the `INSTANCE`.
     walk_instances: HashMap<(usize, usize, u32), usize>,
     /// The bodies of the definitions that the config asks for, and where each is read.
@@ -683,7 +706,9 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         overridden: HashMap::new(),
         made_of: HashMap::new(),
         declared: HashMap::new(),
+        file_order: in_order(sources, by_name).into_iter().filter_map(|name| by_name.get(name).copied()).collect(),
         walk_lets: None,
+        walk_withs: HashMap::new(),
         walk_instances: HashMap::new(),
         asked_of: Vec::new(),
         part_modules: HashMap::new(),
@@ -1100,6 +1125,30 @@ impl<'t> Compiler<'t> {
         let m = &t[module];
         m.units.iter().any(|u| matches!(u, Unit::Constants(_) | Unit::Variables(_)))
             || m.extends.iter().any(|&e| self.module(e, tree).is_some_and(|(tree, m)| self.declares(tree, m, seen)))
+    }
+
+    /// The constants and variables of the module that an `INSTANCE` in a `LET` gives nothing, and that `ctx` doesn't have:
+    /// each is then what has its name around it there, in the `LET` say.
+    fn unsaid(&self, i: InstanceId, tree: usize, ctx: usize) -> Vec<&'t str> {
+        let t = self.tree(tree);
+        let (mut all, mut seen) = (Vec::new(), HashSet::new());
+        let mut todo: Vec<_> = self.module(t[i].module, tree).into_iter().collect();
+        while let Some((tree, module)) = todo.pop() {
+            if !seen.insert((tree, module.number().get())) {
+                continue;
+            }
+            let t = self.tree(tree);
+            for unit in &t[module].units {
+                match unit {
+                    Unit::Constants(decls) => all.extend(decls.iter().map(|d| t.name(d.name))),
+                    Unit::Variables(names) => all.extend(names.iter().map(|&v| t.text(v))),
+                    _ => {}
+                }
+            }
+            todo.extend(t[module].extends.iter().filter_map(|&e| self.module(e, tree)));
+        }
+        all.retain(|n| !t[i].with.iter().any(|&(w, _)| t.name(w) == *n) && !self.ctxs[ctx].contains_key(n));
+        all
     }
 
     /// What the config has in place of the constants, which TLC works out before the first state.
@@ -2028,7 +2077,11 @@ impl<'t> Compiler<'t> {
     /// The module that the `INSTANCE` of `of` is written in, if it is a unit of one.
     fn written_instance(&self, of: &Closure<'t>) -> Option<ModuleAt> {
         let Body::Instance(i) = of.body else { return None };
-        let tree = of.scope.tree;
+        self.module_with(i, of.scope.tree)
+    }
+
+    /// The module that the `INSTANCE` is written in, if it is a unit of one.
+    fn module_with(&self, i: InstanceId, tree: usize) -> Option<ModuleAt> {
         let t = self.tree(tree);
         let is_it = |u: &Unit| match *u {
             Unit::Instance { instance, .. } => instance == i,
@@ -2085,6 +2138,23 @@ impl<'t> Compiler<'t> {
         })
     }
 
+    /// Whether the modules nested in `tree` are among those that TLC comes to from the file: nested in it, or in what it or
+    /// a module nested in it extends.
+    fn comes_through(&self, file: usize, tree: usize) -> bool {
+        let (mut todo, mut seen) = (vec![file], HashSet::new());
+        while let Some(file) = todo.pop() {
+            if file == tree {
+                return true;
+            }
+            if seen.insert(file) {
+                let t = self.tree(file);
+                let extends = t.module_ids().flat_map(|m| &t[m].extends).filter_map(|&e| self.module(e, file));
+                todo.extend(extends.filter(|&(of, m)| m == self.tree(of).main_module()).map(|(of, _)| of));
+            }
+        }
+        false
+    }
+
     /// Whether a file that `reader` extends has an unnamed `INSTANCE` of the nested module `of`, with no `WITH`. Its
     /// definitions are then among the reader's, and TLC works them out with those, before the reader's own: also where an
     /// `INSTANCE` names the file that they are written in.
@@ -2122,23 +2192,84 @@ impl<'t> Compiler<'t> {
             return Ok(false);
         }
         let from = self.tree(g.tree).inside(g.def);
-        let mut todo: Vec<_> = from.into_iter().map(|e| (g.ctx, g.tree, e)).collect();
+        let mut todo: Vec<Reading> = from.into_iter().map(|e| ((g.ctx, g.tree, e), None)).collect();
         let mut seen = HashSet::new();
-        while let Some((ctx, tree, e)) = todo.pop() {
+        while let Some(at) = todo.pop() {
+            let (ctx, tree, e) = at.0;
             if !seen.insert((ctx, tree, e.number().get())) {
                 continue;
             }
-            match self.what_is_read((ctx, tree, e), g.ctx, &mut todo)? {
+            let (read, in_let) = self.what_is_read_in(at, g.ctx, &mut todo)?;
+            match read {
                 Read::Unknown | Read::Instance => return Ok(true),
+                // Of a nested module, an instance in a `LET` may put something in place for what is around that module too.
+                Read::Def(d, ..) if in_let && !self.is_of_file(&d) => return Ok(true),
                 Read::Declared { site, put_there, .. } if !put_there && moved.contains(&site) => return Ok(true),
                 Read::Declared { .. } | Read::Nothing => {}
                 Read::Def(d, ..) => {
                     let inside = self.tree(d.tree).inside(d.def);
-                    todo.extend(inside.into_iter().map(|e| (d.ctx, d.tree, e)));
+                    todo.extend(inside.into_iter().map(|e| ((d.ctx, d.tree, e), None)));
                 }
             }
         }
         Ok(false)
+    }
+
+    /// Whether `d` is written in a file's own module, not in one nested in it.
+    fn is_of_file(&self, d: &Global) -> bool {
+        self.written_in_module(d.tree, d.def) == Some(self.tree(d.tree).main_module().number().get())
+    }
+
+    /// [`Compiler::what_is_read`], where what a `LET` has is followed too, where it is named. Also says whether what is
+    /// read is of an `INSTANCE` in a `LET`.
+    fn what_is_read_in(&mut self, ((ctx, tree, e), lets): Reading, top: usize, todo: &mut Vec<Reading>) -> Out<(Read, bool)> {
+        let t = self.tree(tree);
+        let lets = lets.or_else(|| self.walk_withs.get(&(tree, e.number().get())).cloned());
+        if let Expr::Let(parts, body) = t[e] {
+            let lets = Rc::new(Lets { tree, defs: t.let_defs(parts).collect(), around: lets });
+            todo.push(((ctx, tree, body), Some(lets)));
+            return Ok((Read::Nothing, false));
+        }
+        self.walk_lets.clone_from(&lets);
+        let name = match t[e] {
+            Expr::Name(_) => Some(t.word(e)),
+            ref other => symbol(other),
+        };
+        if let Some((d, of)) = name.and_then(|n| self.in_lets(n)) {
+            let inside = self.tree(of.tree).inside(d);
+            todo.extend(inside.into_iter().map(|e| ((ctx, of.tree, e), Some(of.clone()))));
+        }
+        let mut more = Vec::new();
+        let read = self.what_is_read((ctx, tree, e), top, &mut more);
+        let local = match t[e] {
+            Expr::Member(head, _) => self.instance_in_lets(tree, head),
+            _ => None,
+        };
+        self.walk_lets = None;
+        let read = read?;
+        todo.extend(more.into_iter().map(|at| (at, lets.clone())));
+        let Some((i, of)) = local else { return Ok((read, false)) };
+        // What it puts for a constant or a variable may name what the `LET` has. It is looked at where that is read, but
+        // for one of a module that the instanced one extends, which isn't followed to here.
+        let it = &self.tree(of.tree)[i];
+        let extends = self.module(it.module, of.tree).is_some_and(|(tree, m)| {
+            let t = self.tree(tree);
+            t[m].extends.iter().any(|&e| self.module(e, tree).is_some())
+        });
+        for &(_, e) in &it.with {
+            self.walk_withs.insert((of.tree, e.number().get()), of.clone());
+            if extends {
+                todo.push(((ctx, of.tree, e), Some(of.clone())));
+            }
+        }
+        // Without a `WITH`, a constant is what has its name there: that may be of the `LET`.
+        let unsaid = self.unsaid(i, of.tree, ctx);
+        self.walk_lets = Some(of);
+        for (d, lets) in unsaid.into_iter().filter_map(|n| self.in_lets(n)) {
+            todo.extend(self.tree(lets.tree).inside(d).map(|e| ((ctx, lets.tree, e), Some(lets.clone()))));
+        }
+        self.walk_lets = None;
+        Ok((read, true))
     }
 
     /// What the expression reads itself, in `ctx`. What it is made of goes to `todo`, and so does what an instance that
@@ -2160,8 +2291,11 @@ impl<'t> Compiler<'t> {
                 let Some(of) = self.instance_named(head, tree, ctx)? else { return Ok(Read::Unknown) };
                 // An instance of a module without constants and variables makes no copies.
                 let copy = self.makes_copies(head, tree, ctx)?;
-                return Ok(match self.instance_part(of, t.word(part))? {
-                    Some((Bind::Def(d), owner)) => Read::Def(d, copy, with_arguments(t, head), owner),
+                let name = t.word(part);
+                let first = of.iter().find(|p| p.names.as_ref().is_none_or(|n| n.contains(name)));
+                let home = first.and_then(|p| self.home(p).0);
+                return Ok(match self.instance_part(of, name)? {
+                    Some((Bind::Def(d), owner)) => Read::Def(d, copy, with_arguments(t, head), Some((owner, home))),
                     Some((Bind::Instance(_), _)) => Read::Nothing,
                     _ => Read::Unknown,
                 });
@@ -2189,7 +2323,7 @@ impl<'t> Compiler<'t> {
         // A constant or a variable of an instance that is gone into is what that puts there, read around it.
         while let Some(entry) = self.ctxs[ctx].get(name)
             && entry.site.is_some()
-            && ctx != top
+            && !self.is_around(ctx, top)
             && let Some((i, around)) = self.origins.get(&self.made_of(ctx))
         {
             let t = self.tree(around.tree);
@@ -2201,8 +2335,9 @@ impl<'t> Compiler<'t> {
         }
         let Some(entry) = self.ctxs[ctx].get(name) else { return Ok(Read::Nothing) };
         if let Some(site) = entry.site {
-            let put_there = ctx != top && self.origins.contains_key(&self.made_of(ctx));
-            let stopped = ctx != top && self.parts.contains_key(&self.made_of(ctx));
+            let above = self.is_around(ctx, top);
+            let put_there = !above && self.origins.contains_key(&self.made_of(ctx));
+            let stopped = !above && self.parts.contains_key(&self.made_of(ctx));
             return Ok(Read::Declared { site, put_there, stopped });
         }
         let mut bind = self.within(ctx, name);
@@ -2219,6 +2354,15 @@ impl<'t> Compiler<'t> {
             }
             _ => Read::Nothing,
         })
+    }
+
+    /// Whether `ctx` is `top`, or has an `INSTANCE` that leads there.
+    fn is_around(&self, ctx: usize, mut top: usize) -> bool {
+        while ctx != top {
+            let Some((_, around)) = self.origins.get(&self.made_of(self.instance_of(top))) else { return false };
+            top = around.ctx;
+        }
+        true
     }
 
     /// The definition that the walk has under `name` in the `LET`s around it, and the `LET`s that one is in.
@@ -2253,12 +2397,13 @@ impl<'t> Compiler<'t> {
     /// that is worked out then does. One with arguments or of a state doesn't, and reads what TLC worked out, with the
     /// spec's constants: where an instance has something else, that isn't what this has.
     fn refuse_what_waits(&mut self) -> Out<()> {
-        // Only a module that is nested and declares nothing has such a definition, and only an instance puts something
-        // else for a constant.
+        // Only a module that is nested and declares nothing has such a definition, if TLC comes to it, and only an instance
+        // puts something else for a constant.
         let any = (0..self.sources.len()).any(|tree| {
             let t = self.tree(tree);
             let main = t.main_module().number().get();
-            t.module_ids().any(|m| m.number().get() != main && !self.declares(tree, m, &mut HashSet::new()))
+            let mut free = t.module_ids().filter(|&m| m.number().get() != main && !self.declares(tree, m, &mut HashSet::new()));
+            free.any(|m| !matches!(self.had(None, (tree, m.number().get())), Had::No))
         });
         if !any || self.instanced.is_empty() {
             return Ok(());
@@ -2270,58 +2415,37 @@ impl<'t> Compiler<'t> {
                 todo.push((scope.ctx, scope.tree, e));
             }
         }
-        // Only what is read is followed: what a `LET` has where it is named, in `walk_lets`. That ends: there is one
+        // Only what is read is followed: what a `LET` has where it is named. That ends: there is one
         // context for each instance and each way of reading a definition, no more than `WALKED` of them, and each
         // expression is looked at once in each.
-        let mut todo: Vec<_> = todo.into_iter().map(|at| (at, None::<Rc<Lets>>)).collect();
+        // With each goes where TLC is when it reads that, if that is before the first state.
+        let mut todo: Vec<(Reading, Option<Reader>)> = todo.into_iter().map(|at| ((at, None), None)).collect();
         let mut seen = HashSet::new();
         let mut read_in = HashMap::new();
         let made = self.ctxs.len();
         let mut more = Vec::new();
-        while let Some(((ctx, tree, e), lets)) = todo.pop() {
-            if !seen.insert((ctx, tree, e.number().get())) {
+        while let Some((at, reader)) = todo.pop() {
+            let (ctx, tree, e) = at.0;
+            if !seen.insert((ctx, tree, e.number().get(), reader)) {
                 continue;
             }
             if self.ctxs.len() - made > WALKED {
                 return fault("there are too many instances of instances here to check what reads a nested module's definitions");
             }
-            let t = self.tree(tree);
-            if let Expr::Let(parts, body) = t[e] {
-                let lets = Rc::new(Lets { tree, defs: t.let_defs(parts).collect(), around: lets });
-                todo.push(((ctx, tree, body), Some(lets)));
-                continue;
-            }
-            self.walk_lets.clone_from(&lets);
-            // What a `LET` defines is read where it is named.
-            let name = match t[e] {
-                Expr::Name(_) => Some(t.word(e)),
-                ref other => symbol(other),
-            };
-            if let Some((d, of)) = name.and_then(|n| self.in_lets(n)) {
-                let inside = self.tree(of.tree).inside(d);
-                todo.extend(inside.into_iter().map(|e| ((ctx, of.tree, e), Some(of.clone()))));
-            }
-            let read = self.what_is_read((ctx, tree, e), usize::MAX, &mut more)?;
-            todo.extend(more.drain(..).map(|at| (at, lets.clone())));
+            let (read, in_let) = self.what_is_read_in(at, usize::MAX, &mut more)?;
+            todo.extend(more.drain(..).map(|at| (at, reader)));
             // `I!P` is the instance's copy to TLC, unlike `P` read by its name.
-            let by_name = !matches!(t[e], Expr::Member(..));
-            let local = match t[e] {
-                Expr::Member(head, _) => self.instance_in_lets(tree, head),
-                _ => None,
-            };
-            self.walk_lets = None;
-            let Read::Def(d, copy, given, owner) = read else { continue };
-            let owner = d.owner.or(owner);
+            let by_name = !matches!(self.tree(tree)[e], Expr::Member(..));
+            let Read::Def(d, copy, given, member) = read else { continue };
+            let in_tree = d.tree;
+            let parts: Vec<_> = self.tree(d.tree).inside(d.def).collect();
+            let inside = |ctx: usize, reader| parts.iter().map(move |&e| (((ctx, in_tree, e), None), reader));
             // Nothing of an instance in a `LET` is worked out before.
-            if let Some((i, of)) = local {
-                let inside = self.tree(d.tree).inside(d.def);
-                todo.extend(inside.into_iter().map(|e| ((d.ctx, d.tree, e), None)));
-                // Last, to be looked at first: they may name what the `LET` has.
-                let t = self.tree(of.tree);
-                todo.extend(t[i].with.iter().map(|&(_, e)| ((ctx, of.tree, e), Some(of.clone()))));
+            if in_let {
+                todo.extend(inside(d.ctx, reader));
                 continue;
             }
-            let may_be_first = !given && self.may_be_first(&d, (by_name && !copy).then_some(root))?;
+            let (owner, home) = member.unwrap_or((d.owner, None));
             // A copy is a definition of its own, which has what the instance says.
             let read = if copy {
                 d.ctx
@@ -2332,15 +2456,39 @@ impl<'t> Compiler<'t> {
                 read_in.insert((d.ctx, ctx, owner), read);
                 read
             };
-            if !may_be_first {
-                let inside = self.tree(d.tree).inside(d.def);
-                todo.extend(inside.into_iter().map(|e| ((read, d.tree, e), None)));
+            let Some(at) = home.or_else(|| self.home_by_name(&d)) else { continue };
+            let of = Global { owner: if by_name { d.owner } else { home }, ..(*d).clone() };
+            let is_early = !given && !self.is_instanced(at) && self.may_be_first(&of, (by_name || !copy).then_some(root))?;
+            if !is_early {
+                todo.extend(inside(read, reader));
                 continue;
             }
-            if copy || d.owner.is_some() || !self.waits_and_comes(&d, ctx) {
+            // Of a file's own module, one read by its name is the spec's too, and another is worked out with that.
+            let of_file = at.1 == self.tree(at.0).main_module().number().get();
+            let there = if by_name { None } else { self.worked_out_with(&d, at)? };
+            if of_file && there.is_none() {
+                if !by_name {
+                    todo.extend(inside(read, reader));
+                }
                 continue;
             }
-            let base = self.under(d.ctx, root, None)?;
+            // Whether TLC has worked it out by then, and whether this takes it for one that is still to come.
+            let had = if of_file { Had::Yes } else { self.had(reader, at) };
+            let held = if by_name { d.owner.filter(|_| !self.is_not_copied(&d)).unwrap_or(at) } else { owner.unwrap_or(at) };
+            let waits = self.is_instanced(held) || self.comes_first(held, ctx, reader.is_some() || !self.is_through_unnamed(d.ctx));
+            let read = match (had, waits) {
+                (Had::Yes, false) if by_name => continue,
+                // This has it with the spec's constants around it too: see [`Compiler::def_here`].
+                (Had::Yes, false) if there.is_some() => self.under(d.ctx, root, owner)?,
+                // One that TLC has not come to there is worked out with what reads it.
+                (Had::No, true) => {
+                    todo.extend(inside(read, reader));
+                    continue;
+                }
+                _ => read,
+            };
+            let made_by = (!by_name || d.owner == Some(at)).then_some(at);
+            let base = self.under(d.ctx, root, made_by)?;
             let read = Global { ctx: read, ..(*d).clone() };
             if read.ctx != base && self.reads_moved(&read, base)? {
                 let t = self.tree(d.tree);
@@ -2349,8 +2497,75 @@ impl<'t> Compiler<'t> {
                     t.name(t[d.def].name)
                 ));
             }
+            // What an instance in a nested module has of another is worked out with what TLC has by then.
+            if !by_name {
+                todo.extend(inside(read.ctx, there));
+            }
         }
         Ok(())
+    }
+
+    /// When TLC works out `I!Op`, which is `d`, before the first state, if that is sure: SANY has it of `home`.
+    fn worked_out_with(&mut self, d: &Global, home: ModuleAt) -> Out<Option<Reader>> {
+        // Where an unnamed instance has something else for a constant, TLC has the spec's in what that gives of a nested
+        // module (#264).
+        let is_copy = self.home_by_name(d).is_some_and(|at| Some(at) == d.owner);
+        if d.owner.is_some() && !is_copy && self.is_through_unnamed(d.ctx) {
+            return Ok(None);
+        }
+        let copy = Global { owner: Some(home), ..d.clone() };
+        if !self.is_constant_level(&copy)? || !matches!(self.worked_out_early(&copy)?, Early::Works) {
+            return Ok(None);
+        }
+        let nested = home.1 != self.tree(home.0).main_module().number().get();
+        let file = if nested {
+            self.file_order.iter().copied().find(|&f| self.goes_through(f) && self.comes_through(f, home.0))
+        } else {
+            Some(home.0)
+        };
+        Ok(file.map(|file| Reader { file, nested }))
+    }
+
+    /// Whether TLC goes through the definitions of the file's module: not if it is instanced, and has constants or variables.
+    fn goes_through(&self, file: usize) -> bool {
+        !self.is_instanced((file, self.tree(file).main_module().number().get()))
+    }
+
+    /// Whether TLC has worked out what the nested module `of` defines when it is at what reads it: after all, if that isn't
+    /// before the first state.
+    fn had(&self, reader: Option<Reader>, of: ModuleAt) -> Had {
+        let before = self.file_order.iter().copied().take_while(|&f| reader.is_none_or(|r| r.file != f));
+        let before: Vec<_> = before.filter(|&f| self.goes_through(f)).collect();
+        if before.iter().any(|&f| self.comes_through(f, of.0)) || reader.is_some_and(|r| self.is_given(r.file, of)) {
+            return Had::Yes;
+        }
+        // Of two nested modules, either may come first, and so may what an unnamed `INSTANCE` gives and what reads it.
+        let may = reader.is_some_and(|r| r.nested && self.comes_through(r.file, of.0) || self.leads_to(r.file, of));
+        if may || before.iter().any(|&f| self.leads_to(f, of)) { Had::Maybe } else { Had::No }
+    }
+
+    /// Whether an unnamed `INSTANCE` in the file, or in what it goes on to, leads to the module `of`: SANY then may have what
+    /// that one defines among what the file does.
+    fn leads_to(&self, file: usize, of: ModuleAt) -> bool {
+        let mut todo: Vec<_> = self.tree(file).module_ids().map(|m| (file, m)).filter(|&(_, m)| (file, m.number().get()) != of).collect();
+        let mut seen = HashSet::new();
+        while let Some((tree, module)) = todo.pop() {
+            if !seen.insert((tree, module.number().get())) {
+                continue;
+            }
+            let t = self.tree(tree);
+            let given = t[module].units.iter().filter_map(|u| match *u {
+                Unit::Instance { instance, .. } => Some(t[instance].module),
+                _ => None,
+            });
+            for (tree, module) in given.chain(t[module].extends.iter().copied()).filter_map(|name| self.module(name, tree)) {
+                if (tree, module.number().get()) == of {
+                    return true;
+                }
+                todo.push((tree, module));
+            }
+        }
+        false
     }
 
     /// Whether `d` is one that TLC may work out before the first state. Where it is read by its name, TLC does that with
@@ -2375,30 +2590,12 @@ impl<'t> Compiler<'t> {
     /// Whether an unnamed `INSTANCE` of a module with constants or variables is on the way to `ctx`.
     fn is_through_unnamed(&self, mut ctx: usize) -> bool {
         while let Some((i, around)) = self.origins.get(&self.made_of(self.instance_of(ctx))) {
-            let t = self.tree(around.tree);
-            let unnamed = t.module_ids().flat_map(|m| &t[m].units).any(|u| matches!(u, Unit::Instance { instance, .. } if instance == i));
-            let module = self.module(t[*i].module, around.tree);
-            if unnamed && module.is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new())) {
+            if self.is_unnamed(*i, around.tree) && self.copies(*i, around.tree) {
                 return true;
             }
             ctx = around.ctx;
         }
         false
-    }
-
-    /// Whether `d` is in a module that is nested and declares nothing, which TLC comes to after what is read where `to`
-    /// is, and does come to.
-    fn waits_and_comes(&self, d: &Global, to: usize) -> bool {
-        let t = self.tree(d.tree);
-        let Some(at) = self.written_in_module(d.tree, d.def) else { return false };
-        let free = t.module_ids().find(|m| m.number().get() == at).is_some_and(|m| !self.declares(d.tree, m, &mut HashSet::new()));
-        // Through an unnamed instance of a module with constants, what reads `d` may have the instance's where TLC has
-        // the spec's (#264): that stays refused, though `d` itself is read as TLC reads it.
-        free && self.comes_first((d.tree, at), to, !self.is_through_unnamed(d.ctx))
-            && (0..self.sources.len()).any(|file| {
-                let main = self.tree(file).main_module();
-                !self.is_instanced((file, main.number().get())) && (file == d.tree || self.extended_files(file).contains(&d.tree))
-            })
     }
 
     /// Whether an instance on the way of `head`, as in `head!Op`, is of a module with constants or variables.
@@ -2412,10 +2609,52 @@ impl<'t> Compiler<'t> {
         let Some(parts) = self.instance_named(head, tree, ctx)? else { return Ok(false) };
         Ok(parts.iter().any(|part| {
             let Body::Instance(i) = part.of.body else { return false };
-            let tree = part.of.scope.tree;
-            let module = self.module(self.tree(tree)[i].module, tree);
-            module.is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new()))
+            self.copies(i, part.of.scope.tree) || self.home(part).1
         }))
+    }
+
+    /// Whether the `INSTANCE` is of a module with constants or variables.
+    fn copies(&self, i: InstanceId, tree: usize) -> bool {
+        self.module(self.tree(tree)[i].module, tree).is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new()))
+    }
+
+    /// The module that SANY has `I!Op` of, for an instance `I`, and whether an unnamed `INSTANCE` on the way copied that:
+    /// a named one always has definitions of its own, and an unnamed one copies those of a module with constants or
+    /// variables, and gives others themselves.
+    fn home(&self, part: &Part<'t>) -> (Option<ModuleAt>, bool) {
+        let (mut home, mut copied) = (self.written_instance(&part.of), false);
+        let Some(owner) = part.owner else { return (home, false) };
+        let mut ctx = part.of.scope.ctx;
+        while !self.is_within(ctx, owner)
+            && let Some((i, around)) = self.origins.get(&self.made_of(self.instance_of(ctx)))
+        {
+            let unnamed = self.is_unnamed(*i, around.tree);
+            if !unnamed || home.is_some_and(|at| self.declares_at(at)) {
+                home = self.module_with(*i, around.tree);
+                copied |= self.copies(*i, around.tree);
+            }
+            ctx = around.ctx;
+        }
+        (home, copied)
+    }
+
+    /// Whether the module has constants or variables.
+    fn declares_at(&self, (tree, at): ModuleAt) -> bool {
+        let module = self.tree(tree).module_ids().find(|m| m.number().get() == at);
+        module.is_some_and(|m| self.declares(tree, m, &mut HashSet::new()))
+    }
+
+    /// The module that SANY has `d` of, where it is read by its name: an unnamed instance gives the definitions of a module
+    /// without constants and variables themselves, and copies of others.
+    fn home_by_name(&self, d: &Global) -> Option<ModuleAt> {
+        let at = (d.tree, self.written_in_module(d.tree, d.def)?);
+        Some(d.owner.filter(|_| self.declares_at(at)).unwrap_or(at))
+    }
+
+    /// Whether the `INSTANCE` is a unit without a name.
+    fn is_unnamed(&self, i: InstanceId, tree: usize) -> bool {
+        let t = self.tree(tree);
+        t.module_ids().flat_map(|m| &t[m].units).any(|u| matches!(u, Unit::Instance { instance, .. } if *instance == i))
     }
 
     /// What the instance that `head` names in `ctx`, as in `head!Op`, is made of, whatever its arguments.
@@ -2430,7 +2669,8 @@ impl<'t> Compiler<'t> {
             _ => match self.instance_in_lets(tree, head) {
                 Some((i, of)) => {
                     let t = self.tree(of.tree);
-                    let named = self.in_lets(t.word(head)).map_or_else(Vec::new, |(d, _)| params(t, &t[d]));
+                    let mut named = self.in_lets(t.word(head)).map_or_else(Vec::new, |(d, _)| params(t, &t[d]));
+                    named.extend(self.unsaid(i, of.tree, ctx).into_iter().map(|n| (n, 0)));
                     let scope = Scope { names: None, ctx, tree: of.tree, primed: false };
                     let of = Closure { params: named, body: Body::Instance(i), scope };
                     let part = Part { of: Rc::new(of), names: None, unnamed: false, local: false, owner: None, around: false };
