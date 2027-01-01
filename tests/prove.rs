@@ -2,9 +2,10 @@
 //! `cargo test --test prove -- --ignored`.
 #![cfg(unix)]
 
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// An empty directory for one test.
 fn dir(test: &str) -> PathBuf {
@@ -97,6 +98,62 @@ fn a_file_of_a_lake_project_goes_through_lake() {
     let (code, said) = with_stand_ins(&d, &["p/Deep/A.lean"]);
     assert_eq!(code, Some(6), "{said}");
     assert!(said.contains("has no `lake`"), "{said}");
+}
+
+#[test]
+fn what_lake_gets_and_builds_is_told_while_it_does() {
+    let d = dir("told").canonicalize().expect("the directory");
+    write(&d, "p/lakefile.toml", "name = \"p\"\n");
+    write(&d, "p/A.lean", "");
+    write(&d, "p/.lake/packages/mathlib/Mathlib.lean", "");
+    write(&d, "p/.lake/packages/batteries/Batteries/Logic.lean", "");
+    // At each step Lake goes on only when the test has read what was told of the one before.
+    let wait = |step: &str| {
+        let file = d.join(step);
+        format!("n=0; until [ -e '{}' ]; do n=$((n+1)); [ $n -lt 1000 ] || exit 1; sleep 0.01; done", file.display())
+    };
+    let lake = format!(
+        r#"case "$1" in
+  env) echo 'info: mathlib: checking out revision' >&2; {}; echo LEAN_PATH=/of/lake
+    echo LEAN_SRC_PATH=.:.lake/packages/batteries:.lake/packages/mathlib ;;
+  setup-file) [ "$3" = -v ] || exit 1
+    echo '✔ [1/9] Ran p:extraDep' >&2; echo 'ℹ [2/9] Built Batteries.Logic (1s)' >&2; {}; echo '{{}}' ;;
+esac"#,
+        wait("got"),
+        wait("built")
+    );
+    stand_in(&d, "lake", &lake);
+    stand_in(&d, "lean", LEAN);
+    stand_in(&d, "leanchecker", "exit 0");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    c.args(["prove", "p/A.lean"]).current_dir(&d).env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()));
+    c.env("TMPDIR", d.join("tmp")).env_remove("LEAN_PATH").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().expect("run tlala");
+    let mut told = BufReader::new(child.stderr.take().expect("its error output"));
+    let mut line = || {
+        let mut line = String::new();
+        told.read_line(&mut line).expect("read a line");
+        line
+    };
+    assert_eq!(line(), "p/A.lean: Lake: mathlib: checking out revision\n");
+    write(&d, "got", "");
+    assert_eq!(line(), "p/A.lean: Lake is building what it imports: Batteries.Logic [2/9]\n");
+    let hint = line();
+    assert!(hint.contains("run `lake exe cache get` first"), "{hint}");
+    write(&d, "built", "");
+    let mut rest = String::new();
+    told.read_to_string(&mut rest).expect("read the rest");
+    let out = child.wait_with_output().expect("wait for tlala");
+    // The answer is on the standard output alone.
+    assert_eq!((out.status.code(), rest.as_str()), (Some(0), ""));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "p/A.lean: 1 theorem proved, resting on propext\n");
+
+    // Mathlib is there, but what is built is the project's own.
+    write(&d, "p/Own.lean", "");
+    stand_in(&d, "lake", &lake.replace("Batteries.Logic", "Own"));
+    let (code, said) = with_stand_ins(&d, &["p/A.lean"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Lake is building what it imports: Own [2/9]") && !said.contains("cache get"), "{said}");
 }
 
 /// Notes the arguments, all but the first directory of the search path, and the files below that one.
@@ -396,6 +453,25 @@ fn package(d: &Path) -> String {
 fn run(at: &Path, program: &str, args: &[&str]) {
     let out = Command::new(program).args(args).current_dir(at).env_remove("LEAN_PATH").output().expect("run it");
     assert!(out.status.success(), "{program} {args:?}: {out:?}");
+}
+
+#[test]
+#[ignore = "needs Lean 4"]
+fn lake_itself_says_what_it_builds_only_when_it_does() {
+    let d = dir("builds").canonicalize().expect("the directory");
+    project(&d, "p", "[[lean_lib]]\nname = \"Lib\"\n");
+    write(&d, "p/Lib/A.lean", "theorem a : 1 = 1 := rfl\n");
+    write(&d, "p/Lib/Wrong.lean", "import Lib.A\ntheorem b : 1 = 2 := rfl\n");
+    write(&d, "p/Use.lean", "import Lib.A\ntheorem t : 1 = 1 := a\n");
+    write(&d, "p/UseWrong.lean", "import Lib.Wrong\ntheorem t : 1 = 2 := b\n");
+    let path = std::env::var("PATH").expect("a PATH");
+    let said = |file: &str| String::from_utf8(prove(&d.join("p"), &path, &[file]).stderr).expect("UTF-8");
+    let first = said("Use.lean");
+    assert!(first.contains("Use.lean: Lake is building what it imports: Lib.A ["), "{first}");
+    assert_eq!(said("Use.lean"), "");
+    // Of an error, nothing that only `-v` has Lake say.
+    let wrong = said("UseWrong.lean");
+    assert!(wrong.contains("error: Lib/Wrong.lean:2:") && !wrong.contains("Ran "), "{wrong}");
 }
 
 #[test]

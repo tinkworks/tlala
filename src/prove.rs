@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::io::BufRead;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The axioms that Lean's own library rests on.
 const STANDARD: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
@@ -160,8 +162,11 @@ pub(crate) enum Failure {
     Unproved(Vec<String>),
 }
 
-/// Checks one `.lean` file. `allowed` names the axioms it may use beside Lean's own three.
-pub(crate) fn prove(file: &Path, allowed: &[String]) -> Result<Proved, Failure> {
+/// Takes a line that says what is being done, while it is.
+type Tell<'a> = &'a (dyn Fn(&str) + Sync);
+
+/// Checks one `.lean` file. `allowed` names the axioms it may use beside Lean's own three. What takes long is told to `tell`.
+pub(crate) fn prove(file: &Path, allowed: &[String], tell: Tell) -> Result<Proved, Failure> {
     let is_lean = file.extension() == Some(OsStr::new("lean"));
     let file = file.canonicalize().map_err(Failure::Unreadable)?;
     std::fs::read(&file).map_err(Failure::Unreadable)?;
@@ -171,7 +176,7 @@ pub(crate) fn prove(file: &Path, allowed: &[String]) -> Result<Proved, Failure> 
     let dir = Scratch::new().map_err(|e| Failure::Tool(format!("make a temporary directory: {e}")))?;
     // Its own name each time: a project may have a module of any other, which Lean would take for it.
     let module = dir.0.file_name().unwrap_or_default().to_string_lossy().replace('-', "_");
-    let lean = Lean::find(&file, &dir.0)?;
+    let lean = Lean::find(&file, &dir.0, tell)?;
 
     let compiled = dir.0.join(&module).with_extension("olean");
     let notes = dir.0.join("notes");
@@ -361,10 +366,11 @@ struct Lean<'a> {
     given: OsString,
     /// Where the sources of the project and its packages are, by Lake.
     sources: Vec<PathBuf>,
+    tell: Tell<'a>,
 }
 
 impl<'a> Lean<'a> {
-    fn find(file: &Path, out: &'a Path) -> Result<Self, Failure> {
+    fn find(file: &Path, out: &'a Path, tell: Tell<'a>) -> Result<Self, Failure> {
         let project = project(file);
         let in_project = project.is_some();
         let dir = project.or_else(|| file.parent().map(Path::to_owned)).unwrap_or_else(|| PathBuf::from("/"));
@@ -379,7 +385,7 @@ impl<'a> Lean<'a> {
         let given = std::env::var_os("LEAN_PATH").unwrap_or_default();
         let given = search_path(std::env::split_paths(&given).filter(|p| p != Path::new("")).map(|p| here.join(p)))?;
         let mut lean =
-            Self { prefix: PathBuf::from(prefix.trim()), dir, in_project, out, path: OsString::new(), given, sources: Vec::new() };
+            Self { prefix: PathBuf::from(prefix.trim()), dir, in_project, out, path: OsString::new(), given, sources: Vec::new(), tell };
         for program in ["lean", "leanchecker"].into_iter().chain(in_project.then_some("lake")) {
             if !lean.program(program).is_file() {
                 return Err(Failure::Tool(format!("the Lean in {} has no `{program}`: use a newer one", lean.prefix.display())));
@@ -388,7 +394,13 @@ impl<'a> Lean<'a> {
         let old = if in_project {
             let mut c = lean.command("lake");
             c.arg("env");
-            let (ok, all) = said(c)?;
+            // Lake first gets the packages that aren't there yet.
+            let (ok, out, log) = output(c, |line| {
+                if let Some(step) = line.strip_prefix("info: ") {
+                    tell(&format!("Lake: {step}"));
+                }
+            })?;
+            let all = out + &log;
             let path = all.lines().find_map(|l| l.strip_prefix("LEAN_PATH=")).filter(|_| ok);
             let sources = all.lines().find_map(|l| l.strip_prefix("LEAN_SRC_PATH=")).unwrap_or_default();
             lean.sources = std::env::split_paths(sources).filter(|p| p != Path::new("")).map(|p| lean.dir.join(p)).collect();
@@ -407,6 +419,7 @@ impl<'a> Lean<'a> {
 
     fn command(&self, program: &str) -> Command {
         let mut c = Command::new(self.program(program));
+        c.stderr(Stdio::piped());
         // Nothing that they make stays behind.
         c.current_dir(&self.dir).env("TMPDIR", self.out).env("LEAN_SYSROOT", &self.prefix).env_remove("LEAN_PATH");
         // An empty one would name the directory that Lean runs in.
@@ -445,12 +458,29 @@ impl<'a> Lean<'a> {
     /// it is asked again with a header that has the same imports in a file that is no `module`.
     fn ask_lake(&self, file: &Path, header: Option<&str>) -> Result<(bool, String), Failure> {
         let mut c = self.command("lake");
-        c.arg("setup-file").arg(file).args(header);
-        let (ok, answer, log) = output(c)?;
+        // Without `-v` Lake says nothing of a module that it builds without a warning.
+        c.arg("setup-file").arg(file).args(header).arg("-v");
+        let mut building = Building::default();
+        let (ok, answer, log) = output(c, |line| {
+            for told in building.see(line, Instant::now(), |module| self.comes_with_mathlib(module)) {
+                (self.tell)(&told);
+            }
+        })?;
         if ok {
             write(&self.setup(), &answer)?;
         }
-        Ok((ok, answer + &log))
+        Ok((ok, answer + &less_verbose(&log)))
+    }
+
+    /// Whether `lake exe cache get` gets this module compiled: Mathlib's own, and those of the packages that Lake keeps beside
+    /// it, which are mostly what Mathlib needs.
+    fn comes_with_mathlib(&self, module: &str) -> bool {
+        let Some(packages) = self.sources.iter().find(|s| s.join("Mathlib.lean").is_file()).and_then(|s| s.parent()) else {
+            return false;
+        };
+        let source = PathBuf::from(module.replace('.', "/")).with_extension("lean");
+        let mut beside = self.sources.iter().filter(|s| s.starts_with(packages) && !self.dir.starts_with(s));
+        module.split('.').next() == Some("Mathlib") || beside.any(|s| s.join(&source).is_file())
     }
 
     /// Runs one of Lean's programs where it finds the modules in `path`.
@@ -608,19 +638,88 @@ fn search_path(dirs: impl IntoIterator<Item = PathBuf>) -> Result<OsString, Fail
     std::env::join_paths(dirs).map_err(|e| Failure::Tool(format!("LEAN_PATH: {e}")))
 }
 
-/// Runs a program: whether it ended well, and what it said.
-fn said(c: Command) -> Result<(bool, String), Failure> {
-    output(c).map(|(ok, out, err)| (ok, out + &err))
+/// What was told of a build by Lake.
+#[derive(Default)]
+struct Building {
+    /// When a module was last told of.
+    told: Option<Instant>,
+    /// Whether it was told how to get Mathlib compiled.
+    hinted: bool,
 }
 
-/// As `said`, with what it wrote to its standard output and to its error output apart.
-fn output(mut c: Command) -> Result<(bool, String, String), Failure> {
+impl Building {
+    /// How long nothing more is told: Mathlib has thousands of modules.
+    const PAUSE: Duration = Duration::from_secs(10);
+
+    /// What to tell when Lake writes `line`: the first module that it built, and then one now and then.
+    fn see(&mut self, line: &str, now: Instant, comes_with_mathlib: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut tell = Vec::new();
+        // As `✔ [3/11] Built Dep.Basic (2.5s)`.
+        let Some((step, built)) = line.split_once(" [").and_then(|(_, rest)| rest.split_once("] Built ")) else {
+            return tell;
+        };
+        let module = built.split([' ', ':']).next().unwrap_or_default();
+        if self.told.is_none_or(|told| now.duration_since(told) >= Self::PAUSE) {
+            let first = if self.told.is_none() { "Lake is building what it imports" } else { "Lake is still building" };
+            tell.push(format!("{first}: {module} [{step}]"));
+            self.told = Some(now);
+        }
+        if !self.hinted && comes_with_mathlib(module) {
+            tell.push("Mathlib takes long to build: to download it compiled, stop this and run `lake exe cache get` first".to_owned());
+            self.hinted = true;
+        }
+        tell
+    }
+}
+
+/// Lake's log without what only `-v` adds to it: what went well, and the commands that did.
+fn less_verbose(log: &str) -> String {
+    let mut failed = false;
+    let mut kept = String::new();
+    for line in log.split_inclusive('\n') {
+        let well = line.starts_with("✔ [") || line.starts_with("ℹ [");
+        if well || line.starts_with("⚠ [") || line.starts_with("✖ [") {
+            failed = line.starts_with('✖');
+        }
+        if !well && (failed || !line.starts_with("trace: ")) {
+            kept.push_str(line);
+        }
+    }
+    kept
+}
+
+/// Runs a program: whether it ended well, and what it said.
+fn said(c: Command) -> Result<(bool, String), Failure> {
+    output(c, |_| {}).map(|(ok, out, err)| (ok, out + &err))
+}
+
+/// As `said`, with what it wrote to its standard output and to its error output apart. `see` gets each line of the latter as
+/// it comes, if `c` pipes it.
+fn output(mut c: Command, mut see: impl FnMut(&str) + Send) -> Result<(bool, String, String), Failure> {
     let name = Path::new(c.get_program()).file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let out = c.stdin(Stdio::null()).output().map_err(|e| match e.kind() {
+    let failed = |e: std::io::Error| Failure::Tool(format!("{name}: {e}"));
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Failure::Tool(format!("`{name}` isn't on the PATH: install Lean (https://lean-lang.org/install)")),
-        _ => Failure::Tool(format!("{name}: {e}")),
+        _ => failed(e),
     })?;
-    let (said, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+    let log = child.stderr.take();
+    // Both at once: a program waits when nobody reads one of them.
+    let (out, err) = std::thread::scope(|s| {
+        let err = s.spawn(move || {
+            let mut all = Vec::new();
+            let Some(mut log) = log.map(std::io::BufReader::new) else { return Ok(all) };
+            loop {
+                let start = all.len();
+                if log.read_until(b'\n', &mut all)? == 0 {
+                    return Ok(all);
+                }
+                see(String::from_utf8_lossy(&all[start..]).trim_end());
+            }
+        });
+        (child.wait_with_output(), err.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    });
+    let (out, err) = (out.map_err(failed)?, err.map_err(failed)?);
+    let (said, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&err).into_owned());
     match out.status.code() {
         Some(code) => Ok((code == 0, said, err)),
         None => Err(Failure::Tool(format!("{name} was stopped: {}\n{said}{err}", out.status))),
@@ -655,8 +754,9 @@ impl Drop for Scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, judge, left_out, says_sorry};
+    use super::{Building, Failure, judge, left_out, less_verbose, says_sorry};
     use std::path::Path;
+    use std::time::Instant;
 
     fn why(said: &str, allowed: &[&str]) -> (usize, Vec<String>) {
         let mut why = Vec::new();
@@ -717,6 +817,30 @@ mod tests {
         for notes in ["", "tlala\texample\t2\n", "tlala\tend\n", "end\n"] {
             assert!(matches!(left_out(notes), Err(Failure::Tool(_))), "{notes}");
         }
+    }
+
+    #[test]
+    fn a_long_build_is_told_of_now_and_then_and_the_hint_once() {
+        let start = Instant::now();
+        let mut building = Building::default();
+        let mut see = |line, after| building.see(line, start + after, |module| module.starts_with("Mathlib."));
+        for quiet in ["✔ [1/9] Ran Dep:extraDep", "⚠ [2/9] Replayed Dep.A", "info: Dep/A.lean:1:0: [1/2] x", ""] {
+            assert!(see(quiet, Building::PAUSE).is_empty(), "{quiet}");
+        }
+        assert_eq!(see("⚠ [3/9] Built Dep.B (2.5s)", Building::PAUSE), ["Lake is building what it imports: Dep.B [3/9]"]);
+        let soon = see("✔ [4/9] Built Dep.C", Building::PAUSE);
+        assert!(soon.is_empty(), "{soon:?}");
+        let hint = see("ℹ [5/9] Built Mathlib.Init (1s)", Building::PAUSE);
+        assert!(hint.len() == 1 && hint[0].contains("`lake exe cache get`"), "{hint:?}");
+        assert_eq!(see("✔ [6/9] Built Mathlib.Order:c (1s)", Building::PAUSE * 2), ["Lake is still building: Mathlib.Order [6/9]"]);
+    }
+
+    #[test]
+    fn of_lakes_log_what_went_well_is_left_out() {
+        let log = "✔ [0/9] Ran job computation\nℹ [3/9] Built A (1s)\ntrace: .> lean A\n⚠ [5/9] Built B\ntrace: .> lean B\n\
+                   warning: B.lean:2:8: no\n✖ [7/9] Building C\ntrace: .> lean C\nerror: C.lean:3:0: no\n  1\n✔ [9/9] Ran it\nfailed\n";
+        let kept = "⚠ [5/9] Built B\nwarning: B.lean:2:8: no\n✖ [7/9] Building C\ntrace: .> lean C\nerror: C.lean:3:0: no\n  1\nfailed\n";
+        assert_eq!(less_verbose(log), kept);
     }
 
     #[test]
