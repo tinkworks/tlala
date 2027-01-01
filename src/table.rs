@@ -64,7 +64,8 @@ impl<T> Items<T> {
 enum Chunk<const W: usize> {
     /// Rows that may still be put in place.
     Open(Box<[[AtomicU32; W]]>),
-    Packed(Packed<W>),
+    /// In a box, as there is a place for each chunk from the start.
+    Packed(Box<Packed<W>>),
 }
 
 impl<const W: usize> Chunk<W> {
@@ -256,7 +257,7 @@ impl<const W: usize> Rows<W> {
                 let Chunk::Open(rows) = chunk else { continue };
                 if let Some(packed) = Packed::new(rows) {
                     self.held.fetch_sub(chunk.bytes(), Ordering::Relaxed);
-                    *chunk = Chunk::Packed(packed);
+                    *chunk = Chunk::Packed(Box::new(packed));
                     self.held.fetch_add(chunk.bytes(), Ordering::Relaxed);
                 }
             }
