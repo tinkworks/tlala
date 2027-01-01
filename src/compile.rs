@@ -56,6 +56,9 @@ enum Bind<'t> {
     Instance(Rc<[Part<'t>]>),
     /// What a config has in place of a definition: a name of the spec's module.
     Other(&'t str),
+    /// What an instance has for a constant, where that is found only where it is used: the name that says it, and the
+    /// context and the tree to find that in ([`Compiler::later`]).
+    Later(&'t str, usize, usize),
     /// What a `LET` defines, before that is read.
     Unread,
 }
@@ -499,6 +502,9 @@ struct Compiler<'t> {
     /// The contexts made again with other constants and variables ([`Compiler::under`]), by the one that each is made
     /// of and the nested module where it ends.
     overridden: HashMap<(usize, Option<ModuleAt>), Vec<Overridden<'t>>>,
+    /// What a context that [`Compiler::under`] made has for constants and variables that its module doesn't see
+    /// ([`Compiler::unseen`]), by where they are declared.
+    carried: HashMap<usize, HashMap<(usize, u32), Bind<'t>>>,
     /// Of each of those, the context that the first of them was made of.
     made_of: HashMap<usize, usize>,
     /// The `LET`s around what [`Compiler::refuse_what_waits`] is at.
@@ -698,6 +704,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         in_instance: HashSet::new(),
         origins: HashMap::new(),
         overridden: HashMap::new(),
+        carried: HashMap::new(),
         made_of: HashMap::new(),
         declared: HashMap::new(),
         walk_lets: None,
@@ -1265,11 +1272,7 @@ impl<'t> Compiler<'t> {
                     None => continue,
                 },
             };
-            let mut bind = self.within(ctx, name);
-            if let Some(Bind::Other(other)) = bind {
-                bind = self.stands_for(other);
-            }
-            match bind {
+            match self.within(ctx, name).and_then(|b| self.standing(b)).as_ref() {
                 Some(Bind::Def(g)) => {
                     let t = self.tree(g.tree);
                     for e in t.inside(g.def) {
@@ -1287,7 +1290,7 @@ impl<'t> Compiler<'t> {
     /// Whether what an instance has for a constant or a variable is what the spec's module has.
     fn is_same(&self, name: &str, bind: &Bind<'t>) -> bool {
         let Some(root) = self.ctxs[0].get(name).and_then(|n| self.standing(&n.bind)) else { return false };
-        stand_for_same(bind, &root)
+        self.standing(bind).is_some_and(|bind| stand_for_same(&bind, &root))
     }
 
     /// Notes that the instance has something else in place of a constant or a variable of the spec's module.
@@ -1658,7 +1661,7 @@ impl<'t> Compiler<'t> {
                         let bind = if let Some(w) = with {
                             let bind = match self.stays(w, (tree, place_of(d)), name)? {
                                 Some(bind) => bind,
-                                None => self.instanced(w, name)?,
+                                None => self.instanced(w, name, d.arity)?,
                             };
                             self.moves(w, (tree, module), name, &bind);
                             bind
@@ -1728,7 +1731,7 @@ impl<'t> Compiler<'t> {
             self.moves(w, (tree, module), name, &bind);
             bind
         } else if let Some(w) = with {
-            let bind = self.instanced(w, name)?;
+            let bind = self.instanced(w, name, 0)?;
             self.moves(w, (tree, module), name, &bind);
             // Two that stand for one variable still have a next value each.
             let taken = |v| w.taken.borrow().iter().any(|&(n, u)| n != name && u == v);
@@ -1815,6 +1818,21 @@ impl<'t> Compiler<'t> {
         Ok(())
     }
 
+    /// What an instance has for a constant that `name` says in `scope`, if that is one that the config replaces, or an
+    /// operator that an instance around has for a constant. It is found where it is used: a module that the spec's extends is
+    /// read before its own definitions, so it may not be there yet, nor all the constants that it reads. To find it here could
+    /// also make this instance again, in a copy of the module around it, and so on without end.
+    fn later(&self, name: &'t str, scope: &Scope<'t>) -> Option<Bind<'t>> {
+        let entry = self.ctxs[scope.ctx].get(name)?;
+        let takes_arguments = || entry.site.and_then(|s| self.declared_at(s)).is_some_and(|d| d.arity > 0);
+        let waits = match self.within(scope.ctx, name)? {
+            Bind::Other(_) | Bind::Later(..) => true,
+            Bind::Def(_) | Bind::Op(_) => takes_arguments(),
+            _ => false,
+        };
+        waits.then_some(Bind::Later(name, scope.ctx, scope.tree))
+    }
+
     /// What `ctx` has for each constant and variable, by where that is declared.
     fn sites(&mut self, ctx: usize) -> HashMap<(usize, u32), Bind<'t>> {
         let all = &self.ctxs[ctx];
@@ -1824,7 +1842,42 @@ impl<'t> Compiler<'t> {
             *of = all.len();
             *names = all.iter().filter(|(_, e)| e.site.is_some()).map(|(&n, _)| n).collect();
         }
-        names.iter().filter_map(|n| all.get(n)).filter_map(|e| Some((e.site?, e.bind.clone()))).collect()
+        let carried = self.carried.get(&ctx).into_iter().flatten().map(|(&site, bind)| (site, bind.clone()));
+        carried.chain(names.iter().filter_map(|n| all.get(n)).filter_map(|e| Some((e.site?, e.bind.clone())))).collect()
+    }
+
+    /// The constants and variables that the module of `ctx` doesn't see, and that an operator which the config puts there
+    /// for a constant may read: as `ctx` has them, or nothing if no such operator is in it.
+    fn unseen(&mut self, ctx: usize) -> HashMap<(usize, u32), Bind<'t>> {
+        let (mut all, mut todo, mut next) = (HashMap::new(), vec![ctx], 0);
+        while let Some(&at) = todo.get(next) {
+            next += 1;
+            let put = self.ctxs[at].values().filter_map(|e| {
+                let site = e.site.filter(|&s| self.declared_at(s).is_some_and(|d| d.arity > 0))?;
+                match e.bind {
+                    Bind::Later(_, around, _) => Some((site, self.instance_of(around))),
+                    Bind::Other(_) => Some((site, 0)),
+                    _ => None,
+                }
+            });
+            // In the order of the files, for the same answer on each run.
+            let mut put: Vec<_> = put.collect();
+            put.sort_unstable();
+            for (_, around) in put {
+                if !todo.contains(&around) {
+                    todo.push(around);
+                    for (site, bind) in self.sites(around) {
+                        all.entry(site).or_insert(bind);
+                    }
+                }
+            }
+        }
+        if !all.is_empty() {
+            for site in self.sites(ctx).keys() {
+                all.remove(site);
+            }
+        }
+        all
     }
 
     /// The context that `ctx` was made of by [`Compiler::under`], or `ctx`.
@@ -1888,7 +1941,12 @@ impl<'t> Compiler<'t> {
         let has = self.sites(ctx);
         let there = self.sites(to);
         let differs = |(site, bind): &(&(usize, u32), &Bind<'t>)| has.get(*site).is_some_and(|had| !stand_for_same(had, bind));
-        let binds: HashMap<_, _> = there.iter().filter(differs).map(|(&site, bind)| (site, bind.clone())).collect();
+        let mut binds: HashMap<_, _> = there.iter().filter(differs).map(|(&site, bind)| (site, bind.clone())).collect();
+        // What an operator of the config reads is looked up where it is used too, whether or not this module sees it.
+        let unseen = self.unseen(ctx);
+        let moved = |(site, bind): &(&(usize, u32), &Bind<'t>)| unseen.get(*site).is_some_and(|had| !stand_for_same(had, bind));
+        let carried: HashMap<_, _> = there.iter().filter(moved).map(|(&site, bind)| (site, bind.clone())).collect();
+        binds.extend(carried.iter().map(|(&site, bind)| (site, bind.clone())));
         if binds.is_empty() {
             return Ok(ctx);
         }
@@ -1909,6 +1967,11 @@ impl<'t> Compiler<'t> {
         let binds = Rc::new(binds);
         self.overridden.entry((ctx, until)).or_default().push(Overridden { binds: binds.clone(), ctx: new });
         self.in_instance.insert(new);
+        let before = self.carried.get(&ctx).into_iter().flatten().map(|(&site, bind)| (site, bind.clone()));
+        let carried: HashMap<_, _> = before.chain(carried).map(|(site, bind)| (site, binds.get(&site).cloned().unwrap_or(bind))).collect();
+        if !carried.is_empty() {
+            self.carried.insert(new, carried);
+        }
         // What is read there may have for a constant what is of a frame at `to`: then so is what reads it here.
         if self.inner.contains(&ctx) || self.inner.contains(&to) {
             self.inner.insert(new);
@@ -2635,12 +2698,16 @@ impl<'t> Compiler<'t> {
     }
 
     /// For a context that is made again, what it has for the constant or variable `name`, which is declared at `site`.
-    fn stays(&mut self, w: &Instanced<'t>, site: (usize, u32), name: &str) -> Out<Option<Bind<'t>>> {
+    fn stays(&mut self, w: &Instanced<'t>, site: (usize, u32), name: &'t str) -> Out<Option<Bind<'t>>> {
         let Some(instead) = &w.instead else { return Ok(None) };
         if let Some(bind) = instead.get(&site) {
             return Ok(Some(bind.clone()));
         }
-        match self.named(name, &w.scope) {
+        // What the config puts there may not be defined yet, and to find it here could make the same context again in this one.
+        if let Some(bind @ (Bind::Other(_) | Bind::Later(..))) = self.within(w.scope.ctx, name) {
+            return Ok(Some(bind.clone()));
+        }
+        match self.put_for(name, &w.scope) {
             Some(bind) => Ok(Some(bind)),
             None => fault(format!("the instance doesn't say what `{name}` is")),
         }
@@ -2793,20 +2860,36 @@ impl<'t> Compiler<'t> {
         Ok(ctx)
     }
 
-    /// What an instanced module's constant or variable stands for.
-    fn instanced(&mut self, w: &Instanced<'t>, name: &str) -> Out<Bind<'t>> {
+    /// What an instanced module's constant or variable stands for, which takes `arity` arguments.
+    fn instanced(&mut self, w: &Instanced<'t>, name: &'t str, arity: u32) -> Out<Bind<'t>> {
         if w.bare
             && let Some(bind) = self.around_it(name, w.scope.ctx)
         {
             return Ok(bind);
         }
         if let Some(&(_, e)) = w.with.iter().find(|(n, _)| *n == name) {
+            // A value is read where it is used, but what takes arguments must be an operator.
+            let t = self.tree(w.scope.tree);
+            if arity > 0
+                && let Expr::Name(_) = t[e]
+                && let Some(later) = self.later(t.word(e), &w.scope)
+            {
+                return Ok(later);
+            }
             return self.argument(e, &w.scope);
+        }
+        if arity > 0
+            && let Some(later) = self.later(name, &w.scope)
+        {
+            return Ok(later);
         }
         match self.find(name, &w.scope)? {
             Some(_) if self.is_undone(name, &w.scope)? => undone(name),
             Some(b) => Ok(b),
-            None => fault(format!("the instance doesn't say what `{name}` is")),
+            None => match self.later(name, &w.scope) {
+                Some(later) => Ok(later),
+                None => fault(format!("the instance doesn't say what `{name}` is")),
+            },
         }
     }
 
@@ -2828,7 +2911,7 @@ impl<'t> Compiler<'t> {
 
     /// [`Compiler::named`], as it is read in `scope`.
     fn find(&mut self, name: &str, scope: &Scope<'t>) -> Out<Option<Bind<'t>>> {
-        let Some(bind) = self.named(name, scope) else { return Ok(None) };
+        let Some(bind) = self.put_for(name, scope) else { return Ok(None) };
         let mut local = scope.names.as_ref();
         while let Some(l) = local {
             if l.name == name {
@@ -2836,18 +2919,33 @@ impl<'t> Compiler<'t> {
             }
             local = l.next.as_ref();
         }
+        let bind = if let Bind::Later(of, ctx, tree) = bind {
+            let around = Scope { names: None, ctx, tree, primed: false };
+            match self.find(of, &around)? {
+                Some(_) if self.is_undone(of, &around)? => return undone(of),
+                Some(bind) => bind,
+                None => return Ok(None),
+            }
+        } else {
+            bind
+        };
         // What is declared is what the context has for it already. But an operator that is put for a constant reads
         // its constants and variables where it is used.
-        if let Some(site) = self.ctxs[scope.ctx].get(name).and_then(|n| n.site)
-            && self.declared_at(site).is_none_or(|d| d.arity == 0)
-        {
+        let Some(site) = self.ctxs[scope.ctx].get(name).and_then(|n| n.site) else { return self.here(bind, scope).map(Some) };
+        if self.declared_at(site).is_none_or(|d| d.arity == 0) {
             return Ok(Some(bind));
         }
-        self.here(bind, scope).map(Some)
+        // A module that an instanced one extends may not see all that the instance has something else for.
+        self.here(bind, &Scope { ctx: self.instance_of(scope.ctx), ..scope.clone() }).map(Some)
     }
 
     /// What `name` is to the text where `scope` is.
     fn named(&self, name: &str, scope: &Scope<'t>) -> Option<Bind<'t>> {
+        self.standing(&self.put_for(name, scope)?)
+    }
+
+    /// [`Compiler::named`], which may be a [`Bind::Later`].
+    fn put_for(&self, name: &str, scope: &Scope<'t>) -> Option<Bind<'t>> {
         let mut local = scope.names.as_ref();
         while let Some(l) = local {
             if l.name == name {
@@ -2855,7 +2953,10 @@ impl<'t> Compiler<'t> {
             }
             local = l.next.as_ref();
         }
-        self.standing(self.within(scope.ctx, name)?)
+        match self.within(scope.ctx, name)? {
+            later @ Bind::Later(..) => Some(later.clone()),
+            bind => self.standing(bind),
+        }
     }
 
     /// What `name` is to the text of the module with this context. TLC has code of its own for its standard modules,
@@ -2865,7 +2966,10 @@ impl<'t> Compiler<'t> {
     }
 
     /// What `bind` is, where it may be the name of another in the spec's module, or nothing where that isn't one.
-    fn standing(&self, bind: &Bind<'t>) -> Option<Bind<'t>> {
+    fn standing<'a>(&'a self, mut bind: &'a Bind<'t>) -> Option<Bind<'t>> {
+        while let Bind::Later(name, ctx, _) = *bind {
+            bind = self.within(ctx, name)?;
+        }
         let Bind::Other(other) = bind else { return Some(bind.clone()) };
         self.stands_for(other).cloned()
     }
@@ -2890,8 +2994,12 @@ impl<'t> Compiler<'t> {
     }
 
     /// Why nothing can stand for `name`, where that is for the line about what the config has in place of it.
-    fn fails(&self, name: &str, scope: &Scope<'t>) -> Option<String> {
-        let Some(Bind::Other(other)) = self.within(scope.ctx, name) else { return None };
+    fn fails(&self, mut name: &'t str, scope: &Scope<'t>) -> Option<String> {
+        let mut bind = self.within(scope.ctx, name)?;
+        while let Bind::Later(of, ctx, _) = *bind {
+            (name, bind) = (of, self.within(ctx, of)?);
+        }
+        let Bind::Other(other) = bind else { return None };
         self.written(other).filter(|b| self.literal(b).is_some())?;
         Some(format!(
             "the config has `{other}` in place of `{name}`, and for one module another definition in place of `{other}`, which is only a number or a string: TLC fails for that"
@@ -2916,6 +3024,7 @@ impl<'t> Compiler<'t> {
         }
         let name = t.word(e);
         if self.moved.contains_key(&self.instance_of(scope.ctx))
+            && self.ctxs[scope.ctx].get(name).is_some_and(|n| n.site.is_none())
             && let Some(bind) = self.within(scope.ctx, name).cloned()
         {
             self.stands_here(&bind, scope.ctx)?;
@@ -3253,6 +3362,10 @@ impl<'t> Compiler<'t> {
             Bind::Recursive(r) => r.level,
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
+            Bind::Later(name, ctx, tree) => match self.find(name, &Scope { names: None, ctx: *ctx, tree: *tree, primed: false })? {
+                Some(bind) => return self.bind_level(&bind),
+                None => 0,
+            },
             Bind::Def(g) => {
                 let level = self.global_level(g)?;
                 // Before the first state it is the one that TLC works out then.
@@ -3916,6 +4029,13 @@ impl<'t> Compiler<'t> {
             }
             Bind::Instance(_) => return fault("an instance isn't a value: `I!Op`"),
             Bind::Other(name) => return fault(format!("`{name}`, which the config gives, isn't defined")),
+            Bind::Later(name, ctx, tree) => {
+                let around = Scope { names: None, ctx: *ctx, tree: *tree, primed: false };
+                match self.find(name, &around)? {
+                    Some(bind) => return self.used(&bind, args, scope),
+                    None => return fault(format!("`{name}`, which the config gives, isn't defined")),
+                }
+            }
             Bind::Unread => return fault("a name is used in its LET before it is defined there: that can't be checked yet"),
         })
     }
@@ -6795,6 +6915,7 @@ fn stand_for_same<'t>(a: &Bind<'t>, b: &Bind<'t>) -> bool {
         (Bind::Builtin(a), Bind::Builtin(b)) => a == b,
         // Whatever a context has must stand for the same as itself: or `under` makes contexts without end.
         (Bind::Other(a), Bind::Other(b)) => a == b,
+        (Bind::Later(a, c, _), Bind::Later(b, d, _)) => (a, c) == (b, d),
         (Bind::Symbol(a), Bind::Symbol(b)) => a == b,
         (Bind::Passed(a), Bind::Passed(b)) => Rc::ptr_eq(a, b),
         (Bind::Recursive(a), Bind::Recursive(b)) => Rc::ptr_eq(a, b),

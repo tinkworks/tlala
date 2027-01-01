@@ -2423,15 +2423,19 @@ fn an_invariant_with_the_level_is_asked_after_a_step_that_changes_nothing() {
     assert_eq!(trace(&said), 4, "{said}");
 }
 
-/// What TLC 1.7.4 prints for each of these, or a refusal where tlala can't have that (#259, #262).
-#[test]
-fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
-    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
-    let spec = |head: &str, units: &str, show: &str| {
+/// Specs of a few modules that print what they read, and TLC's answer to each or why it is refused.
+mod nests {
+    use super::{check_texts, text};
+
+    pub(super) fn module(name: &str, units: &str) -> String {
+        format!("---- MODULE {name} ----\n{units}\n====\n")
+    }
+
+    pub(super) fn spec(head: &str, units: &str, show: &str) -> String {
         module("T", &format!("EXTENDS TLC, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"))
-    };
-    let nested = module;
-    let run = |test: &str, cfg: &str, t: String, more: &[(&str, String)], want: Result<&str, &str>| {
+    }
+
+    pub(super) fn run(test: &str, cfg: &str, t: String, more: &[(&str, String)], want: Result<&str, &str>) {
         let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
         let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
         let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
@@ -2441,7 +2445,68 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
             Ok(value) => assert!(out.status.success() && said.lines().any(|l| l == value), "{test}: {said}"),
             Err(why) => assert!(out.status.code() == Some(5) && said.contains(why), "{test}: {said}"),
         }
-    };
+    }
+}
+
+#[test]
+fn an_operator_constant_given_to_an_instance_is_found_where_it_is_used() {
+    use nests::{module, run, spec};
+
+    // An operator constant that the config replaces, given to an instance before the spec's module has what replaces it (#246).
+    let lib = ("Lib", "CONSTANT H(_)\nOne == H(1)\nTwo(a) == H(a)".to_owned());
+    let base = ("Base", "CONSTANT Hash(_)\nINSTANCE Lib WITH H <- Hash".to_owned());
+    let hash = "CONSTANT Hash <- HashDef";
+    let t = spec("Base", "HashDef(a) == <<a>>", "<<One, Two(2), x>>");
+    run("operator-replaced", hash, t.clone(), &[lib.clone(), base.clone()], Ok("<<<<1>>, <<2>>, 2>>"));
+    let same = [("Lib", lib.1.replace('H', "Hash")), ("Base", "CONSTANT Hash(_)\nINSTANCE Lib".to_owned())];
+    run("operator-by-name", hash, t.clone(), &same, Ok("<<<<1>>, <<2>>, 2>>"));
+    let twice = [
+        ("Low", lib.1.clone()),
+        ("Lib", "CONSTANT G(_)\nINSTANCE Low WITH H <- G".to_owned()),
+        ("Base", "CONSTANT Hash(_)\nINSTANCE Lib WITH G <- Hash".to_owned()),
+    ];
+    run("operator-passed-on", hash, t, &twice, Ok("<<<<1>>, <<2>>, 2>>"));
+    let more = [("Lib", "CONSTANT C\nOne == C".to_owned()), ("Base", "CONSTANT C\nINSTANCE Lib".to_owned())];
+    run("value-by-name", "CONSTANT C <- CDef", spec("Base", "CDef == 3", "<<One, x>>"), &more, Ok("<<3, 2>>"));
+    // What it reads is looked up where it is used: also where the module with the constant doesn't see that.
+    let con = ("Con", "CONSTANT k".to_owned());
+    let low = ("Low", "EXTENDS Base, Con".to_owned());
+    let more = [lib.clone(), base.clone(), con, low];
+    let cfg = "CONSTANT Hash <- HashDef\nCONSTANT k = 1";
+    let units = "CONSTANT Hash(_)\nHashDef(a) == <<a, k>>\nINSTANCE Low WITH k <- 5";
+    run("operator-reads", cfg, spec("Con", units, "<<One, Two(2), x>>"), &more, Ok("<<<<1, 5>>, <<2, 5>>, 2>>"));
+    let units = format!("HashDef(a) == <<a, k>>\n{}J == INSTANCE N WITH k <- 4", module("N", "EXTENDS Con\nGot == <<Two(3), k>>"));
+    run("operator-unseen", cfg, spec("Con, Base", &units, "<<J!Got, Two(3), x>>"), &more, Ok("<<<<<<3, 4>>, 4>>, <<3, 1>>, 2>>"));
+    // One that the spec gives, through two unnamed instances.
+    let gives = "HashDef(a) == <<a>>\nINSTANCE Low WITH k <- k + 1, Hash <- LAMBDA z : <<z, k>>";
+    let t = spec("Con, Naturals", &format!("CONSTANT Hash(_)\n{gives}"), "<<One, Two(2), x>>");
+    run("lambda-passed-on", cfg, t, &more, Ok("<<<<1, 2>>, <<2, 2>>, 2>>"));
+    // Read from a nested module, where all have the same constant: this made contexts without end.
+    let n = module("N", "EXTENDS Con\nGot == <<Two(3), k>>");
+    let more = [
+        lib,
+        ("Hs", "CONSTANT Hash(_)".to_owned()),
+        ("Base", "EXTENDS Hs\nINSTANCE Lib WITH H <- Hash".to_owned()),
+        ("Con", "CONSTANT k".to_owned()),
+        ("Low", "EXTENDS Con, Base".to_owned()),
+    ];
+    let t = spec("Con, Hs, Naturals", &format!("{gives}\n{n}J == INSTANCE N WITH k <- 4"), "<<J!Got, x>>");
+    run("lambda-nested", cfg, t, &more, Ok("<<<<<<3, 5>>, 4>>, 2>>"));
+    // An instance that leaves it alone has nothing else for what a definition reads that the config replaces too.
+    let more = [
+        ("Ch", "CONSTANT H(_)\nFoo == 1".to_owned()),
+        ("Lib", "EXTENDS Ch\nOne == <<H(1), Foo>>".to_owned()),
+        ("N", "Val == 7".to_owned()),
+    ];
+    let t = spec("Ch", "HDef(a) == <<a>>\nJ == INSTANCE N\nFooDef == J!Val\nI == INSTANCE Lib", "<<I!One, x>>");
+    run("operator-left-alone", "CONSTANT H <- HDef\nCONSTANT Foo <- FooDef", t, &more, Ok("<<<<<<1>>, 7>>, 2>>"));
+}
+
+/// What TLC 1.7.4 prints for each of these, or a refusal where tlala can't have that (#259, #262).
+#[test]
+fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
+    use nests::{module, run, spec};
+    let nested = module;
     let waits = "`P`, of a nested module, is read by what has arguments or reads a variable";
 
     // An unnamed instance around the one that is read.
