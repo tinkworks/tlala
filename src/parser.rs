@@ -602,8 +602,9 @@ impl<'a> Parser<'a> {
             after_module = false;
             match self.peek() {
                 Tok::End => {
+                    let end = self.at();
                     self.toks.skip(1);
-                    return Ok(self.tree.add(Module { name, extends, units }));
+                    return Ok(self.tree.add(Module { name, extends, units, end }));
                 }
                 Tok::Eof => {
                     let name = name.of(self.src);

@@ -1,7 +1,7 @@
 //! The modules of a spec: the files it extends and instantiates, and the standard modules, whose operators
 //! are part of tlala, or written in TLA+ (`src/modules/`).
 
-use crate::ast::{Def, DefId, Tree, Unit};
+use crate::ast::{Def, DefId, Id, ModuleId, Tree, Unit};
 use crate::config::{Config, Constant, Given};
 use crate::json::As;
 use crate::lexer::{self, Tok, Token, Tokens};
@@ -10,6 +10,7 @@ use crate::program::{Arith, Java, Lib, Read, Run, Write};
 use crate::value::Values;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// A module's text, parsed, and the file it is from.
 pub(crate) struct Source {
@@ -20,6 +21,25 @@ pub(crate) struct Source {
     pub(crate) own: bool,
     /// The one with tlala's code for some of its definitions ([`code_for`]).
     code: Option<usize>,
+    /// The nested modules that its `EXTENDS` and `INSTANCE` name, by where the name is, that come with an `EXTENDS` of the
+    /// module that they are nested in, most often one of another file.
+    inherited: HashMap<u32, Nested>,
+}
+
+/// A nested module, by its file's place in the sources.
+type Nested = (usize, ModuleId);
+/// Nested modules by name.
+type Scope = HashMap<String, Nested>;
+
+impl Source {
+    fn new(path: PathBuf, tree: Tree, own: bool) -> Self {
+        Self { path, tree, own, code: None, inherited: HashMap::new() }
+    }
+
+    /// The module that is named at `place`, if it is a nested one that comes with an `EXTENDS`.
+    pub(crate) fn inherited(&self, place: u32) -> Option<(usize, ModuleId)> {
+        self.inherited.get(&place).copied()
+    }
 }
 
 pub(crate) enum LoadError {
@@ -319,7 +339,7 @@ pub(crate) fn values(sources: &[Source], by_name: &HashMap<String, usize>, confi
                     values.str(t.text(&source.text));
                 }
             }
-            let more = used(tree);
+            let more = used(&sources[i]);
             uses.insert(i, more.iter().filter_map(|&m| by_name.get(m).copied()).collect());
             more
         } else {
@@ -355,23 +375,47 @@ pub(crate) fn values(sources: &[Source], by_name: &HashMap<String, usize>, confi
     values
 }
 
-/// The names of the modules that a tree's modules extend or instantiate, standard ones and nested ones too.
-/// Those extended come first, and then, as SANY looks for them, those instantiated anywhere, in a `LET` too.
-fn used(tree: &Tree) -> Vec<&str> {
-    let mut names = Vec::new();
-    for module in tree.modules() {
-        names.extend(module.extends.iter().map(|&m| tree.text(m)));
-    }
+/// The module that `name` is where it is at `place` in the text of the source `at`: one that comes with an `EXTENDS`, one
+/// nested in the same file, or a file's.
+pub(crate) fn find(sources: &[Source], by_name: &HashMap<String, usize>, at: usize, name: &str, place: u32) -> Option<(usize, ModuleId)> {
+    let source = &sources[at];
+    let here = || nested(&source.tree, name).map(|m| (at, m));
+    let file = || by_name.get(name).map(|&i| (i, sources[i].tree.main_module()));
+    source.inherited.get(&place).copied().or_else(here).or_else(file)
+}
+
+fn nested(tree: &Tree, name: &str) -> Option<ModuleId> {
+    tree.module_ids().find(|&m| m != tree.main_module() && tree.text(tree[m].name) == name)
+}
+
+/// The names of the modules that a source's modules extend or instantiate, standard ones too, but not nested ones.
+/// Those extended come first, and then, as SANY looks for them, those instantiated anywhere, in a `LET` too: a module's
+/// before those of the modules nested in it.
+fn used(source: &Source) -> Vec<&str> {
+    let tree = &source.tree;
+    let mut names: Vec<_> = tree.modules().iter().flat_map(|m| m.extends.iter().copied()).collect();
+    names.sort_unstable_by_key(|m| m.from);
     let mut instanced: Vec<_> = tree.instances().iter().map(|i| i.module).collect();
     instanced.sort_unstable_by_key(|m| m.from);
-    names.extend(instanced.into_iter().map(|m| tree.text(m)));
-    names
+    if tree.modules().len() > 1 {
+        instanced.sort_by_cached_key(|m| inside(tree, m.from).map(|m| tree[m].name.from));
+    }
+    names.extend(instanced);
+    let nested: HashSet<&str> = tree.modules().iter().map(|m| tree.text(m.name)).collect();
+    let names = names.into_iter().filter(|m| !source.inherited.contains_key(&m.from)).map(|m| tree.text(m));
+    names.filter(|n| standard(n).is_some() || !nested.contains(n)).collect()
+}
+
+/// The innermost module that the text at `place` is in.
+fn inside(tree: &Tree, place: u32) -> Option<ModuleId> {
+    // Nested ones come first.
+    tree.module_ids().find(|&m| tree[m].name.from < place && place < tree[m].end)
 }
 
 /// The names of the modules of a spec in the order in which TLC goes through them: each after those that it uses.
 pub(crate) fn in_order<'t>(sources: &'t [Source], by_name: &HashMap<String, usize>) -> Vec<&'t str> {
     let uses = |name: &str| match by_name.get(name).map(|&i| &sources[i]).filter(|s| !s.own) {
-        Some(s) => used(&s.tree),
+        Some(s) => used(s),
         None => standard_names(name).1.to_vec(),
     };
     let mut seen = HashSet::new();
@@ -392,7 +436,7 @@ pub(crate) fn in_order<'t>(sources: &'t [Source], by_name: &HashMap<String, usiz
 pub(crate) fn uses(sources: &[Source], name: &str) -> bool {
     // What tlala has in place of a module's definitions isn't the spec's.
     let ours = |at| sources.iter().any(|s| s.code == Some(at));
-    let mut all: Vec<&str> = sources.iter().enumerate().filter(|&(at, _)| !ours(at)).flat_map(|(_, s)| used(&s.tree)).collect();
+    let mut all: Vec<&str> = sources.iter().enumerate().filter(|&(at, _)| !ours(at)).flat_map(|(_, s)| used(s)).collect();
     let mut at = 0;
     while at < all.len() {
         let more = standard_names(all[at]).1.iter().filter(|m| !all.contains(m)).copied().collect::<Vec<_>>();
@@ -400,14 +444,6 @@ pub(crate) fn uses(sources: &[Source], name: &str) -> bool {
         at += 1;
     }
     all.contains(&name)
-}
-
-/// The names of the modules that are to be read from files for a tree's.
-fn wanted(tree: &Tree) -> Vec<&str> {
-    let mut names = used(tree);
-    let nested: Vec<&str> = tree.modules().iter().map(|m| tree.text(m.name)).collect();
-    names.retain(|n| standard(n).is_none() && !nested.contains(n));
-    names
 }
 
 /// The lines of the module `name` in a file of several, or nothing: as TLC 1.8 finds one, by a line that starts it and
@@ -448,46 +484,170 @@ fn read(path: &Path, name: Option<&str>, src: Vec<u8>) -> Result<Tree, LoadError
     Ok(tree)
 }
 
+/// The error that the nested module `inner` has a name that is taken.
+fn taken(source: &Source, inner: ModuleId, by: &str) -> LoadError {
+    let tree = &source.tree;
+    let name = tree[inner].name;
+    let (line, col) = tree.place(name.from);
+    let msg = format!("there is a module `{}` already: {by}", tree.text(name));
+    LoadError::Wrong(source.path.clone(), ParseError { line, col, msg, unsupported: false })
+}
+
+/// Refuses a nested module with the name of a file's that SANY is done with by then: it takes it for the same one.
+fn unlike_files(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), LoadError> {
+    let mut done = HashMap::new();
+    for name in in_order(sources, by_name) {
+        let Some(at) = by_name.get(name).copied() else { continue };
+        let tree = &sources[at].tree;
+        for m in tree.module_ids().filter(|&m| m != tree.main_module()) {
+            if let Some(&file) = done.get(tree.text(tree[m].name)) {
+                let file: &Source = &sources[file];
+                return Err(taken(&sources[at], m, &format!("that of {}", file.path.display())));
+            }
+        }
+        done.insert(name, at);
+    }
+    Ok(())
+}
+
 /// The spec in `path`, first, and every module it needs, by name: from the same folder, or else from the first
 /// of the folders of `library` that has it, or else from further down in `path` itself.
 pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
     let main = bytes(path)?;
-    let mut sources = vec![Source { path: path.to_owned(), tree: read(path, name, main.clone())?, own: false, code: None }];
-    let mut by_name = HashMap::new();
-    by_name.insert(sources[0].tree.text(sources[0].tree.module().name).to_owned(), 0);
+    let source = Source::new(path.to_owned(), read(path, name, main.clone())?, false);
+    let by_name = HashMap::from([(source.tree.text(source.tree.module().name).to_owned(), 0)]);
+    let mut l = Loader { path, main, library, sources: vec![source], by_name, resolved: HashSet::new(), gives: HashMap::new() };
     let mut at = 0;
-    while at < sources.len() {
-        let names: Vec<String> = wanted(&sources[at].tree).into_iter().map(str::to_owned).collect();
+    while at < l.sources.len() {
+        l.resolve(at)?;
+        let names: Vec<String> = used(&l.sources[at]).into_iter().filter(|n| standard(n).is_none()).map(str::to_owned).collect();
         for name in names {
-            if by_name.contains_key(&name) {
-                continue;
-            }
-            let file = format!("{name}.tla");
-            let mut files = std::iter::once(path.with_file_name(&file)).chain(library.iter().map(|dir| dir.join(&file)));
-            let source = if let Some(file) = files.find(|f| f.exists()) {
-                let tree = read(&file, Some(&name), bytes(&file)?)?;
-                Source { path: file, tree, own: false, code: None }
-            } else if let Some((text, own)) = bundled(&name) {
-                let path = PathBuf::from(format!("tlala's {name}.tla"));
-                let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
-                Source { path, tree, own, code: None }
-            } else if let Some(text) = later(&main, &name) {
-                Source { path: path.to_owned(), tree: read(path, Some(&name), text)?, own: false, code: None }
-            } else {
-                return Err(LoadError::Missing(name, sources[at].path.clone()));
-            };
-            by_name.insert(name.clone(), sources.len());
-            sources.push(source);
-            // It has no name that a spec could use.
-            if let Some(text) = code_for(&name).filter(|_| !sources[sources.len() - 1].own) {
-                let path = PathBuf::from(format!("tlala's {name}.tla"));
-                let tree = parser::parse(text, Some(&name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
-                let at = sources.len();
-                sources[at - 1].code = Some(at);
-                sources.push(Source { path, tree, own: true, code: None });
-            }
+            l.file(&name, at)?;
         }
         at += 1;
     }
-    Ok((sources, by_name))
+    unlike_files(&l.sources, &l.by_name)?;
+    Ok((l.sources, l.by_name))
+}
+
+struct Loader<'a> {
+    path: &'a Path,
+    /// The bytes of the file `path`.
+    main: Vec<u8>,
+    library: &'a [PathBuf],
+    sources: Vec<Source>,
+    by_name: HashMap<String, usize>,
+    /// The sources that [`Loader::resolve`] has been at.
+    resolved: HashSet<usize>,
+    /// The nested modules that come with an `EXTENDS` of each module, by its file's place and its number.
+    gives: HashMap<(usize, u32), Rc<Scope>>,
+}
+
+impl Loader<'_> {
+    /// Reads the module `name`, which the source `asks` uses, unless it is there, and gives its place.
+    fn file(&mut self, name: &str, asks: usize) -> Result<usize, LoadError> {
+        if let Some(&at) = self.by_name.get(name) {
+            return Ok(at);
+        }
+        let path = self.path;
+        let file = format!("{name}.tla");
+        let mut files = std::iter::once(path.with_file_name(&file)).chain(self.library.iter().map(|dir| dir.join(&file)));
+        let source = if let Some(file) = files.find(|f| f.exists()) {
+            let tree = read(&file, Some(name), bytes(&file)?)?;
+            Source::new(file, tree, false)
+        } else if let Some((text, own)) = bundled(name) {
+            let path = PathBuf::from(format!("tlala's {name}.tla"));
+            let tree = parser::parse(text, Some(name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
+            Source::new(path, tree, own)
+        } else if let Some(text) = later(&self.main, name) {
+            Source::new(path.to_owned(), read(path, Some(name), text)?, false)
+        } else {
+            return Err(LoadError::Missing(name.to_owned(), self.sources[asks].path.clone()));
+        };
+        let at = self.sources.len();
+        let own = source.own;
+        self.by_name.insert(name.to_owned(), at);
+        self.sources.push(source);
+        // It has no name that a spec could use.
+        if let Some(text) = code_for(name).filter(|_| !own) {
+            let path = PathBuf::from(format!("tlala's {name}.tla"));
+            let tree = parser::parse(text, Some(name)).map_err(|e| LoadError::Wrong(path.clone(), e))?;
+            self.sources[at].code = Some(at + 1);
+            self.sources.push(Source::new(path, tree, true));
+        }
+        Ok(at)
+    }
+
+    /// Finds which of the names in the source `at` are of modules nested in those that it extends, which it reads first, as
+    /// SANY does.
+    fn resolve(&mut self, at: usize) -> Result<(), LoadError> {
+        if !self.resolved.insert(at) {
+            return Ok(());
+        }
+        let tree = &self.sources[at].tree;
+        // As they are in the text: each after the one that it is nested in, and after those before it.
+        let mut modules: Vec<ModuleId> = tree.module_ids().collect();
+        modules.sort_unstable_by_key(|&m| tree[m].name.from);
+        let mut around: HashMap<u32, Rc<Scope>> = HashMap::new();
+        let mut scopes: HashMap<u32, Rc<Scope>> = HashMap::new();
+        for m in modules {
+            let tree = &self.sources[at].tree;
+            let extends: Vec<(u32, String)> = tree[m].extends.iter().map(|&e| (e.from, tree.text(e).to_owned())).collect();
+            let outer = around.remove(&m.number().get()).unwrap_or_default();
+            let mut extended = Scope::new();
+            for (place, name) in extends {
+                if standard(&name).is_some() {
+                    continue;
+                }
+                let of = if let Some(&of) = extended.get(&name).or_else(|| outer.get(&name)) {
+                    self.sources[at].inherited.insert(place, of);
+                    of
+                } else if let Some(here) = nested(&self.sources[at].tree, &name) {
+                    (at, here)
+                } else {
+                    let file = self.file(&name, at)?;
+                    self.resolve(file)?;
+                    (file, self.sources[file].tree.main_module())
+                };
+                // One that extends itself has nothing yet: it is refused later.
+                for (name, &of) in self.gives.get(&(of.0, of.1.number().get())).iter().flat_map(|g| g.iter()) {
+                    extended.entry(name.clone()).or_insert(of);
+                }
+            }
+            let mut seen = extended.clone();
+            for (name, &of) in outer.iter() {
+                seen.entry(name.clone()).or_insert(of);
+            }
+            let seen = Rc::new(seen);
+            let source = &self.sources[at];
+            let tree = &source.tree;
+            for unit in &tree[m].units {
+                let Unit::Module(inner) = unit else { continue };
+                let name = tree.text(tree[*inner].name);
+                if let Some(&(other, _)) = seen.get(name) {
+                    return Err(taken(
+                        source,
+                        *inner,
+                        &format!("one that comes with `EXTENDS`, in {}", self.sources[other].path.display()),
+                    ));
+                }
+                extended.insert(name.to_owned(), (at, *inner));
+                around.insert(inner.number().get(), seen.clone());
+            }
+            scopes.insert(m.number().get(), seen);
+            self.gives.insert((at, m.number().get()), Rc::new(extended));
+        }
+        if scopes.values().all(|s| s.is_empty()) {
+            return Ok(());
+        }
+        let source = &mut self.sources[at];
+        let tree = &source.tree;
+        for name in tree.instances().iter().map(|i| i.module).filter(|&m| standard(tree.text(m)).is_none()) {
+            let seen = inside(tree, name.from).and_then(|m| scopes.get(&m.number().get()));
+            if let Some(&of) = seen.and_then(|s| s.get(tree.text(name))) {
+                source.inherited.insert(name.from, of);
+            }
+        }
+        Ok(())
+    }
 }

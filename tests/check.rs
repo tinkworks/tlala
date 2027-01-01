@@ -1252,6 +1252,51 @@ fn modules_that_need_each_other_in_a_circle_are_refused() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// A nested module has a name of its own, also beside those that come with an `EXTENDS`, and is in scope only where that
+/// is. TLC 1.7.4 refuses all but the last two with 150: "Multiply-defined module" for the first seven, and "Cannot find
+/// source file" for the two after them. It takes a nested module for a file's only when it is done with that first, and is
+/// done with what a module instantiates before what those nested in it do.
+#[test]
+fn a_nested_module_that_is_taken_or_out_of_scope_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-inherited");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+    let nested = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let module = |name: &str, units: &str| std::fs::write(dir.join(format!("{name}.tla")), nested(name, units)).expect("write a module");
+    module("Outer", &nested("Nested", "Two == 2"));
+    module("OfFile", &nested("File", "Two == 2"));
+    module("File", "Two == 22");
+    module("Lib", "L == INSTANCE File");
+    let two = |name: &str| nested(name, "Two == 3");
+    for (units, code, says) in [
+        (format!("EXTENDS Outer\n{}", two("Nested")), 1, "there is a module `Nested` already"),
+        (format!("EXTENDS Outer\n{}", nested("In", &two("Nested"))), 1, "there is a module `Nested` already"),
+        (nested("In", &format!("EXTENDS Outer\n{}", two("Nested"))), 1, "there is a module `Nested` already"),
+        ("EXTENDS Lib, OfFile".to_owned(), 1, "there is a module `File` already"),
+        ("EXTENDS File, OfFile".to_owned(), 1, "there is a module `File` already"),
+        (format!("EXTENDS Lib\n{}", nested("In", "EXTENDS OfFile")), 1, "there is a module `File` already"),
+        (format!("{}B == INSTANCE Lib", nested("In", "A == INSTANCE OfFile")), 1, "there is a module `File` already"),
+        ("M == INSTANCE Outer\nN == INSTANCE Nested".to_owned(), 4, "there is no `Nested.tla`"),
+        (format!("{}N == INSTANCE Nested", nested("In", "EXTENDS Outer")), 4, "there is no `Nested.tla`"),
+        ("EXTENDS OfFile, Lib".to_owned(), 0, ""),
+        (format!("{}B == INSTANCE OfFile", nested("In", "A == INSTANCE Lib")), 0, ""),
+    ] {
+        module("T", &format!("{units}\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x"));
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{units}: {}", text(&out));
+        assert!(text(&out).contains(says), "{units}: {}", text(&out));
+    }
+    // TLC has 7 for `D` in the nested module here, though the instance says 8.
+    std::fs::write(dir.join("T.cfg"), "CONSTANT K = 7\nINIT Init\nNEXT Next\n").expect("write the config");
+    module("Outer", &format!("CONSTANT K\nD == K\n{}", nested("Nested", "Two == D")));
+    module("Mid", "EXTENDS Outer\nN == INSTANCE Nested");
+    module("T", "EXTENDS Mid\nP == INSTANCE Mid WITH K <- 8\nVARIABLE x\nInit == x = P!N!Two\nNext == UNCHANGED x");
+    let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(text(&out).contains("`D` reads a constant that this instance has something else for"), "{}", text(&out));
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// TLC goes through all subsets, so it doesn't finish this one.

@@ -475,6 +475,8 @@ pub(crate) struct Module {
     pub(crate) name: Span,
     pub(crate) extends: Vec<Span>,
     pub(crate) units: Vec<Unit>,
+    /// Where the `====` after it starts.
+    pub(crate) end: u32,
 }
 
 pub(crate) enum Unit {

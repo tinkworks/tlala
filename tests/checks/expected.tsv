@@ -199,6 +199,7 @@ Idle.once.cfg	12	invariant Once		2
 Implies.cfg	0	pass	2	0
 Implies.low.cfg	12	invariant Low		1
 Implies.step.cfg	0	pass	2	0
+Inherited.cfg	0	pass	2	0
 Kept.cfg	0	pass	27	0
 Kept.fails.cfg	75	error		0
 Kept.never.cfg	12	invariant Never		2
