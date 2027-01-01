@@ -1084,7 +1084,10 @@ impl<'t> Compiler<'t> {
 
     /// [`Compiler::known`] of the module that `tree` names at `name`, and whether it has no constant or variable.
     fn known_in(&mut self, name: Span, tree: usize) -> (Rc<HashMap<&'t str, Known<'t>>>, bool) {
-        if let Some(known) = Self::known_standard(self.tree(tree).text(name)) {
+        let text = self.tree(tree).text(name);
+        if self.sources[tree].standard(text, name.from).is_some()
+            && let Some(known) = Self::known_standard(text)
+        {
             return (known, true);
         }
         let Some((tree, module)) = self.module(name, tree) else { return (Rc::default(), true) };
@@ -1459,7 +1462,7 @@ impl<'t> Compiler<'t> {
 
     /// Adds the names that the module has that `tree` names at `name`, and whether others have them of it.
     fn module_names(&self, name: Span, tree: usize, all: &mut HashMap<&'t str, bool>) {
-        if let Some(lists) = standard(self.tree(tree).text(name)) {
+        if let Some(lists) = self.sources[tree].standard(self.tree(tree).text(name), name.from) {
             lists.iter().copied().flatten().for_each(|&(op, _)| _ = all.entry(op).or_insert(true));
             return;
         }
@@ -1559,9 +1562,10 @@ impl<'t> Compiler<'t> {
             .map_or_else(|| Bind::Def(Rc::new(of)), Bind::Builtin))
     }
 
-    /// The context of a standard module.
-    fn standard_ctx(&mut self, name: &'t str) -> Option<usize> {
-        let lists = standard(name)?;
+    /// The context of the module that `tree` names at `module`, if it is a standard one.
+    fn standard_ctx(&mut self, module: Span, tree: usize) -> Option<usize> {
+        let name = self.tree(tree).text(module);
+        let lists = self.sources[tree].standard(name, module.from)?;
         if let Some(&ctx) = self.standard.get(name) {
             return Some(ctx);
         }
@@ -2573,10 +2577,10 @@ impl<'t> Compiler<'t> {
     /// Gives `ctx` the names of a module that its own extends. In an instance that module has a context of its own too,
     /// one however often it is extended.
     fn extend(&mut self, ctx: usize, tree: usize, module: Span, with: Option<&Instanced<'t>>) -> Out<()> {
-        let name = self.tree(tree).text(module);
-        let from = if let Some(from) = self.standard_ctx(name) {
+        let from = if let Some(from) = self.standard_ctx(module, tree) {
             from
         } else {
+            let name = self.tree(tree).text(module);
             let Some((other, module)) = self.module(module, tree) else { return fault(format!("no module `{name}`")) };
             if let Some(w) = with { self.part_ctx(ctx, other, module, w)? } else { self.module_ctx(other, module)? }
         };
@@ -2642,7 +2646,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(scope.tree);
         let instance = &t[i];
         let name = t.text(instance.module);
-        if let Some(ctx) = self.standard_ctx(name) {
+        if let Some(ctx) = self.standard_ctx(instance.module, scope.tree) {
             return Ok(ctx);
         }
         let ctx = self.ctxs.len();

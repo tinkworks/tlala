@@ -233,3 +233,35 @@ Naturals	I(a) == INSTANCE NamesInstance ;; ---- MODULE N ---- ;; I == INSTANCE N
 Naturals	I(a) == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I(b) == INSTANCE NamesToo ;; ====	ok
 Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I == 1 ;; ====	refused
 Naturals	I == 1 ;; ---- MODULE N ---- ;; I == INSTANCE NamesTwo ;; ====	refused
+Naturals	---- MODULE NamesToo ---- ;; V == 1 ;; ==== ;; J == INSTANCE NamesFile	refused
+Naturals	J == INSTANCE NamesFile ;; ---- MODULE NamesToo ---- ;; V == 1 ;; ==== ;; I == INSTANCE NamesToo	refused
+NamesFile	---- MODULE NamesToo ---- ;; V == 1 ;; ====	refused
+Naturals	---- MODULE B ---- ;; ---- MODULE NamesToo ---- ;; V == 1 ;; ==== ;; ==== ;; J == INSTANCE NamesFile	refused
+Naturals	J == INSTANCE NamesNested ;; K == INSTANCE NamesToo ;; A == K!Two	refused
+Naturals	K == INSTANCE NamesToo ;; J == INSTANCE NamesNested	refused
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; I == INSTANCE Naturals ;; A == I!V	ok
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; I == INSTANCE Naturals ;; A == I!Nat	refused
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; INSTANCE Naturals ;; Nat == V	ok
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; ---- MODULE B ---- ;; EXTENDS Naturals ;; Nat == V ;; ====	ok
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; ---- MODULE B ---- ;; EXTENDS Naturals ;; V == 1 ;; A == Nat ;; ====	refused
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; A == LET K == INSTANCE Naturals IN K!V	refused
+NamesOther	I == INSTANCE Naturals ;; ---- MODULE Naturals ---- ;; V == 1 ;; ====	refused
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; J == INSTANCE NamesTwo	refused
+NamesOther	---- MODULE Naturals ---- ;; V == 1 ;; ==== ;; J == INSTANCE Integers	refused
+NamesOther	---- MODULE TLAPS ---- ;; V == 1 ;; ==== ;; I == INSTANCE TLAPS ;; A == I!V	ok
+NamesOther	---- MODULE TLAPS ---- ;; V == 1 ;; ==== ;; I == INSTANCE TLAPS ;; A == I!SMT	refused
+Naturals	---- MODULE Naturals ---- ;; V == 1 ;; ====	refused
+Integers	---- MODULE Naturals ---- ;; V == 1 ;; ====	refused
+Sequences	---- MODULE Naturals ---- ;; V == 1 ;; ====	refused
+FiniteSets	---- MODULE Sequences ---- ;; V == 1 ;; ====	refused
+FiniteSets	---- MODULE Integers ---- ;; V == 1 ;; ====	ok
+TLC	---- MODULE FiniteSets ---- ;; V == 1 ;; ====	refused
+Bags	---- MODULE TLC ---- ;; V == 1 ;; ====	refused
+Naturals	---- MODULE Integers ---- ;; V == 1 ;; ==== ;; I == INSTANCE Integers ;; A == I!V	ok
+NamesNested	I == INSTANCE Naturals ;; A == I!V	ok
+NamesNested	I == INSTANCE Naturals ;; A == I!Nat	refused
+NamesNested, Naturals	A == V	ok
+NamesNested, Naturals	Nat == V	ok
+Naturals, NamesNested	A == 1	refused
+NamesOther	J == INSTANCE NamesNested ;; K == INSTANCE Naturals ;; A == K!Nat	ok
+NamesOther	J == INSTANCE NamesNested ;; K == INSTANCE Naturals ;; A == K!V	refused

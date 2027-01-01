@@ -41,6 +41,12 @@ impl Source {
     pub(crate) fn inherited(&self, place: u32) -> Option<(usize, ModuleId)> {
         self.inherited.get(&place).copied()
     }
+
+    /// [`standard`] of the module that `name` is where it is at `place`: nothing where that is a nested one, which comes
+    /// before a standard one of its name, as it does before a file's.
+    pub(crate) fn standard(&self, name: &str, place: u32) -> Option<Operators> {
+        standard(name).filter(|_| !self.inherited.contains_key(&place) && nested(&self.tree, name).is_none())
+    }
 }
 
 pub(crate) enum LoadError {
@@ -120,8 +126,11 @@ const TLC: &[(&str, Builtin)] = &[
     ("JavaTime", Builtin::Lib(Lib::JavaTime)),
 ];
 
-/// The operators of a standard module, and which others it extends.
-pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, Builtin)]]> {
+/// Those of a standard module, and of each that it extends.
+type Operators = &'static [&'static [(&'static str, Builtin)]];
+
+/// The operators of a standard module, and which others it extends. [`Source::standard`] is for a name that is in a spec.
+pub(crate) fn standard(name: &str) -> Option<Operators> {
     Some(match name {
         "Naturals" => &[NATURALS],
         "Integers" => &[NATURALS, INTEGERS],
@@ -404,7 +413,7 @@ fn used(source: &Source) -> Vec<&str> {
     names.extend(instanced);
     let nested: HashSet<&str> = tree.modules().iter().map(|m| tree.text(m.name)).collect();
     let names = names.into_iter().filter(|m| !source.inherited.contains_key(&m.from)).map(|m| tree.text(m));
-    names.filter(|n| standard(n).is_some() || !nested.contains(n)).collect()
+    names.filter(|n| !nested.contains(n)).collect()
 }
 
 /// The innermost module that the text at `place` is in.
@@ -494,19 +503,22 @@ fn taken(source: &Source, inner: ModuleId, by: &str) -> LoadError {
     LoadError::Wrong(source.path.clone(), ParseError { line, col, msg, unsupported: false })
 }
 
-/// Refuses a nested module with the name of a file's that SANY is done with by then: it takes it for the same one.
+/// Refuses a nested module with the name of a file's or a standard one that SANY is done with by then: it takes it for the
+/// same one.
 fn unlike_files(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), LoadError> {
     let mut done = HashMap::new();
     for name in in_order(sources, by_name) {
-        let Some(at) = by_name.get(name).copied() else { continue };
+        let Some(at) = by_name.get(name).copied() else {
+            done.insert(name, "the standard module".to_owned());
+            continue;
+        };
         let tree = &sources[at].tree;
         for m in tree.module_ids().filter(|&m| m != tree.main_module()) {
-            if let Some(&file) = done.get(tree.text(tree[m].name)) {
-                let file: &Source = &sources[file];
-                return Err(taken(&sources[at], m, &format!("that of {}", file.path.display())));
+            if let Some(by) = done.get(tree.text(tree[m].name)) {
+                return Err(taken(&sources[at], m, by));
             }
         }
-        done.insert(name, at);
+        done.insert(name, format!("that of {}", sources[at].path.display()));
     }
     Ok(())
 }
@@ -602,14 +614,13 @@ impl Loader<'_> {
             let outer = around.remove(&m.number().get()).unwrap_or_default();
             let mut extended = Scope::new();
             for (place, name) in extends {
-                if standard(&name).is_some() {
-                    continue;
-                }
                 let of = if let Some(&of) = extended.get(&name).or_else(|| outer.get(&name)) {
                     self.sources[at].inherited.insert(place, of);
                     of
                 } else if let Some(here) = nested(&self.sources[at].tree, &name) {
                     (at, here)
+                } else if standard(&name).is_some() {
+                    continue;
                 } else {
                     let file = self.file(&name, at)?;
                     self.resolve(file)?;
@@ -648,7 +659,7 @@ impl Loader<'_> {
         }
         let source = &mut self.sources[at];
         let tree = &source.tree;
-        for name in tree.instances().iter().map(|i| i.module).filter(|&m| standard(tree.text(m)).is_none()) {
+        for name in tree.instances().iter().map(|i| i.module) {
             let seen = inside(tree, name.from).and_then(|m| scopes.get(&m.number().get()));
             if let Some(&of) = seen.and_then(|s| s.get(tree.text(name))) {
                 source.inherited.insert(name.from, of);

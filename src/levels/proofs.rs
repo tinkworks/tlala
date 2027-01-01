@@ -5,7 +5,7 @@ use super::parts::{Body, Form, Of, Picked, Want};
 use super::{ANY, CONSTANT, Checker, Has, Info, Op, Out, Sym, Symbol, TEMPORAL, VALUES, called, part};
 use crate::ast::{BoundId, Expr, ExprId, Fact, Id, InstanceId, List, Proof, Step, StepBody, Stmt, Use};
 use crate::lexer::Span;
-use crate::modules::{standard, standard_names};
+use crate::modules::standard_names;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -18,13 +18,18 @@ impl Checker<'_> {
     /// The modules that `BY MODULE M` may name: all that something extends or has an instance of.
     pub(super) fn loaded(&self) -> HashSet<String> {
         let mut all = HashSet::new();
-        for t in &self.trees[..self.own] {
+        let mut more: Vec<&str> = Vec::new();
+        for s in self.sources {
+            let t = &s.tree;
             all.extend(t.modules().iter().map(|m| t.text(m.name).to_owned()));
-            all.extend(t.modules().iter().flat_map(|m| &m.extends).map(|&e| t.text(e).to_owned()));
-            all.extend(t.instances().iter().map(|i| t.text(i.module).to_owned()));
+            for name in t.modules().iter().flat_map(|m| m.extends.iter().copied()).chain(t.instances().iter().map(|i| i.module)) {
+                all.insert(t.text(name).to_owned());
+                if s.standard(t.text(name), name.from).is_some() {
+                    more.extend(standard_names(t.text(name)).1);
+                }
+            }
         }
-        let more: Vec<_> = all.iter().filter(|m| standard(m).is_some()).flat_map(|m| standard_names(m).1).collect();
-        all.extend(more.into_iter().map(|&m| m.to_owned()));
+        all.extend(more.into_iter().map(str::to_owned));
         all
     }
 }
