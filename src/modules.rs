@@ -531,6 +531,9 @@ fn taken(source: &Source, inner: ModuleId, by: &str) -> LoadError {
     LoadError::Wrong(source.path.clone(), ParseError { line, col, msg, unsupported: false })
 }
 
+/// Why SANY reads a file for a name that is a nested module's.
+const BY_NAME: &str = "it comes with what a module before it extends, and SANY looks for a file of its name";
+
 /// The error that the `EXTENDS` at `place` names a module of `other` that SANY doesn't find there.
 fn far(source: &Source, place: u32, name: &str, other: &Source, why: &str) -> LoadError {
     let (line, col) = source.tree.place(place);
@@ -558,6 +561,37 @@ fn unlike_files(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<
     Ok(())
 }
 
+/// Whether the file's or standard module `name` is `other`, or extends or instantiates it, itself or by way of others.
+fn needs(sources: &[Source], by_name: &HashMap<String, usize>, name: &str, other: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut todo = vec![name];
+    while let Some(name) = todo.pop() {
+        if name == other {
+            return true;
+        }
+        if seen.insert(name) {
+            todo.extend(used_by(sources, by_name, name));
+        }
+    }
+    false
+}
+
+/// Refuses a file that SANY reads only for its name ([`Loader::same_name`]) where that needs the one that asks for it. Any
+/// other circle is found where the modules are gone through, but those go by the nested module and never see this file.
+fn unlike_circles(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), LoadError> {
+    for source in sources.iter().filter(|s| !s.read_too.is_empty()) {
+        let tree = &source.tree;
+        let itself = tree.text(tree.module().name);
+        for m in used_at(source).into_iter().filter(|m| source.read_too.contains(&m.from)) {
+            let name = tree.text(m);
+            if let Some(&(other, _)) = source.inherited.get(&m.from).filter(|_| needs(sources, by_name, name, itself)) {
+                return Err(far(source, m.from, name, &sources[other], &format!("{BY_NAME}, which is in a circle with this one")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a spec with the name of a standard module that it uses, itself or by way of others: SANY takes the spec for that
 /// one, so it needs itself. With any other name that is found where the modules are gone through.
 fn unlike_standard(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), LoadError> {
@@ -567,20 +601,7 @@ fn unlike_standard(sources: &[Source], by_name: &HashMap<String, usize>) -> Resu
     if standard(itself).is_none() {
         return Ok(());
     }
-    let needs_it = |name| {
-        let mut seen = HashSet::new();
-        let mut todo = vec![name];
-        while let Some(name) = todo.pop() {
-            if name == itself {
-                return true;
-            }
-            if seen.insert(name) {
-                todo.extend(used_by(sources, by_name, name));
-            }
-        }
-        false
-    };
-    let Some(at) = used_at(spec).into_iter().find(|&m| needs_it(tree.text(m))) else { return Ok(()) };
+    let Some(at) = used_at(spec).into_iter().find(|&m| needs(sources, by_name, tree.text(m), itself)) else { return Ok(()) };
     let (line, col) = tree.place(at.from);
     let msg = format!(
         "`{}` and this module extend or instantiate each other in a circle: this one is named like the standard module \
@@ -607,6 +628,7 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
         at += 1;
     }
     unlike_standard(&l.sources, &l.by_name)?;
+    unlike_circles(&l.sources, &l.by_name)?;
     nested::check(&l.sources).map_err(|h| {
         let s = &l.sources[h.source];
         let (line, col) = s.tree.place(h.at);
@@ -669,16 +691,12 @@ impl Loader<'_> {
         if standard(name).is_some() {
             return Ok(None);
         }
-        let why = "it comes with what a module before it extends, and SANY looks for a file of its name";
         // What is nested in the spec isn't further down in its file.
         if !self.by_name.contains_key(name) && nested(&self.sources[0].tree, name).is_some() && !self.is_beside(name) {
-            return Err(far(&self.sources[at], place, name, &self.sources[other], why));
+            return Err(far(&self.sources[at], place, name, &self.sources[other], BY_NAME));
         }
         match self.file(name, at) {
-            Ok(file) if file == 0 || file == at => {
-                Err(far(&self.sources[at], place, name, &self.sources[other], &format!("{why}, which is in a circle with this one")))
-            }
-            Err(LoadError::Missing(..)) => Err(far(&self.sources[at], place, name, &self.sources[other], why)),
+            Err(LoadError::Missing(..)) => Err(far(&self.sources[at], place, name, &self.sources[other], BY_NAME)),
             file => file.map(Some),
         }
     }
