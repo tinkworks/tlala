@@ -24,12 +24,32 @@ pub(crate) struct Fault {
     pub(crate) held: Option<Box<crate::eval::Held>>,
     /// Whether no node was told yet that it failed: `held` is then its own set, if it makes one.
     pub(crate) fresh: bool,
+    pub(crate) in_tlc: InTlc,
+}
+
+/// Whether TLC fails too, where it works out before the first state a definition that fails so here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InTlc {
+    Fails,
+    /// It does if the function or set that failed is a part of the value: TLC writes that out. What only asks something of
+    /// one may never come to what fails.
+    FailsWhole,
+    /// Not known: what fails may be a limit of tlala's.
+    Unsure,
 }
 
 impl Fault {
     #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
     pub(crate) fn new(msg: impl Into<String>) -> Box<Self> {
-        Box::new(Self { msg: msg.into(), at: None, held: None, fresh: true })
+        Box::new(Self { msg: msg.into(), at: None, held: None, fresh: true, in_tlc: InTlc::Unsure })
+    }
+
+    /// One that is the spec's: TLC fails there as well.
+    #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
+    pub(crate) fn of_spec(msg: impl Into<String>) -> Box<Self> {
+        let mut e = Self::new(msg);
+        e.in_tlc = InTlc::Fails;
+        e
     }
 
     /// Of several faults the least is reported, by where it is and what it says: threads come to them in any order.
@@ -43,6 +63,12 @@ pub(crate) type Out<T> = Result<T, Box<Fault>>;
 #[cold]
 pub(crate) fn fault<T>(msg: impl Into<String>) -> Out<T> {
     Err(Fault::new(msg))
+}
+
+/// [`fault`] for what fails in TLC as well: see [`Fault::of_spec`].
+#[cold]
+pub(crate) fn spec_fault<T>(msg: impl Into<String>) -> Out<T> {
+    Err(Fault::of_spec(msg))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -587,6 +613,18 @@ impl Values {
         }
         let full = self.write_out(&s.0)?;
         Ok(*s.1.get_or_init(|| full))
+    }
+
+    /// `Append(s, x)`. In TLC that of two strings is one string.
+    pub(crate) fn append(&self, s: Val, x: Val) -> Out<Val> {
+        let x = self.full(x)?;
+        if let (Some(s), Some(x)) = (self.as_str(s), self.as_str(x)) {
+            return Ok(self.str(&format!("{s}{x}")));
+        }
+        match self.as_seq(s) {
+            Some(s) => Ok(self.seq(&[s, &[x]].concat())),
+            None => spec_fault(format!("expected a sequence, found {}", self.show(s))),
+        }
     }
 
     fn too_large<T>(&self, s: &Sym) -> Out<T> {
@@ -1207,7 +1245,7 @@ impl Values {
                 let Some(dom) = self.as_set(*d) else { return fault("a function's domain isn't written out") };
                 Ok((self.find(dom, x), vals))
             }
-            _ => fault(format!("{} isn't a function, so it can't be applied to {}", self.show(f), self.show(x))),
+            _ => spec_fault(format!("{} isn't a function, so it can't be applied to {}", self.show(f), self.show(x))),
         }
     }
 
@@ -1217,7 +1255,7 @@ impl Values {
             _ if self.as_sym(x).is_some() => self.apply(f, self.full(x)?),
             _ => {
                 let dom = self.domain_of(f)?.map_or_else(String::new, |d| self.show(d));
-                fault(format!("{} isn't in the domain of the function applied to it, {dom}", self.show(x)))
+                spec_fault(format!("{} isn't in the domain of the function applied to it, {dom}", self.show(x)))
             }
         }
     }

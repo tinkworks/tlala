@@ -1398,6 +1398,43 @@ fn what_reads_a_nested_definition_that_tlc_has_worked_out_is_refused() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// A definition that fails with the spec's constant is worked out again where a nested module uses it only if TLC fails at it
+/// too. In the first ones here TLC does, and then has 4 for `c`. In the others it has 0, the spec's
+/// value, as it never comes to what fails here: 4 would be wrong, so they stay errors.
+#[test]
+fn what_tlc_may_not_fail_at_is_not_worked_out_again() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-fails-early");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("C.tla"), "---- MODULE C ----\nCONSTANT c\n====\n").expect("write a module");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 0\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    for (units, code) in [
+        ("D == <<12 \\div c, c>>", 0),
+        ("D == <<[i \\in {1} |-> 12 \\div c], c>>", 0),
+        ("D == <<{i \\in {1} : 12 \\div c > i}, c>>", 0),
+        ("D == <<[i \\in {1, 2} |-> IF i = 1 THEN 12 \\div c ELSE 1][2], c>>", 5),
+        ("D == LET f == [i \\in {1, 2} |-> IF i = 1 THEN 12 \\div c ELSE 1] IN <<f[2], c>>", 5),
+        ("F[i \\in 0..1] == IF i = 0 THEN 12 \\div c ELSE F[i - 1]\nD == <<F, c>>", 5),
+        ("D == <<[i \\in Nat |-> 12 \\div c], c>>", 5),
+        ("D == <<{i \\in Nat : 12 \\div c > i}, c>>", 5),
+        ("D == <<{i \\in Nat : i > c}, c>>", 5),
+        ("D == <<{s \\in SUBSET {1} : 12 \\div c > 0}, c>>", 5),
+        // These have a value with the spec's constant, so `Inv` is false.
+        ("D == <<Head(IF c = 0 THEN \"ab\" ELSE <<1, 2>>), c>>", 12),
+        ("D == <<Tail(IF c = 0 THEN \"ab\" ELSE <<1, 2>>), c>>", 12),
+        ("D == <<Append(IF c = 0 THEN \"a\" ELSE <<1>>, \"b\"), c>>", 12),
+        // TLC fails at the first of an empty string.
+        ("D == <<Head(IF c = 0 THEN \"\" ELSE <<1, 2>>), c>>", 0),
+    ] {
+        let nested = "---- MODULE N ----\nEXTENDS C, Naturals\nG == D[2]\n====\nJ == INSTANCE N WITH c <- 4";
+        let rest = "Init == x = 1\nNext == UNCHANGED x\nInv == <<J!G, x>> = <<4, 1>>";
+        let spec = format!("---- MODULE T ----\nEXTENDS C, Naturals, Sequences\nVARIABLE x\n{units}\n{nested}\n{rest}\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{units}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 /// The walk that refuses follows only what is read of an instance in a `LET`: it ends where that leads to an instance
 /// with arguments, and doesn't mind what an unused definition of the instanced module says.
 #[test]
@@ -1422,6 +1459,25 @@ fn only_what_is_read_of_an_instance_in_a_let_is_followed() {
         assert_eq!(out.status.code(), Some(0), "{head}: {}", text(&out));
         assert!(text(&out).contains(&format!("<<\"V\", {says}>>")), "{head}: {}", text(&out));
     }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// TLC goes through all subsets of a set this large, so it doesn't finish this one. `D` has a value with the spec's constant.
+#[test]
+fn a_large_filter_that_may_be_worked_out_again_is_gone_through_between_its_bounds() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-large-again");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("C.tla"), "---- MODULE C ----\nCONSTANT c\n====\n").expect("write a module");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 2\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    let nested = "---- MODULE N ----\nEXTENDS C\nVARIABLE y\nI == y \\in D /\\ 1 \\in y\n====\nJ == INSTANCE N WITH c <- 4, y <- x";
+    let spec = format!(
+        "---- MODULE T ----\nEXTENDS C, Naturals\nVARIABLE x\nD == {{s \\in SUBSET (1..60) : s \\subseteq {{1, c}}}}\n{nested}\n\
+        Init == J!I\nNext == UNCHANGED x\nInv == x \\in {{{{1}}, {{1, 2}}}}\n====\n"
+    );
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("2 distinct states found"), "{}", text(&out));
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
