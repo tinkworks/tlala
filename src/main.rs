@@ -539,7 +539,7 @@ impl Loaded {
                 UNREADABLE
             }
             modules::LoadError::Wrong(path, e) => {
-                eprintln!("{}:{}:{}: {}", path.display(), e.line, e.col, e.msg);
+                eprintln!("{}", misread(&path, &e));
                 if e.unsupported { UNSUPPORTED } else { SYNTAX }
             }
             modules::LoadError::Missing(name, path) => {
@@ -1090,6 +1090,15 @@ fn module_name(file: &Path) -> Option<String> {
     name.get(stem..)?.eq_ignore_ascii_case(".tla").then(|| name[..stem].to_owned())
 }
 
+/// What is said of a spec that doesn't parse. A config in its place is named as one: a `MODULE` line in it wouldn't help.
+fn misread(file: &Path, e: &parser::ParseError) -> String {
+    let shown = file.display();
+    if e.msg == lexer::NO_MODULE && file.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("cfg")) {
+        return format!("{shown}: this is a config, not a spec: give the spec's `.tla` file here, and a config with `--config`");
+    }
+    format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)
+}
+
 /// Parses one file and prints what [`parse_one`] says of it; returns its exit code.
 fn tell(file: &Path, table: bool) -> u8 {
     let (code, said) = parse_one(file);
@@ -1116,7 +1125,7 @@ fn parse_one(file: &Path) -> (u8, String) {
             let name = m.text(m.module().name);
             (0, format!("{shown}: module {name}, {constants} constants, {variables} variables, {defs} definitions"))
         }
-        Err(e) => (SYNTAX, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
+        Err(e) => (SYNTAX, misread(file, &e)),
     }
 }
 
