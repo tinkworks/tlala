@@ -1217,6 +1217,8 @@ impl<'t> Compiler<'t> {
             match bind {
                 Some(Bind::Def(g)) => {
                     let t = self.tree(g.tree);
+                    // One that an unnamed instance gave is that instance's own.
+                    let through = through || self.ctxs[ctx].get(name).is_some_and(|n| n.came.is_some());
                     for e in t.inside(g.def) {
                         self.reads(e, g.tree, g.ctx, through, seen, all);
                     }
@@ -1515,7 +1517,7 @@ impl<'t> Compiler<'t> {
     }
 
     /// Gives `ctx`, of the module, the names that an unnamed instance in it has.
-    fn import(&mut self, ctx: usize, (tree, module): (usize, ModuleId), by: InstanceId, from: usize, local: bool) {
+    fn import(&mut self, ctx: usize, (tree, module): (usize, ModuleId), by: InstanceId, from: usize, local: bool) -> Out<()> {
         let known = self.known(tree, module);
         let of = if local { Of::Local } else { Of::Defined };
         let all = self.ctxs[from].iter().filter_map(|(&n, b)| Some((n, b.given()?)));
@@ -1529,6 +1531,10 @@ impl<'t> Compiler<'t> {
             if self.ctxs[ctx].get(name).is_some_and(|old| old.of == Of::Kept) {
                 continue;
             }
+            let mut named = named;
+            if let Some(first) = self.exported(from, name, &named.plain)? {
+                (named.bind, named.plain, named.own) = (first.clone(), first.clone(), first);
+            }
             let named = match known.get(name).map(|k| k.id) {
                 Some(id @ Which::Copy(..)) => {
                     let copy = self.define(id, named.plain, of);
@@ -1538,6 +1544,7 @@ impl<'t> Compiler<'t> {
             };
             self.put(ctx, name, Entry { came: Some((tree, by)), ..named }, false);
         }
+        Ok(())
     }
 
     /// What the definition `def` stands for, which tlala may have code or a definition of its own for.
@@ -1631,7 +1638,7 @@ impl<'t> Compiler<'t> {
                     let scope = Scope { names: None, ctx, tree, primed: false };
                     self.outside.insert((tree, instance.number().get()));
                     let inner = self.instance_ctx(*instance, &scope)?;
-                    self.import(ctx, (tree, module), *instance, inner, *local);
+                    self.import(ctx, (tree, module), *instance, inner, *local)?;
                 }
                 Unit::Assume(name, e) => {
                     if with.is_none() {
@@ -1773,7 +1780,7 @@ impl<'t> Compiler<'t> {
     fn rescoped(&mut self, bind: &Bind<'t>, came: bool, again: &mut Rescoped<'t>) -> Out<Bind<'t>> {
         Ok(match bind {
             Bind::Def(g) => {
-                if again.instead.constants && self.is_worked_out(g, g.ctx)? {
+                if again.instead.constants && self.is_worked_out(g, g.ctx, came)? {
                     return Ok(bind.clone());
                 }
                 let ctx = self.rescope(g.ctx, came, again)?;
@@ -1825,8 +1832,10 @@ impl<'t> Compiler<'t> {
             self.ctxs.push(HashMap::new());
             again.made.insert(ctx, new);
             self.in_instance.insert(new);
-            if again.instead.constants {
-                self.first.insert(new, ctx);
+            // One that is itself made again says what it is made of.
+            let first = self.first.get(&self.instance_of(ctx)).copied();
+            if again.instead.constants || first.is_some() {
+                self.first.insert(new, first.unwrap_or(ctx));
             }
             let with = Instanced {
                 with: Vec::new(),
@@ -1850,7 +1859,21 @@ impl<'t> Compiler<'t> {
     fn worked_out_there(&mut self, ctx: usize, tree: usize, def: DefId, at: usize) -> Out<Option<Bind<'t>>> {
         let name = self.tree(tree).name(self.tree(tree)[def].name);
         match self.ctxs[ctx].get(name).map(|e| e.own.clone()) {
-            Some(Bind::Def(g)) if g.tree == tree && g.def == def && self.is_worked_out(&g, at)? => Ok(Some(Bind::Def(g))),
+            Some(Bind::Def(g)) if g.tree == tree && g.def == def && self.is_worked_out(&g, at, false)? => Ok(Some(Bind::Def(g))),
+            _ => Ok(None),
+        }
+    }
+
+    /// What those outside have for `name` of the instance with context `ctx`, which is `bind` to its own text. Where
+    /// the context is made again for a nested module, that is the first one's definition if TLC works it out before
+    /// the first state.
+    fn exported(&self, ctx: usize, name: &str, bind: &Bind<'t>) -> Out<Option<Bind<'t>>> {
+        let Some(&first) = self.first.get(&self.instance_of(ctx)) else { return Ok(None) };
+        let Bind::Def(g) = bind else { return Ok(None) };
+        match self.ctxs[first].get(name).map(|e| &e.own) {
+            Some(Bind::Def(had)) if (had.tree, had.def) == (g.tree, g.def) && self.is_worked_out(had, ctx, true)? => {
+                Ok(Some(Bind::Def(had.clone())))
+            }
             _ => Ok(None),
         }
     }
@@ -1859,7 +1882,11 @@ impl<'t> Compiler<'t> {
     /// constants: it has no arguments, reads no variable, and no `INSTANCE` names the module that has it, which for
     /// `I!Op` is the one with `I`: `at` is the context that has it here. Variables are looked for in its text, as working out its level would make the
     /// instances that it names.
-    fn is_worked_out(&self, g: &Global, at: usize) -> Out<bool> {
+    ///
+    /// `through` says how it is reached. As `I!Op`, or by a name that an unnamed instance gave, it is the instance's
+    /// own definition, which reads what that puts for a variable. By its name in the text of its module it reads
+    /// the variable, whatever stands there.
+    fn is_worked_out(&self, g: &Global, at: usize, through: bool) -> Out<bool> {
         let t = self.tree(g.tree);
         if !t[g.def].params.is_empty() {
             return Ok(false);
@@ -1875,9 +1902,6 @@ impl<'t> Compiler<'t> {
         if tree != 0 && self.instanced.contains(&tree) || module != self.tree(tree).main_module().number().get() {
             return Ok(false);
         }
-        // An instanced module's own definition is `I!Op`, and TLC takes that to read what the instance puts for a
-        // variable. One of a module that it extends reads the variable, as it is written.
-        let through = self.origins.contains_key(&g.ctx);
         let (mut reads, mut seen) = (HashMap::new(), HashSet::new());
         for e in t.inside(g.def) {
             self.reads(e, g.tree, g.ctx, through, &mut seen, &mut reads);
@@ -2332,7 +2356,15 @@ impl<'t> Compiler<'t> {
                 "`{name}` of an instance in a LET, where it is of a standard module or replaced by the config, can't be checked: TLC has what the module's text says"
             ));
         }
-        let plain = named.map(|n| n.plain);
+        let mut plain = named.map(|n| n.plain);
+        // `I(a)!Op` takes arguments, so TLC works it out where it is used.
+        if args.is_empty()
+            && c.params.is_empty()
+            && let Some(b) = &plain
+            && let Some(first) = self.exported(ctx, name, b)?
+        {
+            plain = Some(first);
+        }
         if let Some(b) = &plain {
             self.stands_here(b, ctx)?;
         }
