@@ -522,7 +522,7 @@ struct Compiler<'t> {
     /// The `LET`s around what [`Compiler::what_is_read_in`] is at.
     walk_lets: Option<Rc<Lets>>,
     /// The `LET`s around what an `INSTANCE` in one puts for a constant or a variable, by its tree.
-    walk_withs: HashMap<(usize, u32), Rc<Lets>>,
+    walk_puts: HashMap<(usize, u32), Rc<Lets>>,
     /// The contexts that it has made for instances, by what is around them and the `INSTANCE`.
     walk_instances: HashMap<(usize, usize, u32), usize>,
     /// The bodies of the definitions that the config asks for, and where each is read.
@@ -720,7 +720,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         declared: HashMap::new(),
         file_order: in_order(sources, by_name).into_iter().filter_map(|name| by_name.get(name).copied()).collect(),
         walk_lets: None,
-        walk_withs: HashMap::new(),
+        walk_puts: HashMap::new(),
         walk_instances: HashMap::new(),
         asked_of: Vec::new(),
         part_modules: HashMap::new(),
@@ -2258,7 +2258,7 @@ impl<'t> Compiler<'t> {
     /// read is of an `INSTANCE` in a `LET`.
     fn what_is_read_in(&mut self, ((ctx, tree, e), lets): Reading, top: usize, todo: &mut Vec<Reading>) -> Out<(Read, bool)> {
         let t = self.tree(tree);
-        let lets = lets.or_else(|| self.walk_withs.get(&(tree, e.number().get())).cloned());
+        let lets = lets.or_else(|| self.walk_puts.get(&(tree, e.number().get())).cloned());
         if let Expr::Let(parts, body) = t[e] {
             let lets = Rc::new(Lets { tree, defs: t.let_defs(parts).collect(), around: lets });
             todo.push(((ctx, tree, body), Some(lets)));
@@ -2291,7 +2291,7 @@ impl<'t> Compiler<'t> {
             t[m].extends.iter().any(|&e| self.module(e, tree).is_some())
         });
         for &(_, e) in &it.with {
-            self.walk_withs.insert((of.tree, e.number().get()), of.clone());
+            self.walk_puts.insert((of.tree, e.number().get()), of.clone());
             if extends {
                 todo.push(((ctx, of.tree, e), Some(of.clone())));
             }
