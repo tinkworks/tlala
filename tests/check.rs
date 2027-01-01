@@ -1568,6 +1568,17 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             1,
             "T.tla:9:26: the module `N` of line 6 is inside this one",
         ),
+        (
+            "through-another",
+            SPEC.replace(
+                "OK ==",
+                "---- MODULE N ----\nCONSTANT D\nRECURSIVE R(_), S(_)\nR(n) == IF n = 0 THEN D ELSE S(n - 1)\n\
+                 S(n) == IF n = 0 THEN D ELSE R(n - 1)\n====\nP(D) == INSTANCE N\nOK == P(x)!R(2) = x /\\",
+            ),
+            CONFIG,
+            5,
+            "the recursive `R` of an instance in a LET can't be checked yet",
+        ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
         ("set-name", format!("{HEAD}ASSUME TLCSet(\"paws\", TRUE)\n====\n"), "", 5, "TLCSet of \"paws\", which isn't"),

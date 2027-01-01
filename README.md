@@ -82,7 +82,8 @@ a variable in it, but for a plain number or string, as TLC does; with a temporal
 `SYMMETRY` in a spec with several variables that uses `TLAPS` or a module of theorems, whose names tlala doesn't know; temporal properties that are TRUE, or fairness that is FALSE, whatever the states are; a few uses of `\cdot`
 in [what uses itself](#two-steps-as-one); a decimal number (`1.5`), as TLC does, anywhere in the spec or a module that it reads, used or not, but for proofs, `ASSUME ... PROVE`, `USE` and `HIDE` (TLC takes one in an `INSTANCE ... WITH` too, if the module gives the spec no definition that it is for); what [`TLCGet` and `TLCSet`](#tlcget-and-tlcset) can't say; in a spec that writes files or runs programs, a temporal property or fairness that does so or reads a file, and a temporal property with a `VIEW`; `\AA`, and
 `\EE` anywhere but [in the specification](#hidden-variables-ee), where the check comes to one; a recursive definition of a `LET` that is used in another one inside it, or in an operator that it gives itself; an argument with primes that a recursive operator gives to an operator with an `ENABLED` that it was given too, or one like `x'` that an `ENABLED` in it compares (`ENABLED (v = 5)`), which TLC checks; one of an
-instance with arguments, or in a `LET`, as a step inside itself, or where it passes itself on in its own body; and a
+instance with arguments, or in a `LET`, as a step inside itself, where it passes itself on in its own body, or where it uses itself only through another
+definition; and a
 `SPECIFICATION` with no `[][Next]_v`. With a temporal property it leaves `SYMMETRY` unused and says so, as symmetry can hide a violation of one.
 `check` checks the [translation](#pluscal) of a PlusCal algorithm, and warns if there is none, or if it isn't the algorithm's, as one of
 the two has changed. One that `pcal.trans` wrote is fine too: what it says is compared, not the text or its checksums. TLC warns of a change by
@@ -189,7 +190,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 676 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 678 small
 configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

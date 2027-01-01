@@ -1759,7 +1759,8 @@ impl<'t> Compiler<'t> {
         }
         let constants = binds.keys().any(|site| had.get(site).is_some_and(|(_, b)| !matches!(b, Bind::Var(_) | Bind::Mapped(..))));
         let instead = Instead { binds, constants };
-        let mut again = Rescoped { nested, instead: Rc::new(instead), made: HashMap::new() };
+        let inner = self.inner.contains(&ctx);
+        let mut again = Rescoped { nested, inner, instead: Rc::new(instead), made: HashMap::new() };
         let Some(visible) = self.visible.get(&nested) else { return Ok(()) };
         let mut around: Vec<_> =
             self.ctxs[ctx].iter().filter(|(n, e)| e.of.is_around() && e.site.is_none() && visible.contains(*n)).map(|(&n, _)| n).collect();
@@ -1840,6 +1841,10 @@ impl<'t> Compiler<'t> {
             self.ctxs.push(HashMap::new());
             again.made.insert(ctx, new);
             self.in_instance.insert(new);
+            // What the nested module has for a constant may be of a frame: then so is what reads it here.
+            if again.inner || self.inner.contains(&ctx) {
+                self.inner.insert(new);
+            }
             // One that is itself made again says what it is made of.
             let first = self.first.get(&self.instance_of(ctx)).copied();
             if again.instead.constants || first.is_some() {
@@ -5931,6 +5936,8 @@ struct Instead<'t> {
 struct Rescoped<'t> {
     /// The nested module that they are made for, by tree and number.
     nested: (usize, u32),
+    /// Whether that module's context is in [`Compiler::inner`].
+    inner: bool,
     instead: Rc<Instead<'t>>,
     made: HashMap<usize, usize>,
 }
