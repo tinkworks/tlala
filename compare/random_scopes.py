@@ -3,7 +3,7 @@
 
     python3 -I compare/random_scopes.py <tla2tools.jar> <tlala> [<another tlala>] --seed 1 --count 400
 
-Each spec reads a few constants and variables through what an `INSTANCE` (named, unnamed, `LOCAL`, with an argument, of a
+Each spec reads a few constants and variables, some of which the config replaces (`<-`), through what an `INSTANCE` (named, unnamed, `LOCAL`, with an argument, of a
 module that instances or extends others) and modules nested one or two deep give, and prints what it finds. tlala may
 refuse one, but may not find something else than TLC. With another build, say that of `main`, it also says where that
 one has a value right that this one doesn't.
@@ -34,7 +34,7 @@ def module(name, units):
 class Spec:
     def __init__(self, r):
         self.r = r
-        self.files = {"C": module("C", ["CONSTANT c"])}
+        self.files = {"C": module("C", ["CONSTANTS c, H(_)"])}
         self.reads = []
 
     def library(self):
@@ -51,6 +51,8 @@ class Spec:
             "Fun[i \\in {1}] == n",
             "InLet == LET y == Top IN y",
             "Ap(F(_)) == <<F(0), n>>",
+            module("Deep", ["P == n", "R == P"]).rstrip(),
+            "Dp == INSTANCE Deep",
         ]
         self.files["Lib"] = module("Lib", body)
         self.files["More"] = module("More", ["EXTENDS Lib", "Further == <<Top, n>>"])
@@ -59,6 +61,15 @@ class Spec:
         self.files["Twice"] = module("Twice", [f"{kind} t", "INSTANCE Un WITH m <- t", "Tw == <<Zm, Un1, t>>"])
         self.files["Args"] = module("Args", [f"{kind} k", "Q(p) == INSTANCE Lib WITH n <- <<p, k>>", "Q1 == Q(6)!Top", "Q2(a) == Q(a)!Top"])
         self.files["Both"] = module("Both", ["EXTENDS Named", "INSTANCE Lib WITH n <- k", "B1 == <<Deep, Top>>"])
+        # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
+        plain = ["CONSTANT w", module("Within", ["P == w", "R == P"]).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
+        self.files["Plain"] = module("Plain", plain)
+        # Extends it: the spec may extend it through this, which TLC works out first.
+        self.files["Above"] = module("Above", ["EXTENDS Plain"])
+        # What reads a constant, beside what doesn't and an instance that is given it and may not use it.
+        self.files["Taken"] = module("Taken", ["CONSTANT u", "Seven == 7", "Used == u"])
+        idle = ["EXTENDS C, Plain", "Own == <<w, c>>", "B1 == INSTANCE Taken WITH u <- Own", "Ig == <<B1!Seven, Wi!P>>", "Iu == B1!Used"]
+        self.files["Idle"] = module("Idle", idle)
         # Extended by nested modules only: no `INSTANCE` names it.
         self.files["Only"] = module("Only", ["EXTENDS C, Naturals", "OD == c", "OE(a) == <<a, c>>", "OF == OE(0)"])
         # Of the spec's constant, as a module that the spec and a nested one may both extend.
@@ -66,7 +77,7 @@ class Spec:
 
     def value(self, variable):
         r = self.r
-        some = ["c", "c + 1", "<<c, 7>>", "7"]
+        some = ["c", "c + 1", "<<c, 7>>", "7", "H(c)"]
         if variable:
             some += ["x", "x + c", "x", "<<x, c>>"]
         return r.choice(some)
@@ -74,14 +85,18 @@ class Spec:
     def instance(self, at, local_ok=True):
         """An instance in a module, and the expressions that read through it."""
         r = self.r
-        of = r.choice(["Lib", "Lib", "More", "Un", "Named", "Twice", "Args", "Both"])
-        name = {"Lib": "n", "More": "n", "Un": "m", "Named": "k", "Twice": "t", "Args": "k", "Both": "k"}[of]
+        of = r.choice(["Lib", "Lib", "More", "Un", "Named", "Twice", "Args", "Both", "Plain", "Idle"])
+        name = {"Lib": "n", "More": "n", "Un": "m", "Named": "k", "Twice": "t", "Args": "k", "Both": "k"}.get(of, "w")
         value = self.value(self.kind == "VARIABLE" or r.random() < 0.3)
         shape = r.choice(["named", "named", "unnamed", "unnamed", "local", "param"])
-        if "<<" in value:
+        if of in ("Plain", "Idle"):
+            value = r.choice(["5", "c", "c + 1"])
+        elif "<<" in value or "H(" in value:
             shape = shape if of == "Lib" else "named"
         inside = {
-            "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)"],
+            "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Dp!P", "Dp!R"],
+            "Plain": ["Wi!P", "Wi!R", "Wd", "Seven"],
+            "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wd"],
             "More": ["Top", "Further", "Via(8)"],
             "Un": ["Zm", "Un1", "Un2(8)", "Top", "Via(8)"],
             "Named": ["Deep", "Deeper(8)", "N!Top", "N!Fun[1]"],
@@ -123,9 +138,13 @@ class Spec:
     def build(self):
         r = self.r
         self.library()
-        top = ["EXTENDS C, Naturals, TLC" + (", Shared" if r.random() < 0.3 else ""), "VARIABLE x"]
+        top = ["EXTENDS C, Naturals, TLC" + (", Shared" if r.random() < 0.3 else ""), "VARIABLE x", "HDef(a) == <<a>>", "CDef == 1"]
         shared = "Shared" in top[0]
-        known = ["c", "c"]
+        known = ["c", "c", "H(2)"]
+        extended = r.choice([None, None, None, "Plain", "Above", "Idle"])
+        if extended:
+            top[0] += ", " + extended
+            known += {"Plain": ["w", "Wi!R", "Wd", "Seven"], "Above": ["w", "Wi!P", "Wi!R", "Wd"], "Idle": ["w", "Own", "Ig", "Iu", "Wd"]}[extended]
         if shared:
             known += ["Mine", "Mine2(1)", "S0!Top", "S0!Via(1)", "S0!Fun[1]"]
         taken = False
@@ -183,7 +202,12 @@ class Spec:
             mids.append(f"J{m}!Got")
         top += ["Init == x = 2", "Next == UNCHANGED x", "Kept == PrintT(<<\"V\", " + ", ".join(mids) + ", \"E\">>)"]
         self.files["T"] = module("T", top)
-        self.files["cfg"] = "INIT Init\nNEXT Next\nCONSTANT c = 1\nINVARIANT Kept\n"
+        # A constant that the config replaces, as the Toolbox writes a model, is looked up as any other.
+        c = r.choice(["c = 1", "c <- CDef"])
+        # `Plain` and what extends it declare `w`.
+        used = extended or any(f"INSTANCE {of} " in self.files["T"] for of in ("Plain", "Idle"))
+        w = "CONSTANT w = 3\n" if used else ""
+        self.files["cfg"] = f"INIT Init\nNEXT Next\nCONSTANT {c}\nCONSTANT H <- HDef\n{w}INVARIANT Kept\n"
 
 
 def items(text):

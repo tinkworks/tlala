@@ -1339,6 +1339,43 @@ fn a_constant_that_tlc_keeps_through_a_nested_module_is_refused() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// TLC has `<<1, 7>>` for `E` here: the module that declares `c` is one that the spec extends, and no instance's.
+#[test]
+fn a_constant_that_tlc_keeps_is_refused_through_an_instance_with_arguments_too() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-kept-arguments");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let module = |name: &str, units: &str| {
+        std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+    };
+    module("A", "CONSTANT c\nD == c");
+    module("B", "EXTENDS A\nE == <<D, c>>");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 1\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    for (instance, used) in [("P(z) == INSTANCE B WITH c <- z", "P(7)!E"), ("P == INSTANCE B WITH c <- 7", "P!E")] {
+        let spec = format!("EXTENDS A\nVARIABLE x\n{instance}\nInit == x = 2\nNext == UNCHANGED x\nInv == {used} = <<7, 7>>");
+        module("T", &spec);
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(5), "{instance}: {}", text(&out));
+        assert!(text(&out).contains("`D` reads a constant that this instance has something else for"), "{}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// A difference that README names. TLC has 1 for `I!R(0)` here, the spec's value, and 5 for `I!Q` beside it.
+#[test]
+fn a_definition_with_arguments_in_a_nested_module_reads_what_the_instance_says() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-nested-arguments");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let lib = "---- MODULE A ----\nCONSTANT c\n---- MODULE N ----\nP == c\nQ == P\nR(a) == P\n====\nI == INSTANCE N\n====\n";
+    std::fs::write(dir.join("A.tla"), lib).expect("write a module");
+    let spec = "---- MODULE T ----\nEXTENDS A\nVARIABLE x\nZ == INSTANCE A WITH c <- 5\nInit == x = 2\nNext == UNCHANGED x\n\
+        Inv == <<Z!I!Q, Z!I!R(0), x>> = <<5, 5, 2>>\n====\n";
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 1\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// TLC goes through all subsets, so it doesn't finish this one.
