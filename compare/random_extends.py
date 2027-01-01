@@ -91,9 +91,9 @@ def instanced(r):
     for k, mod in enumerate(["B", "C"][: r.choice([0, 1, 1, 2, 2])]):
         d = f"d{k}"
         if r.random() < 0.6:
-            withs = ", ".join(f"{p} <- {r.choice(params + [d, str(5 + k), '27'])}" for p in params)
+            bindings = ", ".join(f"{p} <- {r.choice(params + [d, str(5 + k), '27'])}" for p in params)
             mine = [f"M{k}!{n}" for n in names]
-            units = [f"EXTENDS {prev}", f"CONSTANT {d}", f"M{k} == INSTANCE {prev} WITH {withs}",
+            units = [f"EXTENDS {prev}", f"CONSTANT {d}", f"M{k} == INSTANCE {prev} WITH {bindings}",
                      f"U{k} == <<{', '.join(r.sample(mine, min(3, len(mine))))}>>"]
             through = [n for n in mine if n.endswith("!K0")][:1]  # a copy that reads only through another definition
             names = r.sample(names, min(2, len(names))) + r.sample(mine, min(2, len(mine))) + through + [f"U{k}"]
@@ -106,11 +106,11 @@ def instanced(r):
                 sees = r.random() < 0.25 and not base_own
                 units = (["EXTENDS A0"] if sees else []) + [f"CONSTANT {d}"]
                 visible = [d] + (["c"] if sees else [])
-                withs = ", ".join(f"{p} <- {r.choice(visible + [str(5 + k)])}" for p in params)
+                bindings = ", ".join(f"{p} <- {r.choice(visible + [str(5 + k)])}" for p in params)
                 if kind == "unnamed":
-                    units += maybe_nested(f"INSTANCE {prev} WITH {withs}")
+                    units += maybe_nested(f"INSTANCE {prev} WITH {bindings}")
                 else:
-                    units.append(f"M{k} == INSTANCE {prev} WITH {withs}")
+                    units.append(f"M{k} == INSTANCE {prev} WITH {bindings}")
                     names = [f"M{k}!{n}" for n in names]
                 params = [d] + (["c"] if sees else [])
             if r.random() < 0.35:
@@ -130,7 +130,7 @@ def instanced(r):
     consts.update({p: 4 for p in params if p != "c"})
     reads = []
 
-    def withs(value):
+    def bindings(value):
         return ", ".join(f"{p} <- {value if p != 'c' else r.choice([value, 'c'])}" for p in params)
 
     for at in range(r.choice([1, 1, 2, 3])):
@@ -147,13 +147,13 @@ def instanced(r):
         if way == "unnamed" and prev == "A":
             way = "named"
         if way == "named":
-            t.append(f"Z{at} == INSTANCE {prev} WITH {withs(value)}")
+            t.append(f"Z{at} == INSTANCE {prev} WITH {bindings(value)}")
             found = [f"Z{at}!{n}" for n in some]
         elif way == "param":
-            t.append(f"Y{at}(p) == INSTANCE {prev} WITH {withs('p')}")
+            t.append(f"Y{at}(p) == INSTANCE {prev} WITH {bindings('p')}")
             found = [f"Y{at}({30 + at})!{n}" for n in some]
         elif way == "let":
-            t.append(f"L{at} == LET L == INSTANCE {prev} WITH {withs(value)} IN <<{', '.join('L!' + n for n in some)}>>")
+            t.append(f"L{at} == LET L == INSTANCE {prev} WITH {bindings(value)} IN <<{', '.join('L!' + n for n in some)}>>")
             found = [f"L{at}"]
         else:
             continue
