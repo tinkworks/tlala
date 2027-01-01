@@ -218,7 +218,8 @@ JobLease.tla	JobLease.unfenced.cfg	invariant NoStaleWrite	what the fence is for
   violated (an assumption's number). Without a name any of that kind will do. An error that isn't an answer, as in a spec that doesn't parse, can't be expected.
 - The spec and the config are found from the list's folder; a file that a spec reads, and `--library`, from the folder that the command runs in.
   Empty lines and those that start with `#` are left out.
-- It prints a line for each config, and all that the check said where the result is another.
+- It prints a line for each config, and all that the check said where the result is another. The line of a pass ends with how much
+  was checked, as `Checked no invariant and no property.`, and says before that if `TLCSet("exit", TRUE)` stopped the search.
 - A `.cfg` beside one of the list's that the list doesn't have is named, as it may have been forgotten. That is no error.
 - `--workers`, `--no-deadlock`, `--library` and `--allow-exec` are for all of them, as for `check`.
 
