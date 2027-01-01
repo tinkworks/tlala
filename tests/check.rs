@@ -2450,11 +2450,11 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     let more = [("A", a), ("D", "INSTANCE A WITH c <- 27".to_owned())];
     run("unnamed-around", "CONSTANT c = 7", t, &more, Err(waits));
 
-    // The same two deep: TLC has `<<<<1, 1>>, 2>>`, with the spec's `c` in `Q` too (#264).
+    // The same two deep: TLC has the spec's `c` in `P` and in `Q` too.
     let a = format!("CONSTANT c\n{}INSTANCE N", nested("N", "P == c\nQ == <<c, P>>"));
     let more = [("A", a), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
     let t = spec("A", "CONSTANT d\nZ == INSTANCE B WITH d <- 29", "<<Z!Q, x>>");
-    run("unnamed-two-deep", "CONSTANT c = 1\nCONSTANT d = 4", t, &more, Err(waits));
+    run("unnamed-two-deep", "CONSTANT c = 1\nCONSTANT d = 4", t, &more, Ok("<<<<1, 1>>, 2>>"));
 
     // Through `I!`, a nested definition is the instance's copy: TLC has `<<2, 2>>`.
     let a = format!("CONSTANT c\n{}I == INSTANCE N\nD == I!P", nested("N", "P == c"));
@@ -2538,4 +2538,61 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     let units = "TOp(a) == 1\nZ == INSTANCE B WITH c <- 5";
     let cfg = "CONSTANT c = 7\nCONSTANT H <- W";
     run("operator-config", cfg, spec("B", units, "<<Z!D, D>>"), &more, Ok("<<5, 7>>"));
+}
+
+/// What TLC 1.7.4 prints for each of these: a definition of a nested module that declares nothing is shared through an
+/// unnamed `INSTANCE`, whose `WITH` isn't put in place in it (#264).
+#[test]
+fn what_an_unnamed_instance_shares_is_read_as_tlc_reads_it() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let spec = |head: &str, units: &str, show: &str| {
+        module(
+            "T",
+            &format!("EXTENDS TLC, Naturals, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"),
+        )
+    };
+    let run = |test: &str, cfg: &str, t: String, more: &[(&str, &str)], want: &str| {
+        let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
+        let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &t, &cfg, &more);
+        let said = text(&out);
+        assert!(out.status.success() && said.lines().any(|l| l == want), "{test}: {said}");
+    };
+    let nested = module("N", "P == c\nQ == <<c, P>>\nR(a) == <<a, c, P>>");
+    let a = format!("CONSTANT c\n{nested}INSTANCE N");
+    let b = "CONSTANT d\nINSTANCE A WITH c <- d";
+    let both = [("A", a.as_str()), ("B", b)];
+    let cfg = "CONSTANT c = 1\nCONSTANT d = 29";
+    let shown = "<<Z!P, Z!Q, Z!R(0), x>>";
+    let spec_own = "<<1, <<1, 1>>, <<0, 1, 1>>, 2>>";
+    for (test, with) in [("shared-named", ""), ("shared-named-with", " WITH d <- 7")] {
+        let units = format!("CONSTANT d\nZ == INSTANCE B{with}");
+        run(test, cfg, spec("A", &units, shown), &both, spec_own);
+    }
+    // Through a named instance of the module itself everything is substituted.
+    let t = spec("A", "Z == INSTANCE A WITH c <- 29", shown);
+    run("named-wraps", cfg, t, &both, "<<29, <<29, 1>>, <<0, 29, 1>>, 2>>");
+    let units = "CONSTANT d\nR0 == LET L == INSTANCE B WITH d <- 29 IN <<L!P, L!Q, L!R(0)>>\nF(a) == R0";
+    run("shared-in-let", cfg, spec("A", units, "<<F(0), x>>"), &both, "<<<<1, <<1, 1>>, <<0, 1, 1>>>>, 2>>");
+    let more = [("A", a.as_str()), ("B", "EXTENDS A"), ("C", "CONSTANT e\nINSTANCE B WITH c <- e")];
+    let t = spec("A", "Z == INSTANCE C WITH e <- 29", shown);
+    run("shared-through-a-third", "CONSTANT c = 1", t, &more, spec_own);
+
+    // Two unnamed instances of nested modules, one in the other.
+    let two = format!("CONSTANT c\n{}INSTANCE N\nD == P", module("N", &format!("{}INSTANCE O", module("O", "P == c"))));
+    let t = spec("A", "Z == INSTANCE A WITH c <- 29", "<<Z!D, Z!P, x>>");
+    run("shared-two-deep", "CONSTANT c = 1", t, &[("A", &two)], "<<1, 29, 2>>");
+
+    // The instance in between doesn't see `c`: the substitution above it still holds.
+    let a = format!("EXTENDS A0\n{nested}INSTANCE N\nD == P");
+    let more = [
+        ("A0", "CONSTANT c"),
+        ("A", &a),
+        ("B", "CONSTANT d\nINSTANCE A WITH c <- d\nU == <<R(0), P>>"),
+        ("C", "EXTENDS A0\nCONSTANT e\nINSTANCE B WITH d <- e"),
+    ];
+    let units = "CONSTANT e\nZ == INSTANCE C WITH e <- 29, c <- 29";
+    let t = spec("A0", units, "<<Z!U, Z!D, x>>");
+    run("shared-dynamic", "CONSTANT c = 1\nCONSTANT e = 4", t, &more, "<<<<<<0, 29, 29>>, 29>>, 29, 2>>");
 }
