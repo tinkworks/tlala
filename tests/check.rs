@@ -1471,6 +1471,29 @@ fn an_operator_of_an_instance_with_arguments_that_passes_itself_on_is_refused() 
     }
 }
 
+/// A nested module that can't be seen where it is used is said with its place, also where there is a file of that name: SANY
+/// reads that and then refuses the nested one. Where an extended file has one of that name too, it is that
+/// one that is used.
+#[test]
+fn a_nested_module_that_cannot_be_seen_is_never_used() {
+    let spec = |extends| {
+        format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n---- MODULE A ----\n---- MODULE N ----\nV == 1\n====\n====\n\
+             ---- MODULE B ----\n{extends}I == INSTANCE N\n====\nInit == x = 0\nNext == x' = 1 - x\n====\n"
+        )
+    };
+    let config = "INIT Init\nNEXT Next\n";
+    let more = [("N", "---- MODULE N ----\nV == 2\n====\n"), ("O", "---- MODULE O ----\n---- MODULE N ----\nV == 2\n====\n====\n")];
+    let out = check_texts("nested-hidden", &spec(""), config, &more);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("T.tla:10:15: the module `N` of line 5 can't be seen here"), "{}", text(&out));
+    let other = spec("EXTENDS O\n").replace("Init ==", "J == INSTANCE B\nASSUME J!I!V = 2\nInit ==");
+    let out = check_texts("nested-elsewhere", &other, config, &more[1..]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let out = check_texts("nested-seen", &spec("EXTENDS A\n"), config, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
 #[test]
 fn what_cannot_be_checked_has_its_own_exit_code() {
@@ -1495,6 +1518,13 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
         (
             "nested",
             SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
+            CONFIG,
+            1,
+            "T.tla:9:26: the module `N` of line 6 is inside this one",
+        ),
+        (
+            "nested-found",
+            SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nJ == INSTANCE N\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
             CONFIG,
             5,
             "an instance in a LET of a module within this one",
