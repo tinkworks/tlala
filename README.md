@@ -8,6 +8,67 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
 `file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
 
+## Install
+
+Download the [newest release](https://github.com/tinkworks/tlala/releases/latest), for macOS on Apple silicon
+(`aarch64-apple-darwin`) or Linux (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`). It is one file, and needs no Java:
+
+```bash
+target=aarch64-apple-darwin
+tag=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/tinkworks/tlala/releases/latest | sed 's|.*/||')
+curl -fsSLO "https://github.com/tinkworks/tlala/releases/download/$tag/tlala-$target-$tag.tar.gz"
+tar xzf "tlala-$target-$tag.tar.gz"
+./tlala --version                        # then move it to a folder on your PATH
+```
+
+Or build what this page describes, which can be newer than the release: `cargo install --locked --git https://github.com/tinkworks/tlala tlala`.
+
+## A first check
+
+A crossing has a light for cars and one for walkers, and they must never both be green. `Light.tla`:
+
+```tla
+---- MODULE Light ----
+VARIABLES cars, walkers
+Init == cars = "green" /\ walkers = "red"
+CarsStop == cars = "green" /\ cars' = "red" /\ UNCHANGED walkers
+CarsGo == cars = "red" /\ walkers = "red" /\ cars' = "green" /\ UNCHANGED walkers
+WalkersGo == walkers = "red" /\ walkers' = "green" /\ UNCHANGED cars
+WalkersStop == walkers = "green" /\ walkers' = "red" /\ UNCHANGED cars
+Next == CarsStop \/ CarsGo \/ WalkersGo \/ WalkersStop
+Safe == ~(cars = "green" /\ walkers = "green")
+====
+```
+
+`Light.cfg`, beside it, says what to check:
+
+```
+INIT Init
+NEXT Next
+INVARIANT Safe
+```
+
+`tlala check Light.tla` finds the mistake and shows how to get there, with exit code 12:
+
+```
+Error: Invariant Safe is violated.
+State 1: <Initial predicate>
+/\ cars = "green"
+/\ walkers = "red"
+
+State 2: <WalkersGo>
+/\ cars = "green"
+/\ walkers = "green"
+```
+
+`WalkersGo` never looks at the cars. Begin it with `cars = "red" /\ walkers = "red"`, and the check passes, with exit code 0:
+
+```
+Model checking completed. No error has been found.
+Checked 1 invariant.
+5 states generated, 3 distinct states found.
+```
+
 ## PlusCal
 
 ```bash
