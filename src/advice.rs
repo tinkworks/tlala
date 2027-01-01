@@ -99,7 +99,7 @@ pub(crate) fn no_config(spec: &Path, config: &Path) -> Option<String> {
     let of_spec: Vec<&str> =
         there.iter().map(String::as_str).filter(|n| n.strip_prefix(stem).is_some_and(|rest| rest.starts_with(['.', '_', '-']))).collect();
     if config == spec.with_extension("cfg") && !of_spec.is_empty() {
-        return Some(format!("there is {}, which `--config` takes", listed(&of_spec)));
+        return Some(format!("name one with `--config`: {}", listed(&of_spec)));
     }
     let near = nearest_name(config.file_name()?.to_str()?, there.iter().map(String::as_str))?;
     Some(format!("did you mean `{}`?", config.with_file_name(near).display()))
@@ -139,15 +139,19 @@ pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source],
         let strange = config.constants.iter().filter(|c| !is_there(&c.0));
         let mut like = strange.filter(|c| nearest_name(&c.0, missing.iter().map(|m| m.0)) == Some(name));
         if let (Some((other, _, line)), None) = (like.next(), like.next()) {
-            return Some(format!("line {line} of {} has `{other}`: did you mean `{name}`?", file.display()));
+            return Some(format!("did you mean `{name}` where line {line} of {} has `{other}`?", file.display()));
         }
         let names: Vec<&str> = missing.iter().map(|c| c.0).collect();
-        let how = if constant.arity > 0 {
-            format!("`CONSTANT {name} <- Def`, where `Def` is a definition of the spec with as many arguments")
-        } else {
-            format!("`CONSTANT {name} = 3`, or `{name} = {{a, b}}` for a set of names, or `{name} = {name}` for a name that is only itself")
+        // Where the name is a symbol there is no example to copy.
+        let how = match constant.arity {
+            _ if !name.chars().all(|c| c.is_alphanumeric() || c == '_') => String::new(),
+            0 => format!(", such as `CONSTANT {name} = 3`"),
+            n => {
+                let params = ('a'..='z').take(n as usize).map(String::from).collect::<Vec<_>>().join(", ");
+                format!(", such as `CONSTANT {name} <- My{name}`, where the spec defines `My{name}({params})`")
+            }
         };
-        return Some(format!("{} has to give a value to {}, such as {how}", file.display(), listed(&names)));
+        return Some(format!("give a value to {} in {}{how}", listed(&names), file.display()));
     }
 
     let one = [&config.specification, &config.init, &config.next, &config.symmetry, &config.view, &config.alias];
@@ -160,9 +164,9 @@ pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source],
     match nearest_name(name, all.iter().copied()) {
         // One that the config names already isn't this one misspelled: that would leave out what this one is for.
         Some(near) if !asked.iter().any(|a| a.0 == near) => {
-            Some(format!("did you mean `{near}`? If not, don't name that: something else would be checked than you want"))
+            Some(format!("did you mean `{near}`? The check then uses `{near}`, not `{name}`."))
         }
-        _ => (!all.is_empty()).then(|| format!("the spec defines {}", listed(&all))),
+        _ => (!all.is_empty()).then(|| format!("name a definition of the spec: {}", listed(&all))),
     }
 }
 
@@ -218,10 +222,9 @@ const OWN: &[&str] = &[
 
 /// For a module that isn't there, which the one in `asks` names.
 pub(crate) fn no_module(name: &str, asks: &Path, library: &[PathBuf]) -> Option<String> {
-    let get =
-        "one of TLA+'s CommunityModules: get https://github.com/tlaplus/CommunityModules, and give its folder `modules` with `--library`";
+    let get = "the CommunityModules from https://github.com/tlaplus/CommunityModules, and add `--library CommunityModules/modules`";
     if COMMUNITY.contains(&name) {
-        return Some(format!("`{name}` is {get}"));
+        return Some(format!("get {get}"));
     }
     let mut files = beside(asks, ".tla");
     files.extend(library.iter().flat_map(|dir| beside(&dir.join("-"), ".tla")));
@@ -230,7 +233,7 @@ pub(crate) fn no_module(name: &str, asks: &Path, library: &[PathBuf]) -> Option<
     Some(if files.contains(&near) || OWN.contains(&near) {
         format!("did you mean `{near}`?")
     } else {
-        format!("did you mean `{near}`? It is {get}")
+        format!("did you mean `{near}`? Get {get}.")
     })
 }
 

@@ -787,35 +787,35 @@ fn what_is_suggested_for_names_is_right() {
             "invariant",
             format!("SPECIFICATION Spec\nINVARIANT TypeOk\n{rest}"),
             "names `TypeOk`, which the spec doesn't define\n",
-            "help: did you mean `TypeOK`? If not, don't name that: something else would be checked than you want\n",
+            "help: did you mean `TypeOK`? The check then uses `TypeOK`, not `TypeOk`.\n",
             format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{rest}"),
         ),
         (
             "unlike",
             format!("SPECIFICATION Spec\nINVARIANT Safety\n{rest}"),
             "names `Safety`, which the spec doesn't define\n",
-            "help: the spec defines `Init`, `Next`, `Spec`, `TypeOK`\n",
+            "help: name a definition of the spec: `Init`, `Next`, `Spec`, `TypeOK`\n",
             format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{rest}"),
         ),
         (
             "constants",
             "SPECIFICATION Spec\n".to_owned(),
             "no value\n",
-            "help: Up.cfg has to give a value to `Max`, `Step`, `Op`, such as `CONSTANT Max = 3`",
+            "help: give a value to `Max`, `Step`, `Op` in Up.cfg, such as `CONSTANT Max = 3`\n",
             "SPECIFICATION Spec\nCONSTANT Max = 3\nStep = 1\nOp <- Id\n".to_owned(),
         ),
         (
             "operator",
             "SPECIFICATION Spec\nCONSTANTS Max = 3 Step = 1\n".to_owned(),
             "no value\n",
-            "a value to `Op`, such as `CONSTANT Op <- Def`, where",
+            "help: give a value to `Op` in Up.cfg, such as `CONSTANT Op <- MyOp`, where the spec defines `MyOp(a)`\n",
             format!("SPECIFICATION Spec\n{rest}"),
         ),
         (
             "misspelled",
             "SPECIFICATION Spec\nCONSTANTS Max = 3\nStpe = 1\nOp <- Id\n".to_owned(),
             "no value\n",
-            "help: line 3 of Up.cfg has `Stpe`: did you mean `Step`?\n",
+            "help: did you mean `Step` where line 3 of Up.cfg has `Stpe`?\n",
             "SPECIFICATION Spec\nCONSTANTS Max = 3\nStep = 1\nOp <- Id\n".to_owned(),
         ),
     ] {
@@ -848,7 +848,10 @@ fn what_is_suggested_for_files_is_right() {
     assert_eq!(newcomer("files-right", UP, Some(&good), &after).0, Some(11));
     for (module, help) in [
         ("SequencesX", "help: did you mean `Sequences`?\n"),
-        ("FiniteSetsExt", "help: `FiniteSetsExt` is one of TLA+'s CommunityModules"),
+        (
+            "FiniteSetsExt",
+            "help: get the CommunityModules from https://github.com/tlaplus/CommunityModules, and add `--library CommunityModules/modules`\n",
+        ),
         ("Nothing", "has no module `Nothing`\n"),
     ] {
         let (exit, said) = newcomer(module, &UP.replace("Naturals", module), Some(&good), &["check", "Up.tla"]);
@@ -863,7 +866,7 @@ fn what_is_suggested_for_files_is_right() {
     let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check", "Up.tla"]).current_dir(&dir).output().expect("run tlala");
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.code() == Some(3) && said.ends_with("help: there is `Up.small.cfg`, which `--config` takes\n"), "{said}");
+    assert!(out.status.code() == Some(3) && said.ends_with("help: name one with `--config`: `Up.small.cfg`\n"), "{said}");
 }
 
 /// Where it can't be told which one is meant, or another would be checked in its place, none is suggested.
@@ -884,7 +887,7 @@ fn a_name_that_is_not_sure_gets_no_suggestion() {
     // Two names in the config for one constant, a name that an instance may have, and the config of another spec.
     let (_, said) =
         newcomer("sure-constants", UP, Some("SPECIFICATION Spec\nCONSTANTS Max = 3 Stepp = 1 Steep = 2\n"), &["check", "Up.tla"]);
-    assert!(said.contains("has to give a value to `Step`, `Op`") && !said.contains("did you mean"), "{said}");
+    assert!(said.contains("give a value to `Step`, `Op`") && !said.contains("did you mean"), "{said}");
     let config = format!("SPECIFICATION Spec\n{GIVEN}INVARIANT TypeOk\n");
     let (exit, said) = newcomer("sure-instance", &UP.replace("Id(a)", "INSTANCE FiniteSets\nId(a)"), Some(&config), &["check", "Up.tla"]);
     assert!(exit == Some(5) && !said.contains("help: "), "{said}");
