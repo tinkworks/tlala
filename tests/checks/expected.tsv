@@ -581,6 +581,9 @@ ScopeBeside.not.cfg	12	invariant NotKept		1
 ScopeDeep.cfg	0	pass	1	0
 ScopeDeep.not.cfg	12	invariant NotKept		1
 ScopeExtended.cfg	0	pass	1	0
+ScopeFails.cfg	0	pass	4	0
+ScopeFails.none.cfg	75	error		0
+ScopeFails.not.cfg	12	invariant NotThree		1
 ScopeIdle.cfg	0	pass	1	0
 ScopeIdle.not.cfg	12	invariant NotKept		1
 ScopeInstanced.cfg	0	pass	1	0

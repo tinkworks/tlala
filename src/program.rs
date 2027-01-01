@@ -186,6 +186,9 @@ pub(crate) enum Op {
     Prime(u32),
     /// Its part has the same value everywhere: worked out once, for all threads.
     Once(u32),
+    /// A definition that TLC works out before the first state, and if it can't, where it is used: its value as it is then, and
+    /// as it is read here. Which of the two it is, is known once it was asked for ([`Program::early_fails`]).
+    Early(u32),
     /// Its first part, which is random or prints, worked out once for each value of the others, for all threads. Nothing
     /// looks through it at how that part is made, as at an [`Op::Once`]: that would be another draw.
     OnceEach(u32),
@@ -413,6 +416,10 @@ pub(crate) struct Program {
     /// How TLC keeps the set that each node gives ([`Program::note_kept`]). Empty until all nodes are there.
     pub(crate) kept_as: Vec<u8>,
     pub(crate) once: Vec<OnceLock<Val>>,
+    /// Whether the first part of each [`Op::Early`] fails.
+    pub(crate) early_fails: Vec<OnceLock<bool>>,
+    /// The functions, written out, of definitions that use themselves.
+    pub(crate) by_itself: HashSet<NodeId>,
     pub(crate) once_each: Vec<Mutex<HashMap<Box<[Val]>, Val>>>,
     /// What each program said the last time that it was run, by what it was given: a step that is worked out once more, to say
     /// more of it, has that and runs nothing.

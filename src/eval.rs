@@ -6,7 +6,9 @@ use crate::lexer::small;
 use crate::program::{Act, ActId, Arith, INPUTS, Input, Java, Lib, NodeId, Op, PassedOp, Program, Root};
 use crate::recall::{self, CHANGED, Change, How, Memory, Notes, Part, SAME};
 use crate::symmetry::Renaming;
-use crate::value::{Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, Out, SUBSETS_OF, Sym, TRUE, UNSET, Val, Values, each_subset, fault};
+use crate::value::{
+    Data, EMPTY_SEQ, EMPTY_SET, FALSE, Fault, InTlc, Out, SUBSETS_OF, Sym, TRUE, UNSET, Val, Values, each_subset, fault, spec_fault,
+};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -519,15 +521,47 @@ impl Program {
     fn place(&self, n: NodeId, mut e: Box<Fault>) -> Box<Fault> {
         let own = match self.nodes[n as usize].op {
             op if makes_sets(op) => e.fresh,
-            Op::Once(_) | Op::OnceEach(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
-            op => matches!(op, Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_)),
+            op => gives_its_part(op),
         };
+        e.in_tlc = self.in_tlc(n, &e);
         if !own {
-            e.held = None;
+            e = only_failed(e);
         }
         e.fresh = false;
         e.at.get_or_insert(self.places[n as usize]);
         e
+    }
+
+    /// What is known of TLC where `e` is why the node `n` fails.
+    #[cold]
+    fn in_tlc(&self, n: NodeId, e: &Fault) -> InTlc {
+        match (e.in_tlc, self.nodes[n as usize].op) {
+            (InTlc::Unsure, _) => InTlc::Unsure,
+            // TLC keeps a function that uses itself as it is, and works out what it is applied to.
+            (_, Op::Function(_)) if self.by_itself.contains(&n) => InTlc::Unsure,
+            (known, Op::SetOf | Op::SeqOf | Op::RecordOf(_)) => known,
+            (_, op) if makes_sets(op) || matches!(op, Op::Function(_)) => InTlc::FailsWhole,
+            (InTlc::FailsWhole, op) if !gives_its_part(op) => InTlc::Unsure,
+            (known, _) => known,
+        }
+    }
+
+    /// The part of an [`Op::Early`] that has its value: the second if the first fails in TLC too. Any other failure is
+    /// left to whatever asks for the first.
+    fn early_part(&self, w: &mut Worker, i: u32, kids: &[NodeId]) -> NodeId {
+        let known = &self.early_fails[i as usize];
+        let fails = known.get().copied().unwrap_or_else(|| {
+            let mark = w.mark();
+            let fails = match w.early(|w| self.eval(w, kids[0])) {
+                Ok(_) => false,
+                Err(e) => {
+                    w.back(mark);
+                    e.held.is_none() && e.in_tlc != InTlc::Unsure
+                }
+            };
+            *known.get_or_init(|| fails)
+        });
+        kids[usize::from(fails)]
     }
 
     fn eval(&self, w: &mut Worker, n: NodeId) -> Out<Val> {
@@ -563,7 +597,7 @@ impl Program {
         match v {
             TRUE => Ok(true),
             FALSE => Ok(false),
-            v => Err(self.place(n, Fault::new(format!("expected TRUE or FALSE, found {}", self.values.show(v))))),
+            v => Err(self.place(n, Fault::of_spec(format!("expected TRUE or FALSE, found {}", self.values.show(v))))),
         }
     }
 
@@ -615,6 +649,10 @@ impl Program {
                         return Err(e);
                     }
                 }
+            }
+            Op::Early(i) => {
+                let part = self.early_part(w, i, kids);
+                return self.eval(w, part);
             }
             Op::OnceEach(i) => {
                 let by = kids[1..].iter().map(|&k| self.eval(w, k)).collect::<Out<Box<[Val]>>>()?;
@@ -700,7 +738,7 @@ impl Program {
                     }
                 }
                 if !other {
-                    return fault("no condition of this CASE holds, and it has no OTHER");
+                    return spec_fault("no condition of this CASE holds, and it has no OTHER");
                 }
                 return self.eval(w, kids[kids.len() - 1]);
             }
@@ -714,7 +752,7 @@ impl Program {
                     p.test(w, kids[0])
                 })?
                 .then_some(chosen)
-                .ok_or_else(|| Fault::new("no value in the set of this CHOOSE satisfies it"))?
+                .ok_or_else(|| Fault::of_spec("no value in the set of this CHOOSE satisfies it"))?
             }
             Op::Filter(s) => return self.filter(w, kids, s, None),
             Op::Map(s) => {
@@ -773,7 +811,7 @@ impl Program {
                 {
                     return Ok(x[i]);
                 }
-                return fault(format!("{} has no field `{}`", vals.show(r), vals.as_str(name).unwrap_or("?")));
+                return spec_fault(format!("{} has no field `{}`", vals.show(r), vals.as_str(name).unwrap_or("?")));
             }
             Op::Except(at) => {
                 let f = self.eval(w, kids[0])?;
@@ -891,7 +929,7 @@ impl Program {
                 let x = self.int(w, kids[0])?;
                 match x.checked_neg() {
                     Some(n) => vals.int(n),
-                    None => return fault(format!("-({x}) takes more than 32 bits")),
+                    None => return spec_fault(format!("-({x}) takes more than 32 bits")),
                 }
             }
             Op::Lib(l) => return self.lib(w, l, kids),
@@ -1218,14 +1256,14 @@ impl Program {
         let v = self.eval(w, n).map_err(only_failed)?;
         match self.values.as_int(v) {
             Some(n) => Ok(n),
-            None => Err(self.place(n, Fault::new(format!("expected an integer, found {}", self.values.show(v))))),
+            None => Err(self.place(n, Fault::of_spec(format!("expected an integer, found {}", self.values.show(v))))),
         }
     }
 
     fn seq(&self, v: Val) -> Out<&[Val]> {
         match self.values.as_seq(v) {
             Some(s) => Ok(s),
-            None => fault(format!("expected a sequence, found {}", self.values.show(v))),
+            None => spec_fault(format!("expected a sequence, found {}", self.values.show(v))),
         }
     }
 
@@ -1239,16 +1277,16 @@ impl Program {
             Arith::Sub => x.checked_sub(y),
             Arith::Mul => x.checked_mul(y),
             Arith::Pow => u32::try_from(y).ok().and_then(|y| x.checked_pow(y)),
-            Arith::Div if y == 0 => return fault(format!("{x} \\div 0")),
+            Arith::Div if y == 0 => return spec_fault(format!("{x} \\div 0")),
             // Rounds down, whatever the signs.
             Arith::Div => x.checked_div(y).map(|q| if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q }),
-            Arith::Mod if y <= 0 => return fault(format!("{x} % {y}: the number after `%` must be positive")),
+            Arith::Mod if y <= 0 => return spec_fault(format!("{x} % {y}: the number after `%` must be positive")),
             Arith::Mod => Some(x.rem_euclid(y)),
         };
         match n {
             Some(n) => Ok(self.values.int(n)),
-            None if y < 0 && op == Arith::Pow => fault(format!("{x} ^ {y} isn't an integer")),
-            None => fault(format!("{x} {} {y} takes more than 32 bits", op.sign())),
+            None if y < 0 && op == Arith::Pow => spec_fault(format!("{x} ^ {y} isn't an integer")),
+            None => spec_fault(format!("{x} {} {y} takes more than 32 bits", op.sign())),
         }
     }
 
@@ -1461,6 +1499,10 @@ impl Program {
             }
             Op::Once(_) | Op::Memo(_) | Op::Lazy(_) if self.is_union(kids[0]) || self.is_test(kids[0]) => self.is_in(w, v, kids[0]),
             Op::Call(f) if self.is_test(set) => self.called(w, f, kids, false, |p, w, body| p.is_in(w, v, body)),
+            Op::Early(i) => {
+                let part = self.early_part(w, i, kids);
+                self.is_in(w, v, part)
+            }
             _ => self.is_in_value(w, v, set),
         }
     }
@@ -1639,7 +1681,8 @@ impl Program {
             Op::Cup => (of(0) | of(1)) & APART | tests(),
             Op::Cap => of(0) & of(1) & APART | tests(),
             Op::Minus => of(0) & APART | tests(),
-            Op::Once(_) | Op::Lazy(_) | Op::Memo(_) => of(0),
+            // Both parts of an `Early` are the same definition.
+            Op::Once(_) | Op::Lazy(_) | Op::Memo(_) | Op::Early(_) => of(0),
             Op::Let(_) | Op::Between(_) => of(0) & APART,
             // One with parameters may call itself.
             Op::Call(f) if kids.is_empty() => self.kept_as(self.funcs[f as usize].body, deep - 1),
@@ -1914,6 +1957,10 @@ impl Program {
                 w.kept.insert(i, kept.clone());
                 kept
             }
+            Op::Early(i) if self.has_test(n) => {
+                let part = self.early_part(w, i, kids);
+                self.kept(w, part, wanted)?
+            }
             Op::Memo(_) | Op::Lazy(_) if self.is_test(kids[0]) => self.kept(w, kids[0], false)?,
             Op::Call(f) if kids.is_empty() && self.is_test(n) => self.called(w, f, kids, false, |p, w, body| p.kept(w, body, false))?,
             Op::Filter(s) if self.stays_apart(kids[1]) => match self.operand(w, kids[1])? {
@@ -1984,7 +2031,7 @@ impl Program {
     fn is_narrowed(&self, n: NodeId) -> bool {
         let op = |n: NodeId| self.nodes[n as usize].op;
         let inside = |mut n: NodeId| {
-            while let Op::Once(_) | Op::Memo(_) = op(n) {
+            while let Op::Once(_) | Op::Memo(_) | Op::Early(_) = op(n) {
                 n = self.kids(n)[0];
             }
             n
@@ -1994,6 +2041,17 @@ impl Program {
             n = inside(self.funcs[f as usize].body);
         }
         matches!(op(n), Op::Filter(_)) && matches!(op(self.kids(n)[1]), Op::Between(_))
+    }
+
+    /// [`Program::each`] of the part that the node `n` has the value of, in a function too.
+    fn each_part(&self, w: &mut Worker, n: NodeId, f: &mut dyn FnMut(&Self, &mut Worker, Val) -> Out<bool>) -> Out<bool> {
+        let kids = self.kids(n);
+        let part = match self.nodes[n as usize].op {
+            Op::Call(func) => return self.each_called(w, func, f),
+            Op::Early(i) => self.early_part(w, i, kids),
+            _ => kids[0],
+        };
+        self.each(w, part, f)
     }
 
     /// [`Program::each`] of what the function `func`, which has no parameters, gives.
@@ -2106,13 +2164,13 @@ impl Program {
             UNSET
         } else {
             let mark = w.mark();
-            match (self.eval(w, set), self.nodes[set as usize].op) {
-                (Ok(v), _) => v,
-                (Err(e), op) if !write && w.narrows && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
+            match self.eval(w, set) {
+                Ok(v) => v,
+                Err(e) if !write && w.narrows && self.is_too_large(&e) && w.through < THROUGH && self.is_narrowed(set) => {
                     w.back(mark);
-                    return if let Op::Call(func) = op { self.each_called(w, func, f) } else { self.each(w, kids[0], f) };
+                    return self.each_part(w, set, f);
                 }
-                (Err(e), _) => {
+                Err(e) => {
                     if how == Through::Any
                         && let Some(set) = e.held.as_deref()
                         && !self.is_listed(set)
@@ -2483,7 +2541,7 @@ impl Program {
                 return Ok(TRUE);
             }
             let said = self.eval(w, kids[1])?;
-            return fault(format!("Assert failed: {}", vals.show(said)));
+            return spec_fault(format!("Assert failed: {}", vals.show(said)));
         }
         let through = l == Lib::Cardinality
             && match self.nodes[kids[0] as usize].op {
@@ -2526,11 +2584,11 @@ impl Program {
             },
             Lib::Head => match self.seq(a)?.first() {
                 Some(&v) => v,
-                None => return fault("Head of an empty sequence"),
+                None => return spec_fault("Head of an empty sequence"),
             },
             Lib::Tail => match self.seq(a)?.split_first() {
                 Some((_, rest)) => vals.seq(rest),
-                None => return fault("Tail of an empty sequence"),
+                None => return spec_fault("Tail of an empty sequence"),
             },
             Lib::Append => vals.seq(&[self.seq(a)?, &[vals.full(b)?]].concat()),
             Lib::Concat => match (vals.as_str(a), vals.as_str(b)) {
@@ -3031,8 +3089,19 @@ impl Program {
 #[cold]
 #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
 fn only_failed(mut e: Box<Fault>) -> Box<Fault> {
-    e.held = None;
+    // TLC has a value for what is held.
+    if e.held.take().is_some() {
+        e.in_tlc = InTlc::Unsure;
+    }
     e
+}
+
+/// Whether the value of a node of this kind is that of one of its parts.
+fn gives_its_part(op: Op) -> bool {
+    match op {
+        Op::Once(_) | Op::OnceEach(_) | Op::Early(_) | Op::Memo(_) | Op::Lazy(_) | Op::Let(_) | Op::Between(_) => true,
+        _ => matches!(op, Op::Call(_) | Op::CallSelf(_) | Op::If | Op::Case(_)),
+    }
 }
 
 /// Whether a node of this kind may give a set that can't be written out.

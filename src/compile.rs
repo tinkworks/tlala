@@ -104,6 +104,9 @@ struct Global {
     def: DefId,
     /// The module whose `INSTANCE` made this copy of it, or nothing for the definition as it is written.
     owner: Option<ModuleAt>,
+    /// For one that TLC works out before the first state, the context that it is read in if that fails: where it is used.
+    /// Nothing if that is the same to it.
+    otherwise: Option<usize>,
 }
 
 const AROUND: &str = "a value from around a `\\cdot` that reads variables can't be used in it yet";
@@ -162,6 +165,7 @@ type Levels = Vec<Option<u8>>;
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct PassedAs {
     of: Key,
+    otherwise: Option<usize>,
     arity: u32,
     level: u8,
     primed: bool,
@@ -438,6 +442,10 @@ struct Compiler<'t> {
     funcs: HashMap<(Key, bool, Own), u32>,
     /// The same for operators that are steps, or with `true` states of an `Init`.
     step_funcs: HashMap<(Key, bool, Own), u32>,
+    /// What [`Compiler::is_moved`] found.
+    moved_for: HashMap<(Key, usize), bool>,
+    /// The numbers of the [`Op::Early`]s, by the definition and the context that it is read in if it fails.
+    tried: HashMap<(Key, usize), u32>,
     /// The constant definitions: each is worked out once.
     constants: HashMap<Key, (Op, u32)>,
     /// The context of each standard module.
@@ -615,6 +623,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         memos: Vec::new(),
         kept_as: Vec::new(),
         once: Vec::new(),
+        early_fails: Vec::new(),
+        by_itself: HashSet::new(),
         once_each: Vec::new(),
         ran: Mutex::default(),
         texts: Vec::new(),
@@ -654,6 +664,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         level_instances: HashMap::new(),
         funcs: HashMap::new(),
         step_funcs: HashMap::new(),
+        moved_for: HashMap::new(),
+        tried: HashMap::new(),
         constants: HashMap::new(),
         standard: HashMap::new(),
         before: HashMap::new(),
@@ -1554,8 +1566,10 @@ impl<'t> Compiler<'t> {
     /// What the definition `def` stands for, which tlala may have code or a definition of its own for.
     fn defined(&mut self, ctx: usize, tree: usize, def: DefId) -> Out<Bind<'t>> {
         let of = match coded(self.sources, tree, &self.tree(tree)[def]) {
-            Some((code, def)) => Global { ctx: self.module_ctx(code, self.tree(code).main_module())?, tree: code, def, owner: None },
-            None => Global { ctx, tree, def, owner: None },
+            Some((code, def)) => {
+                Global { ctx: self.module_ctx(code, self.tree(code).main_module())?, tree: code, def, owner: None, otherwise: None }
+            }
+            None => Global { ctx, tree, def, owner: None, otherwise: None },
         };
         let t = self.tree(of.tree);
         Ok(in_code(&self.sources[of.tree], t.name(t[of.def].name), self.pass == Pass::Changing)
@@ -1792,7 +1806,8 @@ impl<'t> Compiler<'t> {
     //    A copy is of the module with the `INSTANCE`.
     //    TLC fails at that where it takes a constant that the config gives no value (one of a module that the spec doesn't
     //    extend), and then has the definition as in 2: [`Compiler::worked_out_early`], and where that can't tell, the spec
-    //    is refused.
+    //    is refused. So it does where that has no value, as `12 \div c` for 0: only evaluating it tells, so
+    //    [`Compiler::early_or_here`] compiles both.
     // 5. TLC comes to the files' modules one after another, those that are extended first, and in each to its definitions
     //    before the modules nested in it. What reads a definition before TLC has come to it has it as in 2.
     //
@@ -1941,7 +1956,22 @@ impl<'t> Compiler<'t> {
                 t.name(def.name)
             ));
         }
-        Ok(once)
+        // A function that uses itself has a value even so: TLC works out what it is applied to only then, as it is there.
+        let by_itself = !def.fn_bounds.is_empty() && mentions(t, def.body, t.name(def.name));
+        if by_itself || !self.is_moved(&read, base)? {
+            return Ok(once);
+        }
+        Ok(Rc::new(Global { otherwise: Some(read.ctx), ..(*once).clone() }))
+    }
+
+    /// [`Compiler::reads_moved`], which goes through all that `g` reads, asked once of each.
+    fn is_moved(&mut self, g: &Global, base: usize) -> Out<bool> {
+        if let Some(&known) = self.moved_for.get(&(key(g), base)) {
+            return Ok(known);
+        }
+        let moved = self.reads_moved(g, base)?;
+        self.moved_for.insert((key(g), base), moved);
+        Ok(moved)
     }
 
     /// Whether TLC can work out `g`, of constant level, before the first state: it can't where that takes a constant
@@ -2252,28 +2282,41 @@ impl<'t> Compiler<'t> {
         }
     }
 
+    /// Whether there may be anything for [`Compiler::refuse_what_waits`].
+    fn may_wait(&self) -> bool {
+        // Only a module that is nested and declares nothing has such a definition, and only an instance puts something
+        // else for a constant.
+        !self.instanced.is_empty()
+            && (0..self.sources.len()).any(|tree| {
+                let t = self.tree(tree);
+                let main = t.main_module().number().get();
+                t.module_ids().any(|m| m.number().get() != main && !self.declares(tree, m, &mut HashSet::new()))
+            })
+    }
+
     /// Refuses what [`Compiler::def_here`] can't follow: a definition of a module that is nested and has no constant or
     /// variable of its own is worked out before the first state, but what reads it by its name before that. A definition
     /// that is worked out then does. One with arguments or of a state doesn't, and reads what TLC worked out, with the
     /// spec's constants: where an instance has something else, that isn't what this has.
     fn refuse_what_waits(&mut self) -> Out<()> {
-        // Only a module that is nested and declares nothing has such a definition, and only an instance puts something
-        // else for a constant.
-        let any = (0..self.sources.len()).any(|tree| {
-            let t = self.tree(tree);
-            let main = t.main_module().number().get();
-            t.module_ids().any(|m| m.number().get() != main && !self.declares(tree, m, &mut HashSet::new()))
-        });
-        if !any || self.instanced.is_empty() {
+        if !self.may_wait() {
             return Ok(());
         }
-        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
         let mut todo = Vec::new();
         for (e, scope) in std::mem::take(&mut self.asked_of) {
             if self.level(e, &scope)? & STEADY != 0 {
                 todo.push((scope.ctx, scope.tree, e));
             }
         }
+        self.what_waits(todo)?.map_or(Ok(()), fault)
+    }
+
+    /// Why what is read after the first state, in `todo`, can't be checked as [`Compiler::refuse_what_waits`] says, if it can't.
+    fn what_waits(&mut self, todo: Vec<(usize, usize, ExprId)>) -> Out<Option<String>> {
+        if !self.may_wait() {
+            return Ok(None);
+        }
+        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
         // Only what is read is followed: what a `LET` has where it is named, in `walk_lets`. That ends: there is one
         // context for each instance and each way of reading a definition, no more than `WALKED` of them, and each
         // expression is looked at once in each.
@@ -2287,7 +2330,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             if self.ctxs.len() - made > WALKED {
-                return fault("there are too many instances of instances here to check what reads a nested module's definitions");
+                return Ok(Some("there are too many instances of instances here to check what reads a nested module's definitions".into()));
             }
             let t = self.tree(tree);
             if let Expr::Let(parts, body) = t[e] {
@@ -2348,13 +2391,13 @@ impl<'t> Compiler<'t> {
             let read = Global { ctx: read, ..(*d).clone() };
             if read.ctx != base && self.reads_moved(&read, base)? {
                 let t = self.tree(d.tree);
-                return fault(format!(
+                return Ok(Some(format!(
                     "`{}`, of a nested module, is read by what has arguments or reads a variable, where an instance has something else for a constant it reads: TLC has the value it has in the spec's module, which isn't what the instance says, so it can't be checked",
                     t.name(t[d.def].name)
-                ));
+                )));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Whether `d` is one that TLC may work out before the first state. Where it is read by its name, TLC does that with
@@ -3118,7 +3161,16 @@ impl<'t> Compiler<'t> {
             Bind::Recursive(r) => r.level,
             Bind::Itself(m) => m.level,
             Bind::Again(a) => a.level,
-            Bind::Def(g) => return self.global_level(g),
+            Bind::Def(g) => {
+                let level = self.global_level(g)?;
+                // Before the first state it is the one that TLC works out then.
+                match g.otherwise {
+                    Some(ctx) if self.precomputing.is_none() => {
+                        return Ok(level | self.global_level(&Global { ctx, otherwise: None, ..(**g).clone() })?);
+                    }
+                    _ => return Ok(level),
+                }
+            }
             // TLC runs no program before the first state either.
             Bind::Builtin(Builtin::Lib(l)) if l.is_register() || matches!(l, Lib::Run(_)) => REGISTERS | UNSTEADY,
             Bind::Builtin(Builtin::Lib(l)) if !l.is_steady() => UNSTEADY,
@@ -3758,7 +3810,10 @@ impl<'t> Compiler<'t> {
                 [a] => self.prefix(*op, *a, scope)?,
                 _ => return fault(format!("`{}` needs arguments", op.text())),
             },
-            Bind::Def(g) => self.def_used(g, args, scope)?,
+            Bind::Def(g) => match g.otherwise {
+                Some(ctx) => self.early_or_here(g, ctx, args, scope)?,
+                None => self.def_used(g, args, scope)?,
+            },
             Bind::Mapped(next, of, b) => {
                 let own = if scope.primed { self.enabled.next } else { self.enabled.now };
                 if own == Some(*of) {
@@ -4301,7 +4356,7 @@ impl<'t> Compiler<'t> {
         let late = self.late;
         let known = if let Bind::Def(g) = &bind {
             let (primed, enabled) = (scope.primed, self.enabled);
-            let known = PassedAs { of: key(g), arity, level, primed, enabled, init, late: late || init, composes };
+            let known = PassedAs { of: key(g), otherwise: g.otherwise, arity, level, primed, enabled, init, late: late || init, composes };
             if let Some(&at) = self.passed_as.get(&known) {
                 return Ok((self.node(Op::Pass(at), &[]), level));
             }
@@ -4471,7 +4526,7 @@ impl<'t> Compiler<'t> {
     /// `r` as a definition of a module, if there is nothing around it.
     fn as_global(&self, r: &Recursive<'t>) -> Option<Global> {
         let alone = r.scope.names.is_none() && !self.inner.contains(&r.scope.ctx);
-        alone.then_some(Global { ctx: r.scope.ctx, tree: r.scope.tree, def: r.def, owner: None })
+        alone.then_some(Global { ctx: r.scope.ctx, tree: r.scope.tree, def: r.def, owner: None, otherwise: None })
     }
 
     /// Uses a definition of a module that takes operators, giving it these at run time.
@@ -4697,7 +4752,9 @@ impl<'t> Compiler<'t> {
             let x = self.node(Op::Slot(slot), &[]);
             let call = self.recursive_call(m, vec![x])?;
             let domain = self.reach(m.around, domain)?;
-            return Ok(self.node(Op::Function(slot), &[call, domain]));
+            let function = self.node(Op::Function(slot), &[call, domain]);
+            self.p.by_itself.insert(function);
+            return Ok(function);
         }
         if args.len() != f.params as usize {
             return fault(format!("{} arguments for `{}`, which takes {}", args.len(), f.name, f.params));
@@ -4788,6 +4845,29 @@ impl<'t> Compiler<'t> {
             levels: None,
             of: None,
         })))
+    }
+
+    /// Uses a definition that TLC works out before the first state, and if that fails, where it is used: in `ctx`.
+    fn early_or_here(&mut self, g: &Global, ctx: usize, args: &[ExprId], scope: &Scope<'t>) -> Out<NodeId> {
+        let once = Rc::new(Global { otherwise: None, ..g.clone() });
+        let first = self.def_used(&once, args, scope)?;
+        // What is random would be another draw at each use, and what isn't worked out once may not fail each time.
+        if self.inner.contains(&g.ctx) || self.global_level(&once)? != 0 {
+            return Ok(first);
+        }
+        let here = Rc::new(Global { ctx, otherwise: None, ..g.clone() });
+        let second = self.attempt(|c| {
+            // TLC has worked out by then what this reads of the modules that it comes to later.
+            let inside = c.tree(g.tree).inside(g.def).map(|e| (ctx, g.tree, e)).collect();
+            if let Some(why) = c.what_waits(inside)? { fault(why) } else { c.def_used(&here, args, scope) }
+        });
+        let second = second.unwrap_or_else(|e| self.failing(e.msg));
+        let next = crate::lexer::small(self.p.early_fails.len());
+        let at = *self.tried.entry((key(g), ctx)).or_insert(next);
+        if at == next {
+            self.p.early_fails.push(OnceLock::new());
+        }
+        Ok(self.node(Op::Early(at), &[first, second]))
     }
 
     /// Uses a definition of a module.
@@ -5070,7 +5150,7 @@ impl<'t> Compiler<'t> {
         let frame = self.frame();
         let (params, body, mut inside) = match bind {
             Bind::Op(c) => (c.params.clone(), c.body, c.scope.primed(scope.primed || c.scope.primed)),
-            Bind::Def(g) => {
+            Bind::Def(g) if g.otherwise.is_none() => {
                 let def = &self.tree(g.tree)[g.def];
                 (
                     params(self.tree(g.tree), def),
@@ -5299,7 +5379,7 @@ impl<'t> Compiler<'t> {
                 },
                 Some(Bind::Def(g)) => {
                     let def = &self.tree(g.tree)[g.def];
-                    if !def.params.is_empty() || !def.fn_bounds.is_empty() {
+                    if !def.params.is_empty() || !def.fn_bounds.is_empty() || g.otherwise.is_some() {
                         break;
                     }
                     (def.body, Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false })
@@ -5641,7 +5721,11 @@ impl<'t> Compiler<'t> {
                     out.push(self.add_act(Act::Same(var)));
                     return Ok(());
                 }
-                Some(Bind::Def(g)) if self.tree(g.tree)[g.def].params.is_empty() && self.tree(g.tree)[g.def].fn_bounds.is_empty() => {
+                Some(Bind::Def(g))
+                    if g.otherwise.is_none()
+                        && self.tree(g.tree)[g.def].params.is_empty()
+                        && self.tree(g.tree)[g.def].fn_bounds.is_empty() =>
+                {
                     let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
                     return self.same(self.tree(g.tree)[g.def].body, &inside, out);
                 }
@@ -5713,7 +5797,7 @@ impl<'t> Compiler<'t> {
                 let of = self.tree(g.tree);
                 let def = &of[g.def];
                 let name = of.name(def.name);
-                if !def.fn_bounds.is_empty() {
+                if !def.fn_bounds.is_empty() || g.otherwise.is_some() {
                     return self.guard(e, scope);
                 }
                 // TLC works out a definition that is a constant before the first state, so what is random in one is the same in
@@ -6612,7 +6696,7 @@ fn stand_for_same<'t>(a: &Bind<'t>, b: &Bind<'t>) -> bool {
         (Bind::Node(f, a), Bind::Node(g, b)) | (Bind::Held(f, a), Bind::Held(g, b)) | (Bind::Lazy(f, a, _), Bind::Lazy(g, b, _)) => {
             (f, a) == (g, b)
         }
-        (Bind::Def(a), Bind::Def(b)) => (a.ctx, a.tree, a.def) == (b.ctx, b.tree, b.def),
+        (Bind::Def(a), Bind::Def(b)) => (key(a), a.otherwise) == (key(b), b.otherwise),
         (Bind::Builtin(a), Bind::Builtin(b)) => a == b,
         // Whatever a context has must stand for the same as itself: or `under` makes contexts without end.
         (Bind::Other(a), Bind::Other(b)) => a == b,
