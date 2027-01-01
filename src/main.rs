@@ -526,10 +526,15 @@ impl Loaded {
             eprintln!("{}: `--library` takes a folder", dir.display());
             return Err(UNREADABLE);
         }
-        // Before the config, whose name comes from the spec's: a misspelled spec has none either.
         let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-        if std::fs::metadata(spec).is_err_and(|e| missing(&e)) {
-            eprintln!("{}: there is no such file", spec.display());
+        // Before the config, whose name comes from the spec's: a misspelled spec has none either.
+        let wrong = match std::fs::metadata(spec) {
+            Ok(found) => found.is_dir().then(|| "this is a folder, not a spec".to_owned()),
+            Err(e) if missing(&e) => Some("there is no such file".to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(wrong) = wrong {
+            eprintln!("{}: {wrong}", spec.display());
             return Err(UNREADABLE);
         }
         let text = std::fs::read_to_string(config_file).map_err(|e| {
@@ -537,8 +542,9 @@ impl Loaded {
                 eprintln!("{}: {e}", config_file.display());
             } else if config_file == spec.with_extension("cfg") {
                 eprintln!(
-                    "{}: there is no such file. The config says what to check, for example `SPECIFICATION Spec` and, on a line of its \
-                     own, `INVARIANT TypeOK`. One with another name: `--config FILE`",
+                    "{}: there is no such file. A config says what to check, with the spec's own names: `SPECIFICATION Spec`, or \
+                     `INIT Init` and `NEXT Next`, and for example `INVARIANT TypeOK`. `tlala check` takes one with another name as \
+                     `--config FILE`",
                     config_file.display()
                 );
             } else {

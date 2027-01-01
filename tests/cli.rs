@@ -150,19 +150,21 @@ fn parse_of_a_missing_file_is_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3));
 }
 
-/// Past the parser's 4,000 levels, nesting is a syntax error at the token that passes them, and
-/// nothing is printed as parsed (#36).
 /// The spec is named when it is the one that is missing, not the config that would be beside it.
 #[test]
 fn a_missing_spec_or_config_is_named_with_what_to_do() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("missing-files");
-    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::create_dir_all(dir.join("Folder.tla")).expect("make the test directory");
     std::fs::write(dir.join("Alone.tla"), "---- MODULE Alone ----\nVARIABLE x\n====\n").expect("write a file");
     for (args, says) in [
         (&["check", "Nope.tla"][..], "Nope.tla: there is no such file\n"),
         (&["trace", "Nope.tla", "run.jsonl"], "Nope.tla: there is no such file\n"),
         (&["check", "Alone.tla", "--config", "other.cfg"], "other.cfg: there is no such file\n"),
-        (&["check", "Alone.tla"], "Alone.cfg: there is no such file. The config says what to check, for example `SPECIFICATION Spec` and"),
+        (
+            &["check", "Alone.tla"],
+            "Alone.cfg: there is no such file. A config says what to check, with the spec's own names: `SPECIFICATION Spec`, or",
+        ),
+        (&["check", "Folder.tla"], "Folder.tla: this is a folder, not a spec\n"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).current_dir(&dir).output().expect("run tlala");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -170,6 +172,8 @@ fn a_missing_spec_or_config_is_named_with_what_to_do() {
     }
 }
 
+/// Past the parser's 4,000 levels, nesting is a syntax error at the token that passes them, and
+/// nothing is printed as parsed (#36).
 #[test]
 fn parse_of_too_deep_nesting_is_an_error_at_its_place() {
     let n = 100_000;
