@@ -342,6 +342,8 @@ Names.few.cfg	12	invariant Few		6
 Names.fewsymmetry.cfg	12	invariant Few		6
 Names.symmetry.cfg	0	pass	130	0
 Names.view.cfg	0	pass	31	0
+NegOnes.cfg	0	pass	91204	0
+NegOnes.leaves.cfg	13	temporal property		2
 Negates.cfg	0	pass	5	0
 Negates.deep.cfg	12	invariant NotDeep		4
 Negates.low.cfg	12	invariant Low		5
