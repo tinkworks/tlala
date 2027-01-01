@@ -108,6 +108,13 @@ pub(crate) fn open(path: &Path, len: Option<u64>) -> Result<File, Failure> {
     Ok(file)
 }
 
+/// Waits until what was written to a file or folder is on disk, by `how`. Only a loss of power tells whether it is, so the unit
+/// tests don't wait: they stop a search at thousands of checkpoints, and macOS takes milliseconds for each file. The built
+/// program does, in `tests/disk.rs` too.
+pub(crate) fn sync(file: &File, how: fn(&File) -> std::io::Result<()>) -> std::io::Result<()> {
+    if cfg!(test) { Ok(()) } else { how(file) }
+}
+
 #[cfg(unix)]
 fn read_at(file: &File, to: &mut [u8], from: u64) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, to, from)
@@ -181,7 +188,7 @@ impl<const W: usize> RowFile<W> {
     }
 
     pub(crate) fn sync(&self) -> Result<(), Failure> {
-        at(&self.path, self.file.sync_data())
+        at(&self.path, sync(&self.file, File::sync_data))
     }
 
     /// The rows from `from` on, `count` of them.
