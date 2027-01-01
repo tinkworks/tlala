@@ -713,6 +713,34 @@ fn an_algorithm_beside_a_spec_by_hand_is_not_to_be_translated() {
     let (_, said) = newcomer("bound", &spec, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
     assert!(said.contains("`tlala translate Up.tla` first"), "{said}");
 
+    // Nor may it have the name of a parameter of a `LAMBDA`, a constant, a theorem, or of a module that it extends (#302).
+    let base = "---- MODULE Base ----\nInit == TRUE\n====\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-names");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("Base.tla"), base).expect("write the module");
+    std::fs::write(dir.join("Up.cfg"), "SPECIFICATION Spec\n").expect("write the config");
+    for (extends, after, advised) in [
+        ("Naturals", "Ap(f(_), a) == f(a)\nC == Ap(LAMBDA x : x, 1)", false),
+        ("Naturals", "Ap(f(_), a) == f(a)\nC == Ap(LAMBDA y : y, 1)", true),
+        ("Naturals", "CONSTANT x", false),
+        ("Naturals", "THEOREM Init == TRUE", false),
+        ("Naturals", "THEOREM Other == TRUE", true),
+        ("Naturals, Base", "", false),
+    ] {
+        let spec = format!("{}{after}\n====\n", algorithm.replace("Naturals", extends));
+        std::fs::write(dir.join("Up.tla"), spec).expect("write the spec");
+        let run = |command: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args([command, "Up.tla"]).current_dir(&dir).output().expect("run tlala");
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let said = run("check");
+        assert!(said.contains("Up.tla:3: warning: the PlusCal algorithm isn't translated"), "{said}");
+        assert_eq!(said.contains("`tlala translate Up.tla` first"), advised, "{extends} {after}: {said}");
+        run("translate");
+        assert_eq!(!run("check").contains("already defined or declared"), advised, "{extends} {after}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+
     // Where it is given, it is done here, and what was missing is there.
     for lines in ["", "\\* BEGIN TRANSLATION\n\\* END TRANSLATION\n"] {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-translated");
@@ -1008,4 +1036,26 @@ fn what_is_suggested_has_its_folder() {
     // It needs a module that the CommunityModules don't have.
     let (exit, said) = newcomer("shiviz", &UP.replace("Naturals", "Naturals, ShiViz"), Some(GIVEN), &["check", "Up.tla"]);
     assert!(exit == Some(4) && !said.contains("help: "), "{said}");
+}
+
+/// `x != -1` parses, as the part `=` of `x`, and the error says what `x` is and what there is for `!=` (#300).
+#[test]
+fn an_unequal_sign_that_parses_is_named_in_the_error() {
+    let hint = " (there is no operator `!=`: write `#` or `/=`)\n";
+    for (next, says) in [
+        ("x != -1", "`x` is a variable and no definition, so it has no parts"),
+        ("x != (x)", "`x` is a variable and no definition, so it has no parts"),
+        ("Max != -1", "`Max` is a constant and no definition, so it has no parts"),
+        ("\\E k \\in {1} : k != (x)", "`k` isn't a definition, so it has no parts"),
+        ("Init != (x)", "nothing in `Init` has the name `=`"),
+    ] {
+        let spec = UP.replace("Next == x < Max", &format!("Next == {next}"));
+        let (exit, said) = newcomer("unequal", &spec, Some(&format!("SPECIFICATION Spec\n{GIVEN}")), &["check", "Up.tla"]);
+        assert!(exit == Some(1) && said.ends_with(&format!("{says}{hint}")), "{next}: {exit:?} {said}");
+    }
+    for next in ["x!Op", "x!(1)"] {
+        let spec = UP.replace("Next == x < Max", &format!("Next == {next}"));
+        let (exit, said) = newcomer("unequal", &spec, Some(&format!("SPECIFICATION Spec\n{GIVEN}")), &["check", "Up.tla"]);
+        assert!(exit == Some(1) && said.ends_with("`x` is a variable and no definition, so it has no parts\n"), "{next}: {exit:?} {said}");
+    }
 }
