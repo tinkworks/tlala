@@ -960,7 +960,9 @@ impl Search<'_> {
                 // Many steps from few states.
                 if batch.steps.len() >= FULL {
                     self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
-                    if self.states.is_out() {
+                    // The error is noted here, as the rest of the range is lost: there may be numbers again once the threads give back
+                    // those that they didn't use.
+                    if !self.has_numbers() {
                         break;
                     }
                 }
@@ -1388,6 +1390,28 @@ mod tests {
                 }
             }
         }
+        std::fs::remove_dir_all(dir).expect("remove the test directory");
+    }
+
+    /// A thread has more numbers than it uses and gives the rest back, so that the limit may be reached only until then. What it
+    /// left out of its range at the limit must not be lost: the search ends with the error or has all states.
+    #[test]
+    fn a_range_that_is_broken_off_at_the_limit_is_no_answer() {
+        let dir = folder("broken-off");
+        // A full batch from the first state, and one more state from the second.
+        let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x \\in 0..1 /\\ y = 0\n\
+                    Next == y = 0 /\\ y' \\in 1..(IF x = 0 THEN 5000 ELSE 1) /\\ x' = x\n====\n";
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+        let p = load(&dir.join("T.tla"), &dir.join("T.cfg"));
+        let mut ends = Vec::new();
+        for numbers in (4990..5400).step_by(10) {
+            let report = check(&p, &Options { numbers, deadlock: false, ..options(1) }, None, &mut |_, _| {});
+            assert_eq!(report.is_whole, report.fault.is_none(), "{numbers}");
+            assert!(!report.is_whole || report.distinct == 5003, "{numbers}: {} states", report.distinct);
+            ends.push(report.is_whole);
+        }
+        assert!(ends.contains(&false) && ends.contains(&true), "{ends:?}");
         std::fs::remove_dir_all(dir).expect("remove the test directory");
     }
 
