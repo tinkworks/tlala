@@ -405,6 +405,14 @@ fn nested(tree: &Tree, name: &str) -> Option<ModuleId> {
 /// before those of the modules nested in it.
 fn used(source: &Source) -> Vec<&str> {
     let tree = &source.tree;
+    let itself = tree.text(tree.module().name);
+    let all = used_at(source).into_iter();
+    all.filter(|m| source.read_too.contains(&m.from) || tree.text(*m) != itself).map(|m| tree.text(m)).collect()
+}
+
+/// Where those names are, and that of the file's own module where it is used in it.
+fn used_at(source: &Source) -> Vec<lexer::Span> {
+    let tree = &source.tree;
     let mut names: Vec<_> = tree.modules().iter().flat_map(|m| m.extends.iter().copied()).collect();
     names.sort_unstable_by_key(|m| m.from);
     let mut instanced: Vec<_> = tree.instances().iter().map(|i| i.module).collect();
@@ -413,9 +421,10 @@ fn used(source: &Source) -> Vec<&str> {
         instanced.sort_by_cached_key(|m| inside(tree, m.from).map(|m| tree[m].name.from));
     }
     names.extend(instanced);
-    let nested: HashSet<&str> = tree.modules().iter().map(|m| tree.text(m.name)).collect();
+    let nested: HashSet<&str> = tree.module_ids().filter(|&m| m != tree.main_module()).map(|m| tree.text(tree[m].name)).collect();
     let is_file = |m: &lexer::Span| !source.inherited.contains_key(&m.from) && !nested.contains(tree.text(*m));
-    names.into_iter().filter(|m| source.read_too.contains(&m.from) || is_file(m)).map(|m| tree.text(m)).collect()
+    names.retain(|m| source.read_too.contains(&m.from) || is_file(m));
+    names
 }
 
 /// The module of this file with that name that is before the module `m`, in one that is around `m`.
@@ -437,12 +446,16 @@ pub(crate) fn inside(tree: &Tree, place: u32) -> Option<ModuleId> {
     tree.module_ids().find(|&m| tree[m].name.from < place && place < tree[m].end)
 }
 
-/// The names of the modules of a spec in the order in which TLC goes through them: each after those that it uses.
-pub(crate) fn in_order<'t>(sources: &'t [Source], by_name: &HashMap<String, usize>) -> Vec<&'t str> {
-    let uses = |name: &str| match by_name.get(name).map(|&i| &sources[i]).filter(|s| !s.own) {
+/// The names of the modules that the file's or standard module `name` extends or instantiates.
+fn used_by<'t>(sources: &'t [Source], by_name: &HashMap<String, usize>, name: &str) -> Vec<&'t str> {
+    match by_name.get(name).map(|&i| &sources[i]).filter(|s| !s.own) {
         Some(s) => used(s),
         None => standard_names(name).1.to_vec(),
-    };
+    }
+}
+
+/// The names of the modules of a spec in the order in which TLC goes through them: each after those that it uses.
+pub(crate) fn in_order<'t>(sources: &'t [Source], by_name: &HashMap<String, usize>) -> Vec<&'t str> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut todo = vec![(sources[0].tree.text(sources[0].tree.module().name), false)];
@@ -451,7 +464,7 @@ pub(crate) fn in_order<'t>(sources: &'t [Source], by_name: &HashMap<String, usiz
             out.push(name);
         } else if seen.insert(name) {
             todo.push((name, true));
-            todo.extend(uses(name).into_iter().rev().map(|m| (m, false)));
+            todo.extend(used_by(sources, by_name, name).into_iter().rev().map(|m| (m, false)));
         }
     }
     out
@@ -545,6 +558,38 @@ fn unlike_files(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<
     Ok(())
 }
 
+/// Refuses a spec with the name of a standard module that it uses, itself or by way of others: SANY takes the spec for that
+/// one, so it needs itself. With any other name that is found where the modules are gone through.
+fn unlike_standard(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), LoadError> {
+    let spec = &sources[0];
+    let tree = &spec.tree;
+    let itself = tree.text(tree.module().name);
+    if standard(itself).is_none() {
+        return Ok(());
+    }
+    let needs_it = |name| {
+        let mut seen = HashSet::new();
+        let mut todo = vec![name];
+        while let Some(name) = todo.pop() {
+            if name == itself {
+                return true;
+            }
+            if seen.insert(name) {
+                todo.extend(used_by(sources, by_name, name));
+            }
+        }
+        false
+    };
+    let Some(at) = used_at(spec).into_iter().find(|&m| needs_it(tree.text(m))) else { return Ok(()) };
+    let (line, col) = tree.place(at.from);
+    let msg = format!(
+        "`{}` and this module extend or instantiate each other in a circle: this one is named like the standard module \
+         `{itself}`, and is taken for it",
+        tree.text(at)
+    );
+    Err(LoadError::Wrong(spec.path.clone(), ParseError { line, col, msg, unsupported: false }))
+}
+
 /// The spec in `path`, first, and every module it needs, by name: from the same folder, or else from the first
 /// of the folders of `library` that has it, or else from further down in `path` itself.
 pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Result<(Vec<Source>, HashMap<String, usize>), LoadError> {
@@ -561,6 +606,7 @@ pub(crate) fn load(path: &Path, name: Option<&str>, library: &[PathBuf]) -> Resu
         }
         at += 1;
     }
+    unlike_standard(&l.sources, &l.by_name)?;
     nested::check(&l.sources).map_err(|h| {
         let s = &l.sources[h.source];
         let (line, col) = s.tree.place(h.at);
