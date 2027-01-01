@@ -70,8 +70,14 @@ class Spec:
         vless = ["EXTENDS C", "CONSTANT u", "Vr(a) == <<a, c>>", "Vd == <<u, Vr(4)>>", "Vs == {u, c}", "Vi == IF u = u THEN c ELSE 0"]
         vless += ["Vf == IF FALSE THEN u ELSE c", "Vc == c", module("Vn", ["P == <<c, u>>", "Q == P", "R == c"]).rstrip(), "Vj == INSTANCE Vn"]
         vless += ["Vl == LET y == u IN <<y, c>>", "Vq == <<Vd, Vj!Q>>"]
+        # Most are sure to take `u`, each in its own way, and some get by without it.
+        some = ["[a |-> u, b |-> c]", "IF u = 1 THEN 1 ELSE c", "{c} \\cup {u}", "Append(<<u>>, c)", "<<u, c>>[2]", "[i \\in {1} |-> <<u, c>>]"]
+        some += ["[<<1, c>> EXCEPT ![1] = u]", "<<c, c \\in {u, c}>>", "<<c, u = 1 /\\ FALSE>>", "<<c, FALSE /\\ u = 1>>", "Vsnd(u, c)", "Vsnd(c, u) + c"]
+        some += ["<<c, \\E i \\in {1} : u = i>>", "<<c, {u : i \\in {}}>>", "LET f(a) == <<a, c>> IN f(u)", "<<c, [a |-> u, b |-> 1].b>>"]
+        vless[0] += ", Naturals, Sequences"
+        vless += ["Vsnd(a, b) == b", *(f"Ve{i} == {e}" for i, e in enumerate(r.sample(some, 4)))]
         self.files["Vless"] = module("Vless", vless)
-        self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>"])
+        self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>", *(f"Vw{i} == Ve{i}" for i in range(4))])
         # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
         # `O` there reads a definition around it, and `B(a)` reads that.
         within = ["P == w", "R == P", "A(a) == <<a, P>>", "O == Around", "B(a) == <<a, O>>"]
@@ -132,7 +138,7 @@ class Spec:
             "Args": ["Q1", "Q2(3)", "Q(2)!Top", "Q(c)!InLet"],
             "Both": ["B1", "Deep", "Top", "N!Via(2)"],
             "Puts": ["Og", "Oh(3)", "Ol", "Hg", "Hh(3)", "Oi!Og", "Oi!Oh(3)", "Pu(3)"],
-            "Vover": ["Vd", "Vs", "Vi", "Vf", "Vc", "Vg", "Vl", "Vq", "Vj!P", "Vj!Q", "Vj!R", "Vr(1)"],
+            "Vover": ["Vd", "Vs", "Vi", "Vf", "Vc", "Vg", "Vl", "Vq", "Vj!P", "Vj!Q", "Vj!R", "Vr(1)", "Ve0", "Ve1", "Vw0", "Vw1", "Vw2", "Vw3"],
         }[of]
         if shape == "named":
             return f"I{at} == INSTANCE {of} WITH {name} <- {value}", [f"I{at}!{e}" for e in inside]

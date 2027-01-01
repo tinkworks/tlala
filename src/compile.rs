@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
+mod sure;
+
 /// What a name stands for.
 #[derive(Clone)]
 enum Bind<'t> {
@@ -2306,7 +2308,7 @@ impl<'t> Compiler<'t> {
 
     /// Whether TLC can work out `g`, of constant level, before the first state: it can't where that takes a constant
     /// that the config gives no value, and then looks its constants up where it is used. Only what is sure to be
-    /// evaluated counts for that: the elements of tuples and sets, what a `LET` is of, and what they name.
+    /// evaluated counts for that: [`Compiler::surely_takes`].
     fn worked_out_early(&mut self, g: &Global) -> Out<Early> {
         let root = self.modules[&(0, self.tree(0).main_module().number().get())];
         let given = self.sites(root);
@@ -2324,42 +2326,8 @@ impl<'t> Compiler<'t> {
             return Ok(Early::Works);
         }
         // First whether it is sure to take one.
-        let mut todo = vec![(g.ctx, g.tree, self.tree(g.tree)[g.def].body)];
-        let mut seen = HashSet::new();
-        let mut parts = Vec::new();
-        while let Some((ctx, tree, e)) = todo.pop() {
-            if !seen.insert((ctx, tree, e.number().get())) {
-                continue;
-            }
-            let t = self.tree(tree);
-            match t[e] {
-                Expr::Tuple(list) | Expr::SetEnum(list) => todo.extend(t.list(list).map(|e| (ctx, tree, e))),
-                // What it is given is only evaluated where it is used.
-                Expr::Call(head, _) => todo.push((ctx, tree, head)),
-                // What it defines is too.
-                Expr::Let(_, body) => todo.push((ctx, tree, body)),
-                Expr::Name(_) | Expr::Member(..) => {
-                    match self.what_is_read((ctx, tree, e), top, &mut parts)? {
-                        Read::Declared { site, put_there: false, stopped: false } if none.contains(&site) => {
-                            return Ok(Early::Fails);
-                        }
-                        Read::Def(d, ..) => {
-                            let def = &self.tree(d.tree)[d.def];
-                            if def.fn_bounds.is_empty() {
-                                todo.push((d.ctx, d.tree, def.body));
-                            }
-                        }
-                        _ => {}
-                    }
-                    // A name has no parts: what is there is what a `WITH` puts for it. The arguments of an instance are
-                    // evaluated only where they are used.
-                    if matches!(t[e], Expr::Name(_)) {
-                        todo.append(&mut parts);
-                    }
-                    parts.clear();
-                }
-                _ => {}
-            }
+        if self.surely_takes(g, top, &none)? {
+            return Ok(Early::Fails);
         }
         // Then whether it names one at all, or may.
         let from = self.tree(g.tree).inside(g.def);
@@ -2609,12 +2577,7 @@ impl<'t> Compiler<'t> {
 
     /// What the expression reads itself, in `ctx`. What it is made of goes to `todo`, and so does what an instance that
     /// it goes into puts for a constant or a variable, which is not looked for above `top`.
-    fn what_is_read(
-        &mut self,
-        (mut ctx, tree, e): (usize, usize, ExprId),
-        top: usize,
-        todo: &mut Vec<(usize, usize, ExprId)>,
-    ) -> Out<Read> {
+    fn what_is_read(&mut self, (ctx, tree, e): (usize, usize, ExprId), top: usize, todo: &mut Vec<(usize, usize, ExprId)>) -> Out<Read> {
         let t = self.tree(tree);
         let name = match t[e] {
             Expr::Name(_) => t.word(e),
@@ -2655,6 +2618,11 @@ impl<'t> Compiler<'t> {
                 }
             }
         };
+        Ok(self.what_is_named(ctx, name, top, todo))
+    }
+
+    /// [`Compiler::what_is_read`] of a name in `ctx`.
+    fn what_is_named(&mut self, mut ctx: usize, name: &str, top: usize, todo: &mut Vec<(usize, usize, ExprId)>) -> Read {
         // A constant or a variable of an instance that is gone into is what that puts there, read around it.
         while let Some(entry) = self.ctxs[ctx].get(name)
             && entry.site.is_some()
@@ -2665,22 +2633,22 @@ impl<'t> Compiler<'t> {
             let bare = self.bare.contains(&self.made_of(ctx));
             if let Some(&(_, e)) = t[*i].with.iter().find(|(n, _)| !bare && t.name(*n) == name) {
                 todo.push((around.ctx, around.tree, e));
-                return Ok(Read::Nothing);
+                return Read::Nothing;
             }
             ctx = around.ctx;
         }
-        let Some(entry) = self.ctxs[ctx].get(name) else { return Ok(Read::Nothing) };
+        let Some(entry) = self.ctxs[ctx].get(name) else { return Read::Nothing };
         if let Some(site) = entry.site {
             let inside = !self.is_around(ctx, top);
             let put_there = inside && self.origins.contains_key(&self.made_of(ctx));
             let stopped = inside && self.parts.contains_key(&self.made_of(ctx));
-            return Ok(Read::Declared { site, put_there, stopped });
+            return Read::Declared { site, put_there, stopped };
         }
         let mut bind = self.within(ctx, name);
         if let Some(Bind::Other(other)) = bind {
             bind = self.stands_for(other);
         }
-        Ok(match bind {
+        match bind {
             Some(Bind::Def(d)) => Read::Def(d.clone(), false, false, None),
             Some(Bind::Op(of)) => {
                 if let Body::Expr(e) = of.body {
@@ -2689,7 +2657,16 @@ impl<'t> Compiler<'t> {
                 Read::Nothing
             }
             _ => Read::Nothing,
-        })
+        }
+    }
+
+    /// The operator of a standard module that `name` is in `ctx`, if it is one.
+    fn builtin_named(&self, ctx: usize, name: &str) -> Option<Builtin> {
+        let mut bind = self.within(ctx, name)?;
+        if let Bind::Other(other) = bind {
+            bind = self.stands_for(other)?;
+        }
+        if let Bind::Builtin(b) = bind { Some(*b) } else { None }
     }
 
     /// Whether `ctx` is `top`, or that of an instance that `top` is in: a nested module reads by its name what is defined

@@ -604,6 +604,8 @@ ScopeReplaced.cfg	0	pass	1	0
 ScopeReplaced.not.cfg	12	invariant NotKept		1
 ScopeShared.cfg	0	pass	1	0
 ScopeShared.not.cfg	12	invariant NotKept		1
+ScopeSure.cfg	0	pass	1	0
+ScopeSure.not.cfg	12	invariant NotKept		1
 ScopeThrough.cfg	0	pass	1	0
 ScopeThrough.not.cfg	12	invariant NotSmall1		1
 ScopeTwice.cfg	0	pass	1	0
