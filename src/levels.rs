@@ -24,7 +24,7 @@ use std::rc::Rc;
 
 const CONSTANT: u8 = 0;
 pub(crate) const STATE: u8 = 1;
-pub(crate) const STEP: u8 = 2;
+const STEP: u8 = 2;
 pub(crate) const TEMPORAL: u8 = 3;
 /// What is nested deeper isn't looked at.
 const DEEPEST: usize = 10_000;

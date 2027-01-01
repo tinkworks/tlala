@@ -791,13 +791,6 @@ fn what_is_suggested_for_names_is_right() {
             format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{rest}"),
         ),
         (
-            "unlike",
-            format!("SPECIFICATION Spec\nINVARIANT Safety\n{rest}"),
-            "names `Safety`, which the spec doesn't define\n",
-            "help: the config must name a definition of the spec: `Init`, `TypeOK`\n",
-            format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{rest}"),
-        ),
-        (
             "constants",
             "SPECIFICATION Spec\n".to_owned(),
             "no value\n",
@@ -905,65 +898,63 @@ fn a_name_that_is_not_sure_gets_no_suggestion() {
     assert!(other.contains("there is no such file") && !other.contains("help: "), "{other}");
 }
 
-/// Each key gets only what it can take, and never another check for the one that was asked for.
+/// Only a check that is misspelled by a slip gets a name, and one that is sure to be usable in its place: never another check, and
+/// nothing that could make a run pass that fails without it.
 #[test]
 fn what_is_suggested_fits_the_key() {
     let spec = UP.replace(
         "Id(a)",
         "Forward == x' = x\nBounds == 3\nLiveness == <>(x = 3)\nBase == INSTANCE Naturals\nInvB == x < 9\nSafe == x < 9\nDeadlock == x < 9\n\
-         Count == x + 1\nBounded == IF x < 2 THEN TRUE ELSE Safe\nFixed == 1 < 2\nId(a)",
+         Count == x + 1\nFixed == 1 < 2\nWaiting == x < 9\nSmall == x < 2\nFair == WF_x(Next)\nLOCAL INSTANCE FiniteSets\nId(a)",
     );
-    let run = |key: &str, name: &str| {
-        let behavior = match key {
-            "SPECIFICATION" => "",
-            "INIT" => "NEXT Next\n",
-            "NEXT" => "INIT Init\n",
-            _ => "SPECIFICATION Spec\n",
-        };
-        let config = format!("{GIVEN}{behavior}{key} {name}\nCHECK_DEADLOCK FALSE\n");
-        newcomer("fits", &spec, Some(&config), &["check", "Up.tla"])
-    };
-    // Those that are right, and the line for each.
+    let run = |config: &str| newcomer("fits", &spec, Some(&format!("{GIVEN}CHECK_DEADLOCK FALSE\n{config}\n")), &["check", "Up.tla"]);
     for (key, wrong, right) in [
         ("INVARIANT", "TyypeOK", "TypeOK"),
-        ("INVARIANT", "Boundded", "Bounded"),
-        ("CONSTRAINT", "typeok", "TypeOK"),
-        ("SPECIFICATION", "Spce", "Spec"),
-        ("INIT", "Inti", "Init"),
-        ("NEXT", "Nxet", "Next"),
-        ("ACTION_CONSTRAINT", "Fosward", "Forward"),
+        ("INVARIANT", "typeok", "TypeOK"),
+        ("PROPERTY", "Livness", "Liveness"),
         ("PROPERTY", "Livenes", "Liveness"),
     ] {
-        let (exit, said) = run(key, wrong);
+        let (exit, said) = run(&format!("SPECIFICATION Spec\n{key} {wrong}"));
         let help = format!("help: did you mean `{right}`? The check then uses `{right}`, not `{wrong}`.\n");
         assert!(exit == Some(5) && said.ends_with(&format!("names `{wrong}`, which the spec doesn't define\n{help}")), "{key}: {said}");
-        let (_, said) = run(key, right);
-        assert!(!said.contains("doesn't define") && !said.contains("help: ") && !said.contains("whatever the state"), "{key}: {said}");
+        let (exit, said) = run(&format!("SPECIFICATION Spec\n{key} {right}"));
+        assert!(matches!(exit, Some(0 | 13)) && !said.contains("help: "), "{key}: {exit:?} {said}");
     }
-    // An unnamed instance, as the CommunityModules' `SequencesExt` has, hides none of it.
-    let instance = UP.replace("Id(a)", "LOCAL INSTANCE FiniteSets\nId(a)");
-    let config = format!("SPECIFICATION Spec\n{GIVEN}INVARIANT TyypeOK\n");
-    let (exit, said) = newcomer("fits-instance", &instance, Some(&config), &["check", "Up.tla"]);
-    assert!(exit == Some(5) && said.contains("help: did you mean `TypeOK`?"), "{said}");
-    // Those that aren't: another level, no TRUE or FALSE, an instance, and names that aren't this one misspelled.
-    let invariants = "help: the config must name a definition of the spec: `Init`, `TypeOK`, `InvB`, `Safe`, `Deadlock`, `Bounded`\n";
-    for name in ["Forwadr", "Boundss", "Livenses", "Bsae", "Conut", "Fixde", "InvA", "Unsafe", "NoDeadlock", "Spce", "Other"] {
-        let (exit, said) = run("INVARIANT", name);
-        assert!(exit == Some(5) && !said.contains("did you mean") && said.ends_with(invariants), "{name}: {exit:?} {said}");
-    }
-    for name in ["TyypeOK", "Forwadr", "Safety"] {
-        let (exit, said) = run("PROPERTY", name);
-        assert!(exit == Some(5) && said.ends_with("help: the config must name a definition of the spec: `Liveness`\n"), "{name}: {said}");
-    }
-    for (key, name, help) in [
-        ("SPECIFICATION", "Nxet", "help: the config must name a definition of the spec: `Spec`, `Liveness`\n"),
-        ("INIT", "Forwadr", "help: the config must name a definition of the spec: `Init`, `TypeOK`, "),
-        ("NEXT", "Inti", "help: the config must name a definition of the spec: `Next`, `Forward`\n"),
-        ("SYMMETRY", "Boundss", "which the spec doesn't define\n"),
+    let spec = "SPECIFICATION Spec\n";
+    let init = "INIT Init\nNEXT Next\n";
+    for config in [
+        // Another level, no TRUE or FALSE, an instance.
+        format!("{spec}INVARIANT Forwadr"),
+        format!("{spec}INVARIANT Boundss"),
+        format!("{spec}INVARIANT Livenses"),
+        format!("{spec}INVARIANT Bsae"),
+        format!("{spec}INVARIANT Conut"),
+        format!("{spec}INVARIANT Fixde"),
+        format!("{spec}PROPERTY TyypeOK"),
+        // Names that aren't this one misspelled.
+        format!("{spec}INVARIANT InvA"),
+        format!("{spec}INVARIANT Unsafe"),
+        format!("{spec}INVARIANT NoDeadlock"),
+        format!("{spec}INVARIANT Writing"),
+        format!("{spec}INVARIANT Other"),
+        // One that the config has already, and what it makes something else of.
+        format!("{init}INVARIANT Inti"),
+        format!("{spec}INVARIANTS TypeOK TyypeOK"),
+        format!("{spec}INVARIANT TyypeOK\nCONSTANT TypeOK <- Count"),
+        // These say what is looked at: another one could make a run pass that fails.
+        format!("{spec}INVARIANT Small\nCONSTRAINT StateLimit"),
+        format!("{spec}INVARIANT Small\nCONSTRAINT Inti"),
+        format!("{spec}ACTION_CONSTRAINT Nxet"),
+        "SPECIFICATION LiveSpec".to_owned(),
+        "SPECIFICATION Fiar".to_owned(),
+        "SPECIFICATION Spce".to_owned(),
+        "INIT Smalll\nNEXT Next".to_owned(),
+        "INIT Init\nNEXT Nxet".to_owned(),
+        format!("{spec}SYMMETRY Boundss"),
+        format!("{spec}VIEW Conut"),
     ] {
-        let (exit, said) = run(key, name);
-        assert!(exit == Some(5) && !said.contains("did you mean") && said.contains(help), "{key}: {exit:?} {said}");
-        assert_eq!(said.contains("help: "), key != "SYMMETRY", "{key}: {said}");
+        let (exit, said) = run(&config);
+        assert!(exit == Some(5) && said.ends_with("which the spec doesn't define\n"), "{config}: {exit:?} {said}");
     }
 }
 

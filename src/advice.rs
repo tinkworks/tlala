@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use clap::error::{Error, ErrorKind};
 
-use crate::ast::{Decl, Def, Expr, ExprId, Tree};
+use crate::ast::{Decl, Expr, Tree};
 use crate::config::Config;
-use crate::levels::{self, STATE, STEP, TEMPORAL};
+use crate::levels::{self, STATE, TEMPORAL};
 use crate::lexer::Tok;
 use crate::modules::Source;
 
@@ -38,40 +38,25 @@ fn slipped<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&
     all.next().filter(|_| all.next().is_none())
 }
 
-/// Whether two names are the same but for upper and lower case, or for one slip within a word: two letters swapped, one doubled or
-/// not, or one in the middle of a longer word that is wrong.
+/// Whether two names are the same but for upper and lower case, or for one slip in a word of small letters: a letter doubled or
+/// not, or, in a longer word and not at its ends, two swapped or one left out.
 fn is_slip(a: &str, b: &str) -> bool {
-    if a == b {
-        return false;
-    }
     if a.to_lowercase() == b.to_lowercase() {
-        return true;
+        return a != b;
     }
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let (long, short) = if a.len() < b.len() { (b, a) } else { (a, b) };
     let Some(at) = (0..long.len()).find(|&i| short.get(i) != Some(&long[i])) else { return false };
-    let small = |i: usize| long.get(i).is_some_and(|c| c.is_lowercase());
-    // The word of small letters around it, which may start with a large one.
-    let mut from = at;
-    while from > 0 && small(from - 1) {
-        from -= 1;
+    let before = long[..at].iter().rev().take_while(|c| c.is_lowercase()).count();
+    let after = long[at..].iter().take_while(|c| c.is_lowercase()).count();
+    // The word may start with a large letter.
+    let before = before + usize::from(at > before && long[at - before - 1].is_uppercase());
+    if long.len() == short.len() + 1 && long[at + 1..] == short[at..] {
+        let doubled = before >= 2 && after >= 1 && long[at - 1] == long[at];
+        return doubled || before >= 1 && after >= 2 && before + after >= 5;
     }
-    from -= usize::from(from > 0 && long[from - 1].is_uppercase());
-    let to = (at..long.len()).find(|&i| !small(i)).unwrap_or(long.len());
-    if !small(at) || to - from < 3 {
-        return false;
-    }
-    if long.len() == short.len() + 1 {
-        // The first letter that differs is the one after the two that are alike.
-        return long[at + 1..] == short[at..] && long[at - 1] == long[at];
-    }
-    if long.len() != short.len() || !short[at].is_lowercase() {
-        return false;
-    }
-    if at + 1 < to && to - from >= 4 && long[at] == short[at + 1] && long[at + 1] == short[at] {
-        return long[at + 2..] == short[at + 2..];
-    }
-    long[at + 1..] == short[at + 1..] && from < at && at + 1 < to && to - from >= 7
+    let swapped = long.len() == short.len() && after >= 2 && [long[at + 1], long[at]] == short[at..at + 2];
+    swapped && before + after >= 4 && long[at + 2..] == short[at + 2..]
 }
 
 /// How many letters have to be put in, left out, replaced or swapped with the next to make `b` of `a`.
@@ -163,50 +148,6 @@ fn extended<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Vec<
     all.into_iter().map(|at| &sources[at].tree).collect()
 }
 
-/// Whether what is at `e` is sure to be TRUE or FALSE. Of what isn't seen at once, as a function's value, nothing is known.
-fn is_boolean(trees: &[&Tree], tree: &Tree, e: ExprId, deep: usize) -> bool {
-    use Expr::{
-        And, AngleAction, Bool, BoxAction, Call, Case, Exists, Fair, Forall, If, Infix, Label, Let, Name, Or, Prefix, Temporal as Hidden,
-    };
-    if deep == 0 {
-        return false;
-    }
-    let is = |e: ExprId| is_boolean(trees, tree, e, deep - 1);
-    match tree[e] {
-        Bool(_) | And(_) | Or(_) | Forall(..) | Exists(..) | Hidden(..) | BoxAction(..) | AngleAction(..) | Fair(..) => true,
-        Prefix(op, _) => matches!(op, Tok::Not | Tok::Enabled | Tok::Unchanged | Tok::Always | Tok::Eventually),
-        Infix(op, ..) => matches!(
-            op,
-            Tok::And
-                | Tok::Or
-                | Tok::Implies
-                | Tok::Iff
-                | Tok::LeadsTo
-                | Tok::PlusArrow
-                | Tok::Eq
-                | Tok::Ne
-                | Tok::In
-                | Tok::NotIn
-                | Tok::SubsetEq
-                | Tok::Lt
-                | Tok::Gt
-                | Tok::Le
-                | Tok::Ge
-        ),
-        If(parts) => tree.list(parts).skip(1).all(is),
-        Case(arms, other) => tree.pairs(arms).all(|(_, value)| is(value)) && other.is_none_or(is),
-        Let(_, body) | Label(_, body) => is(body),
-        Name(_) | Call(..) => {
-            let head = if let Call(head, _) = tree[e] { head } else { e };
-            let Name(name) = tree[head] else { return false };
-            let name = tree.text(name);
-            let found = trees.iter().find_map(|t| t.defs().find(|d| t.name(d.name) == name).map(|d| (*t, d)));
-            found.is_some_and(|(t, d)| d.fn_bounds.is_empty() && is_boolean(trees, t, d.body, deep - 1))
-        }
-        _ => false,
-    }
-}
-
 /// For a spec that can't be checked as its config asks, `msg` being why: what the config names and the spec doesn't have, or the
 /// other way round.
 pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source], by_name: &HashMap<String, usize>) -> Option<String> {
@@ -236,35 +177,29 @@ pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source],
         return Some(format!("give a value to {} in {}, such as {how}", listed(&names), file.display()));
     }
 
-    // The level that fits each key. A symmetry, an alias and a postcondition have no one level.
-    let one = [(&config.specification, TEMPORAL), (&config.init, STATE), (&config.next, STEP), (&config.view, STATE)];
-    let many =
-        [(&config.invariants, STATE), (&config.properties, TEMPORAL), (&config.constraints, STATE), (&config.action_constraints, STEP)];
-    let asked: Vec<(&str, usize, u8)> = one
-        .iter()
-        .flat_map(|(a, level)| a.iter().map(|a| (a.0.as_str(), a.1, *level)))
-        .chain(many.iter().flat_map(|(all, level)| all.iter().map(|a| (a.0.as_str(), a.1, *level))))
-        .collect();
+    // Only for a check, which can't make a run pass that fails without it, as a wrong constraint or another behavior can.
+    let invariants = config.invariants.iter().map(|a| (&a.0, a.1, STATE));
+    let checks: Vec<(&String, usize, u8)> = invariants.chain(config.properties.iter().map(|a| (&a.0, a.1, TEMPORAL))).collect();
     let &(name, _, level) =
-        asked.iter().find(|a| msg == format!("the config's line {} names `{}`, which the spec doesn't define", a.1, a.0))?;
-    let is_view = config.view.as_ref().is_some_and(|v| v.0 == name);
-    let fits = |t: &Tree, d: &Def| {
-        let name = t.name(d.name);
-        // One that the config names already isn't this one misspelled: that would leave out what this one is for.
-        !d.local
-            && d.fn_bounds.is_empty()
-            && !asked.iter().any(|a| a.0 == name)
-            && known.iter().any(|k| k.0 == name && k.1 == Some(level))
-            && (is_view || is_boolean(&trees, t, d.body, 50))
+        checks.iter().find(|a| msg == format!("the config's line {} names `{}`, which the spec doesn't define", a.1, a.0))?;
+    let near = slipped(name, known.iter().map(|k| k.0.as_str()))?;
+    // One that the config names already isn't this one misspelled: that would leave out what this one is for.
+    let one = [&config.specification, &config.init, &config.next];
+    let is_used = checks.iter().any(|c| c.0 == near) || one.into_iter().flatten().any(|o| o.0 == near || o.0 == *name);
+    // A definition that the config replaces may make another of this one.
+    let is_replaced = config.constants.iter().any(|c| !constants.iter().any(|k| k.0 == c.0));
+    let (tree, def) = trees.iter().find_map(|t| t.defs().find(|d| t.name(d.name) == near).map(|d| (t, d)))?;
+    let is_boolean = match tree[def.body] {
+        Expr::And(_) | Expr::Or(_) | Expr::Forall(..) | Expr::Exists(..) | Expr::Fair(..) => true,
+        Expr::Prefix(op, _) => matches!(op, Tok::Not | Tok::Always | Tok::Eventually),
+        Expr::Infix(op, ..) => {
+            use Tok::{And, Eq, Ge, Gt, Iff, Implies, In, Le, LeadsTo, Lt, Ne, NotIn, Or, SubsetEq};
+            matches!(op, And | Or | Implies | Iff | LeadsTo | Eq | Ne | In | NotIn | SubsetEq | Lt | Gt | Le | Ge)
+        }
+        _ => false,
     };
-    let all: Vec<&str> = trees.iter().flat_map(|t| t.defs().filter(|d| fits(t, d)).map(|d| t.name(d.name))).collect();
-    if let Some(near) = slipped(name, known.iter().map(|k| k.0.as_str()))
-        && !known.iter().any(|k| k.0 == name)
-        && all.contains(&near)
-    {
-        return Some(format!("did you mean `{near}`? The check then uses `{near}`, not `{name}`."));
-    }
-    (!all.is_empty()).then(|| format!("the config must name a definition of the spec: {}", listed(&all)))
+    let fits = is_boolean && def.fn_bounds.is_empty() && known.iter().any(|k| k.0 == near && k.1 == Some(level));
+    (fits && !is_used && !is_replaced).then(|| format!("did you mean `{near}`? The check then uses `{near}`, not `{name}`."))
 }
 
 /// The modules of TLA+'s `CommunityModules`, but for `ShiViz`, which needs one that isn't there.
@@ -579,13 +514,10 @@ mod tests {
             ("TyypeOK", "TypeOK"),
             ("TypeeOK", "TypeOK"),
             ("Spec", "Specc"),
-            ("NoOverfull", "NoOverfuld"),
-            ("Invariont", "Invariant"),
+            ("Livness", "Liveness"),
             ("no_lsos", "no_loss"),
         ] {
-            // The last letter isn't in the middle.
-            let is = a != "NoOverfull";
-            assert!(is_slip(a, b) == is && is_slip(b, a) == is, "{a} {b}");
+            assert!(is_slip(a, b) && is_slip(b, a), "{a} {b}");
         }
         for (a, b) in [
             ("InvA", "InvB"),
@@ -601,6 +533,10 @@ mod tests {
             ("Node", "Nodes"),
             ("Lock", "Rock"),
             ("Read", "Reed"),
+            ("Read", "Red"),
+            ("Writing", "Waiting"),
+            ("Started", "Starved"),
+            ("Granted", "Grunted"),
             ("MinSize", "MaxSize"),
             ("is_on", "is_no"),
             ("Liveness", "Safety"),
