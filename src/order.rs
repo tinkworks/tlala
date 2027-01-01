@@ -6,7 +6,7 @@
 //! two in one place of the table, from which was there first and how often the table has grown since.
 
 use crate::ast::{Expr, Id, ModuleId, Unit};
-use crate::modules::{Source, standard};
+use crate::modules::{Source, find, standard};
 use crate::value::{Out, fault};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -113,7 +113,7 @@ impl Tables<'_> {
         let t = &sources[source].tree;
         let mut names = Names::default();
         for &e in &t[module].extends {
-            for s in self.named(t.text(e), source)?.iter().filter(|s| !s.local) {
+            for s in self.named(t.text(e), source, e.from)?.iter().filter(|s| !s.local) {
                 names.add(s.name.clone(), s.kind, false);
             }
         }
@@ -127,7 +127,7 @@ impl Tables<'_> {
                 Unit::Def(d) => {
                     let (name, local) = (t.name(t[*d].name), t[*d].local);
                     if let Expr::Instance(i) = t[t[*d].body] {
-                        for s in self.named(t.text(t[i].module), source)?.iter().filter(|s| s.defined()) {
+                        for s in self.named(t.text(t[i].module), source, t[i].module.from)?.iter().filter(|s| s.defined()) {
                             names.add(format!("{name}!{}", s.name), s.kind, local);
                         }
                         names.add(name, Kind::Instance, local);
@@ -137,7 +137,7 @@ impl Tables<'_> {
                 }
                 Unit::Instance { local, instance } => {
                     // The name of an instance in it isn't taken along, but what that has is.
-                    let all = self.named(t.text(t[*instance].module), source)?;
+                    let all = self.named(t.text(t[*instance].module), source, t[*instance].module.from)?;
                     for s in all.iter().filter(|s| s.defined() && s.kind != Kind::Instance) {
                         names.add(s.name.clone(), s.kind, *local);
                     }
@@ -151,8 +151,8 @@ impl Tables<'_> {
         Ok(all)
     }
 
-    /// Those of the module that `name` is in the tree `source`.
-    fn named(&mut self, name: &str, source: usize) -> Out<Rc<Vec<Symbol>>> {
+    /// Those of the module that `name` is at `place` in the tree `source`.
+    fn named(&mut self, name: &str, source: usize, place: u32) -> Out<Rc<Vec<Symbol>>> {
         let def = |name: &str| Symbol { name: name.to_owned(), kind: Kind::Def, local: false };
         if let Some(lists) = standard(name) {
             if lists.is_empty() {
@@ -164,13 +164,10 @@ impl Tables<'_> {
             let any = (name == "TLC").then_some("Any");
             return Ok(Rc::new(lists.iter().copied().flatten().map(|&(n, _)| n).chain(any).map(def).collect()));
         }
-        let sources = self.sources;
-        let own = &sources[source].tree;
-        if let Some(nested) = own.module_ids().find(|&m| m != own.main_module() && own.text(own[m].name) == name) {
-            return self.module(source, nested);
-        }
-        let Some(&at) = self.by_name.get(name) else { return fault(format!("there is no module `{name}`")) };
-        self.module(at, sources[at].tree.main_module())
+        let Some((source, module)) = find(self.sources, self.by_name, source, name, place) else {
+            return fault(format!("there is no module `{name}`"));
+        };
+        self.module(source, module)
     }
 }
 

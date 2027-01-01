@@ -153,6 +153,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - An error in a part that can't change the answer isn't looked for, where TLC stops: in the `A` of `[][A]_v` on a step that
   leaves `v` as it is. A `Next` with no action
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
+- A module that is nested in one that is itself nested in an extended file's is found with an `EXTENDS` of the one around it. TLC finds it
+  only if there is a file of its name too, and then doesn't use that file.
 
 Refused by name, as TLC's answer there isn't what the spec says:
 
@@ -189,7 +191,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 669 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 674 small
 configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

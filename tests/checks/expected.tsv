@@ -199,6 +199,7 @@ Idle.once.cfg	12	invariant Once		2
 Implies.cfg	0	pass	2	0
 Implies.low.cfg	12	invariant Low		1
 Implies.step.cfg	0	pass	2	0
+Inherited.cfg	0	pass	2	0
 Kept.cfg	0	pass	27	0
 Kept.fails.cfg	75	error		0
 Kept.never.cfg	12	invariant Never		2
@@ -560,6 +561,10 @@ Rounds.let.cfg	0	pass	4	0
 Rounds.own.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
+ScopeAbove.cfg	0	pass	1	0
+ScopeAbove.not.cfg	12	invariant NotKept		1
+ScopeBeside.cfg	0	pass	1	0
+ScopeBeside.not.cfg	12	invariant NotKept		1
 ScopeExtended.cfg	0	pass	1	0
 ScopeInstanced.cfg	0	pass	1	0
 ScopeKept.cfg	0	pass	1	0

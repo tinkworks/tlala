@@ -257,6 +257,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
     let standard = known.iter().enumerate().map(|(i, k)| (k.0, sources.len() + i)).collect();
     let mut c = Checker {
         trees,
+        sources,
         by_name,
         standard,
         modules: HashMap::new(),
@@ -295,6 +296,8 @@ type Declaration = *const Decl;
 
 struct Checker<'t> {
     trees: Vec<&'t Tree>,
+    /// The spec's, which are the first of the trees.
+    sources: &'t [Source],
     by_name: &'t HashMap<String, usize>,
     standard: HashMap<&'static str, usize>,
     modules: HashMap<(usize, u32), Rc<Has>>,
@@ -494,6 +497,16 @@ impl<'t> Checker<'t> {
                 // Its operators are only for proofs.
                 None => Ok(Rc::new(Has { open: true, constant: true, ..Has::default() })),
             };
+        }
+        if let Some((source, m)) = self.sources.get(self.tree).and_then(|s| s.inherited(at)) {
+            let key = (source, m.number().get());
+            // One of this file's own comes before, and this file isn't done yet.
+            if !self.modules.contains_key(&key) {
+                self.file(source, at)?;
+            }
+            if let Some(m) = self.modules.get(&key) {
+                return Ok(m.clone());
+            }
         }
         let t = self.t();
         let nested = t.module_ids().filter(|&m| m != t.main_module() && t.text(t[m].name) == name);
