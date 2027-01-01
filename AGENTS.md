@@ -64,6 +64,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   Operators are written out for those they are given; one that gives itself another is a function that is given it at run time (`Op::Pass`).
   How a definition reads constants and variables through instances and nested modules is TLC's rule, written at
   `Compiler::under`. A change there needs that rule, not a case for one shape, and `compare/random_scopes.py` with new seeds.
+  `src/compile/sure.rs` finds what TLC is sure to evaluate in a definition: a form that it doesn't know is refused, never guessed.
 - `src/vars.rs`: sets of variables, however many.
 - `src/json.rs`: files of JSON as values and values as JSON, for the CommunityModules' `Json`; `src/cbor.rs`: the same for `CBOR`.
 - `src/files.rs`: what the CommunityModules do with files and programs. What writes, runs, or reads what may have changed (`Lib::is_outside`)

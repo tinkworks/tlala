@@ -13,6 +13,7 @@ AroundAgainExtends.cfg	0	pass	1	0
 AroundBoth.cfg	0	pass	1	0
 AroundCopied.cfg	0	pass	1	0
 AroundDeclared.cfg	0	pass	1	0
+AroundEachOther.cfg	0	pass	3	0
 AroundNested.cfg	0	pass	2	0
 AroundStandard.cfg	0	pass	2	0
 Asked.holds.cfg	0	pass	2	0
@@ -603,6 +604,8 @@ ScopeReplaced.cfg	0	pass	1	0
 ScopeReplaced.not.cfg	12	invariant NotKept		1
 ScopeShared.cfg	0	pass	1	0
 ScopeShared.not.cfg	12	invariant NotKept		1
+ScopeSure.cfg	0	pass	1	0
+ScopeSure.not.cfg	12	invariant NotKept		1
 ScopeThrough.cfg	0	pass	1	0
 ScopeThrough.not.cfg	12	invariant NotSmall1		1
 ScopeTwice.cfg	0	pass	1	0

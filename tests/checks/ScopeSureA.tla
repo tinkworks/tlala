@@ -1,0 +1,3 @@
+---- MODULE ScopeSureA ----
+CONSTANT c
+====

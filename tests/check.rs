@@ -70,6 +70,49 @@ fn a_nested_module_has_no_definition_of_what_is_around_it() {
     assert!(said.contains("the module of `N` has no `Two`"), "{said}");
 }
 
+/// What TLC 1.7.4 gets by without, though a definition names it: `k` has no value, so TLC works the definition out before the
+/// first state only where it doesn't take `k`, and then has the 7 of the config for `c` in the instance too. It is refused, as
+/// the instance's 5 would be wrong.
+#[test]
+fn a_constant_without_a_value_that_may_not_be_taken_is_refused() {
+    let forms = [
+        "IF FALSE THEN k ELSE c",
+        "LET y == k IN c",
+        "LET f(a) == c IN f(k)",
+        "Snd(k, c)",
+        "<<c, FALSE /\\ k = 1>>",
+        "<<c, TRUE \\/ k = 1>>",
+        "<<c, FALSE => k = 1>>",
+        "<<c, CASE TRUE -> 1 [] k = 2 -> 2>>",
+        "<<c, [i \\in {} |-> k]>>",
+        "<<c, {k : i \\in {}}>>",
+        "<<c, \\A i \\in {} : k = i>>",
+        "<<c, <<[i \\in {1} |-> k], 1>>[2]>>",
+        "<<c, SelectSeq(<<>>, LAMBDA q : q = k)>>",
+        // There is nothing at 3 to replace.
+        "[<<1, c>> EXCEPT ![3] = k]",
+        // TLC leaves a function that uses itself as it is written.
+        "<<c, LET f[i \\in {0, 1}] == <<k, IF i = 0 THEN 0 ELSE f[i - 1]>> IN f>>",
+        // What is bound isn't the definition of that name after it.
+        "<<c, \\E i \\in {1} : i = 1>>\ni == k",
+        "<<c, {<<i, j>> \\in {<<1, 2>>} : j = 2}>>\nj == k",
+        "<<c, [i \\in {1} |-> i]>>\ni == k",
+    ];
+    // The definition is a function itself, over nothing with the config's `c`, or uses itself.
+    let functions = ["D[i \\in 1..7 - c] == k + i", "D[i \\in 0..c] == IF i = k THEN 0 ELSE D[i + 1]"];
+    let all = forms.iter().map(|form| format!("D == {form}")).chain(functions.map(String::from));
+    let spec = "---- MODULE T ----\nEXTENDS A\nVARIABLE x\nZ == INSTANCE C WITH c <- 5, k <- 2\nInit == x = 2\nNext == UNCHANGED x\n\
+                Show == Z!G = Z!G\n====\n";
+    for form in all {
+        let b = format!("---- MODULE B ----\nEXTENDS Integers, Sequences, A\nCONSTANT k\nSnd(a, b) == b\n{form}\n====\n");
+        let more =
+            [("A", "---- MODULE A ----\nCONSTANT c\n====\n"), ("B", b.as_str()), ("C", "---- MODULE C ----\nEXTENDS B\nG == D\n====\n")];
+        let out = check_texts("may-not-take", spec, "INIT Init\nNEXT Next\nINVARIANT Show\nCONSTANT c = 7\n", &more);
+        let said = text(&out);
+        assert!(!out.status.success() && said.contains("`D` names a constant that the config gives no value"), "{form}: {said}");
+    }
+}
+
 /// How much of the check is done, on levels large enough for several threads: with each `--workers` as with one, as only
 /// one works then. What reads only the level or the time still has them all.
 #[test]
@@ -1122,6 +1165,29 @@ fn a_depth_or_a_seed_is_only_for_a_simulation() {
     }
 }
 
+/// What README says `cargo t` holds tlala to is as many as the tables have: a new row there changes that sentence too.
+#[test]
+fn the_readme_counts_the_recorded_answers() {
+    let rows = |table: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(checks().join(table)).expect("read the table");
+        text.lines().filter(|l| !l.starts_with("# ")).map(str::to_owned).collect()
+    };
+    let values = rows("values.tsv");
+    let errors = values.iter().filter(|l| l.ends_with("\terror")).count();
+    // The first line of `expected.tsv` names its columns.
+    let configs = rows("expected.tsv").len() - 1;
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let readme = std::fs::read_to_string(readme).expect("read the README").replace(',', "");
+    let readme = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        format!("the value of {} expressions {errors} of them errors {configs} small configs in `tests/checks`", values.len()),
+        format!("which of {} small modules it refuses for a name that is used twice", rows("names.tsv").len()),
+        format!("which of {} for one that isn't known", rows("levels.tsv").len()),
+    ] {
+        assert!(readme.contains(&said), "README.md doesn't say (without commas): {said}");
+    }
+}
+
 /// A name that is used twice is refused where TLC refuses it, as a syntax error, and taken where TLC takes it.
 #[test]
 fn names_are_refused_where_tlc_refuses_them() {
@@ -1248,6 +1314,54 @@ fn modules_that_need_each_other_in_a_circle_are_refused() {
         let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
         assert_eq!(out.status.code(), Some(1), "{uses} {a} {b}: {}", text(&out));
         assert!(text(&out).contains("in a circle"), "{uses} {a} {b}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// A spec with the name of a standard module that it uses, itself or by way of others, needs itself. The codes are TLC
+/// 1.7.4's answers: it refuses the first group with 150, as a circular dependency, and takes the second.
+#[test]
+fn a_spec_named_like_a_standard_module_that_it_uses_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-like-standard");
+    let init = "VARIABLE x\nInit == x = 0\nNext == x' = x";
+    let nested = "---- MODULE Naturals ----\nQ == 1\n====";
+    for (name, extends, units, other, used) in [
+        ("Naturals", "EXTENDS Naturals", "", "", Some("Naturals")),
+        ("Naturals", "EXTENDS Integers", "", "", Some("Integers")),
+        ("Naturals", "EXTENDS Bags", "", "", Some("Bags")),
+        ("Naturals", "", "I == INSTANCE Sequences", "", Some("Sequences")),
+        ("Naturals", "", "F == LET I == INSTANCE Naturals IN 1", "", Some("Naturals")),
+        ("Naturals", "", "---- MODULE N ----\nEXTENDS Integers\n====", "", Some("Integers")),
+        ("Naturals", "EXTENDS Helper", "", "EXTENDS Integers", Some("Helper")),
+        ("Naturals", "EXTENDS Naturals, Helper", "", nested, Some("Naturals")),
+        ("Integers", "", "I == INSTANCE Reals", "", Some("Reals")),
+        ("FiniteSets", "EXTENDS Naturals, Randomization", "", "", Some("Randomization")),
+        ("TLC", "EXTENDS Bags", "", "", Some("Bags")),
+        ("Naturals", "", "", "", None),
+        ("Integers", "EXTENDS Naturals, TLC", "", "", None),
+        ("FiniteSets", "EXTENDS Integers, Sequences", "I == INSTANCE Reals", "", None),
+        ("TLC", "EXTENDS Randomization", "", "", None),
+        // These are the nested one.
+        ("Naturals", "EXTENDS Helper, Naturals", "I == INSTANCE Naturals", nested, None),
+        ("Naturals", "", "---- MODULE Integers ----\nQ == 1\n====\nI == INSTANCE Integers", "", None),
+    ] {
+        // One that is left from another case would be found.
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("make the test directory");
+        let module = |name: &str, units: &str| {
+            std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+        };
+        module(name, &format!("{extends}\n{init}\n{units}"));
+        module("Helper", other);
+        let config = dir.join("T.cfg");
+        std::fs::write(&config, "INIT Init\nNEXT Next\n").expect("write the config");
+        let out = check(&dir.join(format!("{name}.tla")), &config, &[]);
+        let case = format!("{name}, {extends}, {units}, {other}: {}", text(&out));
+        assert_eq!(out.status.code(), Some(i32::from(used.is_some())), "{case}");
+        if let Some(used) = used {
+            assert!(text(&out).contains(&format!("`{used}` and this module extend or instantiate each other in a circle")), "{case}");
+            assert!(text(&out).contains(&format!("named like the standard module `{name}`")), "{case}");
+        }
     }
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
@@ -1692,6 +1806,66 @@ fn an_operator_of_an_instance_with_arguments_that_passes_itself_on_is_refused() 
     }
 }
 
+/// Definitions around a nested module that use each other are those of the spec in an instance of it with arguments only if they
+/// read nothing that the instance has something else for, by any way: then `AroundEachOther.tla` has them, else they are refused
+/// by name. In the comments is what TLC 1.7.4 has for `P(5)!G`, where the spec's `c` is 1: none of these is a value to guess.
+#[test]
+fn definitions_that_use_each_other_and_read_what_an_instance_changes_are_refused() {
+    let con = ("Con", "---- MODULE Con ----\nCONSTANT c\n====\n");
+    let library = "---- MODULE Lib ----\nEXTENDS Naturals\nCONSTANT k\nRECURSIVE R(_), S(_)\nR(n) == IF n = 0 THEN k ELSE S(n - 1)\n\
+                   S(n) == IF n = 0 THEN 8 ELSE R(n - 1)\nQ(a) == k\n====\n";
+    let pair =
+        |end: &str| format!("RECURSIVE R(_), S(_)\nR(n) == IF n = 0 THEN {end} ELSE S(n - 1)\nS(n) == IF n = 0 THEN 8 ELSE R(n - 1)\n");
+    let given = |name: &str, units: String| units + &format!("---- MODULE N ----\nEXTENDS Con\nG == <<{name}(2), c>>\n====\n");
+    for (test, units, config) in [
+        // <<5, 5>>
+        ("itself", given("R", pair("c")), ""),
+        // <<5, 5>>
+        ("through-another", given("R", "Via(a) == c\n".to_owned() + &pair("Via(n)")), ""),
+        // <<1, 5>>: TLC works `Top` out before the first state. It would have the 5 if that failed.
+        ("worked-out", given("R", "Top == c\n".to_owned() + &pair("Top")), ""),
+        // <<5, 5>>, through what the config has in place of a constant.
+        ("config-operator", given("R", "CONSTANT H(_)\nOwn(a) == a + c\n".to_owned() + &pair("H(n)")), "CONSTANT H <- Own\n"),
+        // <<9, 5>>
+        ("config-constant", given("R", "CONSTANT d\nOwn == c + 4\n".to_owned() + &pair("d")), "CONSTANT d <- Own\n"),
+        // <<5, 5>>, by what an instance has for its constant.
+        ("named", given("J!R", "J == INSTANCE Lib WITH k <- c\n".to_owned()), ""),
+        ("unnamed", given("R", "INSTANCE Lib WITH k <- c\n".to_owned()), ""),
+        ("let", given("R", pair("LET J == INSTANCE Lib2 WITH k <- c IN J!Q(1)")), ""),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Con, Naturals\nVARIABLE x\n{units}P(z) == INSTANCE N WITH c <- z\nInit == x = 0\n\
+             Next == UNCHANGED x\nInv == P(5)!G # 0\n====\n"
+        );
+        let other = "---- MODULE Lib2 ----\nCONSTANT k\nQ(a) == k\n====\n";
+        let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT c = 1\n{config}");
+        let out = check_texts(&format!("each-other-{test}"), &spec, &config, &[con, ("Lib", library), ("Lib2", other)]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{test}: {said}");
+        assert!(said.contains("the recursive `R` of an instance in a LET can't be checked yet"), "{test}: {said}");
+    }
+}
+
+/// To find what an instance in a `LET` puts for a constant may take a look at what another definition reads. What the `LET` has is
+/// still found after that: `Top` reads `c` through `y`, so TLC, which can't work it out with the spec's `c`, has it with the 5.
+#[test]
+fn what_a_let_has_is_still_found_after_its_instance_puts_in_another_definition() {
+    let con = ("Con", "---- MODULE Con ----\nCONSTANT c\n====\n");
+    let library = ("Lib", "---- MODULE Lib ----\nCONSTANTS k, m\nQ == m\n====\n");
+    // Of a state, and of constant level.
+    for (test, other) in [("state", "x"), ("constant", "c")] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Con, Naturals\nVARIABLE x\nf == {other}\n\
+             Top == LET y == 12 \\div c\n           J == INSTANCE Lib WITH k <- f, m <- y\n       IN J!Q\n\
+             ---- MODULE N ----\nEXTENDS Con\nG == Top\n====\nP(z) == INSTANCE N WITH c <- z\n\
+             Init == x = 0\nNext == UNCHANGED x\nInv == P(5)!G = 2\n====\n"
+        );
+        let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT c = 0\n";
+        let out = check_texts(&format!("let-after-{test}"), &spec, config, &[con, library]);
+        assert_eq!(out.status.code(), Some(0), "{test}: {}", text(&out));
+    }
+}
+
 /// A nested module that can't be seen where it is used is said with its place, also where there is a file of that name: SANY
 /// reads that and then refuses the nested one. Where a file that is extended there has one of that name too, it is that one,
 /// and an `EXTENDS` somewhere else doesn't help.
@@ -1745,6 +1919,40 @@ fn a_module_from_further_away_is_extended_only_with_a_file_of_its_name() {
         let out = check_texts(test, spec, config, more);
         assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
         assert!(text(&out).contains(said), "{test}: {}", text(&out));
+    }
+}
+
+/// The file that SANY reads for such a name is refused where it needs the one that asks, by way of others too, though nothing
+/// of it is used. The codes are TLC 1.7.4's answers: it refuses the first group with 150, as a circular dependency, and takes
+/// the second.
+#[test]
+fn a_file_read_for_a_module_from_further_away_is_not_in_a_circle() {
+    let nested = |name: &str, body: &str| format!("---- MODULE {name} ----\n{body}\n====\n");
+    let asks = nested("B", "EXTENDS O, A");
+    let inner = nested("Z", "EXTENDS P");
+    for (test, uses, p, a, r, said) in [
+        ("extends", "EXTENDS A", asks.as_str(), "EXTENDS P", "", Some("P.tla:3:12")),
+        ("from-the-other", "EXTENDS P", &asks, "EXTENDS P", "", Some("P.tla:3:12")),
+        ("instance", "EXTENDS A", &asks, "I == INSTANCE P", "", Some("P.tla:3:12")),
+        ("let", "EXTENDS A", &asks, "D == LET I == INSTANCE P IN 1", "", Some("P.tla:3:12")),
+        ("nested", "EXTENDS P", &asks, &inner, "", Some("P.tla:3:12")),
+        ("through-another", "EXTENDS P", &asks, "EXTENDS R", "EXTENDS P", Some("P.tla:3:12")),
+        ("not-nested", "EXTENDS P", "EXTENDS O, A", "EXTENDS R", "EXTENDS P", Some("P.tla:2:12")),
+        ("spec", &asks, "", "EXTENDS R", "EXTENDS T", Some("T.tla:3:12")),
+        ("none", "EXTENDS P", &asks, "EXTENDS R", "W == 2", None),
+        ("same-file", "EXTENDS P", &asks, "EXTENDS O", "", None),
+        ("unread", &format!("EXTENDS O\n{asks}"), "", "EXTENDS R", "EXTENDS T", None),
+    ] {
+        let spec = nested("T", &format!("{uses}\nVARIABLE x\nInit == x = 0\nNext == x' = x"));
+        let far = nested("Q", &nested("A", "V == 1"));
+        let more = [("O", &nested("O", "EXTENDS Q")), ("Q", &far), ("P", &nested("P", p)), ("A", &nested("A", a)), ("R", &nested("R", r))];
+        let more = more.map(|(name, text)| (name, text.as_str()));
+        let out = check_texts(&format!("far-circle-{test}"), &spec, "INIT Init\nNEXT Next\n", &more);
+        assert_eq!(out.status.code(), Some(i32::from(said.is_some())), "{test}: {}", text(&out));
+        if let Some(place) = said {
+            assert!(text(&out).contains(&format!("{place}: the module `A` in ")), "{test}: {}", text(&out));
+            assert!(text(&out).contains("which is in a circle with this one"), "{test}: {}", text(&out));
+        }
     }
 }
 
@@ -1916,6 +2124,42 @@ fn what_tlc_reads_otherwise_is_refused() {
         std::fs::remove_dir_all(&dir).expect("remove the test directory");
         let all = text(&out);
         assert_eq!(out.status.code(), Some(5), "{test}: {all}");
+        assert!(all.contains(said), "{test}: {all}");
+    }
+}
+
+/// #278: a definition that the config puts in place of another may read a constant that the config has a definition for
+/// too. In an instance that gives something else for that constant, TLC 1.7.4 reads what the instance has. What each `Inv`
+/// says holds there.
+#[test]
+fn a_replaced_definition_that_reads_a_replaced_constant_is_refused_where_an_instance_has_another() {
+    let constants = "---- MODULE Ch ----\nCONSTANT H(_), N\nFoo == 1\n====\n";
+    let lib = "---- MODULE Lib ----\nEXTENDS Ch\nOne == <<H(1), N, Foo>>\n====\n";
+    let own = "---- MODULE Own ----\nCONSTANT H(_)\nOwnFoo == H(2)\n====\n";
+    let head = "EXTENDS Ch\nVARIABLE x\nHDef(a) == <<a>>\nG(a) == <<a, a>>\nNDef == 5\n";
+    let refused = "in an instance that has something else for what it reads";
+    let holds = "No error has been found";
+    for (test, foo, units, code, said) in [
+        ("operator", "FooDef", "FooDef == H(2)\nI == INSTANCE Lib WITH H <- G\nInv == I!One = <<<<1, 1>>, 5, <<2, 2>>>>", 5, refused),
+        ("value", "FooDef", "FooDef == <<N>>\nI == INSTANCE Lib WITH N <- 9\nInv == I!One = <<<<1>>, 9, <<9>>>>", 5, refused),
+        // Another module's constant of that name, which is the spec's.
+        ("through", "OwnFoo", "INSTANCE Own\nI == INSTANCE Lib WITH H <- G\nInv == I!One = <<<<1, 1>>, 5, <<2, 2>>>>", 5, refused),
+        // One that isn't.
+        (
+            "other",
+            "OwnFoo",
+            "INSTANCE Own WITH H <- G\nI == INSTANCE Lib WITH H <- LAMBDA a : 7\nInv == I!One = <<7, 5, <<2, 2>>>>",
+            0,
+            holds,
+        ),
+        ("same", "FooDef", "FooDef == H(2)\nI == INSTANCE Lib WITH H <- HDef\nInv == I!One = <<<<1>>, 5, <<2>>>>", 0, holds),
+        ("unread", "FooDef", "FooDef == <<N>>\nI == INSTANCE Lib WITH H <- G\nInv == I!One = <<<<1, 1>>, 5, <<5>>>>", 0, holds),
+    ] {
+        let spec = format!("---- MODULE T ----\n{head}{units}\nInit == x = 2\nNext == UNCHANGED x\n====\n");
+        let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT H <- HDef\nCONSTANT N <- NDef\nCONSTANT Foo <- {foo}\n");
+        let out = check_texts(&format!("replaced-constant-{test}"), &spec, &config, &[("Ch", constants), ("Lib", lib), ("Own", own)]);
+        let all = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{test}: {all}");
         assert!(all.contains(said), "{test}: {all}");
     }
 }
