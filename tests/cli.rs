@@ -150,6 +150,28 @@ fn parse_of_a_missing_file_is_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3));
 }
 
+/// The spec is named when it is the one that is missing, not the config that would be beside it.
+#[test]
+fn a_missing_spec_or_config_is_named_with_what_to_do() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("missing-files");
+    std::fs::create_dir_all(dir.join("Folder.tla")).expect("make the test directory");
+    std::fs::write(dir.join("Alone.tla"), "---- MODULE Alone ----\nVARIABLE x\n====\n").expect("write a file");
+    for (args, says) in [
+        (&["check", "Nope.tla"][..], "Nope.tla: there is no such file\n"),
+        (&["trace", "Nope.tla", "run.jsonl"], "Nope.tla: there is no such file\n"),
+        (&["check", "Alone.tla", "--config", "other.cfg"], "other.cfg: there is no such file\n"),
+        (
+            &["check", "Alone.tla"],
+            "Alone.cfg: there is no such file. A config says what to check, with the spec's own names: `SPECIFICATION Spec`, or",
+        ),
+        (&["check", "Folder.tla"], "Folder.tla: this is a folder, not a spec\n"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).current_dir(&dir).output().expect("run tlala");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(3) && err.starts_with(says), "{args:?}: {err}");
+    }
+}
+
 /// Past the parser's 4,000 levels, nesting is a syntax error at the token that passes them, and
 /// nothing is printed as parsed (#36).
 #[test]
@@ -369,7 +391,7 @@ fn check_all(test: &str, list: &str, more: &[&str]) -> (Option<i32>, String, Str
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let spec = "---- MODULE Up ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0 /\\ PrintT(\"Error: Invariant Said is violated.\")\n\
         Next == x < 3 /\\ x' = x + 1\nLow == x < 2\nSmall == x < 9\nWrong == x = \"a\"\n\
-        Quit == x = 1 => TLCSet(\"exit\", TRUE)\n====\n";
+        Quit == x = 1 => TLCSet(\"exit\", TRUE)\nNowhere == x = 0 /\\ x = 1\n====\n";
     let write = |name: &str, holds: &str| std::fs::write(dir.join(name), holds).expect("write a file");
     write("Up.tla", spec);
     write("pass.cfg", "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n");
@@ -377,6 +399,7 @@ fn check_all(test: &str, list: &str, more: &[&str]) -> (Option<i32>, String, Str
     write("ends.cfg", "INIT Init\nNEXT Next\n");
     write("none.cfg", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n");
     write("quit.cfg", "INIT Init\nNEXT Next\nINVARIANTS Quit Small\n");
+    write("nowhere.cfg", "INIT Nowhere\nNEXT Next\nINVARIANT Small\n");
     write("fault.cfg", "INIT Init\nNEXT Next\nINVARIANT Wrong\n");
     write("list.tsv", list);
     // The files are found from the list's folder, not from this one.
@@ -401,8 +424,8 @@ fn check_all_holds_each_config_to_its_result() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(out.lines().filter(|l| l.starts_with("ok: ")).count(), 3, "{out}");
     assert!(out.contains("low.cfg: invariant Low, ") && out.contains("3 of 3 configs") && !out.contains("State 1"), "{out}");
-    assert_eq!(err.lines().count(), 3, "{err}");
-    assert!(["fault.cfg", "none.cfg", "quit.cfg"].iter().all(|c| err.contains(&format!("{c}: note: "))), "{err}");
+    assert_eq!(err.lines().count(), 4, "{err}");
+    assert!(["fault.cfg", "none.cfg", "nowhere.cfg", "quit.cfg"].iter().all(|c| err.contains(&format!("{c}: note: "))), "{err}");
 }
 
 /// A pass says how much was checked, and that the search was stopped: neither is an error, so nothing else would show it (#226).
@@ -418,6 +441,14 @@ fn check_all_shows_a_pass_that_checked_nothing_or_was_stopped() {
     assert!(quit.contains(" s. Model checking stopped by TLCSet(\"exit\", TRUE). ") && quit.contains(" left on the queue. "), "{out}");
     assert!(quit.ends_with(" Checked 2 invariants."), "{out}");
     assert!(line("low.cfg").ends_with(" s"), "{out}");
+}
+
+/// The warning of a check that no state begins is on the line of its config.
+#[test]
+fn check_all_shows_the_warning_of_a_pass_without_a_first_state() {
+    let (code, out, err) = check_all("nowhere", "Up.tla\tnowhere.cfg\tpass\n", &[]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains(" s. Checked 1 invariant. Warning: the specification allows no first state"), "{out}{err}");
 }
 
 #[test]

@@ -526,8 +526,30 @@ impl Loaded {
             eprintln!("{}: `--library` takes a folder", dir.display());
             return Err(UNREADABLE);
         }
+        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        // Before the config, whose name comes from the spec's: a misspelled spec has none either.
+        let wrong = match std::fs::metadata(spec) {
+            Ok(found) => found.is_dir().then(|| "this is a folder, not a spec".to_owned()),
+            Err(e) if missing(&e) => Some("there is no such file".to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(wrong) = wrong {
+            eprintln!("{}: {wrong}", spec.display());
+            return Err(UNREADABLE);
+        }
         let text = std::fs::read_to_string(config_file).map_err(|e| {
-            eprintln!("{}: {e}", config_file.display());
+            if !missing(&e) {
+                eprintln!("{}: {e}", config_file.display());
+            } else if config_file == spec.with_extension("cfg") {
+                eprintln!(
+                    "{}: there is no such file. A config says what to check, with the spec's own names: `SPECIFICATION Spec`, or \
+                     `INIT Init` and `NEXT Next`, and for example `INVARIANT TypeOK`. `tlala check` takes one with another name as \
+                     `--config FILE`",
+                    config_file.display()
+                );
+            } else {
+                eprintln!("{}: there is no such file", config_file.display());
+            }
             UNREADABLE
         })?;
         let mut config = config::parse(&text).map_err(|e| {
@@ -714,6 +736,18 @@ fn check_one(
         eprintln!("{}: it names no behavior, so there is no state or action to report on", config.display());
         return EVALUATION;
     }
+    // As TLC has it, the assumptions alone are checked only for a spec without variables.
+    if p.no_behavior && !p.vars.is_empty() {
+        eprintln!(
+            "{}: nothing to check: it names no behavior. Add `SPECIFICATION Spec`, or `INIT Init` and `NEXT Next`, with the spec's own names",
+            config.display()
+        );
+        return EVALUATION;
+    }
+    if p.no_behavior && p.assumes.is_empty() {
+        eprintln!("{}: nothing to check: it has no variable and no `ASSUME`", spec.display());
+        return EVALUATION;
+    }
     let store = match storage.open(&loaded, deadlock) {
         Ok(store) => store,
         Err(code) => return code,
@@ -756,7 +790,13 @@ fn check_one(
         answer(report.wrong.as_ref())
     };
     if code == 0 {
-        println!("{}", checked(p));
+        // On one line, which `check-all` shows.
+        let nowhere = if report.generated == 0 && !p.no_behavior {
+            " Warning: the specification allows no first state, so that is in no state."
+        } else {
+            ""
+        };
+        println!("{}{nowhere}", checked(p));
     }
     print_rest(&report, reports.difftrace);
     if let Some(coverage) = &report.coverage {
@@ -1041,6 +1081,9 @@ fn print_coverage(loaded: &Loaded, coverage: &coverage::Coverage, new: bool, who
 /// How many of the config's names were checked, by kind, so that a run that checked nothing can be told from one that
 /// found nothing wrong. A property counts as each kind that a part of it is: `[]P` is an invariant.
 fn checked(p: &program::Program) -> String {
+    if p.no_behavior {
+        return "Checked only the assumptions: the spec has no variable.".to_owned();
+    }
     let count = |names: &mut dyn Iterator<Item = &String>| names.collect::<std::collections::HashSet<_>>().len();
     let kinds = [
         (count(&mut p.invariants.iter().map(|n| &n.0)), "invariant", "invariants"),
