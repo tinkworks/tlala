@@ -44,6 +44,8 @@ pub(crate) enum Part {
     Domain,
     /// Whether the next value is the same.
     Unchanged,
+    /// Whether it is this value, as `x' = e` asks: most steps give another, and which one makes no difference.
+    Is(Val),
 }
 
 /// A part of a variable, or of its next value.
@@ -146,6 +148,8 @@ struct Piece {
     /// For `<<A>>_v` as it is asked of steps: the variables of `v`, in its order. The piece is `A`, and the
     /// whole holds only of a step that changes one of them.
     moves: Vec<(u32, NodeId)>,
+    /// The number of the first literal with these variables in `moves`.
+    same_moves: u32,
     /// For an action that is `\E x \in v : A` for a variable `v`: how it is remembered for each `x`.
     by: Option<By>,
     /// Whether it is: only once too few of its answers for whole values of `v` were known.
@@ -188,7 +192,11 @@ impl Living {
         Self { spots, found, lists: Vec::new(), elems: Vec::new(), asked: 0, missed: 0, saved: 0, rest: 0, rests: 0 }
     }
 
-    fn forget(&mut self) {
+    /// Forgets the lists, and which places say what is in them if these are to be numbered anew.
+    fn forget(&mut self, spots: bool) {
+        if spots {
+            self.spots.clear();
+        }
         self.found = Tuples::new(self.spots.len() + 1);
         self.lists.clear();
         self.elems.clear();
@@ -203,7 +211,7 @@ impl Living {
         }
         if self.asked >= limit::piece() {
             if self.saved < u64::from(self.asked) * 2 + u64::from(self.missed) * 8 {
-                self.forget();
+                self.forget(false);
                 self.rest = limit::rest() << self.rests.min(8);
                 self.rests += 1;
             }
@@ -256,6 +264,19 @@ enum What {
     /// A condition that is `v \subseteq S` for a variable `v` and a set `S` that is the same in every state:
     /// remembered for each element of `v`. The whole, the variable and `S`.
     Member(NodeId, u32, NodeId),
+}
+
+/// What is left to ask of each step from a state about a literal.
+struct Left {
+    literal: u32,
+    /// How far its tree goes by what it reads of the state alone.
+    from: u32,
+    /// What it says, if that is as far as it goes.
+    says: Option<bool>,
+    /// The first of these that is about a change of the same variables.
+    moves: u32,
+    /// For that one: whether the step changes one.
+    moved: bool,
 }
 
 /// A place in a tree.
@@ -541,6 +562,8 @@ pub(crate) struct Memory {
     tests: [Tests; 4],
     /// What a temporal property asks of states and steps, one by one.
     literals: Vec<Piece>,
+    /// Those of steps that are still to ask for each step of a state ([`Memory::ahead`]).
+    left: Vec<Left>,
     wholes: Vec<Whole>,
     /// The steps for each answer of a [`Whole`].
     answers: Vec<(u32, u32)>,
@@ -551,6 +574,7 @@ pub(crate) struct Memory {
     /// How many groups there have been.
     keys: u32,
     spots: Vec<Spot>,
+    spot_of: HashMap<Place, u32>,
     twigs: Vec<Twig>,
     edges: Edges,
     steps: Vec<Step>,
@@ -653,6 +677,7 @@ impl Memory {
             actions: Vec::new(),
             tests: Default::default(),
             literals: Vec::new(),
+            left: Vec::new(),
             wholes: Vec::new(),
             answers: Vec::new(),
             groups: Vec::new(),
@@ -660,6 +685,7 @@ impl Memory {
             grouped: false,
             keys: 0,
             spots: Vec::new(),
+            spot_of: HashMap::new(),
             twigs: Vec::new(),
             edges: Edges::new(),
             steps: Vec::new(),
@@ -738,6 +764,7 @@ impl Memory {
             rest: 0,
             rests: 0,
             moves: Vec::new(),
+            same_moves: 0,
             by,
             by_element: false,
         }
@@ -930,6 +957,8 @@ impl Memory {
                 _ => read(vals, whole, s.place.part),
             },
             Part::Unchanged => Val::bool(w.state[s.place.var as usize] == whole),
+            // One that can't be compared is worked out, which says why.
+            Part::Is(v) => vals.eq(whole, v).map_or(ABSENT, Val::bool),
             part => read(vals, whole, part),
         };
         s.val
@@ -977,11 +1006,11 @@ impl Memory {
     /// Puts what the worker noted in [`Memory::way`], after what is there.
     fn note_way(&mut self, w: &Worker) {
         for &(place, v) in &w.notes.reads {
-            let spot = self.spots.iter().position(|s| s.place == place).unwrap_or_else(|| {
+            let spot = *self.spot_of.entry(place).or_insert_with(|| {
                 self.spots.push(Spot { place, dom: UNSET, at: 0, whole: UNSET, stamp: 0, val: UNSET });
-                self.spots.len() - 1
+                small(self.spots.len() - 1)
             });
-            self.way.push((small(spot), v));
+            self.way.push((spot, v));
         }
     }
 
@@ -1041,6 +1070,8 @@ impl Memory {
         #[cfg(test)]
         limit::FORGOTTEN.set(limit::FORGOTTEN.get() + 1);
         self.edges = Edges::new();
+        self.spots.clear();
+        self.spot_of.clear();
         self.twigs.clear();
         self.steps.clear();
         self.rows.clear();
@@ -1059,7 +1090,7 @@ impl Memory {
                 self.twigs.push(Twig::Bud);
                 by.root = small(self.twigs.len() - 1);
                 if let Some(living) = &mut by.living {
-                    living.forget();
+                    living.forget(true);
                 }
             }
         }
@@ -1382,7 +1413,7 @@ impl Memory {
                 }
             }
             if living.spots.len() > had || living.elems.len() + alive.len() + living.lists.len() > limit::most() >> 4 {
-                living.forget();
+                living.forget(false);
             }
             let from = small(living.elems.len());
             living.elems.extend(alive);
@@ -1496,7 +1527,7 @@ impl Memory {
             let before = self.walked;
             for &i in &g.pieces {
                 let t = &mut pieces[i as usize];
-                if (t.when & changed != 0 || t.when == u128::MAX) && !matches!(self.holds(p, w, t), Ok(true)) {
+                if (t.when & changed != 0 || t.when == u128::MAX) && !matches!(self.holds(p, w, t, t.root), Ok(true)) {
                     return false;
                 }
             }
@@ -1510,8 +1541,8 @@ impl Memory {
         hold
     }
 
-    /// Whether a condition holds in the worker's state and next state.
-    fn holds(&mut self, p: &Program, w: &mut Worker, t: &mut Piece) -> Out<bool> {
+    /// Whether a condition holds in the worker's state and next state. What these say leads from its root to `from`.
+    fn holds(&mut self, p: &Program, w: &mut Worker, t: &mut Piece, from: u32) -> Out<bool> {
         let (What::Test(n) | What::Each(n, ..) | What::Member(n, ..)) = t.what else { return Ok(false) };
         if !t.plain && t.asked >= limit::piece() {
             t.plain = t.missed > t.asked / 3;
@@ -1539,14 +1570,14 @@ impl Memory {
             }
             return Ok(true);
         }
-        let What::Each(_, var, slot, body) = t.what else { return self.holds_at(p, w, t, n, t.root) };
+        let What::Each(_, var, slot, body) = t.what else { return self.holds_at(p, w, t, n, (t.root, from)) };
         t.slots.push((slot, UNSET));
         let last = t.slots.len() - 1;
         let hold = p.values.elems(w.state[var as usize]).and_then(|all| {
             for &x in all {
                 t.slots[last].1 = x;
                 let node = self.child(t.root, x);
-                if !self.holds_at(p, w, t, body, node)? {
+                if !self.holds_at(p, w, t, body, (node, node))? {
                     return Ok(false);
                 }
             }
@@ -1556,10 +1587,10 @@ impl Memory {
         hold
     }
 
-    /// Whether the condition `n` of the piece `t` holds, whose tree is at `root`.
-    fn holds_at(&mut self, p: &Program, w: &mut Worker, t: &mut Piece, n: NodeId, root: u32) -> Out<bool> {
+    /// Whether the condition `n` of the piece `t` holds, whose tree is at `root`, and is known to lead to `from`.
+    fn holds_at(&mut self, p: &Program, w: &mut Worker, t: &mut Piece, n: NodeId, (root, from): (u32, u32)) -> Out<bool> {
         t.asked += 1;
-        if let Some(leaf) = self.walk(&p.values, w, root) {
+        if let Some(leaf) = self.walk(&p.values, w, from) {
             return Ok(leaf == HOLDS);
         }
         t.missed += 1;
@@ -1581,24 +1612,96 @@ impl Memory {
         for l in literals {
             let (node, moves) = angle(p, l.0.id).filter(|_| l.1).unwrap_or((l.0.id, Vec::new()));
             let mut piece = self.piece(p, Vec::new(), What::Test(node));
+            let same = |l: &Piece| l.moves.iter().map(|m| m.0).eq(moves.iter().map(|m| m.0));
+            piece.same_moves = small(self.literals.iter().position(same).unwrap_or(self.literals.len()));
             piece.moves = moves;
             self.literals.push(piece);
         }
     }
 
-    /// Notes in `row` which of the literals that `which` accepts hold in the worker's state and next state.
-    pub(crate) fn ask(&mut self, p: &Program, w: &mut Worker, which: &dyn Fn(usize) -> bool, changed: u128, row: &mut [u64]) -> Out<()> {
+    /// Notes in `row` which of the literals of states hold in the worker's state.
+    pub(crate) fn ask(&mut self, p: &Program, w: &mut Worker, which: &dyn Fn(usize) -> bool, row: &mut [u64]) -> Out<()> {
         if self.twigs.len() > limit::most() {
             self.forget();
         }
         self.another();
         let mut all = std::mem::take(&mut self.literals);
         let done = all.iter_mut().enumerate().filter(|l| which(l.0)).try_for_each(|(i, l)| {
-            let holds = (l.moves.is_empty() || moved(p, w, self.frame, &l.moves, changed)?) && self.holds(p, w, l)?;
+            let holds = self.holds(p, w, l, l.root)?;
             row[i / 64] |= u64::from(holds) << (i % 64);
             Ok(())
         });
         self.literals = all;
+        done
+    }
+
+    /// Goes as far with the literals that `which` accepts as the worker's state alone says: [`Memory::ask_step`] is then
+    /// asked about the steps from there. Most are of an action that can't be taken in the state, which ends it here.
+    pub(crate) fn ahead(&mut self, p: &Program, w: &Worker, which: &dyn Fn(usize) -> bool) {
+        self.another();
+        self.left.clear();
+        let mut all = std::mem::take(&mut self.literals);
+        for (i, l) in all.iter_mut().enumerate().filter(|l| which(l.0)) {
+            let (mut from, mut says) = (l.root, None);
+            while !l.plain {
+                match self.twigs[from as usize] {
+                    Twig::Leaf(a, b) => {
+                        l.asked += 1;
+                        says = Some((a, b) == HOLDS);
+                    }
+                    Twig::Read(spot, ..) if !self.spots[spot as usize].place.next => {
+                        let v = self.value(&p.values, w, spot);
+                        if let Some(to) = self.after(from, v) {
+                            from = to;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                break;
+            }
+            let same = |k: &Left| k.moves == l.same_moves;
+            let asked = l.moves.is_empty() || self.left.iter().any(same);
+            // Whether a step changes the variables is asked once though it makes no difference: that may be an error.
+            if says != Some(false) || !asked {
+                self.left.push(Left { literal: small(i), from, says, moves: l.same_moves, moved: false });
+            }
+        }
+        self.literals = all;
+    }
+
+    /// Notes in `row` which of the literals given to [`Memory::ahead`] hold in the worker's state, which is the one that it
+    /// was given, and next state.
+    pub(crate) fn ask_step(&mut self, p: &Program, w: &mut Worker, changed: u128, row: &mut [u64]) -> Out<()> {
+        let (mut all, mut left) = (std::mem::take(&mut self.literals), std::mem::take(&mut self.left));
+        if self.twigs.len() > limit::most() {
+            self.literals = all;
+            self.forget();
+            all = std::mem::take(&mut self.literals);
+            for l in &mut left {
+                l.from = all[l.literal as usize].root;
+            }
+        }
+        self.another();
+        let mut ask = || {
+            for at in 0..left.len() {
+                let Left { literal, from, says, moves, .. } = left[at];
+                let l = &mut all[literal as usize];
+                if !l.moves.is_empty() {
+                    let first = left[..at].iter().find(|k| k.moves == moves).map(|k| k.moved);
+                    let moved = first.map_or_else(|| moved(p, w, self.frame, &l.moves, changed), Ok)?;
+                    left[at].moved = moved;
+                    if !moved {
+                        continue;
+                    }
+                }
+                let holds = says.map_or_else(|| self.holds(p, w, l, from), Ok)?;
+                row[literal as usize / 64] |= u64::from(holds) << (literal % 64);
+            }
+            Ok(())
+        };
+        let done = ask();
+        (self.literals, self.left) = (all, left);
         done
     }
 }
@@ -1863,7 +1966,7 @@ pub(crate) fn read(vals: &Values, whole: Val, part: Part) -> Val {
         _ => ABSENT,
     };
     match part {
-        Part::Whole | Part::Unchanged => whole,
+        Part::Whole | Part::Unchanged | Part::Is(_) => whole,
         Part::At(x) => at(whole, x),
         Part::In(x, y) => match at(whole, x) {
             ABSENT => ABSENT,
@@ -2127,6 +2230,56 @@ pub(crate) mod tests {
         failed: usize,
         /// Pieces and wholes that were looked up again after a rest.
         again: usize,
+        /// What a temporal property asks: how much was asked, of states and of steps, and how often that failed.
+        asked: [usize; 2],
+        unanswered: usize,
+    }
+
+    /// Asks what the fairness and the temporal properties ask of a state and of the steps from it, as `live` does and plainly.
+    fn compare_literals(p: &Program, w: &mut Worker, memory: &mut Memory, state: &[Val], to: &[Vec<Val>], at: &str, reached: &mut Reached) {
+        fn literals(t: &Temporal, all: &mut Vec<(Root, bool)>) {
+            match t {
+                Temporal::Holds(root, step) => all.push((*root, *step)),
+                Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => literals(t, all),
+                Temporal::And(every) | Temporal::Or(every) => every.iter().for_each(|t| literals(t, all)),
+            }
+        }
+        let mut all = Vec::new();
+        p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).for_each(|t| literals(t, &mut all));
+        if memory.literals.len() != all.len() {
+            memory.set_literals(p, &all);
+        }
+        let mut same = |w: &mut Worker, step: bool, said: Out<()>, row: &[u64]| {
+            let is: Out<Vec<(usize, bool)>> =
+                all.iter().enumerate().filter(|l| l.1.1 == step).map(|(i, l)| Ok((i, p.holds(w, l.0)?))).collect();
+            match is {
+                Err(e) => {
+                    assert_eq!(said.err().map(|e| e.msg), Some(e.msg), "{at}: of {state:?}, step {step}");
+                    reached.unanswered += 1;
+                }
+                Ok(is) => {
+                    assert!(said.is_ok(), "{at}: of {state:?}, step {step}: only the remembering way fails: {:?}", said.err());
+                    for (i, is) in is {
+                        assert_eq!(row[i / 64] >> (i % 64) & 1 == 1, is, "{at}: literal {i} of {state:?}, step {step}, to {:?}", w.next);
+                    }
+                }
+            }
+            reached.asked[usize::from(step)] += 1;
+        };
+        let mut row = vec![0; all.len().div_ceil(64)];
+        w.state.clear();
+        w.state.extend_from_slice(state);
+        w.next.clone_from(&w.state);
+        let said = memory.ask(p, w, &|i| !all[i].1, &mut row);
+        same(w, false, said, &row);
+        memory.ahead(p, w, &|i| all[i].1);
+        for to in to.iter().map(Vec::as_slice).chain([state]) {
+            w.next.clear();
+            w.next.extend_from_slice(to);
+            row.fill(0);
+            let said = memory.ask_step(p, w, crate::vars::changed(state, to), &mut row);
+            same(w, true, said, &row);
+        }
     }
 
     pub(crate) fn load(spec: &File, cfg: &File) -> Program {
@@ -2180,6 +2333,7 @@ pub(crate) mod tests {
             memory.actions.iter_mut().for_each(|a| a.by_element = a.by.is_some());
             memory.wholes.iter_mut().for_each(|w| w.off = true);
         }
+        let asking = &mut Memory::new(p, w, None, states.places());
         let (mut state, mut near) = (Vec::new(), Path::default());
         let mut n = 0;
         // The search stops at a state that breaks an invariant: what holds after one is never asked.
@@ -2239,6 +2393,10 @@ pub(crate) mod tests {
                 show(&remembered),
                 show(&plain)
             );
+            if !p.temporal.is_empty() {
+                let to: Vec<Vec<Val>> = wrong_keys.iter().map(|k| k.1.clone()).collect();
+                compare_literals(p, w, asking, &state, &to, at, reached);
+            }
             for (key, to, changed) in wrong_keys {
                 let changed_to = &to;
                 w.state.clone_from(changed_to);
@@ -2372,7 +2530,7 @@ pub(crate) mod tests {
         }
         limit::NOW.set(LIMITS);
         let all = [reached.plain, reached.apart, reached.off, reached.again];
-        assert!(reached.forgotten > 0 && all.iter().all(|&n| n > 0), "{reached:?}");
+        assert!(reached.forgotten > 0 && all.iter().chain(&reached.asked).all(|&n| n > 0), "{reached:?}");
     }
 
     /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` and
@@ -2407,7 +2565,7 @@ pub(crate) mod tests {
         }
         limit::NOW.set(LIMITS);
         assert!(specs > 80, "{specs}");
-        assert!(reached.by_element > 0 && reached.passed_over > 0, "{reached:?}");
+        assert!(reached.by_element > 0 && reached.passed_over > 0 && reached.asked[1] > 1000, "{reached:?}");
         assert!(forced.by_element > reached.by_element && forced.failed > 0 && forced.forgotten > 0, "{forced:?}");
     }
 
