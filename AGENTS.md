@@ -102,6 +102,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   writes, a config in `writes/`: `compare/small.py --newer` records both.
 - `compare/random_scopes.py`: random nests of modules and instances on TLC and tlala, with another build too. By hand, after a
   change to how a name is resolved in `compile.rs`.
+- `compare/random_extends.py`: random modules that both extend and instance one with a nested module, and reads that nothing may
+  bind, on TLC and tlala. Give it the build of `main` too: tlala is wrong in some of these (#301). By hand, with new seeds, after
+  a change to how a definition is read through instances in `compile.rs`.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/hidden.py`: random specs with `\EE` in the specification on tlala and Spot, and writes `tests/checks/hidden/`. By hand, with new

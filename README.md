@@ -224,6 +224,28 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - `EXTENDS C, N`, where `C` is a nested module and `N` comes with what that extends, is taken. Whether TLC takes it depends on what it has read by
   then: not where a module before `C` extends the same file, unless there is a file `N.tla`, which it then doesn't use.
 
+**A wrong value, not a refusal** (#301): a definition of a nested module, read through an instance in a module that also extends
+the module that the instance is of, can have another value than TLC gives it. With `c = 1` in the config, TLC has 1 for
+`M0!I!R(0)` here, and tlala 27:
+
+```tla
+---- MODULE A ----
+CONSTANT c
+---- MODULE N ----
+P == c
+R(a) == P
+====
+I == INSTANCE N
+====
+---- MODULE B ----
+EXTENDS A
+M0 == INSTANCE A WITH c <- 27
+====
+```
+
+The spec extends `B`. TLC has worked `P` out with the config's `c` before the first state, and tlala doesn't follow the order in
+which it does that in all such modules.
+
 Refused by name, as TLC's answer there isn't what the spec says:
 
 - `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
@@ -233,6 +255,10 @@ Refused by name, as TLC's answer there isn't what the spec says:
   constant (or the same value written another way). TLC has the spec's value for `P` there, as it has worked `P` out
   before the first state. An unnamed `INSTANCE M WITH`, where `M` declares something, isn't such an instance: it has
   those definitions as `M` has them, with nothing of the `WITH`, as in TLC.
+- A definition that an unnamed `INSTANCE` shares (one of a module nested in an instanced one, without constants of its own)
+  that reads a constant or a variable which no instance on the way gives a value and the spec doesn't extend the module
+  of: TLC fails where it evaluates that, and so does the check. A variable that the spec declares under the same name,
+  whether a constant or a variable is read, is the one read, as in TLC.
 - A definition that the config puts in place of another, used in an instance that has something else for what it reads.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.

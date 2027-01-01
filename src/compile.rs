@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::{Span, Tok, small};
-use crate::modules::{Builtin, Source, coded, find, in_code, in_order, names_changers, standard};
+use crate::modules::{Builtin, Source, coded, find, in_code, in_order, inside, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -61,6 +61,9 @@ enum Bind<'t> {
     /// What an instance has for a constant, where that is found only where it is used: the name that says it, and the
     /// context and the tree to find that in ([`Compiler::later`]).
     Later(&'t str, usize, usize),
+    /// A constant or a variable of an instanced module that nothing on the way to a shared definition binds, and that the
+    /// spec doesn't have: TLC fails where it is read.
+    Unbound(&'t str),
     /// What a `LET` defines, before that is read.
     Unread,
 }
@@ -2149,9 +2152,25 @@ impl<'t> Compiler<'t> {
         false
     }
 
+    /// Whether the text of the definition names a constant or a variable, and not only through other definitions.
+    fn names_a_declared(&self, g: &Global) -> bool {
+        let t = self.tree(g.tree);
+        let mut todo: Vec<_> = t.inside(g.def).collect();
+        while let Some(e) = todo.pop() {
+            if matches!(t[e], Expr::Name(_)) && self.ctxs[g.ctx].get(t.word(e)).is_some_and(|n| n.site.is_some()) {
+                return true;
+            }
+            if let Expr::Let(parts, _) = t[e] {
+                todo.extend(t.let_defs(parts).flat_map(|d| t.inside(d)));
+            }
+            t.parts(e, &mut |part| todo.push(part));
+        }
+        false
+    }
+
     /// The definition `g`, as it is read where `to` has its constants and variables.
-    fn def_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
-        let read = self.read_here(g, to)?;
+    fn def_here(&mut self, g: &Global, to: usize, member: bool) -> Out<Rc<Global>> {
+        let read = self.read_here(g, to, member)?;
         if read.otherwise.is_some() || !self.inner.contains(&read.ctx) {
             return Ok(read);
         }
@@ -2246,10 +2265,11 @@ impl<'t> Compiler<'t> {
     }
 
     /// [`Compiler::def_here`], in the context that the instances give it.
-    fn read_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
+    fn read_here(&mut self, g: &Global, to: usize, member: bool) -> Out<Rc<Global>> {
         let read = Rc::new(Global { ctx: self.under(g.ctx, to, g.owner)?, ..g.clone() });
-        // What is read by its name in a copy may be no copy.
-        let g = &Global { owner: if self.is_not_copied(g) { None } else { g.owner }, ..g.clone() };
+        // What is read by its name in a copy may be no copy. `I!Op` is the instance's copy, which has what the `WITH` says
+        // where `Op` names a constant or a variable itself; what it reads through other definitions is what TLC has for those.
+        let g = &Global { owner: if self.is_not_copied(g) && !(member && self.names_a_declared(g)) { None } else { g.owner }, ..g.clone() };
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let Some(owner) = g.owner.or_else(|| self.module_of(g.ctx)) else { return Ok(read) };
@@ -2450,7 +2470,12 @@ impl<'t> Compiler<'t> {
     }
 
     /// The files that the module of the file extends, and those that they do.
-    fn extended_files(&self, file: usize) -> Vec<usize> {
+    fn extended_files(&self, reader: usize) -> Vec<usize> {
+        self.extended_modules(reader).into_iter().map(|(tree, _)| tree).collect()
+    }
+
+    /// The modules that the module of the file extends, and those that they do.
+    fn extended_modules(&self, file: usize) -> Vec<ModuleAt> {
         let (mut all, mut todo) = (Vec::new(), vec![(file, self.tree(file).main_module())]);
         let mut seen = HashSet::new();
         while let Some((tree, module)) = todo.pop() {
@@ -2458,7 +2483,7 @@ impl<'t> Compiler<'t> {
                 if let Some((tree, module)) = self.module(e, tree)
                     && seen.insert((tree, module.number().get()))
                 {
-                    all.push(tree);
+                    all.push((tree, module.number().get()));
                     todo.push((tree, module));
                 }
             }
@@ -3099,7 +3124,7 @@ impl<'t> Compiler<'t> {
             return Ok(bind);
         }
         Ok(match bind {
-            Bind::Def(g) => Bind::Def(self.def_here(&g, scope.ctx)?),
+            Bind::Def(g) => Bind::Def(self.def_here(&g, scope.ctx, false)?),
             Bind::Op(of) => {
                 let ctx = self.under(of.scope.ctx, scope.ctx, None)?;
                 if ctx == of.scope.ctx {
@@ -3288,10 +3313,8 @@ impl<'t> Compiler<'t> {
 
     /// What an instanced module's constant or variable stands for, which is declared at `site` and takes `arity` arguments.
     fn instanced(&mut self, w: &Instanced<'t>, name: &'t str, site: (usize, u32), arity: u32) -> Out<Bind<'t>> {
-        if w.bare
-            && let Some(bind) = self.around_it(name, site, w.scope.ctx)
-        {
-            return Ok(bind);
+        if w.bare {
+            return Ok(self.around_it(name, site, w.scope.ctx).unwrap_or_else(|| self.of_the_spec(name, site)));
         }
         if let Some(&(_, e)) = w.with.iter().find(|(n, _)| *n == name) {
             // A value is read where it is used, but what takes arguments must be an operator.
@@ -3320,19 +3343,32 @@ impl<'t> Compiler<'t> {
     }
 
     /// What `ctx` has for the constant or variable `name` that is declared at `site`, or the nearest place around the
-    /// instance that it is of that has it, or the spec's module. Another of the same name is another one, as in TLC. Where
-    /// none has it, TLC reads a variable by its name: it is the spec's. It fails for a constant.
+    /// instance that it is of that has it. Another of the same name is another one, as in TLC.
     fn around_it(&self, name: &str, site: (usize, u32), mut ctx: usize) -> Option<Bind<'t>> {
-        let declared = |ctx: usize| self.ctxs[ctx].get(name).filter(|e| e.site == Some(site)).map(|e| e.bind.clone());
         loop {
-            if let Some(bind) = declared(ctx) {
-                return Some(bind);
+            if let Some(entry) = self.ctxs[ctx].get(name).filter(|e| e.site == Some(site)) {
+                return Some(entry.bind.clone());
             }
-            let Some((_, around)) = self.origins.get(&self.made_of(self.instance_of(ctx))) else { break };
+            let (_, around) = self.origins.get(&self.made_of(self.instance_of(ctx)))?;
             ctx = around.ctx;
         }
-        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
-        declared(root).or_else(|| self.ctxs[root].get(name).map(|e| e.bind.clone()).filter(|b| matches!(b, Bind::Var(_))))
+    }
+
+    /// What TLC reads where no instance on the way binds one: the spec's, if the spec's module extends the one that
+    /// declares it, or else the spec's variable of that name. The spec's module may not have come to it yet.
+    fn of_the_spec(&self, name: &'t str, site: (usize, u32)) -> Bind<'t> {
+        let main = self.tree(0).main_module().number().get();
+        let root = self.modules[&(0, main)];
+        let mut modules = self.extended_modules(0);
+        modules.push((0, main));
+        let declares = |&(tree, at): &ModuleAt| {
+            let t = self.tree(tree);
+            let module = t.module_ids().find(|m| m.number().get() == at);
+            module.is_some_and(|m| t[m].units.iter().any(|u| matches!(u, Unit::Variables(all) if all.iter().any(|&v| t.text(v) == name))))
+        };
+        // A module nested in a file that the spec extends is not one that it extends for that.
+        let extends = inside(self.tree(site.0), site.1).is_some_and(|m| modules.contains(&(site.0, m.number().get())));
+        if extends || modules.iter().any(declares) { Bind::Later(name, root, 0) } else { Bind::Unbound(name) }
     }
 
     // Names.
@@ -3588,7 +3624,7 @@ impl<'t> Compiler<'t> {
             }
             Some(Bind::Def(g)) => {
                 let copy = Global { owner, ..(**g).clone() };
-                plain = Some(Bind::Def(self.def_here(&copy, scope.ctx)?));
+                plain = Some(Bind::Def(self.def_here(&copy, scope.ctx, true)?));
             }
             Some(Bind::Instance(parts)) => {
                 plain = Some(Bind::Instance(parts.iter().map(|p| Part { owner, ..p.clone() }).collect()));
@@ -4464,6 +4500,10 @@ impl<'t> Compiler<'t> {
                     None => return fault(format!("`{name}`, which the config gives, isn't defined")),
                 }
             }
+            // TLC fails only where it evaluates that.
+            Bind::Unbound(name) => self.failing(format!(
+                "`{name}`, which a definition of a nested module reads, is of a module that the spec doesn't extend, and no instance on the way to it gives it a value: TLC fails there"
+            )),
             Bind::Unread => return fault("a name is used in its LET before it is defined there: that can't be checked yet"),
         })
     }
@@ -7342,7 +7382,7 @@ fn stand_for_same<'t>(a: &Bind<'t>, b: &Bind<'t>) -> bool {
         (Bind::Def(a), Bind::Def(b)) => (key(a), a.otherwise) == (key(b), b.otherwise),
         (Bind::Builtin(a), Bind::Builtin(b)) => a == b,
         // Whatever a context has must stand for the same as itself: or `under` makes contexts without end.
-        (Bind::Other(a), Bind::Other(b)) => a == b,
+        (Bind::Other(a), Bind::Other(b)) | (Bind::Unbound(a), Bind::Unbound(b)) => a == b,
         (Bind::Later(a, c, _), Bind::Later(b, d, _)) => (a, c) == (b, d),
         (Bind::Symbol(a), Bind::Symbol(b)) => a == b,
         (Bind::Passed(a), Bind::Passed(b)) => Rc::ptr_eq(a, b),
