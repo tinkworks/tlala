@@ -685,10 +685,14 @@ impl Search<'_> {
 
     /// Whether the threads should stop between two batches, for [`Search::pause`].
     fn is_time(&self) -> bool {
+        // With or without files: numbers given out past the limit would wrap.
+        if self.states.is_out() {
+            return true;
+        }
         let Some(store) = &self.store else { return false };
         // Once something is wrong there is no checkpoint to stop for.
         let saves = || !self.stop.load(Ordering::Relaxed) && store.checkpoints.as_ref().is_some_and(|c| c.is_due(false));
-        self.states.is_out() || self.states.is_full() || saves()
+        self.states.is_full() || saves()
     }
 
     /// Frees memory if it is full, and makes a checkpoint if one is due, while no thread is at work.
@@ -1347,19 +1351,22 @@ mod tests {
     }
 
     /// Without a number for the next state the search ends with an error, not with an answer or a panic: in the levels, with
-    /// more threads and in TLC's order, and among the initial states, whether they are put aside or not.
+    /// more threads and in TLC's order, and among the initial states, whether they are put aside or not. It ends within a level
+    /// too: each thread adds at most the batch that it is at.
     #[test]
     fn a_search_without_numbers_left_is_no_answer() {
         let dir = folder("numbers");
-        let spec = |init: &str| {
-            format!(
-                "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == {init}\n\
-                 Next == \\/ x < 99 /\\ x' = x + 1 /\\ y' = y\n        \\/ y < 99 /\\ y' = y + 1 /\\ x' = x\n====\n"
-            )
+        let spec = |init: &str, next: &str| {
+            format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == {init}\nNext == {next}\n====\n")
         };
+        let grid = "\\/ x < 99 /\\ x' = x + 1 /\\ y' = y\n        \\/ y < 99 /\\ y' = y + 1 /\\ x' = x";
+        // All but the initial states are in one level.
+        let wide = "y = 0 /\\ y' \\in 1..200 /\\ x' = x";
         std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
-        for init in ["x = 0 /\\ y = 0", "x \\in 0..99 /\\ y \\in 0..99"] {
-            std::fs::write(dir.join("T.tla"), spec(init)).expect("write the spec");
+        for (init, next, all) in
+            [("x = 0 /\\ y = 0", grid, 10_000), ("x \\in 0..99 /\\ y \\in 0..99", grid, 10_000), ("x \\in 0..299 /\\ y = 0", wide, 60_300)]
+        {
+            std::fs::write(dir.join("T.tla"), spec(init, next)).expect("write the spec");
             for (workers, coverage, memory) in
                 [(1, false, None), (3, false, None), (1, true, None), (2, false, Some(0)), (1, true, Some(0))]
             {
@@ -1374,7 +1381,9 @@ mod tests {
                     let said = report.fault.as_ref().map_or("", |f| &f.msg);
                     let what = format!("{init}, {workers} workers, {coverage}, {memory:?}, {numbers}: {said}");
                     assert_eq!((report.is_whole, said.is_empty()), (ends, ends), "{what}");
-                    assert!(ends && report.distinct == 10_000 || said.contains("tlala has 5,000 numbers"), "{what}");
+                    assert!(ends && report.distinct == all || said.contains("tlala has 5,000 numbers"), "{what}");
+                    let most = 5000 + small(workers * (FULL + 200));
+                    assert!(ends || report.distinct <= most, "{what}: {} states", report.distinct);
                     assert!(report.wrong.is_none() && report.trace.is_empty(), "{what}");
                 }
             }
