@@ -1745,6 +1745,15 @@ pub(crate) fn is_in_order(p: &Program) -> bool {
     reach.progress()
 }
 
+/// Whether an action may give other states when it is done again: it picks something at random, or asks for the time or for
+/// what `TLCGet` has.
+pub(crate) fn varies(p: &Program, a: ActId) -> bool {
+    let mut reach = Reach::new(p);
+    reach.act(a);
+    let other = |lib| matches!(lib, Lib::RandomElement | Lib::RandomPick | Lib::JavaTime | Lib::TlcGet);
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(lib) if other(lib)))
+}
+
 /// Whether actions do the same each time they are done in one state.
 fn steady(p: &Program, acts: &[ActId]) -> bool {
     let mut reach = Reach::new(p);

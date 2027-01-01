@@ -23,25 +23,32 @@ const CHUNK: usize = 1 << 14;
 pub(crate) const ROWS: usize = 1 << 16;
 /// Enough for every `u32`.
 const ROW_CHUNKS: usize = 1 << 16;
-/// Enough for every number a [`crate::value::Val`] can hold.
-const CHUNKS: usize = (1 << 17) - 1;
+/// How many numbers there are for [`Items`]: all that a [`crate::value::Val`] can hold, but for the last chunk.
+const ITEMS: u32 = (1 << 31) - (1 << 14);
+const CHUNKS: usize = ITEMS as usize / CHUNK;
 
 /// Items by number. One that is there never moves, so reading takes no lock.
 pub(crate) struct Items<T> {
     chunks: Vec<OnceLock<Box<[OnceLock<T>]>>>,
     len: AtomicU32,
+    /// How many numbers may be given out: [`ITEMS`], or fewer in a test.
+    pub(crate) most: u32,
 }
 
 impl<T> Items<T> {
     pub(crate) fn new() -> Self {
-        Self { chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0) }
+        Self { chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(), len: AtomicU32::new(0), most: ITEMS }
     }
 
-    pub(crate) fn push(&self, item: T) -> u32 {
+    /// The number that the item gets, unless all are given out.
+    pub(crate) fn push(&self, item: T) -> Option<u32> {
         let n = self.len.fetch_add(1, Ordering::Relaxed);
+        if n >= self.most {
+            return None;
+        }
         let chunk = self.chunks[n as usize / CHUNK].get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
         _ = chunk[n as usize % CHUNK].set(item);
-        n
+        Some(n)
     }
 
     pub(crate) fn len(&self) -> u32 {
@@ -281,7 +288,7 @@ mod tests {
         let (items, index) = (Items::new(), Index::new());
         let add = |n: u32| match index.find_or_add(hash(0, [n]), |i| *items.get(i) == n) {
             Ok(i) => i,
-            Err(gap) => gap.fill(items.push(n)),
+            Err(gap) => gap.fill(items.push(n).expect("a number for it")),
         };
         let all: Vec<Vec<u32>> = std::thread::scope(|s| {
             let threads: Vec<_> = (0..4).map(|_| s.spawn(|| (0..40_000).map(add).collect())).collect();
@@ -292,6 +299,15 @@ mod tests {
         numbers.sort_unstable();
         assert_eq!(numbers, (0..40_000).collect::<Vec<_>>());
         assert!((0..40_000).all(|n| *items.get(all[0][n as usize]) == n));
+    }
+
+    /// Once all numbers are given out an item gets none, and those before it stay.
+    #[test]
+    fn an_item_past_the_last_number_gets_none() {
+        let mut items = Items::new();
+        items.most = 3;
+        assert_eq!([7, 8, 9, 10, 11].map(|n| items.push(n)), [Some(0), Some(1), Some(2), None, None]);
+        assert_eq!([0, 1, 2].map(|n| *items.get(n)), [7, 8, 9]);
     }
 
     /// Items of one hash are told apart by what they are.

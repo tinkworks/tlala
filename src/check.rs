@@ -319,8 +319,9 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
     let mut looked = Looked::default();
     let goes_on = saved.is_some();
     s.failed = s.files(saved, &mut had, &mut looked).err();
-    // With little memory the initial states aren't put aside before they are checked.
-    let mut aside = (in_order.is_none() && s.store.as_ref().is_some_and(|s| s.memory.is_some())).then(worker);
+    // With little memory the initial states aren't put aside before they are checked, unless they would be others the second time.
+    let is_twice = in_order.is_none() && s.store.as_ref().is_some_and(|s| s.memory.is_some()) && !recall::varies(p, p.init.id);
+    let mut aside = is_twice.then(worker);
     let first = &mut workers[0];
     if s.failed.is_some() {
     } else if let Err(stop) = live::can_fail(p, first)
@@ -614,7 +615,10 @@ impl Search<'_> {
             self.generated.fetch_add(made, Ordering::Relaxed);
             for state in &all {
                 self.first(w, state)?;
-                if !self.has_numbers() {
+                if self.states.is_full() {
+                    self.failed = self.states.spill().err();
+                }
+                if self.failed.is_some() || !self.has_numbers() {
                     break;
                 }
             }
@@ -635,7 +639,11 @@ impl Search<'_> {
             }
             Ok(wrong.is_some() || self.failed.is_some() || !self.has_numbers())
         };
-        p.initial(w, p.init, &mut found).map_err(Err)?;
+        // What `Init` prints was printed the first time.
+        w.quiet = !is_in_order;
+        let done = p.initial(w, p.init, &mut found);
+        w.quiet = false;
+        done.map_err(Err)?;
         let Some((stop, state)) = wrong else { return Ok(()) };
         w.state = state;
         Err(stop)
