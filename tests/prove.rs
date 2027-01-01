@@ -130,6 +130,14 @@ fn what_lake_gets_and_builds_is_told_while_it_does() {
     write(&d, "p/A.lean", "");
     write(&d, "p/.lake/packages/mathlib/Mathlib.lean", "");
     write(&d, "p/.lake/packages/batteries/Batteries/Logic.lean", "");
+    write(&d, "p/.lake/packages/doc-gen4/DocGen4/Load.lean", "");
+    write(&d, "p/.lake/packages/foo/Foo/Basic.lean", "");
+    // As Lake writes it: `foo` is a package of the project's that Mathlib doesn't need.
+    let manifest = r#"{"version": "1.1.0", "packagesDir": ".lake/packages", "packages":
+ [{"url": "https://github.com/leanprover-community/batteries", "type": "git", "subDir": null, "name": "batteries"},
+  {"url": "https://github.com/leanprover/doc-gen4", "type": "git", "subDir": null, "name": "«doc-gen4»"}],
+ "name": "mathlib"}"#;
+    write(&d, "p/.lake/packages/mathlib/lake-manifest.json", manifest);
     // At each step Lake goes on only when the test has read what was told of the one before.
     let wait = |step: &str| {
         let file = d.join(step);
@@ -138,7 +146,7 @@ fn what_lake_gets_and_builds_is_told_while_it_does() {
     let lake = format!(
         r#"case "$1" in
   env) echo 'info: mathlib: checking out revision' >&2; {}; echo LEAN_PATH=/of/lake
-    echo LEAN_SRC_PATH=.:.lake/packages/batteries:.lake/packages/mathlib ;;
+    echo LEAN_SRC_PATH=.:.lake/packages/batteries:.lake/packages/doc-gen4:.lake/packages/foo:.lake/packages/mathlib ;;
   setup-file) [ "$3" = -v ] || exit 1
     echo '✔ [1/9] Ran p:extraDep' >&2; echo 'ℹ [2/9] Built Batteries.Logic (1s)' >&2; {}; echo '{{}}' ;;
 esac"#,
@@ -171,12 +179,15 @@ esac"#,
     assert_eq!((out.status.code(), rest.as_str()), (Some(0), ""));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "p/A.lean: 1 theorem proved, resting on propext\n");
 
-    // Mathlib is there, but what is built is the project's own.
+    // Mathlib is there: the advice is only for what comes with it.
     write(&d, "p/Own.lean", "");
-    stand_in(&d, "lake", &lake.replace("Batteries.Logic", "Own"));
-    let (code, said) = with_stand_ins(&d, &["p/A.lean"]);
-    assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("Lake is building what it imports: Own [2/9]") && !said.contains("cache get"), "{said}");
+    for (module, comes) in [("Own", false), ("Foo.Basic", false), ("DocGen4.Load", true), ("Mathlib.Logic", true)] {
+        stand_in(&d, "lake", &lake.replace("Batteries.Logic", module));
+        let (code, said) = with_stand_ins(&d, &["p/A.lean"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains(&format!("Lake is building what it imports: {module} [2/9]")), "{said}");
+        assert_eq!(said.contains("cache get"), comes, "{said}");
+    }
 }
 
 /// Notes the arguments, all but the first directory of the search path, and the files below that one.

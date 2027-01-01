@@ -496,15 +496,21 @@ impl<'a> Lean<'a> {
         Ok((ok, answer + &less_verbose(&log)))
     }
 
-    /// Whether `lake exe cache get` gets this module compiled: Mathlib's own, and those of the packages that Lake keeps beside
-    /// it, which are mostly what Mathlib needs.
+    /// Whether `lake exe cache get` gets this module compiled: Mathlib's own, and those of the packages that Mathlib's manifest
+    /// names. Lake keeps these beside Mathlib, or below it in Mathlib's own project.
     fn comes_with_mathlib(&self, module: &str) -> bool {
-        let Some(packages) = self.sources.iter().find(|s| s.join("Mathlib.lean").is_file()).and_then(|s| s.parent()) else {
+        let Some(mathlib) = self.sources.iter().find(|s| s.join("Mathlib.lean").is_file()) else {
             return false;
         };
+        if module.split('.').next() == Some("Mathlib") {
+            return true;
+        }
+        let manifest = std::fs::read_to_string(mathlib.join("lake-manifest.json")).unwrap_or_default();
+        let places: Vec<PathBuf> = mathlib.parent().map(Path::to_owned).into_iter().chain([mathlib.join(".lake/packages")]).collect();
+        let needed: Vec<PathBuf> = names(&manifest).flat_map(|name| places.iter().map(move |p| p.join(name))).collect();
         let source = PathBuf::from(module.replace('.', "/")).with_extension("lean");
-        let mut beside = self.sources.iter().filter(|s| s.starts_with(packages) && !self.dir.starts_with(s));
-        module.split('.').next() == Some("Mathlib") || beside.any(|s| s.join(&source).is_file())
+        let mut theirs = self.sources.iter().filter(|s| needed.iter().any(|n| s.starts_with(n)) && !self.dir.starts_with(s));
+        theirs.any(|s| s.join(&source).is_file())
     }
 
     /// Runs one of Lean's programs where it finds the modules in `path`.
@@ -660,6 +666,14 @@ fn put(parts: &[(String, PathBuf)], to: &Path, how: Put) -> Result<(), Failure> 
 
 fn search_path(dirs: impl IntoIterator<Item = PathBuf>) -> Result<OsString, Failure> {
     std::env::join_paths(dirs).map_err(|e| Failure::Tool(format!("LEAN_PATH: {e}")))
+}
+
+/// The names in a `lake-manifest.json`, as directories have them: of each package, and of the one whose manifest it is.
+fn names(manifest: &str) -> impl Iterator<Item = &str> {
+    // Lean writes a name like `doc-gen4` in `«»`.
+    let after = manifest.split("\"name\"").skip(1);
+    let names = after.filter_map(|rest| rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?.split('"').next());
+    names.map(|n| n.trim_matches(['«', '»'])).filter(|n| !n.is_empty())
 }
 
 /// What was told of a build by Lake.
