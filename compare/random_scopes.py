@@ -51,7 +51,7 @@ class Spec:
             "Fun[i \\in {1}] == n",
             "InLet == LET y == Top IN y",
             "Ap(F(_)) == <<F(0), n>>",
-            module("Deep", ["P == n", "R == P"]).rstrip(),
+            module("Deep", ["P == n", "R == P", "A(a) == <<a, P>>"]).rstrip(),
             "Dp == INSTANCE Deep",
         ]
         self.files["Lib"] = module("Lib", body)
@@ -62,7 +62,7 @@ class Spec:
         self.files["Args"] = module("Args", [f"{kind} k", "Q(p) == INSTANCE Lib WITH n <- <<p, k>>", "Q1 == Q(6)!Top", "Q2(a) == Q(a)!Top"])
         self.files["Both"] = module("Both", ["EXTENDS Named", "INSTANCE Lib WITH n <- k", "B1 == <<Deep, Top>>"])
         # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
-        plain = ["CONSTANT w", module("Within", ["P == w", "R == P"]).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
+        plain = ["CONSTANT w", module("Within", ["P == w", "R == P", "A(a) == <<a, P>>"]).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
         self.files["Plain"] = module("Plain", plain)
         # Extends it: the spec may extend it through this, which TLC works out first.
         self.files["Above"] = module("Above", ["EXTENDS Plain"])
@@ -94,8 +94,8 @@ class Spec:
         elif "<<" in value or "H(" in value:
             shape = shape if of == "Lib" else "named"
         inside = {
-            "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Dp!P", "Dp!R"],
-            "Plain": ["Wi!P", "Wi!R", "Wd", "Seven"],
+            "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Dp!P", "Dp!R", "Dp!A(1)"],
+            "Plain": ["Wi!P", "Wi!R", "Wi!A(1)", "Wd", "Seven"],
             "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wd"],
             "More": ["Top", "Further", "Via(8)"],
             "Un": ["Zm", "Un1", "Un2(8)", "Top", "Via(8)"],

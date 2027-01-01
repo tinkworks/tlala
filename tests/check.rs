@@ -1360,19 +1360,34 @@ fn a_constant_that_tlc_keeps_is_refused_through_an_instance_with_arguments_too()
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
-/// A difference that README names. TLC has 1 for `I!R(0)` here, the spec's value, and 5 for `I!Q` beside it.
+/// TLC has 1, the spec's value, for what has arguments or reads a variable here, though the instance says 5: it has
+/// worked `P` out before the first state. What is worked out then itself has 5, as tlala has.
 #[test]
-fn a_definition_with_arguments_in_a_nested_module_reads_what_the_instance_says() {
+fn what_reads_a_nested_definition_that_tlc_has_worked_out_is_refused() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-nested-arguments");
     std::fs::create_dir_all(&dir).expect("make the test directory");
-    let lib = "---- MODULE A ----\nCONSTANT c\n---- MODULE N ----\nP == c\nQ == P\nR(a) == P\n====\nI == INSTANCE N\n====\n";
+    let lib = "---- MODULE A ----\nCONSTANT c\nVARIABLE x\n---- MODULE N ----\nP == c\nQ == P\nR(a) == P\nV == <<P, x>>\n====\nI == INSTANCE N\nD == I!Q\n====\n";
     std::fs::write(dir.join("A.tla"), lib).expect("write a module");
-    let spec = "---- MODULE T ----\nEXTENDS A\nVARIABLE x\nZ == INSTANCE A WITH c <- 5\nInit == x = 2\nNext == UNCHANGED x\n\
-        Inv == <<Z!I!Q, Z!I!R(0), x>> = <<5, 5, 2>>\n====\n";
-    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
     std::fs::write(dir.join("T.cfg"), "CONSTANT c = 1\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
-    let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
-    assert!(out.status.success(), "{}", text(&out));
+    let z = "Z == INSTANCE A WITH c <- 5";
+    for (units, inv, code) in [
+        (z.to_string(), "<<Z!I!R(0), x>> = <<5, 2>>", 5),
+        (z.to_string(), "Z!I!V = <<5, 2>>", 5),
+        (z.to_string(), "<<Z!D, x>> = <<5, 2>>", 5),
+        (format!("{z}\nF(a) == Z!I!R(a)"), "<<F(0), x>> = <<5, 2>>", 5),
+        (format!("{z}\nG == <<Z!I!R(0), x>>"), "G = <<5, 2>>", 5),
+        ("Y(p) == INSTANCE A WITH c <- p".to_string(), "<<Y(5)!I!Q, x>> = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 IN <<L!I!R(0), x>>".to_string(), "H = <<5, 2>>", 5),
+        (z.to_string(), "<<Z!I!Q, x>> = <<5, 2>>", 0),
+        (z.to_string(), "Z!I!R(0) = 5", 0),
+        (z.to_string(), "<<I!R(0), x>> = <<1, 2>>", 0),
+    ] {
+        let spec = format!("---- MODULE T ----\nEXTENDS A\n{units}\nInit == x = 2\nNext == UNCHANGED x\nInv == {inv}\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{units} {inv}: {}", text(&out));
+        assert_eq!(text(&out).contains("of a nested module, is read by"), code == 5, "{units} {inv}: {}", text(&out));
+    }
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 

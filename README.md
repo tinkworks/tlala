@@ -155,14 +155,14 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
 - A module that is nested in one that is itself nested in an extended file's is found with an `EXTENDS` of the one around it. TLC finds it
   only if there is a file of its name too, and then doesn't use that file.
-- A module nested in one with constants, without any of its own: `P` there reads one of those, and `R(a)` or a definition
-  that reads a variable reads `P`. In an instance with something else for the constant, TLC can have the spec's value for
-  `P` there, as it has worked `P` out before the first state. tlala has the instance's.
 
 Refused by name, as TLC's answer there isn't what the spec says:
 
 - `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
   the value it has in the spec. Only using such a `C` is refused.
+- A module nested in one with constants, without any of its own: `P` there reads one of those, and `R(a)` or a definition
+  that reads a variable reads `P`, in an instance with something else for the constant (or the same value written another
+  way). TLC has the spec's value for `P` there, as it has worked `P` out before the first state.
 - A definition that the config puts in place of another, used in an instance that has something else for what it reads.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
