@@ -431,29 +431,51 @@ fn help(advice: Option<String>) {
 }
 
 /// Says so if a module has a `PlusCal` algorithm and not its translation, which is all of it that is checked.
-fn translated(source: &modules::Source) {
-    let shown = source.path.display();
-    let anew = format!("`tlala translate {shown}`");
-    match pluscal::kept(&source.tree) {
-        pluscal::Kept::NoAlgorithm | pluscal::Kept::Translation | pluscal::Kept::Unknown(pluscal::Fail::NoAlgorithm) => {}
-        pluscal::Kept::Nothing(line) => {
-            let what = "warning: the PlusCal algorithm isn't translated, and is read as a comment";
-            if pluscal::has_room(&source.tree) {
-                eprintln!("{shown}:{line}: {what}, so what it declares and defines isn't there: {anew} first");
-            } else {
-                eprintln!("{shown}:{line}: {what}: only what is written outside it is checked");
+fn translated(sources: &mut [modules::Source], by_name: &std::collections::HashMap<String, usize>) {
+    // Those that are to be translated, as they are without it.
+    let mut before = Vec::new();
+    for at in 0..sources.len() {
+        if sources[at].own {
+            continue;
+        }
+        let shown = sources[at].path.display().to_string();
+        let anew = format!("`tlala translate {shown}`");
+        match pluscal::kept(&sources[at].tree) {
+            pluscal::Kept::NoAlgorithm | pluscal::Kept::Translation | pluscal::Kept::Unknown(pluscal::Fail::NoAlgorithm) => {}
+            pluscal::Kept::Nothing(line) => {
+                let what = "warning: the PlusCal algorithm isn't translated, and is read as a comment";
+                // Not where the spec has a name of the translation's, as one that is written by hand beside an algorithm that
+                // explains it (#291).
+                let has_room = pluscal::with_translation(&sources[at].tree).is_some_and(|new| {
+                    let old = std::mem::replace(&mut sources[at].tree, new);
+                    let fits = names::check(sources, by_name).is_ok();
+                    if fits {
+                        before.push((at, old));
+                    } else {
+                        sources[at].tree = old;
+                    }
+                    fits
+                });
+                if has_room {
+                    eprintln!("{shown}:{line}: {what}, so what it declares and defines isn't there: {anew} first");
+                } else {
+                    eprintln!("{shown}:{line}: {what}: only what is written outside it is checked");
+                }
+            }
+            pluscal::Kept::Other(line) => {
+                eprintln!(
+                    "{shown}:{line}: warning: this isn't the translation of the PlusCal algorithm, which may have changed since: {anew} writes it"
+                );
+            }
+            pluscal::Kept::Unknown(pluscal::Fail::Wrong(line, col, msg) | pluscal::Fail::Unsupported(line, col, msg)) => {
+                eprintln!(
+                    "{shown}:{line}:{col}: warning: tlala can't translate the PlusCal algorithm to see if this is its translation: {msg}"
+                );
             }
         }
-        pluscal::Kept::Other(line) => {
-            eprintln!(
-                "{shown}:{line}: warning: this isn't the translation of the PlusCal algorithm, which may have changed since: {anew} writes it"
-            );
-        }
-        pluscal::Kept::Unknown(pluscal::Fail::Wrong(line, col, msg) | pluscal::Fail::Unsupported(line, col, msg)) => {
-            eprintln!(
-                "{shown}:{line}:{col}: warning: tlala can't translate the PlusCal algorithm to see if this is its translation: {msg}"
-            );
-        }
+    }
+    for (at, tree) in before {
+        sources[at].tree = tree;
     }
 }
 
@@ -590,7 +612,7 @@ impl Loaded {
             SYNTAX
         })?;
         set(&mut config);
-        let (sources, by_name) = modules::load(spec, module_name(spec).as_deref(), library).map_err(|e| match e {
+        let (mut sources, by_name) = modules::load(spec, module_name(spec).as_deref(), library).map_err(|e| match e {
             modules::LoadError::Unreadable(path, e) => {
                 eprintln!("{}: {e}", path.display());
                 UNREADABLE
@@ -605,9 +627,7 @@ impl Loaded {
                 UNSUPPORTED
             }
         })?;
-        for s in sources.iter().filter(|s| !s.own) {
-            translated(s);
-        }
+        translated(&mut sources, &by_name);
         let misnamed = |w: &names::Wrong| {
             let s = &sources[w.source];
             let (line, col) = s.tree.place(w.at);

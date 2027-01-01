@@ -465,29 +465,6 @@ impl Tree {
         names.map(|&v| self.text(v))
     }
 
-    /// Whether a parameter, a bound name or a definition in a `LET` has the name of a variable, a constant or a definition of the
-    /// module that comes before it.
-    pub(crate) fn binds_declared(&self) -> bool {
-        let word = |name: Name| if let Name::Word(span) = name { Some(span) } else { None };
-        let declared = self.module().units.iter().flat_map(|u| match u {
-            Unit::Variables(all) => all.clone(),
-            Unit::Constants(all) => all.iter().filter_map(|d| word(d.name)).collect(),
-            Unit::Def(d) => word(self[*d].name).into_iter().collect(),
-            _ => Vec::new(),
-        });
-        let mut first = std::collections::HashMap::new();
-        for span in declared {
-            first.entry(self.text(span)).or_insert(span.from);
-        }
-        let defs = self.defs.iter().flat_map(|d| d.params.iter().map(|p| p.name).chain([d.name])).filter_map(word);
-        let bound = self.bounds.iter().flat_map(|b| self.list(b.vars)).flat_map(|v| match self[v] {
-            Expr::Name(span) => vec![span],
-            Expr::Tuple(all) => self.list(all).filter_map(|v| if let Expr::Name(span) = self[v] { Some(span) } else { None }).collect(),
-            _ => Vec::new(),
-        });
-        defs.chain(bound).any(|span| first.get(self.text(span)).is_some_and(|&at| at < span.from))
-    }
-
     pub(crate) fn constants(&self) -> impl Iterator<Item = &Decl> {
         self.module().units.iter().flat_map(|u| if let Unit::Constants(c) = u { c.as_slice() } else { &[] })
     }
