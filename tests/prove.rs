@@ -101,6 +101,29 @@ fn a_file_of_a_lake_project_goes_through_lake() {
 }
 
 #[test]
+fn outside_a_lake_project_a_missing_import_says_what_to_do() {
+    let d = dir("sibling");
+    let missing = r#"--run*) : > "$5"; echo "$3:1:0: error: unknown module prefix 'Dep'"; exit 1 ;;"#;
+    stand_in(&d, "lean", &LEAN.replace("--run*) ", &format!("{missing}\n  --never) ")));
+    stand_in(&d, "leanchecker", "exit 0");
+    stand_in(&d, "lake", r#"case "$1" in setup-file) echo '{}' ;; env) echo LEAN_PATH=/of/lake ;; esac"#);
+    write(&d, "A.lean", "import Dep\n");
+    let (code, said) = with_stand_ins(&d, &["A.lean"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("unknown module prefix 'Dep'\n\nThe file is in no Lake project"), "{said}");
+    assert!(said.contains("`lakefile.toml`") && said.contains("LEAN_PATH"), "{said}");
+    // In a project the advice would be wrong.
+    write(&d, "p/lakefile.toml", "name = \"p\"\n");
+    write(&d, "p/A.lean", "import Dep\n");
+    let (code, said) = with_stand_ins(&d, &["p/A.lean"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("unknown module prefix") && !said.contains("no Lake project"), "{said}");
+    // `--help` says it before anything fails.
+    let (code, said) = with_stand_ins(&d, &["--help"]);
+    assert!(code == Some(0) && said.contains("LEAN_PATH"), "{said}");
+}
+
+#[test]
 fn what_lake_gets_and_builds_is_told_while_it_does() {
     let d = dir("told").canonicalize().expect("the directory");
     write(&d, "p/lakefile.toml", "name = \"p\"\n");
@@ -418,6 +441,24 @@ fn lean_itself_accepts_and_refuses_what_it_should() {
     }
     let out = prove(&d, &path, &["Axiom.lean", "--allow-axiom", "cheat"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+/// The two ways that README has for a file that imports the one beside it.
+#[test]
+#[ignore = "needs Lean 4"]
+fn lean_itself_finds_the_module_beside_a_file_as_the_readme_says() {
+    let d = dir("beside");
+    write(&d, "proofs/Dep.lean", "theorem one : 1 = 1 := rfl\n");
+    write(&d, "proofs/Main.lean", "import Dep\ntheorem two : 1 = 1 := one\n");
+    check(&d, "", "proofs/Main.lean", 1, "The file is in no Lake project");
+    run(&d.join("proofs"), "lean", &["-o", "Dep.olean", "Dep.lean"]);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    c.args(["prove", "proofs/Main.lean"]).current_dir(&d).env("TMPDIR", d.join("tmp")).env("LEAN_PATH", "proofs");
+    let out = c.output().expect("run tlala");
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(FINE), "{out:?}");
+    std::fs::remove_file(d.join("proofs/Dep.olean")).expect("remove the compiled file");
+    write(&d, "proofs/lakefile.toml", "name = \"proofs\"\n[[lean_lib]]\nname = \"Dep\"\n");
+    check(&d, "", "proofs/Main.lean", 0, FINE);
 }
 
 const FINE: &str = "1 theorem proved";

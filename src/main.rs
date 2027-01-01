@@ -159,7 +159,8 @@ enum Cmd {
     },
     /// Check Lean 4 proofs with the Lean that is installed: no error, no `sorry`, and no axiom but Lean's own.
     Prove {
-        /// `.lean` files. One in a Lake project has what it imports built first.
+        /// `.lean` files. One in a Lake project has what it imports built first. For one outside of any, `LEAN_PATH` names the
+        /// directories that have what it imports, compiled (`lean -o Dep.olean Dep.lean`).
         #[arg(required = true)]
         files: Vec<PathBuf>,
         /// An axiom that the proofs may use too, by its full name.
