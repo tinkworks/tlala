@@ -566,6 +566,8 @@ ScopeKept.cfg	0	pass	1	0
 ScopeLooked.cfg	0	pass	1	0
 ScopeNest.cfg	0	pass	1	0
 ScopePut.cfg	0	pass	1	0
+ScopeThrough.cfg	0	pass	1	0
+ScopeThrough.not.cfg	12	invariant NotSmall1		1
 ScopeTwice.cfg	0	pass	1	0
 ScopeWorked.cfg	0	pass	1	0
 Seen.cfg	0	pass	1	0

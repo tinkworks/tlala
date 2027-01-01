@@ -267,6 +267,7 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         unnamed: HashSet::new(),
         local: HashSet::new(),
         names: HashMap::new(),
+        around: HashMap::new(),
         tree: 0,
         open: false,
         at_sign: Vec::new(),
@@ -308,6 +309,8 @@ struct Checker<'t> {
     local: HashSet<Sym>,
     /// What is in scope, in the tree that is looked at.
     names: Names,
+    /// What was in scope where the nested module that is looked at starts.
+    around: Names,
     tree: usize,
     /// Whether a name that isn't known may be from a module that tlala knows only by name.
     open: bool,
@@ -466,11 +469,11 @@ impl<'t> Checker<'t> {
             let name = tree.text(tree[main].name);
             return self.wrong(at, format!("`{name}` and this module extend or instantiate each other in a circle"));
         }
-        let names = std::mem::take(&mut self.names);
+        let (names, around) = (std::mem::take(&mut self.names), std::mem::take(&mut self.around));
         let (tree, open) = (std::mem::replace(&mut self.tree, source), std::mem::take(&mut self.open));
         let floor = self.floor.take();
         let made = self.module(main);
-        (self.names, self.tree, self.open, self.floor) = (names, tree, open, floor);
+        (self.names, self.around, self.tree, self.open, self.floor) = (names, around, tree, open, floor);
         self.busy.remove(&source);
         made
     }
@@ -644,7 +647,7 @@ impl<'t> Checker<'t> {
                     let first = self.first(t.name(def.name), &name);
                     if def.local {
                         self.local.insert(s);
-                    } else if first.is_none_or(|f| !self.local.contains(&f)) {
+                    } else if first.is_none_or(|f| !self.local.contains(&f) && self.around.get(&name) != Some(&f)) {
                         given.names.push((name.clone(), s));
                     }
                     if first.is_none() {
@@ -679,16 +682,21 @@ impl<'t> Checker<'t> {
                 if *local {
                     self.local.extend(names.iter().map(|n| n.1));
                 } else {
-                    // What only this module has comes before what has the same name here, but for an instance's own.
-                    let hidden = |n: &str| self.names.get(n).is_some_and(|s| self.local.contains(s));
+                    // What only this module has, or what is around it where it starts, comes before what has the same name
+                    // here, but for an instance's own.
+                    let hidden = |n: &str| {
+                        self.names.get(n).is_some_and(|s| self.local.contains(s))
+                            || self.around.get(n).is_some_and(|&s| !self.is_unnamed(s))
+                    };
                     given.names.extend(names.into_iter().filter(|(n, s)| self.is_unnamed(*s) || !hidden(n)));
                 }
             }
             Unit::Module(inner) => {
-                let names = self.names.clone();
+                let around = std::mem::replace(&mut self.around, self.names.clone());
                 let (open, floor) = (self.open, self.floor.take());
                 let made = self.module(*inner);
-                (self.names, self.open, self.floor) = (names, open, floor);
+                self.names = std::mem::replace(&mut self.around, around);
+                (self.open, self.floor) = (open, floor);
                 made?;
             }
             Unit::Use(facts) => _ = self.used(facts)?,

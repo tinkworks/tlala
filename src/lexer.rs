@@ -632,6 +632,9 @@ pub(crate) struct Tokens<'a> {
     bad: Option<LexError>,
 }
 
+/// What is said of a text without a module.
+pub(crate) const NO_MODULE: &str = "no module: start it with a `---- MODULE Name ----` line and end it with `====`";
+
 impl<'a> Tokens<'a> {
     pub(crate) fn new(source: &'a Source) -> Self {
         let src = source.text.as_str();
@@ -643,8 +646,7 @@ impl<'a> Tokens<'a> {
         } else if toks.lexer.skip_to_module() {
             toks.reach(AHEAD);
         } else {
-            let msg = "no module: start it with a `---- MODULE Name ----` line and end it with `====`".into();
-            toks.end(Some(LexError { at: 0, msg }));
+            toks.end(Some(LexError { at: 0, msg: NO_MODULE.into() }));
         }
         toks
     }

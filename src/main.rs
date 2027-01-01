@@ -1,5 +1,6 @@
 //! Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
+mod all;
 #[expect(dead_code, reason = "proofs are read but not checked")]
 mod ast;
 mod cbor;
@@ -57,12 +58,14 @@ const TOOL: u8 = 6;
 const UNPROVED: u8 = 14;
 /// For `trace`: the run does what the spec doesn't allow.
 const STRAYS: u8 = 15;
-/// For `trace`: a run without a state in it.
+/// For `trace`: a run without a state in it. For `check-all`: a list without a config.
 const EMPTY: u8 = 16;
 /// For `translate`: a module without a `PlusCal` algorithm.
 const NO_ALGORITHM: u8 = 17;
 /// For `check --recover`: the checkpoint is of another check.
 const OTHER_CHECK: u8 = 18;
+/// For `check-all`: a check came to something else than the list says.
+const UNEXPECTED: u8 = 19;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -122,6 +125,23 @@ enum Cmd {
         reports: Reports,
         #[command(flatten)]
         storage: Storage,
+    },
+    /// Check every config of a list, and that each comes to the result that the list says, such as an invariant that is violated.
+    CheckAll {
+        /// The list: on each line a spec, a config and its result, with a tab between them. The files are found from the list's folder.
+        list: PathBuf,
+        /// How many threads to use, as for `check`.
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Don't mind a state without a next one, as for `check`, in all of them.
+        #[arg(long)]
+        no_deadlock: bool,
+        /// A folder with modules that aren't beside the spec, as for `check`.
+        #[arg(long, value_name = "DIR")]
+        library: Vec<PathBuf>,
+        /// Let the specs run programs, as for `check`.
+        #[arg(long)]
+        allow_exec: bool,
     },
     /// Check that runs of a program keep to a spec: the first state is one that `Init` allows, and each next one a step of `Next`.
     Trace {
@@ -316,6 +336,18 @@ fn main() -> ExitCode {
             }
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec, (&reports, &storage))
         }
+        Cmd::CheckAll { list, workers, no_deadlock, library, allow_exec } => {
+            let mut options: Vec<std::ffi::OsString> = Vec::new();
+            options.extend(workers.map(|n| format!("--workers={n}").into()));
+            options.extend(no_deadlock.then(|| "--no-deadlock".into()));
+            options.extend(allow_exec.then(|| "--allow-exec".into()));
+            for folder in library {
+                let mut option = std::ffi::OsString::from("--library=");
+                option.push(folder);
+                options.push(option);
+            }
+            all::check_all(&list, &options)
+        }
         Cmd::Trace { spec, runs, config, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             trace_all(&spec, &config, &runs, &library)
@@ -436,7 +468,7 @@ fn prove_all(files: &[PathBuf], allowed: &[String]) -> u8 {
 /// Checks one file of proofs and prints the answer; returns its exit code, and adds the axioms it rests on to `used`.
 fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTreeSet<String>) -> u8 {
     let shown = file.display();
-    match prove::prove(file, allowed) {
+    match prove::prove(file, allowed, &|doing| eprintln!("{shown}: {doing}")) {
         Ok(p) => {
             let axioms: Vec<&str> = p.axioms.iter().map(String::as_str).collect();
             let axioms = if axioms.is_empty() { "no axiom".to_owned() } else { axioms.join(", ") };
@@ -507,7 +539,7 @@ impl Loaded {
                 UNREADABLE
             }
             modules::LoadError::Wrong(path, e) => {
-                eprintln!("{}:{}:{}: {}", path.display(), e.line, e.col, e.msg);
+                eprintln!("{}", misread(&path, &e));
                 if e.unsupported { UNSUPPORTED } else { SYNTAX }
             }
             modules::LoadError::Missing(name, path) => {
@@ -1021,9 +1053,9 @@ fn checked(p: &program::Program) -> String {
 
 /// Prints the behavior that shows what is wrong:
 /// with `only_changes`, a state after the first without what is as before.
-fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>, only_changes: bool) {
+fn print_trace(trace: &[(Option<String>, check::Shown)], lasso: Option<check::Lasso>, only_changes: bool) {
     for (i, (action, state)) in trace.iter().enumerate() {
-        println!("State {}: <{action}>", i + 1);
+        println!("State {}: <{}>", i + 1, action.as_deref().unwrap_or("Next"));
         let before = i.checked_sub(1).filter(|_| only_changes).map(|before| &trace[before].1);
         for shown in state.iter().filter(|s| before.is_none_or(|b| !b.contains(s))) {
             println!("/\\ {} = {}", shown.0, shown.1);
@@ -1034,6 +1066,14 @@ fn print_trace(trace: &[(String, check::Shown)], lasso: Option<check::Lasso>, on
         Some(check::Lasso::Stays) => println!("State {}: Stuttering\n", trace.len() + 1),
         Some(check::Lasso::Back(at)) => println!("Back to state {}.\n", at + 1),
         None => {}
+    }
+    let lost: Vec<String> = (1..).zip(trace).filter(|(_, (action, _))| action.is_none()).map(|(n, _)| format!("{n}")).collect();
+    if !lost.is_empty() {
+        println!(
+            "Steps that couldn't be worked out once more, to name their actions: to state {}. With a `SYMMETRY`, such a state may not \
+             follow from the one before.\n",
+            lost.join(", ")
+        );
     }
 }
 
@@ -1056,6 +1096,15 @@ fn module_name(file: &Path) -> Option<String> {
     let name = file.file_name()?.to_string_lossy();
     let stem = name.len().checked_sub(".tla".len())?;
     name.get(stem..)?.eq_ignore_ascii_case(".tla").then(|| name[..stem].to_owned())
+}
+
+/// What is said of a spec that doesn't parse. A config in its place is named as one: a `MODULE` line in it wouldn't help.
+fn misread(file: &Path, e: &parser::ParseError) -> String {
+    let shown = file.display();
+    if e.msg == lexer::NO_MODULE && file.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("cfg")) {
+        return format!("{shown}: this is a config, not a spec: give the spec's `.tla` file here, and a config with `--config`");
+    }
+    format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)
 }
 
 /// Parses one file and prints what [`parse_one`] says of it; returns its exit code.
@@ -1084,7 +1133,7 @@ fn parse_one(file: &Path) -> (u8, String) {
             let name = m.text(m.module().name);
             (0, format!("{shown}: module {name}, {constants} constants, {variables} variables, {defs} definitions"))
         }
-        Err(e) => (SYNTAX, format!("{shown}:{}:{}: {}", e.line, e.col, e.msg)),
+        Err(e) => (SYNTAX, misread(file, &e)),
     }
 }
 

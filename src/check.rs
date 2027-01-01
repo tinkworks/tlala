@@ -53,7 +53,7 @@ pub(crate) struct Report {
     /// What stopped the check, if it couldn't be finished.
     pub(crate) fault: Option<Box<Fault>>,
     /// The states up to what is wrong, each with the action that led to it.
-    pub(crate) trace: Vec<(String, Shown)>,
+    pub(crate) trace: Trace,
     /// How the trace goes on, for a temporal property.
     pub(crate) lasso: Option<Lasso>,
     pub(crate) generated: u64,
@@ -123,7 +123,10 @@ impl Options {
 }
 
 /// What a check that goes on says of each thing that is wrong: that, and the behavior that shows it.
-pub(crate) type Tell<'t> = dyn FnMut(&Wrong, &[(String, Shown)]) + Send + 't;
+pub(crate) type Tell<'t> = dyn FnMut(&Wrong, &[(Option<String>, Shown)]) + Send + 't;
+
+/// The states of a behavior, each with the action that led to it: none if the step couldn't be worked out once more.
+pub(crate) type Trace = Vec<(Option<String>, Shown)>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -468,7 +471,7 @@ impl Search<'_> {
     }
 
     /// The behavior up to the state `from`, and `next` after it.
-    fn behavior(&self, w: &mut Worker, from: u32, next: Option<Vec<Val>>) -> Vec<(String, Shown)> {
+    fn behavior(&self, w: &mut Worker, from: u32, next: Option<Vec<Val>>) -> Trace {
         let numbers = if from == NONE { Vec::new() } else { self.states.trace(from) };
         let mut states: Vec<Vec<Val>> = numbers.into_iter().map(|n| self.states.state(n)).collect();
         states.extend(next.filter(|s| !s.contains(&UNSET)));
@@ -1184,7 +1187,8 @@ impl Search<'_> {
                 });
                 w.again = false;
                 // Each step was made before, with what its programs said: an error is of one that comes before the one that is
-                // asked for, or of a program that is given another name of the same.
+                // asked for, or of a program that is given another name of the same. `explain` doesn't find the step then either,
+                // and gives it no action.
                 drop(found);
             }
             out.push(real);
@@ -1205,7 +1209,7 @@ pub(crate) fn broken<'n>(p: &Program, w: &mut Worker, all: &'n [Named]) -> Out<O
 
 /// The states of a behavior as they are shown, each with the action that led to it.
 /// `depths` says how deep each is, counted from 1.
-pub(crate) fn explain(p: &Program, w: &mut Worker, states: &[Vec<Val>], depths: &[u32]) -> Vec<(String, Shown)> {
+pub(crate) fn explain(p: &Program, w: &mut Worker, states: &[Vec<Val>], depths: &[u32]) -> Trace {
     let mut out = Vec::new();
     for (i, state) in states.iter().enumerate() {
         let action = match (i.checked_sub(1), p.next) {
@@ -1213,7 +1217,7 @@ pub(crate) fn explain(p: &Program, w: &mut Worker, states: &[Vec<Val>], depths: 
                 w.level = depths[before];
                 action(p, w, next, states[before].clone(), state)
             }
-            _ => "Initial predicate".to_owned(),
+            _ => Some("Initial predicate".to_owned()),
         };
         let next = states.get(i + 1).unwrap_or(state);
         w.level = small(i) + 1;
@@ -1247,23 +1251,27 @@ fn named(p: &Program, a: ActId) -> Option<&str> {
     }
 }
 
-/// The name and the arguments of the action that leads from one state to another.
-fn action(p: &Program, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -> String {
+/// The name and the arguments of the action that leads from one state to another, or `None` if no such step is found.
+fn action(p: &Program, w: &mut Worker, next: Root, from: Vec<Val>, to: &[Val]) -> Option<String> {
+    // Staying in a state needs no action.
+    let mut said = (from == to).then(|| "Next".to_owned());
     w.state = from;
-    let mut said = "Next".to_owned();
     w.again = true;
     let named = p.steps(w, next, &mut |w| {
         if w.next != to {
             return Ok(false);
         }
-        if let Some(Act::Named(name, args, _)) = p.acts.get(w.named as usize) {
+        said = Some(if let Some(Act::Named(name, args, _)) = p.acts.get(w.named as usize) {
             let args: Vec<String> = p.arguments(w, args).into_iter().map(|(name, v)| format!("{name} = {}", p.values.show(v))).collect();
-            said = if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) };
-        }
+            if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) }
+        } else {
+            "Next".to_owned()
+        });
         Ok(true)
     });
     w.again = false;
-    // The step was found before, with what its programs said, so an error can only come from a way that wasn't it.
+    // The step was found before, with what its programs said. An error is of a way that wasn't it, or of a program that wasn't
+    // given this: with a `SYMMETRY` it was only given the names of the state that stands for this one.
     drop(named);
     said
 }

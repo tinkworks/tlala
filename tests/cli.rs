@@ -67,6 +67,44 @@ fn parse_holds_a_module_to_its_file() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cut.tla:3:1: module `Cut` has no end"), "{out:?}");
 }
 
+/// A config in place of the spec is named as one, and isn't asked for a `MODULE` line (#169). A module may be in a file
+/// with any ending, so one in a `.cfg` is still read.
+#[test]
+fn a_config_given_as_the_spec_is_named_as_one() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-as-spec");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let [lower, upper, other, module] = ["Spec.cfg", "Upper.CFG", "Spec.txt", "Module.cfg"].map(|name| dir.join(name));
+    for file in [&lower, &upper, &other] {
+        std::fs::write(file, "INIT Init\nNEXT Next\n").expect("write a config");
+    }
+    std::fs::write(&module, "---- MODULE Any ----\nx == 1\n====\n").expect("write a module");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).output().expect("run tlala");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for file in [&lower, &upper] {
+        let said =
+            format!("{}: this is a config, not a spec: give the spec's `.tla` file here, and a config with `--config`\n", file.display());
+        for args in [
+            &["check".as_ref(), file.as_os_str()][..],
+            &["trace".as_ref(), file.as_os_str(), "run.ndjson".as_ref()],
+            &["parse".as_ref(), file.as_os_str()],
+        ] {
+            let config: &[&std::ffi::OsStr] = if args[0] == "parse" { &[] } else { &["--config".as_ref(), file.as_os_str()] };
+            assert_eq!(run(&[args, config].concat()), (Some(1), said.clone()), "{args:?}");
+        }
+    }
+    // Without `--config` too: the config is then looked for where the spec is said to be.
+    let (code, err) = run(&["check".as_ref(), lower.as_os_str()]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("this is a config, not a spec"), "{err}");
+
+    let (code, err) = run(&["parse".as_ref(), other.as_os_str()]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("Spec.txt:1:1: no module: "), "{err}");
+    assert_eq!(run(&["parse".as_ref(), module.as_os_str()]), (Some(0), String::new()));
+}
+
 /// A file with a byte order mark, or with bytes that aren't UTF-8 in comments, is read; elsewhere such a
 /// byte is a syntax error at its place, not a file that can't be read (#34).
 #[test]
@@ -323,4 +361,86 @@ fn sany_compare_checks_the_jar_the_gaps_and_the_probes_names() {
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("misnamed probe: sany/corpus/BadValid.tla: SANY says accept"), "{said}");
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// Writes a list and a small spec with its configs to a folder of the test's own, and runs `check-all` on the list.
+fn check_all(test: &str, list: &str, more: &[&str]) -> (Option<i32>, String, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("all-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let spec = "---- MODULE Up ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0 /\\ PrintT(\"Error: Invariant Said is violated.\")\n\
+        Next == x < 3 /\\ x' = x + 1\nLow == x < 2\nSmall == x < 9\nWrong == x = \"a\"\n====\n";
+    let write = |name: &str, holds: &str| std::fs::write(dir.join(name), holds).expect("write a file");
+    write("Up.tla", spec);
+    write("pass.cfg", "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n");
+    write("low.cfg", "INIT Init\nNEXT Next\nINVARIANT Low\n");
+    write("ends.cfg", "INIT Init\nNEXT Next\n");
+    write("fault.cfg", "INIT Init\nNEXT Next\nINVARIANT Wrong\n");
+    write("list.tsv", list);
+    // The files are found from the list's folder, not from this one.
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala"))
+        .arg("check-all")
+        .arg(dir.join("list.tsv"))
+        .args(["--workers", "2"])
+        .args(more)
+        .output()
+        .expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (out.status.code(), said(&out.stdout), said(&out.stderr))
+}
+
+/// Violations that the list expects are no error, and only what isn't as expected is shown in full (#172).
+#[test]
+fn check_all_holds_each_config_to_its_result() {
+    let list =
+        "# spec\tconfig\tresult\nUp.tla\tpass.cfg\tpass\nUp.tla\tlow.cfg\tinvariant Low\tit is too low\n\nUp.tla\tends.cfg\tdeadlock\n";
+    let (code, out, err) = check_all("good", list, &[]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.lines().filter(|l| l.starts_with("ok: ")).count(), 3, "{out}");
+    assert!(out.contains("low.cfg: invariant Low, ") && out.contains("3 of 3 configs") && !out.contains("State 1"), "{out}");
+    assert!(err.lines().count() == 1 && err.contains("fault.cfg: note: "), "{err}");
+}
+
+#[test]
+fn check_all_fails_for_any_other_result() {
+    for (test, config, expected, code, found) in [
+        ("passes", "pass.cfg", "invariant Small", 19, "pass"),
+        ("fails", "low.cfg", "pass", 19, "invariant Low"),
+        ("other", "low.cfg", "invariant Small", 19, "invariant Low"),
+        ("kind", "ends.cfg", "invariant", 19, "deadlock"),
+        ("fault", "fault.cfg", "invariant Wrong", 5, "no answer"),
+        ("gone", "gone.cfg", "pass", 3, "no answer"),
+    ] {
+        let list = format!("Up.tla\t{config}\t{expected}\nUp.tla\tpass.cfg\tpass\n");
+        let (exit, out, err) = check_all(test, &list, &[]);
+        assert_eq!(exit, Some(code), "{test}: {out}{err}");
+        assert!(out.contains(&format!("{config}: {found}")) && out.contains(&format!("list.tsv:1 expects {expected}.")), "{test}: {out}");
+        // The next one is checked all the same.
+        assert!(out.contains("\nok: ") && out.contains("1 of 2 configs"), "{test}: {out}");
+        assert_eq!(out.contains("State 1"), !matches!(test, "passes" | "gone"), "{test}: {out}");
+    }
+}
+
+#[test]
+fn check_all_gives_its_options_to_each_check() {
+    let (code, out, err) = check_all("options", "Up.tla\tends.cfg\tpass\n", &["--no-deadlock"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (code, out, err) = check_all("library", "Up.tla\tends.cfg\tdeadlock\n", &["--library", "no-such-folder"]);
+    assert_eq!(code, Some(3), "{out}{err}");
+}
+
+/// A list that says nothing, or something that isn't a result, is no success, and nothing is checked.
+#[test]
+fn check_all_refuses_a_list_that_is_wrong() {
+    for (test, list, code, says) in [
+        ("empty", "# nothing\n", 16, "list.tsv: there is no config in it"),
+        ("line", "Up.tla\tpass.cfg\tpass\nUp.tla pass.cfg pass\n", 1, "list.tsv:2: expected a spec, a config and a result"),
+        ("result", "Up.tla\tpass.cfg\tfails\n", 1, "found `fails`"),
+    ] {
+        let (exit, out, err) = check_all(test, list, &[]);
+        assert_eq!((exit, out.as_str()), (Some(code), ""), "{test}: {err}");
+        assert!(err.contains(says), "{test}: {err}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check-all", "no-such-list.tsv"]).output().expect("run tlala");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
 }

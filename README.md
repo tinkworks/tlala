@@ -4,6 +4,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
 **Status: it parses, checks, and checks runs.** `tlala check <spec.tla>` checks a spec as its TLC config says.
 `tlala trace <spec.tla> <run.ndjson>...` checks that runs of a program, written down state by state, keep to a spec.
+`tlala check-all <list>` checks every config of a list, those that must fail too.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
 `file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
 
@@ -115,6 +116,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   - What a step writes is written once, where TLC writes it again for the steps of a counterexample. A program isn't run again for those either: what it
     said the last time that it was given the same is used. If that, or a file that a step reads, says something else by then, the step may be shown
     without its action's name, as `<Next>`, and with a `SYMMETRY` its state may be another that is the same but for the names.
+    So it is, whatever the program says, if with a `SYMMETRY` a program is given a model value: it was run only with the names of the state
+    that stands for the others, and the counterexample may have other names. The steps that this happens to are listed after the states.
   - A definition that is a constant and that nothing uses writes nothing, where TLC works it out before the first state.
 - `CausalOrder` of a log puts events that are concurrent by the sums of their clocks and then as the log has them, where TLC goes by a
   hash table. Like its definition it doesn't read `node` and `domain`, so it has an order where TLC fails: for a clock without its own node,
@@ -185,13 +188,40 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 666 small
-configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 1,045 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 669 small
+configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
 check, with random modules and with real specs and proofs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+### Every config of a repository
+
+```bash
+tlala check-all docs/models.tsv
+```
+
+checks each config of a list, one after the other, those that must fail too. A line of the list is a spec, a config and the
+result, with a tab between them, and then whatever else you want to note:
+
+```
+# spec	config	result
+JobLease.tla	JobLease.cfg	pass
+JobLease.tla	JobLease.unfenced.cfg	invariant NoStaleWrite	what the fence is for
+```
+
+- The result is `pass`, `deadlock`, or `assumption`, `postcondition`, `invariant` or `property` with the name of what is
+  violated (an assumption's number). Without a name any of that kind will do. An error that isn't an answer, as in a spec that doesn't parse, can't be expected.
+- The spec and the config are found from the list's folder; a file that a spec reads, and `--library`, from the folder that the command runs in.
+  Empty lines and those that start with `#` are left out.
+- It prints a line for each config, and all that the check said where the result is another.
+- A `.cfg` beside one of the list's that the list doesn't have is named, as it may have been forgotten. That is no error.
+- `--workers`, `--no-deadlock`, `--library` and `--allow-exec` are for all of them, as for `check`.
+
+It exits 0 only if every config came to its result, 19 if one came to another, and else with the code of `check` for the
+one that couldn't be checked (1 to 5, the highest). It is 1 for a line of the list that isn't as above, and then nothing is checked, 3 for a list that can't be read
+and 16 for one without a config.
 
 ### Hidden variables: `\EE`
 
@@ -473,7 +503,8 @@ tlala prove proofs/Main.lean --allow-axiom Mine.assumed    # an axiom you mean t
 
 It runs Lean 4 at the version the project's `lean-toolchain` names: no JVM here either. If that version isn't installed, elan
 gets it. In a Lake project it has Lake build what the file imports first, which writes to `.lake/`. With Mathlib, run
-`lake exe cache get` before, or Lake builds that too.
+`lake exe cache get` before, or Lake builds that too. While Lake gets packages or builds, the error output says so, with a
+module it built every ten seconds or more, and names that command if what it builds comes with Mathlib.
 
 Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tlala prove` exits 0 only if
 
@@ -486,7 +517,8 @@ Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tl
 - there is a theorem in it, and nothing that Lean leaves out of the compiled file: an `example`, which has no name to ask
   what it rests on, or anything after `#exit`. Lean itself says where it comes to one, so one that a macro writes counts,
   and the word in a string or a comment doesn't;
-- no file of these starts with `prelude` and leaves out Lean's `Init`: it could have a `propext` or a `Nat` of its own.
+- no file of these starts with `prelude` and has a `propext` or a `Nat` of its own, or anything else but a theorem with a name that Lean's
+  `Init` has. One that only leaves out `Init`, as a file of Aeneas does, is fine.
 
 | Exit code | |
 |---|---|

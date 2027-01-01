@@ -22,5 +22,5 @@ Init == x = 1
 Next == UNCHANGED x
 Kept == <<J!Got, J!Lower>> = <<<<TRUE, TRUE, TRUE, <<0, TRUE>>>>, <<TRUE, TRUE, TRUE, <<0, TRUE>>>>>>
 Small1 == J!Got[1]
-NotSmall1 == ~J!Got[1]
+NotSmall1 == x # 1 \/ ~J!Got[1]
 ====

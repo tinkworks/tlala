@@ -71,6 +71,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `--checkpoint` and `--recover`. Values are read back with the numbers that they had, so compiling a spec must make the same ones in the same order each time.
   The threads stop between two batches for either (`Search::pause`): nothing else writes these files. What a search keeps from one level to the next must be in `Saved`: a test in
   `src/check.rs` stops each small spec at every checkpoint. `tests/disk.rs` kills a check.
+- `src/all.rs`: `tlala check-all`, a list of configs with their results. It runs `tlala check` for each and reads its answer back from what it
+  prints: a change to `said_of` in `src/main.rs` needs one there, and its unit test fails without.
 - `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
   how TLC takes `Next` apart, and `nest_steps` the order of a step's choices. After a change to either, or to how `Next` is compiled, `tests/checks/simulate.tsv`
   must still hold; a new row there is a config and its first five columns.
