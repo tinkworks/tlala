@@ -495,6 +495,238 @@ fn check_all_refuses_a_list_that_is_wrong() {
     assert_eq!(out.status.code(), Some(3), "{out:?}");
 }
 
+/// A spec for who is new to all this, and what `check` says with `config`, if there is one, and `args`, from the spec's folder.
+fn newcomer(test: &str, spec: &str, config: Option<&str>, args: &[&str]) -> (Option<i32>, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("newcomer-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("Up.tla"), spec).expect("write the spec");
+    if let Some(config) = config {
+        std::fs::write(dir.join("Up.cfg"), config).expect("write the config");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).current_dir(&dir).output().expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout)))
+}
+
+const UP: &str = "---- MODULE Up ----\nEXTENDS Naturals\nCONSTANTS Max, Step, Op(_)\nVARIABLE x\nInit == x = 0\n\
+    Next == x < Max /\\ x' = x + Step\nSpec == Init /\\ [][Next]_x\nTypeOK == x \\in Nat\nId(a) == a\n====\n";
+const GIVEN: &str = "CONSTANTS Max = 3 Step = 1 Op <- Id\n";
+
+/// What an algorithm's translation would define is missing without it, and that is said too (#168), also where the lines
+/// that a translation goes between are there.
+#[test]
+fn an_error_names_the_algorithm_that_is_not_translated() {
+    let algorithm = "---- MODULE Up ----\n(* --algorithm up\nvariables x = 0;\nbegin A: x := 1;\nend algorithm; *)\n";
+    for (test, rest, code, says) in [
+        ("name", "Small == x < 2\n====\n", 1, "`x` isn't defined"),
+        ("spec", "====\n", 5, "names `Spec`"),
+        ("lines", "\\* BEGIN TRANSLATION\n\\* END TRANSLATION\n====\n", 5, "names `Spec`"),
+    ] {
+        let (exit, said) =
+            newcomer(&format!("pluscal-{test}"), &format!("{algorithm}{rest}"), Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+        let warning = said.lines().find(|l| l.contains("warning: ")).unwrap_or_default();
+        assert!(exit == Some(code) && said.contains(says), "{test}: {exit:?} {said}");
+        assert!(warning.starts_with("Up.tla:2: warning: the PlusCal algorithm isn't translated"), "{test}: {said}");
+        assert!(warning.ends_with("`tlala translate Up.tla` first"), "{test}: {said}");
+    }
+}
+
+#[test]
+fn a_deadlock_says_how_to_allow_it() {
+    let config = format!("SPECIFICATION Spec\n{GIVEN}");
+    for args in [&["check", "Up.tla"][..], &["check", "Up.tla", "--simulate", "9"]] {
+        let (exit, said) = newcomer("deadlock", UP, Some(&config), args);
+        assert!(exit == Some(11) && said.contains("`CHECK_DEADLOCK FALSE`") && said.contains("`--no-deadlock`"), "{exit:?} {said}");
+    }
+    let (exit, said) = newcomer("deadlock", UP, Some(&config), &["check", "Up.tla", "--no-deadlock"]);
+    assert!(exit == Some(0) && !said.contains("CHECK_DEADLOCK"), "{exit:?} {said}");
+}
+
+/// The line of `said` that starts so, without that.
+fn line_of<'a>(said: &'a str, starts: &str) -> Option<&'a str> {
+    said.lines().find_map(|l| l.strip_prefix(starts))
+}
+
+/// A wrong command line is still refused. The one that is named in its place is taken, and checks the spec.
+#[test]
+fn the_command_line_that_is_suggested_is_right() {
+    let config = format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{GIVEN}");
+    for (args, code) in [
+        ("Up.tla", 11),
+        ("check Up.tla Up.cfg", 11),
+        ("check -deadlock -config Up.cfg Up.tla", 0),
+        ("check -config=Up.cfg Up.tla -workers 2", 11),
+        ("check -workers auto -nowarning Up.tla", 11),
+        ("check -nowarning -cleanup -gzip -terse -tool -view -debug -modelcheck -deadlock Up.tla", 0),
+        ("check -fp 3 -fpbits 1 -fpmem 0.5 -lncheck final -generateSpecTE nomonolith Up.tla", 11),
+        ("check -generateSpecTE Up.tla -difftrace -continue", 11),
+        ("check -coverage 1 -deadlock Up.tla", 0),
+        ("check -checkpoint 0 -metadir states Up.tla", 11),
+        ("check -checkpoint 5 -metadir states Up.tla", 11),
+        ("check -dump states.txt Up.tla", 11),
+        ("check -dump dot,colorize states.dot Up.tla", 11),
+        ("check -simulate num=5 -depth 9 -seed 3 -workers auto Up.tla", 11),
+        ("check --simulate 5 -workers auto -deadlock Up.tla", 0),
+        ("check -simulate num=5 -seed -4 Up.tla", 11),
+        // TLC adds what these files end with.
+        ("check -deadlock Up", 0),
+        ("check -config Up -deadlock Up", 0),
+    ] {
+        let args: Vec<&str> = args.split(' ').collect();
+        let (exit, said) = newcomer("right-wrong", UP, Some(&config), &args);
+        assert!(exit == Some(2) && !said.contains("No error"), "{args:?}: {exit:?} {said}");
+        let help = line_of(&said, "help: ").unwrap_or_else(|| panic!("{args:?}: {said}"));
+        let found = help.split('`').nth(1).unwrap_or_else(|| panic!("{args:?}: {said}"));
+        // One names the whole line, and one only what is missing in it.
+        let line = match found.strip_prefix("tlala ") {
+            Some(line) => line.to_owned(),
+            None => format!("check Up.tla {found}"),
+        };
+        let line: Vec<&str> = line.split(' ').collect();
+        let (exit, said) = newcomer("right", UP, Some(&config), &line);
+        assert_eq!(exit, Some(code), "{args:?}: {line:?}: {said}");
+    }
+}
+
+/// With `--workers auto` what is said depends on whether there is a simulation, which takes one thread if nothing is said.
+#[test]
+fn what_is_said_of_automatic_workers_is_so() {
+    let config = format!("SPECIFICATION Spec\n{GIVEN}");
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let run = |args: &[&str]| newcomer("auto", UP, Some(&config), args).1;
+    let said = run(&["check", "Up.tla", "--workers", "auto"]);
+    assert!(said.contains("invalid value 'auto'") && said.contains("leave `--workers` out for one thread for each core"), "{said}");
+    assert!(run(&["check", "Up.tla"]).contains(&format!(" with {cores} worker")), "{said}");
+    let said = run(&["check", "Up.tla", "--simulate", "5", "--workers", "auto"]);
+    assert!(said.contains(&format!("help: for one thread for each core here: `--workers {cores}`")) && !said.contains("leave"), "{said}");
+    let said = run(&["check", "Up.tla", "--simulate", "5", "--workers", &cores.to_string()]);
+    assert!(said.contains(&format!(" with {cores} worker")), "{said}");
+}
+
+/// What can't be said for sure gets no whole line, and what neither has is named too.
+#[test]
+fn a_command_line_that_is_not_sure_gets_no_suggestion() {
+    for (args, says) in [
+        ("check --nonsense -deadlock Up.tla", "unexpected argument '--nonsense'"),
+        ("check -nonsense -deadlock Up.tla", "tlala has no option `-nonsense`"),
+        (
+            "check -postCondition M!Op Up.tla",
+            "`-postCondition M!Op` is an option of TLC's: here there is a line `POSTCONDITION` of the config",
+        ),
+        ("check -seed 5 Up.tla", "`--seed SEED`, which goes with `--simulate`"),
+        ("check -simulate Up.tla", "`--simulate N`, which takes how many behaviors"),
+        ("check -checkpoint 5 Up.tla", "`--checkpoint MINUTES`, which goes with a folder for them"),
+        ("check -recover states Up.tla", "what a check of tlala's wrote"),
+        ("check -simulate num=5 -continue Up.tla", "cannot be used with"),
+        ("check -config Up.tla", "`--config FILE`"),
+        ("check -maxSetSize 5 -deadlock Up.tla", "tlala has no option `-maxSetSize`"),
+    ] {
+        let args: Vec<&str> = args.split(' ').collect();
+        let (exit, said) = newcomer("unsure", UP, None, &args);
+        assert!(exit == Some(2) && said.contains(says) && !said.contains("help: "), "{args:?}: {exit:?} {said}");
+        assert!(!said.contains("'Up.tla'"), "{args:?}: {said}");
+    }
+}
+
+/// Each correction of a config that is suggested is made here, and gets past the error; where none is sure, none is said.
+#[test]
+fn what_is_suggested_for_a_config_is_right() {
+    let spec = UP.replace("Id(a)", "MyMax == 1 + 2\nFew == x < 2\nId(a)");
+    let run = |config: &str| newcomer("config", &spec, Some(config), &["check", "Up.tla", "--no-deadlock"]);
+    let begin = "SPECIFICATION Spec\n";
+    let rest = "CONSTANT Step = 1 Op <- Id\n";
+    // What is wrong, what is said of it, and the same lines as that has them.
+    for (wrong, says, right) in [
+        ("CONSTANT Max := 3", "after a `=`, as in `Max = 3`", "CONSTANT Max = 3"),
+        ("CONSTANT Max: 3", "after a `=`, as in `Max = 3`", "CONSTANT Max = 3"),
+        ("CONSTANT: Max = 3", "only a space after `CONSTANT`: leave it out", "CONSTANT Max = 3"),
+        ("CONSTANT Max = 3;", "nothing ends a line of a config: leave it out", "CONSTANT Max = 3"),
+        ("CONSTANT Max = 1+2", "define it in the spec, as in `MyMax == ...`, and write `Max <- MyMax`", "CONSTANT Max <- MyMax"),
+        ("CONSTANT Max = 1..2", "and write `Max <- MyMax`", "CONSTANT Max <- MyMax"),
+        ("CONSTANTS Max = 3, Step = 1", "between two constants: leave it out", "CONSTANTS Max = 3 Step = 1"),
+        ("# all\nCONSTANT Max = 3", "a comment starts with `\\*`", "\\* all\nCONSTANT Max = 3"),
+        ("CONSTANT Max = 3\nINVARAINT TypeOK", "did you mean `INVARIANT`?", "CONSTANT Max = 3\nINVARIANT TypeOK"),
+        ("invariant TypeOK\nCONSTANT Max = 3", "did you mean `INVARIANT`?", "INVARIANT TypeOK\nCONSTANT Max = 3"),
+        ("CONSTANT Max = 3\nINVARIANT: TypeOK", "only a space after `INVARIANT`", "CONSTANT Max = 3\nINVARIANT TypeOK"),
+        ("CONSTANT Max = 3\nCONSTRAINT x < 2", "`CONSTRAINT` takes the name of a definition", "CONSTANT Max = 3\nCONSTRAINT Few"),
+    ] {
+        let (exit, said) = run(&format!("{wrong}\n{begin}{rest}"));
+        assert!(exit == Some(1) && said.contains(says), "{wrong}: {exit:?} {said}");
+        let (exit, said) = run(&format!("{right}\n{begin}{rest}"));
+        assert_eq!(exit, Some(0), "{right}: {said}");
+    }
+    // In a list of names a key that is misspelled is one of them, and known only from the spec.
+    let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN Few\nCONSTANT Max = 3\n{begin}{rest}"));
+    assert!(
+        exit == Some(5) && said.ends_with("line 2 names `CONSTRAIN`, which the spec doesn't define: did you mean `CONSTRAINT`?\n"),
+        "{said}"
+    );
+    let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAINT Few\nCONSTANT Max = 3\n{begin}{rest}"));
+    assert_eq!(exit, Some(0), "{said}");
+    let (_, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN\nCONSTANT Max = 3\n{begin}{rest}"));
+    assert!(said.ends_with("line 2 names `CONSTRAIN`, which the spec doesn't define\n"), "{said}");
+    let (exit, said) = run(&format!("INIT x = 0\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
+    assert!(exit == Some(1) && said.contains("`INIT` takes the name of a definition, and no expression"), "{said}");
+    let (exit, said) = run(&format!("INIT Init\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
+    assert_eq!(exit, Some(0), "{said}");
+
+    // A key that TLC has and tlala refuses is no misspelled one, nor is one that is near to two, or to one that is refused.
+    for (wrong, ends) in [
+        ("TYPE_CONSTRAINT Few", "that tlala reads\n"),
+        ("TYPE TypeOK", "that tlala reads\n"),
+        ("TYPES TypeOK", "that tlala reads\n"),
+        ("SPECIFICATION Spec TypeOK", "that tlala reads\n"),
+        ("CONSTRAINTZ Few", "that tlala reads\n"),
+        ("CONSTANT Max = 1.5", "unexpected `.`\n"),
+        ("CONSTANT Max = 3 // three", "unexpected `/`\n"),
+        ("CONSTANT Max = 'a'", "unexpected `'`\n"),
+    ] {
+        let (exit, said) = run(&format!("{wrong}\n{rest}"));
+        assert!(exit == Some(1) && said.ends_with(ends), "{wrong}: {exit:?} {said}");
+    }
+}
+
+/// The advice to translate is given only where it works: not for a spec that is written by hand beside an algorithm (#291).
+#[test]
+fn an_algorithm_beside_a_spec_by_hand_is_not_to_be_translated() {
+    let algorithm = "---- MODULE Up ----\nEXTENDS Naturals\n(* --algorithm up\nvariables x = 0;\nbegin A: x := 1;\nend algorithm; *)\n";
+    let by_hand = format!("{algorithm}VARIABLE x\nInit == x = 0\nNext == UNCHANGED x\nSpec == Init /\\ [][Next]_x\n====\n");
+    let (exit, said) = newcomer("by-hand", &by_hand, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+    assert!(exit == Some(0) && said.contains("Up.tla:3: warning: the PlusCal algorithm isn't translated"), "{said}");
+    assert!(said.contains("only what is written outside it is checked") && !said.contains("tlala translate"), "{said}");
+
+    // A name of its own may be bound after the translation, in which it is declared, and then it wouldn't be read.
+    for (after, advised) in
+        [("F(x) == x", false), ("F == \\E x \\in {1} : TRUE", false), ("F == LET x == 1 IN x", false), ("F(y) == y", true)]
+    {
+        let spec = format!("{algorithm}{after}\n====\n");
+        let (_, said) = newcomer("bound", &spec, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+        assert_eq!(said.contains("`tlala translate Up.tla` first"), advised, "{after}: {said}");
+        let (_, said) = newcomer("bound", &spec, None, &["translate", "Up.tla"]);
+        assert!(said.contains("translated"), "{after}: {said}");
+    }
+    let spec = algorithm.replace("(* --alg", "F(x) == x\n(* --alg") + "====\n";
+    let (_, said) = newcomer("bound", &spec, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+    assert!(said.contains("`tlala translate Up.tla` first"), "{said}");
+
+    // Where it is given, it is done here, and what was missing is there.
+    for lines in ["", "\\* BEGIN TRANSLATION\n\\* END TRANSLATION\n"] {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-translated");
+        std::fs::create_dir_all(&dir).expect("make the test directory");
+        std::fs::write(dir.join("Up.tla"), format!("{algorithm}{lines}Small == x < 2\n====\n")).expect("write the spec");
+        std::fs::write(dir.join("Up.cfg"), "SPECIFICATION Spec\nINVARIANT Small\n").expect("write the config");
+        let run = |command: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args([command, "Up.tla"]).current_dir(&dir).output().expect("run tlala");
+            (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let (exit, said) = run("check");
+        assert!(exit == Some(1) && said.contains("`tlala translate Up.tla` first"), "{said}");
+        assert_eq!(run("translate").0, Some(0));
+        assert_eq!(run("check"), (Some(0), String::new()));
+        std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    }
+}
+
 /// No thread is no way to check, as in TLC (#290).
 #[test]
 fn zero_workers_are_a_wrong_command_line() {
@@ -503,5 +735,40 @@ fn zero_workers_are_a_wrong_command_line() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
         assert!(err.contains("invalid value '0'") && err.contains("without `--workers` there is one for each core"), "{args:?}: {err}");
+    }
+}
+
+/// What isn't ASCII, as from a document that it is pasted from, is an error as any other (#299).
+#[test]
+fn symbols_that_are_not_ascii_are_errors_and_no_panic() {
+    for c in ['–', '”', '≤'] {
+        for (config, line) in [
+            (format!("SPECIFICATION Spec\n{GIVEN}{c}\n"), 3),
+            (format!("SPECIFICATION Spec {c}\n{GIVEN}"), 1),
+            (format!("SPECIFICATION Spec\nCONSTANT Max = 3 {c} three\n"), 2),
+            (format!("SPECIFICATION Spec\nCONSTANT Max {c} 3\n"), 2),
+            (format!("{c}SPECIFICATION Spec\n"), 1),
+        ] {
+            let (exit, said) = newcomer("symbol", UP, Some(&config), &["check", "Up.tla"]);
+            assert_eq!((exit, said), (Some(1), format!("Up.cfg:{line}: unexpected `{c}`\n")), "{config}");
+        }
+        let (one, glued) = (c.to_string(), format!("{c}deadlock"));
+        let (setting, file) = (format!("-config={c}"), format!("{c}.cfg"));
+        for args in [
+            vec!["check", &one, "Up.tla"],
+            vec!["check", &glued, "Up.tla"],
+            vec!["check", "-deadlock", &glued, "Up.tla"],
+            vec!["check", "-deadlock", &one],
+            vec!["check", "-config", &one, "Up.tla"],
+            vec!["check", &setting, "Up.tla"],
+            vec!["check", "Up.tla", &file],
+            vec!["check", "-workers", &one, "Up.tla"],
+            vec!["check", "-dump", &one, &one, "Up.tla"],
+            vec!["check", "Up.tla", "--workers", &one],
+            vec![&one],
+        ] {
+            let (exit, said) = newcomer("symbol", UP, None, &args);
+            assert!(exit == Some(2) && said.contains("error: "), "{args:?}: {exit:?} {said}");
+        }
     }
 }

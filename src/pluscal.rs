@@ -2573,6 +2573,10 @@ pub(crate) fn kept(tree: &Tree) -> Kept {
     let line = |at: usize| module[..at].matches('\n').count() + 1;
     let from = match earlier(module) {
         Ok(None) => return Kept::Nothing(line(start)),
+        // The lines are there, and nothing is between them.
+        Ok(Some((from, to))) if module[from..to].trim_end().lines().skip(1).filter(|l| !l.trim().is_empty()).count() == 1 => {
+            return Kept::Nothing(line(start));
+        }
         Ok(Some((from, _))) => from,
         Err(from) => return Kept::Unknown(Fail::Wrong(from, 1, NO_END.to_owned())),
     };
@@ -2588,6 +2592,18 @@ pub(crate) fn kept(tree: &Tree) -> Kept {
         Ok(new) if meaning(&new) == meaning(tree) => Kept::Translation,
         _ => Kept::Other(line(from)),
     }
+}
+
+/// Whether the translation of a module's algorithm can be written into it: not where one of its names is there, as in a spec that
+/// is written by hand beside an algorithm that explains it (#291), nor where one is bound after it is declared.
+pub(crate) fn has_room(tree: &Tree) -> bool {
+    let Ok(new) = translate(tree.source()).and_then(|new| crate::parser::parse(new, None).map_err(|_| Fail::NoAlgorithm)) else {
+        return false;
+    };
+    // What is only declared twice, as `defaultInitValue` may be, is still one.
+    let mut seen: std::collections::HashSet<&str> = new.variables().chain(new.constants().map(|c| new.name(c.name))).collect();
+    let once = new.defs().all(|d| seen.insert(new.name(d.name)));
+    once && !new.binds_declared()
 }
 
 /// Where the line starts that ends the module, which may have others in it.
@@ -2907,6 +2923,10 @@ mod tests {
         assert_eq!(of(&by_hand), Kept::Translation);
         assert!(matches!(of(&new.replace("x := 1", "goto M")), Kept::Unknown(Fail::Wrong(3, _, _))));
         assert_eq!(of(&module(ONE_ALGORITHM)), Kept::Nothing(3));
+        for between in ["", "\n  \n"] {
+            let empty = format!("{ONE_ALGORITHM}\n\\* BEGIN TRANSLATION{between}\n\\* END TRANSLATION");
+            assert_eq!(of(&module(&empty)), Kept::Nothing(3), "{empty}");
+        }
         assert_eq!(of("---- MODULE T ----\n====\n"), Kept::NoAlgorithm);
         // Another module's further down, and in a line that isn't a comment.
         assert_eq!(of(&format!("---- MODULE T ----\n====\n---- MODULE U ----\n{ONE}\n====\n")), Kept::NoAlgorithm);
