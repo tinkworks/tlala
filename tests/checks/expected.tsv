@@ -16,6 +16,8 @@ Asked.holds.cfg	0	pass	2	0
 Asked.joined.cfg	13	action property Joined		2
 Asked.not.cfg	13	action property HoldsNot		2
 Asked.notlater.cfg	13	action property HoldsNotLater		2
+Asked.onward.cfg	0	pass	2	0
+Asked.onwardnot.cfg	13	action property PassedOnNot		2
 Asked.step.cfg	12	invariant Zero		2
 Asked.stepeither.cfg	0	pass	3	0
 Asked.stepmixed.cfg	0	pass	2	0

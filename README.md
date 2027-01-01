@@ -190,7 +190,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 678 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 680 small
 configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
@@ -429,7 +429,7 @@ it has once the steps of the state are found, as in TLC. Refused, by name:
 
 - `TLCGet` in any other part of a property, such as `<>(TLCGet("level") > 2)` or `P ~> Q`: TLC asks that of a state once for each step that leads there, at the
   level of the state before, so it has more than one answer.
-- A register, or how much is done, in a property or the fairness together with a `VIEW`: the steps are worked out once more then. So is
+- A register, or how much is done (the duration too), in a property or the fairness together with a `VIEW`: the steps are worked out once more then. So is
   how much is done in `Next`, a constraint or the `VIEW`, with both a `VIEW` and a temporal property.
 - `TLCSet` in a property or the fairness, also in the `A` of `WF_v(A)`: how often TLC does it depends on which steps it compares.
 - `TLCGet("config")` without a field and its other fields, `"spec"`, `"action"`, `"revision"`, `"all"` and `"-D..."`: they are about TLC itself.

@@ -1678,11 +1678,22 @@ pub(crate) fn sets_registers(p: &Program, root: Root) -> bool {
     reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcSet)))
 }
 
-/// Whether working out `root` can read a register, or how much of the check is done.
+/// Whether working out `root` can read a register, or how much of the check is done: not the duration, see [`reads_duration`].
 pub(crate) fn reads_progress(p: &Program, root: Root) -> bool {
     let mut reach = Reach::new(p);
     reach.node(root.id);
     reach.progress()
+}
+
+/// Whether working out `root` can read the duration by its name. [`reads_progress`] has a name that is worked out.
+pub(crate) fn reads_duration(p: &Program, root: Root) -> bool {
+    let mut reach = Reach::new(p);
+    reach.node(root.id);
+    let duration = |n: NodeId| match p.nodes[p.kids(n)[0] as usize].op {
+        Op::Const(name) => p.values.as_str(name) == Some("duration"),
+        _ => false,
+    };
+    reach.nodes.iter().any(|&n| matches!(p.nodes[n as usize].op, Op::Lib(Lib::TlcGet)) && duration(n))
 }
 
 /// Whether working out `root` can use `TLCGet`.

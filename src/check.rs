@@ -685,10 +685,14 @@ impl Search<'_> {
 
     /// Whether the threads should stop between two batches, for [`Search::pause`].
     fn is_time(&self) -> bool {
+        // With or without files: numbers given out past the limit would wrap.
+        if self.states.is_out() {
+            return true;
+        }
         let Some(store) = &self.store else { return false };
         // Once something is wrong there is no checkpoint to stop for.
         let saves = || !self.stop.load(Ordering::Relaxed) && store.checkpoints.as_ref().is_some_and(|c| c.is_due(false));
-        self.states.is_out() || self.states.is_full() || saves()
+        self.states.is_full() || saves()
     }
 
     /// Frees memory if it is full, and makes a checkpoint if one is due, while no thread is at work.
@@ -956,7 +960,9 @@ impl Search<'_> {
                 // Many steps from few states.
                 if batch.steps.len() >= FULL {
                     self.finish(w, &mut memory, &mut batch, &mut steps, &mut generated);
-                    if self.states.is_out() {
+                    // The error is noted here, as the rest of the range is lost: there may be numbers again once the threads give back
+                    // those that they didn't use.
+                    if !self.has_numbers() {
                         break;
                     }
                 }
@@ -1347,19 +1353,22 @@ mod tests {
     }
 
     /// Without a number for the next state the search ends with an error, not with an answer or a panic: in the levels, with
-    /// more threads and in TLC's order, and among the initial states, whether they are put aside or not.
+    /// more threads and in TLC's order, and among the initial states, whether they are put aside or not. It ends within a level
+    /// too: each thread adds at most the batch that it is at.
     #[test]
     fn a_search_without_numbers_left_is_no_answer() {
         let dir = folder("numbers");
-        let spec = |init: &str| {
-            format!(
-                "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == {init}\n\
-                 Next == \\/ x < 99 /\\ x' = x + 1 /\\ y' = y\n        \\/ y < 99 /\\ y' = y + 1 /\\ x' = x\n====\n"
-            )
+        let spec = |init: &str, next: &str| {
+            format!("---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == {init}\nNext == {next}\n====\n")
         };
+        let grid = "\\/ x < 99 /\\ x' = x + 1 /\\ y' = y\n        \\/ y < 99 /\\ y' = y + 1 /\\ x' = x";
+        // All but the initial states are in one level.
+        let wide = "y = 0 /\\ y' \\in 1..200 /\\ x' = x";
         std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
-        for init in ["x = 0 /\\ y = 0", "x \\in 0..99 /\\ y \\in 0..99"] {
-            std::fs::write(dir.join("T.tla"), spec(init)).expect("write the spec");
+        for (init, next, all) in
+            [("x = 0 /\\ y = 0", grid, 10_000), ("x \\in 0..99 /\\ y \\in 0..99", grid, 10_000), ("x \\in 0..299 /\\ y = 0", wide, 60_300)]
+        {
+            std::fs::write(dir.join("T.tla"), spec(init, next)).expect("write the spec");
             for (workers, coverage, memory) in
                 [(1, false, None), (3, false, None), (1, true, None), (2, false, Some(0)), (1, true, Some(0))]
             {
@@ -1374,11 +1383,35 @@ mod tests {
                     let said = report.fault.as_ref().map_or("", |f| &f.msg);
                     let what = format!("{init}, {workers} workers, {coverage}, {memory:?}, {numbers}: {said}");
                     assert_eq!((report.is_whole, said.is_empty()), (ends, ends), "{what}");
-                    assert!(ends && report.distinct == 10_000 || said.contains("tlala has 5,000 numbers"), "{what}");
+                    assert!(ends && report.distinct == all || said.contains("tlala has 5,000 numbers"), "{what}");
+                    let most = 5000 + small(workers * (FULL + 200));
+                    assert!(ends || report.distinct <= most, "{what}: {} states", report.distinct);
                     assert!(report.wrong.is_none() && report.trace.is_empty(), "{what}");
                 }
             }
         }
+        std::fs::remove_dir_all(dir).expect("remove the test directory");
+    }
+
+    /// A thread has more numbers than it uses and gives the rest back, so that the limit may be reached only until then. What it
+    /// left out of its range at the limit must not be lost: the search ends with the error or has all states.
+    #[test]
+    fn a_range_that_is_broken_off_at_the_limit_is_no_answer() {
+        let dir = folder("broken-off");
+        // A full batch from the first state, and one more state from the second.
+        let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x \\in 0..1 /\\ y = 0\n\
+                    Next == y = 0 /\\ y' \\in 1..(IF x = 0 THEN 5000 ELSE 1) /\\ x' = x\n====\n";
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\n").expect("write the config");
+        let p = load(&dir.join("T.tla"), &dir.join("T.cfg"));
+        let mut ends = Vec::new();
+        for numbers in (4990..5400).step_by(10) {
+            let report = check(&p, &Options { numbers, deadlock: false, ..options(1) }, None, &mut |_, _| {});
+            assert_eq!(report.is_whole, report.fault.is_none(), "{numbers}");
+            assert!(!report.is_whole || report.distinct == 5003, "{numbers}: {} states", report.distinct);
+            ends.push(report.is_whole);
+        }
+        assert!(ends.contains(&false) && ends.contains(&true), "{ends:?}");
         std::fs::remove_dir_all(dir).expect("remove the test directory");
     }
 
