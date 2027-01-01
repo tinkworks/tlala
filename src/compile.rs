@@ -125,6 +125,8 @@ enum Read {
 struct Home {
     /// The module that it is of.
     module: Option<ModuleAt>,
+    /// Whether only that module has it: the `INSTANCE` there that leads to it is `LOCAL`.
+    local: bool,
     /// Whether an unnamed `INSTANCE` on the way copied it.
     copied: bool,
     /// The unnamed `INSTANCE`s on the way that gave it itself, though their module has constants or variables, by that
@@ -2380,6 +2382,16 @@ impl<'t> Compiler<'t> {
         t.module_ids().find(|&m| t[m].units.iter().any(is_it)).map(|m| (tree, m.number().get()))
     }
 
+    /// Whether the `INSTANCE` is a unit that is `LOCAL`, with a name or without.
+    fn is_local(&self, i: InstanceId, tree: usize) -> bool {
+        let t = self.tree(tree);
+        t.module_ids().flat_map(|m| &t[m].units).any(|u| match *u {
+            Unit::Instance { instance, local } => local && instance == i,
+            Unit::Def(d) => t[d].local && matches!(t[t[d].body], Expr::Instance(named) if named == i),
+            _ => false,
+        })
+    }
+
     /// Whether the module of `ctx` is `owner`, or extends it.
     fn is_within(&self, ctx: usize, owner: ModuleAt) -> bool {
         let Some(of) = self.module_of(ctx) else { return false };
@@ -2778,7 +2790,7 @@ impl<'t> Compiler<'t> {
                 todo.extend(inside(d.ctx, reader));
                 continue;
             }
-            let (owner, Home { module: home, passed, .. }) = member.unwrap_or((d.owner, Home::default()));
+            let (owner, Home { module: home, local, passed, .. }) = member.unwrap_or((d.owner, Home::default()));
             if self.reads_what_is_passed(&d, root, &passed)? {
                 return Ok(Some(self.has_the_specs(&d)));
             }
@@ -2801,7 +2813,7 @@ impl<'t> Compiler<'t> {
             }
             // Of a file's own module, one read by its name is the spec's too, and another is worked out with that.
             let of_file = at.1 == self.tree(at.0).main_module().number().get();
-            let there = if by_name { None } else { self.worked_out_with(&d, at)? };
+            let there = if by_name { None } else { self.worked_out_with(&d, at, local)? };
             if of_file && there.is_none() {
                 if !by_name {
                     todo.extend(inside(read, reader));
@@ -2859,8 +2871,9 @@ impl<'t> Compiler<'t> {
         Ok(false)
     }
 
-    /// When TLC works out `I!Op`, which is `d`, before the first state, if that is sure: SANY has it of `home`.
-    fn worked_out_with(&mut self, d: &Global, home: ModuleAt) -> Out<Option<Reader>> {
+    /// When TLC works out `I!Op`, which is `d`, before the first state, if that is sure: SANY has it of `home`,
+    /// and only that module has it if it is `local`.
+    fn worked_out_with(&mut self, d: &Global, home: ModuleAt, local: bool) -> Out<Option<Reader>> {
         // Where an unnamed instance has something else for a constant, TLC has the spec's in what that gives of a nested
         // module (#264).
         let is_copy = self.home_by_name(d).is_some_and(|at| Some(at) == d.owner);
@@ -2878,8 +2891,10 @@ impl<'t> Compiler<'t> {
             Some(home.0)
         };
         // An unnamed `INSTANCE` gives the file's module what a nested one without constants and variables defines: TLC works
-        // that out with the file's own definitions, before it comes to those of the modules nested there (#283).
-        let is_given = |file| self.is_free_nested(home) && self.has_unnamed((file, self.tree(file).main_module().number().get()), home);
+        // that out with the file's own definitions, before it comes to those of the modules nested there (#283). It doesn't
+        // give what is `LOCAL` there.
+        let is_given =
+            |file| !local && self.is_free_nested(home) && self.has_unnamed((file, self.tree(file).main_module().number().get()), home);
         Ok(file.map(|file| Reader { file, nested: nested && !is_given(file) }))
     }
 
@@ -2979,7 +2994,8 @@ impl<'t> Compiler<'t> {
     /// a named one always has definitions of its own, and an unnamed one copies those of a module with constants or
     /// variables, and gives others themselves.
     fn home(&self, part: &Part<'t>) -> Home {
-        let mut home = Home { module: self.written_instance(&part.of), ..Home::default() };
+        let local = matches!(part.of.body, Body::Instance(i) if self.is_local(i, part.of.scope.tree));
+        let mut home = Home { module: self.written_instance(&part.of), local, ..Home::default() };
         let Some(owner) = part.owner else { return home };
         let mut ctx = part.of.scope.ctx;
         while !self.is_within(ctx, owner)
@@ -2988,6 +3004,7 @@ impl<'t> Compiler<'t> {
             let unnamed = self.is_unnamed(*i, around.tree);
             if !unnamed || home.module.is_some_and(|at| self.declares_at(at)) {
                 home.module = self.module_with(*i, around.tree);
+                home.local = self.is_local(*i, around.tree);
                 home.copied |= self.copies(*i, around.tree);
             } else if self.copies(*i, around.tree)
                 && let Some((tree, module)) = self.module(self.tree(around.tree)[*i].module, around.tree)

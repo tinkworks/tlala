@@ -3047,6 +3047,9 @@ fn what_an_unnamed_instance_gives_the_file_is_worked_out_first() {
     let given = format!("{holder}INSTANCE M");
     let extends = |units: &str| format!("EXTENDS A\n{units}");
     let through_two = format!("{}INSTANCE O", module("O", &given));
+    let local = format!("{}INSTANCE M", module("M", "LOCAL J == INSTANCE A WITH c <- 22\nK(a) == <<a, J!I!Q>>"));
+    let copier = module("O", "CONSTANT d\nJ == INSTANCE A WITH c <- d");
+    let local_copy = format!("{copier}{}INSTANCE M", module("M", "LOCAL INSTANCE O WITH d <- 22\nK(a) == <<a, J!I!Q>>"));
     let through_a_copy = format!("{}INSTANCE O WITH c <- 27", module("O", &extends(&given)));
     for (test, b, head, units, show, is_first) in [
         ("given-to-the-spec", String::new(), "A", given.as_str(), "J!I!Q", true),
@@ -3059,6 +3062,9 @@ fn what_an_unnamed_instance_gives_the_file_is_worked_out_first() {
         ("given-later", extends(&holder), "B", "INSTANCE M", "J!I!Q", false),
         // It comes to `N` with `C` before.
         ("given-after-another", extends(&given), "C, B", "", "J!I!Q", false),
+        // The spec isn't given what is `LOCAL` in `M`: TLC comes to that with `M`, after `N`.
+        ("given-but-local", String::new(), "A", &local, "K(3)", false),
+        ("given-but-of-a-local-copy", String::new(), "A", &local_copy, "K(3)", false),
         // `B` is given `P` itself before.
         ("given-after-what-it-reads", extends(&format!("INSTANCE N\n{given}")), "B", "", "J!I!Q", false),
     ] {
