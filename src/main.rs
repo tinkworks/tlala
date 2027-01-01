@@ -1,5 +1,6 @@
 //! Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
+mod all;
 #[expect(dead_code, reason = "proofs are read but not checked")]
 mod ast;
 mod cbor;
@@ -57,12 +58,14 @@ const TOOL: u8 = 6;
 const UNPROVED: u8 = 14;
 /// For `trace`: the run does what the spec doesn't allow.
 const STRAYS: u8 = 15;
-/// For `trace`: a run without a state in it.
+/// For `trace`: a run without a state in it. For `check-all`: a list without a config.
 const EMPTY: u8 = 16;
 /// For `translate`: a module without a `PlusCal` algorithm.
 const NO_ALGORITHM: u8 = 17;
 /// For `check --recover`: the checkpoint is of another check.
 const OTHER_CHECK: u8 = 18;
+/// For `check-all`: a check came to something else than the list says.
+const UNEXPECTED: u8 = 19;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -122,6 +125,23 @@ enum Cmd {
         reports: Reports,
         #[command(flatten)]
         storage: Storage,
+    },
+    /// Check every config of a list, and that each comes to the result that the list says, such as an invariant that is violated.
+    CheckAll {
+        /// The list: on each line a spec, a config and its result, with a tab between them. The files are found from the list's folder.
+        list: PathBuf,
+        /// How many threads to use, as for `check`.
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Don't mind a state without a next one, as for `check`, in all of them.
+        #[arg(long)]
+        no_deadlock: bool,
+        /// A folder with modules that aren't beside the spec, as for `check`.
+        #[arg(long, value_name = "DIR")]
+        library: Vec<PathBuf>,
+        /// Let the specs run programs, as for `check`.
+        #[arg(long)]
+        allow_exec: bool,
     },
     /// Check that runs of a program keep to a spec: the first state is one that `Init` allows, and each next one a step of `Next`.
     Trace {
@@ -315,6 +335,18 @@ fn main() -> ExitCode {
                 return ExitCode::from(simulate_one(&spec, &config, options, &library, allow_exec, reports.difftrace));
             }
             check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec, (&reports, &storage))
+        }
+        Cmd::CheckAll { list, workers, no_deadlock, library, allow_exec } => {
+            let mut options: Vec<std::ffi::OsString> = Vec::new();
+            options.extend(workers.map(|n| format!("--workers={n}").into()));
+            options.extend(no_deadlock.then(|| "--no-deadlock".into()));
+            options.extend(allow_exec.then(|| "--allow-exec".into()));
+            for folder in library {
+                let mut option = std::ffi::OsString::from("--library=");
+                option.push(folder);
+                options.push(option);
+            }
+            all::check_all(&list, &options)
         }
         Cmd::Trace { spec, runs, config, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));

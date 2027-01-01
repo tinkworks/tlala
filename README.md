@@ -4,6 +4,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
 **Status: it parses, checks, and checks runs.** `tlala check <spec.tla>` checks a spec as its TLC config says.
 `tlala trace <spec.tla> <run.ndjson>...` checks that runs of a program, written down state by state, keep to a spec.
+`tlala check-all <list>` checks every config of a list, those that must fail too.
 `tlala parse <spec.tla>...` reads each module and says what it holds, or prints the first error as
 `file:line:col: message`. `tlala prove <file.lean>...` has Lean check proofs, and checks what they rest on.
 
@@ -189,6 +190,33 @@ arguments or a level, and the target specs in `tests/specs`. `compare/small.py` 
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
 check, with random modules and with real specs and proofs that have one token changed. For all of tinkworks'
 specs see [below](#compared-with-the-other-checkers).
+
+### Every config of a repository
+
+```bash
+tlala check-all docs/models.tsv
+```
+
+checks each config of a list, one after the other, those that must fail too. A line of the list is a spec, a config and the
+result, with a tab between them, and then whatever else you want to note:
+
+```
+# spec	config	result
+JobLease.tla	JobLease.cfg	pass
+JobLease.tla	JobLease.unfenced.cfg	invariant NoStaleWrite	what the fence is for
+```
+
+- The result is `pass`, `deadlock`, or `assumption`, `postcondition`, `invariant` or `property` with the name of what is
+  violated (an assumption's number). Without a name any of that kind will do. An error that isn't an answer, as in a spec that doesn't parse, can't be expected.
+- The spec and the config are found from the list's folder; a file that a spec reads, and `--library`, from the folder that the command runs in.
+  Empty lines and those that start with `#` are left out.
+- It prints a line for each config, and all that the check said where the result is another.
+- A `.cfg` beside one of the list's that the list doesn't have is named, as it may have been forgotten. That is no error.
+- `--workers`, `--no-deadlock`, `--library` and `--allow-exec` are for all of them, as for `check`.
+
+It exits 0 only if every config came to its result, 19 if one came to another, and else with the code of `check` for the
+one that couldn't be checked (1 to 5, the highest). It is 1 for a line of the list that isn't as above, and then nothing is checked, 3 for a list that can't be read
+and 16 for one without a config.
 
 ### Hidden variables: `\EE`
 
