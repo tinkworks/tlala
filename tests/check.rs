@@ -1732,6 +1732,26 @@ fn definitions_that_use_each_other_and_read_what_an_instance_changes_are_refused
     }
 }
 
+/// To find what an instance in a `LET` puts for a constant may take a look at what another definition reads. What the `LET` has is
+/// still found after that: `Top` reads `c` through `y`, so TLC, which can't work it out with the spec's `c`, has it with the 5.
+#[test]
+fn what_a_let_has_is_still_found_after_its_instance_puts_in_another_definition() {
+    let con = ("Con", "---- MODULE Con ----\nCONSTANT c\n====\n");
+    let library = ("Lib", "---- MODULE Lib ----\nCONSTANTS k, m\nQ == m\n====\n");
+    // Of a state, and of constant level.
+    for (test, other) in [("state", "x"), ("constant", "c")] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Con, Naturals\nVARIABLE x\nf == {other}\n\
+             Top == LET y == 12 \\div c\n           J == INSTANCE Lib WITH k <- f, m <- y\n       IN J!Q\n\
+             ---- MODULE N ----\nEXTENDS Con\nG == Top\n====\nP(z) == INSTANCE N WITH c <- z\n\
+             Init == x = 0\nNext == UNCHANGED x\nInv == P(5)!G = 2\n====\n"
+        );
+        let config = "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT c = 0\n";
+        let out = check_texts(&format!("let-after-{test}"), &spec, config, &[con, library]);
+        assert_eq!(out.status.code(), Some(0), "{test}: {}", text(&out));
+    }
+}
+
 /// A nested module that can't be seen where it is used is said with its place, also where there is a file of that name: SANY
 /// reads that and then refuses the nested one. Where a file that is extended there has one of that name too, it is that one,
 /// and an `EXTENDS` somewhere else doesn't help.

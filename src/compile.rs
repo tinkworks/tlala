@@ -542,6 +542,8 @@ struct Compiler<'t> {
     made_from: HashMap<usize, usize>,
     /// [`Compiler::around_itself`] of the definitions asked so far.
     around_itself: HashMap<Key, Option<usize>>,
+    /// [`Compiler::is_by_itself`] of the definitions asked so far.
+    by_itself: HashMap<Key, bool>,
     /// The sources of the files in the order that TLC goes through their modules, the spec's last.
     file_order: Vec<usize>,
     /// The `LET`s around what [`Compiler::what_is_read_in`] is at.
@@ -747,6 +749,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         made_of: HashMap::new(),
         made_from: HashMap::new(),
         around_itself: HashMap::new(),
+        by_itself: HashMap::new(),
         declared: HashMap::new(),
         file_order: in_order(sources, by_name).into_iter().filter_map(|name| by_name.get(name).copied()).collect(),
         walk_lets: None,
@@ -2154,11 +2157,25 @@ impl<'t> Compiler<'t> {
         if let Some(&known) = self.around_itself.get(&key(g)) {
             return known;
         }
+        // The walk may fill an instance, whose `WITH` may ask for `g` again: that is then not known to be the same.
+        self.around_itself.insert(key(g), None);
         let found = match self.outside_of(g.ctx) {
-            Ok(Some(from)) if self.reads_the_same(g, from).unwrap_or(false) => Some(from),
+            Ok(Some(from)) if self.is_by_itself(g, from) && self.reads_the_same(g, from).unwrap_or(false) => Some(from),
             _ => None,
         };
         self.around_itself.insert(key(g), found);
+        found
+    }
+
+    /// Whether `g` uses itself in `from`, and all that it reads there can be followed. That is the same for every instance, so
+    /// it is asked once for all of them: most definitions don't, and need no walk for each.
+    fn is_by_itself(&mut self, g: &Global, from: usize) -> bool {
+        let there = Global { ctx: from, ..g.clone() };
+        if let Some(&known) = self.by_itself.get(&key(&there)) {
+            return known;
+        }
+        let found = self.reads_the_same(&there, from).unwrap_or(false);
+        self.by_itself.insert(key(&there), found);
         found
     }
 
@@ -2547,7 +2564,8 @@ impl<'t> Compiler<'t> {
             todo.push(((ctx, tree, body), Some(lets)));
             return Ok((Read::Nothing, false));
         }
-        self.walk_lets.clone_from(&lets);
+        // A walk in another one, where that fills an instance, leaves it the `LET`s that it is in.
+        let before = std::mem::replace(&mut self.walk_lets, lets.clone());
         let name = match t[e] {
             Expr::Name(_) => Some(t.word(e)),
             ref other => symbol(other),
@@ -2562,7 +2580,7 @@ impl<'t> Compiler<'t> {
             Expr::Member(head, _) => self.instance_in_lets(tree, head),
             _ => None,
         };
-        self.walk_lets = None;
+        self.walk_lets.clone_from(&before);
         let read = read?;
         todo.extend(more.into_iter().map(|at| (at, lets.clone())));
         let Some((i, of)) = local else { return Ok((read, false)) };
@@ -2585,7 +2603,7 @@ impl<'t> Compiler<'t> {
         for (d, lets) in unsaid.into_iter().filter_map(|n| self.in_lets(n)) {
             todo.extend(self.tree(lets.tree).inside(d).map(|e| ((ctx, lets.tree, e), Some(lets.clone()))));
         }
-        self.walk_lets = None;
+        self.walk_lets = before;
         Ok((read, true))
     }
 
