@@ -4,7 +4,7 @@
     python3 -I compare/random_scopes.py <tla2tools.jar> <tlala> [<another tlala>] --seed 1 --count 400
 
 Each spec reads a few constants and variables, some of which the config replaces (`<-`), through what an `INSTANCE` (named, unnamed, `LOCAL`, with an argument, of a
-module that instances or extends others) and modules nested one or two deep give, some of it without a value for the spec's constants, and prints what it finds. tlala may
+module that instances or extends others), modules nested one or two deep and definitions that use each other give, some of it without a value for the spec's constants, and prints what it finds. tlala may
 refuse one, but may not find something else than TLC. With another build, say that of `main`, it also says where that
 one has a value right that this one doesn't.
 
@@ -206,6 +206,13 @@ class Spec:
         units, names = self.around("t", known, None)
         top += units
         around = known + names
+        # Two that use each other, and read something at the end or nothing that an instance has something else for.
+        if r.random() < 0.4:
+            ends = [r.choice(["7", "x", "<<a, 7>>", *known]) for _ in range(2)]
+            top.append("RECURSIVE Ra(_, _), Rb(_, _)")
+            top.append(f"Ra(n, a) == IF n = 0 THEN {ends[0]} ELSE Rb(n - 1, a)")
+            top.append(f"Rb(n, a) == IF n = 0 THEN {ends[1]} ELSE Ra(n - 1, a)")
+            around += ["Ra(2, c)", "Rb(3, 4)", "Ra(1, 5)"]
         # Definitions that have no value with the spec's constant, 1, but may have one with what an instance has for it: TLC
         # works those out again where they are used. Only the modules nested in the spec's read them.
         if r.random() < 0.3:
@@ -254,8 +261,12 @@ class Spec:
             mid.append("Got == <<" + ", ".join(got) + ">>")
             top.append(module(f"Mid{m}", mid).rstrip())
             how = r.choice(["c <- 4", "c <- 4", "c <- c + 20", ""])
-            top.append(f"J{m} == INSTANCE Mid{m}" + (f" WITH {how}" if how else ""))
-            mids.append(f"J{m}!Got")
+            if r.random() < 0.3:
+                top.append(f"J{m}(p) == INSTANCE Mid{m} WITH c <- {r.choice(['p', 'p', 'p + c'])}")
+                mids.append(f"J{m}(4)!Got")
+            else:
+                top.append(f"J{m} == INSTANCE Mid{m}" + (f" WITH {how}" if how else ""))
+                mids.append(f"J{m}!Got")
         top += ["Init == x = 2", "Next == UNCHANGED x", "Kept == PrintT(<<\"V\", " + ", ".join(mids) + ", \"E\">>)"]
         self.files["T"] = module("T", top)
         # A constant that the config replaces, as the Toolbox writes a model, is looked up as any other.
