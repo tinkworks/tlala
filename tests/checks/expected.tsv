@@ -8,6 +8,8 @@ Alike.bound.cfg	12	invariant Bound		1
 Alike.cfg	0	pass	16	0
 Alike.names.cfg	0	pass	16	0
 Alike.operator.cfg	12	invariant Operator		1
+AroundAgain.cfg	0	pass	1	0
+AroundAgainExtends.cfg	0	pass	1	0
 AroundBoth.cfg	0	pass	1	0
 AroundCopied.cfg	0	pass	1	0
 AroundDeclared.cfg	0	pass	1	0
@@ -462,6 +464,8 @@ Ranked.chosen.cfg	0	pass	8	0
 Ranked.few.cfg	0	pass	1	0
 Ranked.first.cfg	0	pass	1	0
 Ranked.second.cfg	0	pass	2	0
+RankedAround.first.cfg	0	pass	1	0
+RankedAroundMore.first.cfg	0	pass	3	0
 RankedHere.last.cfg	0	pass	12	0
 RankedHere.marked.cfg	0	pass	24	0
 RankedHere.short.cfg	12	invariant Short		3

@@ -408,6 +408,8 @@ struct Compiler<'t> {
     standard: HashMap<&'t str, usize>,
     /// The names that are there where a nested module starts, by its tree and number.
     before: HashMap<(usize, u32), HashSet<&'t str>>,
+    /// How many of the instances that share a name are there where a nested module starts: others come after them.
+    before_parts: HashMap<(usize, u32), HashMap<&'t str, usize>>,
     /// All the names that are there where a nested module starts: what it can use of what is around it.
     visible: HashMap<(usize, u32), HashSet<&'t str>>,
     /// Of each context, the modules that it is of, is written in and extends, each once.
@@ -611,6 +613,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         constants: HashMap::new(),
         standard: HashMap::new(),
         before: HashMap::new(),
+        before_parts: HashMap::new(),
         visible: HashMap::new(),
         sees: HashMap::new(),
         known: HashMap::new(),
@@ -1411,13 +1414,11 @@ impl<'t> Compiler<'t> {
         let unnamed = |parts: &[Part<'t>]| parts.iter().all(|p| p.unnamed);
         if let Some(old) = self.ctxs[ctx].get(name) {
             match (&old.own, &entry.own) {
-                // What a nested module extends counts before what is around it, and that before what its own unnamed
-                // instances have.
-                (Bind::Instance(a), Bind::Instance(b)) if (unnamed(a) || unnamed(b)) && !(extended && a.iter().any(|p| p.around)) => {
+                // What a nested module extends counts before what is around it, and that before its own instances. Each
+                // gives the names that those before it lack.
+                (Bind::Instance(a), Bind::Instance(b)) if !(extended && a.iter().any(|p| p.around)) => {
                     entry = Entry::instances(self.merged(a, b));
                 }
-                // What a nested module names or extends counts before what is around it, which gives the names that
-                // those lack.
                 (Bind::Instance(a), Bind::Instance(b)) => {
                     let (around, own): (Vec<_>, Vec<_>) = a.iter().cloned().partition(|p| p.around);
                     let own = self.merged(&own.into(), b);
@@ -1732,10 +1733,22 @@ impl<'t> Compiler<'t> {
         // declares a name, or one that reads it, and have other values for them.
         let holder = with.filter(|_| part.is_none()).map(|w| &self.ctxs[w.scope.ctx]);
         let before = self.before.get(&(tree, module.number().get()));
-        let around = self.ctxs[outer].iter().map(|(&n, b)| {
+        let parts = self.before_parts.get(&(tree, module.number().get()));
+        let around = self.ctxs[outer].iter().filter_map(|(&n, b)| {
             let b = holder.and_then(|h| h.get(n)).filter(|had| had.is_same(b)).unwrap_or(b);
             let of = if before.is_some_and(|all| all.contains(n)) { Of::Kept } else { Of::Around };
-            (n, Entry { of, ..b.around() })
+            let mut entry = b.around();
+            // An instance around counts before one here, so one that comes only after this module must not be there.
+            if let (Bind::Instance(all), Some(parts)) = (&entry.own, parts) {
+                let there = parts.get(n).copied().unwrap_or(0).min(all.len());
+                if there == 0 {
+                    return None;
+                }
+                if there < all.len() {
+                    entry = Entry::instances(all[..there].into());
+                }
+            }
+            Some((n, Entry { of, ..entry }))
         });
         let around: Vec<_> = around.collect();
         self.ctxs[ctx].extend(around);
@@ -2038,6 +2051,9 @@ impl<'t> Compiler<'t> {
         let stays = |e: &Entry<'t>| e.of != Of::Around && !matches!(e.own, Bind::Instance(_));
         let there = self.ctxs[ctx].iter().filter(|(_, e)| stays(e)).map(|(&n, _)| n).collect();
         self.before.insert((tree, inner.number().get()), there);
+        let parts = |e: &Entry<'t>| if let Bind::Instance(all) = &e.own { Some(all.len()) } else { None };
+        let parts = self.ctxs[ctx].iter().filter_map(|(&n, e)| Some((n, parts(e)?))).collect();
+        self.before_parts.insert((tree, inner.number().get()), parts);
         // Where this is a nested module too, it has all of what is around it, and can use only what was there before it.
         let had = self.sees.get(&ctx).and_then(|all| all.first()).and_then(|s| self.visible.get(&s.module));
         let there = |(n, e): &(&&str, &Entry<'t>)| !e.of.is_around() || had.is_none_or(|had| had.contains(**n));

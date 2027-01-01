@@ -32,6 +32,8 @@ enum Kind {
     Step,
     /// What `I == INSTANCE M` defines. Those that extend the module have it, and those that instantiate it don't.
     Instance,
+    /// The same of a module around the nested one that is looked at, which may have an instance of this name too.
+    Around,
     /// Declared `RECURSIVE` with this many arguments, and not defined yet.
     Recursive(u32),
     /// Defined with this many, where a `RECURSIVE` declaration of it would be.
@@ -144,7 +146,7 @@ impl<'t> Checker<'t> {
         let mut w = Walk {
             t,
             source,
-            names: around.clone(),
+            names: around.iter().map(|(n, &kind)| (n.clone(), if kind == Kind::Instance { Kind::Around } else { kind })).collect(),
             todo: Vec::new(),
             scopes: Vec::new(),
             barred: Vec::new(),
@@ -350,10 +352,12 @@ struct Walk<'t> {
 }
 
 impl<'t> Walk<'t> {
-    /// Names from another module. One that is there already is only a warning in SANY, and the first one counts.
+    /// Names from another module. One that is there already is only a warning in SANY, and the first one counts. An
+    /// instance that a nested module extends is its own, whatever is around it.
     fn import(&mut self, names: Vec<(&'t str, Kind)>) {
         for (name, kind) in names {
-            if !self.names.contains_key(name) {
+            let old = self.names.get(name);
+            if old.is_none() || (old == Some(&Kind::Around) && kind == Kind::Instance) {
                 self.put(Cow::Borrowed(name), kind);
             }
         }
@@ -422,6 +426,8 @@ impl<'t> Walk<'t> {
         match self.put(name.clone(), kind) {
             None => Ok(()),
             Some(Kind::Recursive(n)) if kind == Kind::Def(n) => Ok(()),
+            // Only a warning in SANY: of two operators with one name in them, the one around counts.
+            Some(Kind::Around) if kind == Kind::Instance => Ok(()),
             Some(Kind::Recursive(n)) => {
                 let what = match kind {
                     Kind::Def(u32::MAX) => "and its last parameter is an operator, which SANY refuses",
@@ -666,9 +672,9 @@ impl<'t> Walk<'t> {
         // `RECURSIVE F(_)` says nothing of which of its parameters are operators, but SANY doesn't take one as the last.
         let arity = if def.params.last().is_some_and(|p| p.arity > 0) { u32::MAX } else { crate::lexer::small(def.params.len()) };
         let kind = match (instance, here) {
-            (true, _) => Kind::Instance,
+            (true, true) => Kind::Instance,
             (false, true) => Kind::Def(arity),
-            (false, false) => Kind::Other,
+            (_, false) => Kind::Other,
         };
         steps.push(Do::Name(name, place(def.name, def.at), kind));
         Ok(())
