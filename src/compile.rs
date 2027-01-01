@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
+mod sure;
+
 /// What a name stands for.
 #[derive(Clone)]
 enum Bind<'t> {
@@ -541,6 +543,12 @@ struct Compiler<'t> {
     carried: HashMap<usize, HashMap<(usize, u32), Bind<'t>>>,
     /// Of each of those, the context that the first of them was made of.
     made_of: HashMap<usize, usize>,
+    /// Of each of those, the context that it was made of.
+    made_from: HashMap<usize, usize>,
+    /// [`Compiler::around_itself`] of the definitions asked so far.
+    around_itself: HashMap<Key, Option<usize>>,
+    /// [`Compiler::is_by_itself`] of the definitions asked so far.
+    by_itself: HashMap<Key, bool>,
     /// The sources of the files in the order that TLC goes through their modules, the spec's last.
     file_order: Vec<usize>,
     /// The `LET`s around what [`Compiler::what_is_read_in`] is at.
@@ -744,6 +752,9 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         overridden: HashMap::new(),
         carried: HashMap::new(),
         made_of: HashMap::new(),
+        made_from: HashMap::new(),
+        around_itself: HashMap::new(),
+        by_itself: HashMap::new(),
         declared: HashMap::new(),
         file_order: in_order(sources, by_name).into_iter().filter_map(|name| by_name.get(name).copied()).collect(),
         walk_lets: None,
@@ -1336,8 +1347,14 @@ impl<'t> Compiler<'t> {
                     None => continue,
                 },
             };
-            match self.within(ctx, name).and_then(|b| self.standing(b)).as_ref() {
+            let bind = self.within(ctx, name);
+            match bind.and_then(|b| self.standing(b)).as_ref() {
                 Some(Bind::Def(g)) => {
+                    // A constant that the config has a definition for: an instance may have something else for it.
+                    let declared = self.ctxs[ctx].get(name).is_some_and(|n| n.site.is_some());
+                    if declared && bind.is_some_and(|b| self.is_same(name, b)) {
+                        all.entry(name).or_insert(false);
+                    }
                     let t = self.tree(g.tree);
                     for e in t.inside(g.def) {
                         self.reads(e, g.tree, g.ctx, seen, all);
@@ -1949,6 +1966,33 @@ impl<'t> Compiler<'t> {
         self.made_of.get(&ctx).copied().unwrap_or(ctx)
     }
 
+    /// The context that `ctx` is like but for what an instance with arguments, or in a `LET`, has something else for, where
+    /// that one can be used from any frame.
+    fn outside_of(&mut self, mut ctx: usize) -> Out<Option<usize>> {
+        while self.inner.contains(&ctx) {
+            let Some(of) = self.made_from(ctx)? else { return Ok(None) };
+            ctx = of;
+        }
+        Ok(Some(ctx))
+    }
+
+    /// The context that [`Compiler::under`] made `ctx` of, or what is in that one where `ctx` is in this one: the same
+    /// instance, or a module that it extends.
+    fn made_from(&mut self, ctx: usize) -> Out<Option<usize>> {
+        if let Some(&of) = self.made_from.get(&ctx) {
+            return Ok(Some(of));
+        }
+        if let Some((&instance, &at)) = self.parts.get(&ctx).zip(self.part_modules.get(&ctx)) {
+            let Some(of) = self.made_from(instance)? else { return Ok(None) };
+            let of = self.instance_of(of);
+            return Ok(if self.in_instance.contains(&of) { self.part_ctxs.get(&(of, at)) } else { self.modules.get(&at) }.copied());
+        }
+        let Some((i, scope)) = self.origins.get(&ctx).filter(|(_, scope)| scope.names.is_none()).cloned() else { return Ok(None) };
+        let Some(around) = self.made_from(scope.ctx)? else { return Ok(None) };
+        let bare = self.bare.contains(&ctx);
+        self.instance_of_kind(i, &Scope { ctx: around, ..scope }, bare).map(Some)
+    }
+
     /// The module that the context is of.
     fn module_of(&self, ctx: usize) -> Option<ModuleAt> {
         self.sees.get(&ctx).and_then(|all| all.first()).map(|s| s.module)
@@ -2041,6 +2085,7 @@ impl<'t> Compiler<'t> {
             self.inner.insert(new);
         }
         self.made_of.insert(new, self.made_of(ctx));
+        self.made_from.insert(new, ctx);
         let with = Instanced {
             with: Vec::new(),
             instead: Some(binds),
@@ -2109,6 +2154,102 @@ impl<'t> Compiler<'t> {
 
     /// The definition `g`, as it is read where `to` has its constants and variables.
     fn def_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
+        let read = self.read_here(g, to)?;
+        if read.otherwise.is_some() || !self.inner.contains(&read.ctx) {
+            return Ok(read);
+        }
+        Ok(self.around_itself(&read).map_or(read.clone(), |ctx| Rc::new(Global { ctx, ..(*read).clone() })))
+    }
+
+    /// For a definition that uses itself, itself or through others, of a context that can't be used from another frame: the
+    /// context outside the instance, if nothing that it reads is something else there. One function is then made of it, as of
+    /// any that no instance leads to. What can't be followed counts as something else.
+    fn around_itself(&mut self, g: &Global) -> Option<usize> {
+        if let Some(&known) = self.around_itself.get(&key(g)) {
+            return known;
+        }
+        // The walk may fill an instance, whose `WITH` may ask for `g` again: that is then not known to be the same.
+        self.around_itself.insert(key(g), None);
+        let found = match self.outside_of(g.ctx) {
+            Ok(Some(from)) if self.is_by_itself(g, from) && self.reads_the_same(g, from).unwrap_or(false) => Some(from),
+            _ => None,
+        };
+        self.around_itself.insert(key(g), found);
+        found
+    }
+
+    /// Whether `g` uses itself in `from`, and all that it reads there can be followed. That is the same for every instance, so
+    /// it is asked once for all of them: most definitions don't, and need no walk for each.
+    fn is_by_itself(&mut self, g: &Global, from: usize) -> bool {
+        let there = Global { ctx: from, ..g.clone() };
+        if let Some(&known) = self.by_itself.get(&key(&there)) {
+            return known;
+        }
+        let found = self.reads_the_same(&there, from).unwrap_or(false);
+        self.by_itself.insert(key(&there), found);
+        found
+    }
+
+    /// Whether `g` uses itself and reads in `from` what it reads in its own context, which was made of that.
+    fn reads_the_same(&mut self, g: &Global, from: usize) -> Out<bool> {
+        // Each with the context that the walk stays in, and the one to compare that with: none for what the config has in place
+        // of a constant, which is taken to be the same only if it reads none itself.
+        let inside = self.tree(g.tree).inside(g.def);
+        let mut todo: Vec<(Reading, usize, Option<usize>)> =
+            inside.into_iter().map(|e| (((from, g.tree, e), None), from, Some(g.ctx))).collect();
+        let (mut seen, mut sites, mut more) = (HashSet::new(), HashMap::new(), Vec::new());
+        let (made, mut uses_itself) = (self.ctxs.len(), false);
+        while let Some((at, top, other)) = todo.pop() {
+            let (ctx, tree, e) = at.0;
+            if !seen.insert((ctx, tree, e.number().get(), top, other)) {
+                continue;
+            }
+            if self.ctxs.len() - made > WALKED {
+                return Ok(false);
+            }
+            let (read, in_let) = self.what_is_read_in(at, top, &mut more)?;
+            todo.extend(more.drain(..).map(|at| (at, top, other)));
+            match read {
+                Read::Nothing => {}
+                Read::Unknown | Read::Instance | Read::Declared { stopped: true, .. } => return Ok(false),
+                // Of a nested module, an instance in a `LET` may put something in place for what is around that module too.
+                Read::Def(d, ..) if in_let && !self.is_of_file(&d) => return Ok(false),
+                // One that TLC works out before the first state is gone into too: where that fails, it is read as it is here.
+                Read::Def(d, ..) => {
+                    uses_itself |= (d.tree, d.def) == (g.tree, g.def);
+                    let inside = self.tree(d.tree).inside(d.def);
+                    todo.extend(inside.into_iter().map(|e| (((d.ctx, d.tree, e), None), top, other)));
+                }
+                Read::Declared { site, .. } => {
+                    let Some(other) = other else { return Ok(false) };
+                    for ctx in [top, other] {
+                        sites.entry(ctx).or_insert_with(|| self.sites(ctx));
+                    }
+                    let (Some(a), Some(b)) = (sites[&top].get(&site), sites[&other].get(&site)) else { return Ok(false) };
+                    let (Some(a), Some(b)) = (self.standing(a), self.standing(b)) else { return Ok(false) };
+                    match (&a, &b) {
+                        (Bind::Const(_) | Bind::Var(_) | Bind::Builtin(_) | Bind::Symbol(_), _) if stand_for_same(&a, &b) => {}
+                        (Bind::Def(d), _) if stand_for_same(&a, &b) => {
+                            let inside = self.tree(d.tree).inside(d.def);
+                            todo.extend(inside.into_iter().map(|e| (((d.ctx, d.tree, e), None), d.ctx, None)));
+                        }
+                        // What one `WITH` says, read around the instance and around its copy.
+                        (Bind::Op(a), Bind::Op(b))
+                            if a.body == b.body && a.scope.tree == b.scope.tree && a.scope.names.is_none() && b.scope.names.is_none() =>
+                        {
+                            let Body::Expr(e) = a.body else { return Ok(false) };
+                            todo.push((((a.scope.ctx, a.scope.tree, e), None), a.scope.ctx, Some(b.scope.ctx)));
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+            }
+        }
+        Ok(uses_itself)
+    }
+
+    /// [`Compiler::def_here`], in the context that the instances give it.
+    fn read_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
         let read = Rc::new(Global { ctx: self.under(g.ctx, to, g.owner)?, ..g.clone() });
         let t = self.tree(g.tree);
         let def = &t[g.def];
@@ -2174,7 +2315,7 @@ impl<'t> Compiler<'t> {
 
     /// Whether TLC can work out `g`, of constant level, before the first state: it can't where that takes a constant
     /// that the config gives no value, and then looks its constants up where it is used. Only what is sure to be
-    /// evaluated counts for that: the elements of tuples and sets, what a `LET` is of, and what they name.
+    /// evaluated counts for that: [`Compiler::surely_takes`].
     fn worked_out_early(&mut self, g: &Global) -> Out<Early> {
         let root = self.modules[&(0, self.tree(0).main_module().number().get())];
         let given = self.sites(root);
@@ -2192,42 +2333,8 @@ impl<'t> Compiler<'t> {
             return Ok(Early::Works);
         }
         // First whether it is sure to take one.
-        let mut todo = vec![(g.ctx, g.tree, self.tree(g.tree)[g.def].body)];
-        let mut seen = HashSet::new();
-        let mut parts = Vec::new();
-        while let Some((ctx, tree, e)) = todo.pop() {
-            if !seen.insert((ctx, tree, e.number().get())) {
-                continue;
-            }
-            let t = self.tree(tree);
-            match t[e] {
-                Expr::Tuple(list) | Expr::SetEnum(list) => todo.extend(t.list(list).map(|e| (ctx, tree, e))),
-                // What it is given is only evaluated where it is used.
-                Expr::Call(head, _) => todo.push((ctx, tree, head)),
-                // What it defines is too.
-                Expr::Let(_, body) => todo.push((ctx, tree, body)),
-                Expr::Name(_) | Expr::Member(..) => {
-                    match self.what_is_read((ctx, tree, e), top, &mut parts)? {
-                        Read::Declared { site, put_there: false, stopped: false } if none.contains(&site) => {
-                            return Ok(Early::Fails);
-                        }
-                        Read::Def(d, ..) => {
-                            let def = &self.tree(d.tree)[d.def];
-                            if def.fn_bounds.is_empty() {
-                                todo.push((d.ctx, d.tree, def.body));
-                            }
-                        }
-                        _ => {}
-                    }
-                    // A name has no parts: what is there is what a `WITH` puts for it. The arguments of an instance are
-                    // evaluated only where they are used.
-                    if matches!(t[e], Expr::Name(_)) {
-                        todo.append(&mut parts);
-                    }
-                    parts.clear();
-                }
-                _ => {}
-            }
+        if self.surely_takes(g, top, &none)? {
+            return Ok(Early::Fails);
         }
         // Then whether it names one at all, or may.
         let from = self.tree(g.tree).inside(g.def);
@@ -2437,7 +2544,8 @@ impl<'t> Compiler<'t> {
             todo.push(((ctx, tree, body), Some(lets)));
             return Ok((Read::Nothing, false));
         }
-        self.walk_lets.clone_from(&lets);
+        // A walk in another one, where that fills an instance, leaves it the `LET`s that it is in.
+        let before = std::mem::replace(&mut self.walk_lets, lets.clone());
         let name = match t[e] {
             Expr::Name(_) => Some(t.word(e)),
             ref other => symbol(other),
@@ -2452,7 +2560,7 @@ impl<'t> Compiler<'t> {
             Expr::Member(head, _) => self.instance_in_lets(tree, head),
             _ => None,
         };
-        self.walk_lets = None;
+        self.walk_lets.clone_from(&before);
         let read = read?;
         todo.extend(more.into_iter().map(|at| (at, lets.clone())));
         let Some((i, of)) = local else { return Ok((read, false)) };
@@ -2475,18 +2583,13 @@ impl<'t> Compiler<'t> {
         for (d, lets) in unsaid.into_iter().filter_map(|n| self.in_lets(n)) {
             todo.extend(self.tree(lets.tree).inside(d).map(|e| ((ctx, lets.tree, e), Some(lets.clone()))));
         }
-        self.walk_lets = None;
+        self.walk_lets = before;
         Ok((read, true))
     }
 
     /// What the expression reads itself, in `ctx`. What it is made of goes to `todo`, and so does what an instance that
     /// it goes into puts for a constant or a variable, which is not looked for above `top`.
-    fn what_is_read(
-        &mut self,
-        (mut ctx, tree, e): (usize, usize, ExprId),
-        top: usize,
-        todo: &mut Vec<(usize, usize, ExprId)>,
-    ) -> Out<Read> {
+    fn what_is_read(&mut self, (ctx, tree, e): (usize, usize, ExprId), top: usize, todo: &mut Vec<(usize, usize, ExprId)>) -> Out<Read> {
         let t = self.tree(tree);
         let name = match t[e] {
             Expr::Name(_) => t.word(e),
@@ -2527,6 +2630,11 @@ impl<'t> Compiler<'t> {
                 }
             }
         };
+        Ok(self.what_is_named(ctx, name, top, todo))
+    }
+
+    /// [`Compiler::what_is_read`] of a name in `ctx`.
+    fn what_is_named(&mut self, mut ctx: usize, name: &str, top: usize, todo: &mut Vec<(usize, usize, ExprId)>) -> Read {
         // A constant or a variable of an instance that is gone into is what that puts there, read around it.
         while let Some(entry) = self.ctxs[ctx].get(name)
             && entry.site.is_some()
@@ -2537,22 +2645,22 @@ impl<'t> Compiler<'t> {
             let bare = self.bare.contains(&self.made_of(ctx));
             if let Some(&(_, e)) = t[*i].with.iter().find(|(n, _)| !bare && t.name(*n) == name) {
                 todo.push((around.ctx, around.tree, e));
-                return Ok(Read::Nothing);
+                return Read::Nothing;
             }
             ctx = around.ctx;
         }
-        let Some(entry) = self.ctxs[ctx].get(name) else { return Ok(Read::Nothing) };
+        let Some(entry) = self.ctxs[ctx].get(name) else { return Read::Nothing };
         if let Some(site) = entry.site {
             let inside = !self.is_around(ctx, top);
             let put_there = inside && self.origins.contains_key(&self.made_of(ctx));
             let stopped = inside && self.parts.contains_key(&self.made_of(ctx));
-            return Ok(Read::Declared { site, put_there, stopped });
+            return Read::Declared { site, put_there, stopped };
         }
         let mut bind = self.within(ctx, name);
         if let Some(Bind::Other(other)) = bind {
             bind = self.stands_for(other);
         }
-        Ok(match bind {
+        match bind {
             Some(Bind::Def(d)) => Read::Def(d.clone(), false, false, None),
             Some(Bind::Op(of)) => {
                 if let Body::Expr(e) = of.body {
@@ -2561,7 +2669,16 @@ impl<'t> Compiler<'t> {
                 Read::Nothing
             }
             _ => Read::Nothing,
-        })
+        }
+    }
+
+    /// The operator of a standard module that `name` is in `ctx`, if it is one.
+    fn builtin_named(&self, ctx: usize, name: &str) -> Option<Builtin> {
+        let mut bind = self.within(ctx, name)?;
+        if let Bind::Other(other) = bind {
+            bind = self.stands_for(other)?;
+        }
+        if let Bind::Builtin(b) = bind { Some(*b) } else { None }
     }
 
     /// Whether `ctx` is `top`, or that of an instance that `top` is in: a nested module reads by its name what is defined

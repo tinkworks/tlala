@@ -4,7 +4,7 @@
     python3 -I compare/random_scopes.py <tla2tools.jar> <tlala> [<another tlala>] --seed 1 --count 400
 
 Each spec reads a few constants and variables, some of which the config replaces (`<-`), through what an `INSTANCE` (named, unnamed, `LOCAL`, with an argument, of a
-module that instances or extends others) and modules nested one or two deep give, some of it without a value for the spec's constants, and prints what it finds. tlala may
+module that instances or extends others), modules nested one or two deep and definitions that use each other give, some of it without a value for the spec's constants, and prints what it finds. tlala may
 refuse one, but may not find something else than TLC. With another build, say that of `main`, it also says where that
 one has a value right that this one doesn't.
 
@@ -70,8 +70,14 @@ class Spec:
         vless = ["EXTENDS C", "CONSTANT u", "Vr(a) == <<a, c>>", "Vd == <<u, Vr(4)>>", "Vs == {u, c}", "Vi == IF u = u THEN c ELSE 0"]
         vless += ["Vf == IF FALSE THEN u ELSE c", "Vc == c", module("Vn", ["P == <<c, u>>", "Q == P", "R == c"]).rstrip(), "Vj == INSTANCE Vn"]
         vless += ["Vl == LET y == u IN <<y, c>>", "Vq == <<Vd, Vj!Q>>"]
+        # Most are sure to take `u`, each in its own way, and some get by without it.
+        some = ["[a |-> u, b |-> c]", "IF u = 1 THEN 1 ELSE c", "{c} \\cup {u}", "Append(<<u>>, c)", "<<u, c>>[2]", "[i \\in {1} |-> <<u, c>>]"]
+        some += ["[<<1, c>> EXCEPT ![1] = u]", "<<c, c \\in {u, c}>>", "<<c, u = 1 /\\ FALSE>>", "<<c, FALSE /\\ u = 1>>", "Vsnd(u, c)", "Vsnd(c, u) + c"]
+        some += ["<<c, \\E i \\in {1} : u = i>>", "<<c, {u : i \\in {}}>>", "LET f(a) == <<a, c>> IN f(u)", "<<c, [a |-> u, b |-> 1].b>>"]
+        vless[0] += ", Naturals, Sequences"
+        vless += ["Vsnd(a, b) == b", *(f"Ve{i} == {e}" for i, e in enumerate(r.sample(some, 4)))]
         self.files["Vless"] = module("Vless", vless)
-        self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>"])
+        self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>", *(f"Vw{i} == Ve{i}" for i in range(4))])
         # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
         # `O` there reads a definition around it, and `B(a)` reads that.
         within = ["P == w", "R == P", "A(a) == <<a, P>>", "O == Around", "B(a) == <<a, O>>"]
@@ -132,7 +138,7 @@ class Spec:
             "Args": ["Q1", "Q2(3)", "Q(2)!Top", "Q(c)!InLet"],
             "Both": ["B1", "Deep", "Top", "N!Via(2)"],
             "Puts": ["Og", "Oh(3)", "Ol", "Hg", "Hh(3)", "Oi!Og", "Oi!Oh(3)", "Pu(3)"],
-            "Vover": ["Vd", "Vs", "Vi", "Vf", "Vc", "Vg", "Vl", "Vq", "Vj!P", "Vj!Q", "Vj!R", "Vr(1)"],
+            "Vover": ["Vd", "Vs", "Vi", "Vf", "Vc", "Vg", "Vl", "Vq", "Vj!P", "Vj!Q", "Vj!R", "Vr(1)", "Ve0", "Ve1", "Vw0", "Vw1", "Vw2", "Vw3"],
         }[of]
         if shape == "named":
             return f"I{at} == INSTANCE {of} WITH {name} <- {value}", [f"I{at}!{e}" for e in inside]
@@ -206,6 +212,13 @@ class Spec:
         units, names = self.around("t", known, None)
         top += units
         around = known + names
+        # Two that use each other, and read something at the end or nothing that an instance has something else for.
+        if r.random() < 0.4:
+            ends = [r.choice(["7", "x", "<<a, 7>>", *known]) for _ in range(2)]
+            top.append("RECURSIVE Ra(_, _), Rb(_, _)")
+            top.append(f"Ra(n, a) == IF n = 0 THEN {ends[0]} ELSE Rb(n - 1, a)")
+            top.append(f"Rb(n, a) == IF n = 0 THEN {ends[1]} ELSE Ra(n - 1, a)")
+            around += ["Ra(2, c)", "Rb(3, 4)", "Ra(1, 5)"]
         # Definitions that have no value with the spec's constant, 1, but may have one with what an instance has for it: TLC
         # works those out again where they are used. Only the modules nested in the spec's read them.
         if r.random() < 0.3:
@@ -254,8 +267,12 @@ class Spec:
             mid.append("Got == <<" + ", ".join(got) + ">>")
             top.append(module(f"Mid{m}", mid).rstrip())
             how = r.choice(["c <- 4", "c <- 4", "c <- c + 20", ""])
-            top.append(f"J{m} == INSTANCE Mid{m}" + (f" WITH {how}" if how else ""))
-            mids.append(f"J{m}!Got")
+            if r.random() < 0.3:
+                top.append(f"J{m}(p) == INSTANCE Mid{m} WITH c <- {r.choice(['p', 'p', 'p + c'])}")
+                mids.append(f"J{m}(4)!Got")
+            else:
+                top.append(f"J{m} == INSTANCE Mid{m}" + (f" WITH {how}" if how else ""))
+                mids.append(f"J{m}!Got")
         top += ["Init == x = 2", "Next == UNCHANGED x", "Kept == PrintT(<<\"V\", " + ", ".join(mids) + ", \"E\">>)"]
         self.files["T"] = module("T", top)
         # A constant that the config replaces, as the Toolbox writes a model, is looked up as any other.
