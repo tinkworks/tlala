@@ -25,6 +25,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 ## Map
 
 - `src/main.rs`: the command line, its exit codes, and the test that every target spec parses.
+- `src/advice.rs`: what to do about an error, for who is new to TLA+ or comes from TLC. It changes no answer and no exit code.
 - `src/lexer.rs`: a file's bytes to text (`Source`: what isn't UTF-8 is an error outside comments), and
   text to tokens of 16 bytes, each with its place in the text and its column with tab
   stops; one `Tok` per operator, whatever its spelling. A line and column are counted only for an error.

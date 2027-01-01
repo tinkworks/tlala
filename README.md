@@ -44,6 +44,9 @@ tlala check tests/specs/JobLease.tla                                     # with 
 tlala check tests/specs/JobLease.tla --config tests/specs/JobLease.liveness.cfg --workers 4
 ```
 
+A command line of TLC's is refused, and the error names each option as it is here: `-config FILE` is `--config FILE`, `-deadlock` is
+`--no-deadlock`, and `-workers auto` is what there is without `--workers`.
+
 It looks at every state the spec can reach, on all cores, and prints `No error has been found` with the
 number of distinct states, or a shortest way to a state that is wrong. After a pass it says how much it checked, as
 `Checked 2 invariants, 1 temporal property.`, or `Checked no invariant and no property.` It checks `ASSUME`s, invariants,

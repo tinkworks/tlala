@@ -1,5 +1,7 @@
 //! TLC's config files: which definitions to check, and what the constants are.
 
+use crate::advice;
+
 /// A constant's value as a config writes it.
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) enum Given {
@@ -126,12 +128,23 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>> {
             out.push((Tok::Word(rest[..word].to_owned()), line));
             word
         } else {
-            return err(format!("unexpected `{c}`"));
+            return err(format!("unexpected `{c}`: {}", instead_of(rest)));
         };
         rest = &rest[taken..];
     }
     out.push((Tok::End, line));
     Ok(out)
+}
+
+/// What to write in place of what `rest` starts with, which no config has.
+fn instead_of(rest: &str) -> &'static str {
+    if rest.starts_with(['#', ';']) || rest.starts_with("//") {
+        "a comment starts with `\\*`"
+    } else if rest.starts_with(':') {
+        "only a space is between a key and its names, as in `SPECIFICATION Spec`"
+    } else {
+        "a config has names and values, and no expressions: define what you need in the spec and name that here, as in `N <- MyN`"
+    }
 }
 
 /// The length of the comment `src` starts with; comments nest.
@@ -290,7 +303,7 @@ pub(crate) fn parse(src: &str) -> Result<Config> {
             Tok::Word(w) => w,
             _ => {
                 p.pos -= 1;
-                return p.fail("a key, such as `SPECIFICATION`");
+                return p.fail("a key, such as `SPECIFICATION`, or the name of a definition, which is all that a key takes");
             }
         };
         match key.as_str() {
@@ -310,7 +323,10 @@ pub(crate) fn parse(src: &str) -> Result<Config> {
                 Tok::Word(w) if w == "TRUE" || w == "FALSE" => c.check_deadlock = Some(w == "TRUE"),
                 _ => return Err(ConfigError { line, msg: "expected TRUE or FALSE after `CHECK_DEADLOCK`".to_owned() }),
             },
-            _ => return Err(ConfigError { line, msg: format!("`{key}` isn't a key of a TLC config that tlala reads") }),
+            _ => {
+                let meant = advice::nearest(&key, KEYS.iter().copied()).map_or_else(String::new, |k| format!(": did you mean `{k}`?"));
+                return Err(ConfigError { line, msg: format!("`{key}` isn't a key of a TLC config that tlala reads{meant}") });
+            }
         }
     }
 }
@@ -349,6 +365,11 @@ mod tests {
     fn says_what_is_wrong_and_where() {
         for (src, line, msg) in [
             ("INIT Init\nFOO x", 2, "`FOO` isn't a key"),
+            ("INVARAINT A", 1, "`INVARAINT` isn't a key of a TLC config that tlala reads: did you mean `INVARIANT`?"),
+            ("specification Spec", 1, "did you mean `SPECIFICATION`?"),
+            ("SPECIFICATION: Spec", 1, "unexpected `:`: only a space is between a key and its names"),
+            ("# a comment", 1, "a comment starts with `\\*`"),
+            ("CONSTANT\nN = 1+2", 2, "unexpected `+`: a config has names and values, and no expressions"),
             ("INIT A\nINIT B", 2, "a second `INIT`: `A` is one already"),
             ("CONSTANT\nN 3", 2, "expected `=` or `<-` after `N`, found `3`"),
             ("CONSTANT N = {1", 1, "expected `,` or `}` in a set, found the end of the file"),

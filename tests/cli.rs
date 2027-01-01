@@ -463,3 +463,70 @@ fn check_all_refuses_a_list_that_is_wrong() {
     let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check-all", "no-such-list.tsv"]).output().expect("run tlala");
     assert_eq!(out.status.code(), Some(3), "{out:?}");
 }
+
+/// A spec for who is new to all this, and what `check` says with `config`, if there is one, and `args`, from the spec's folder.
+fn newcomer(test: &str, spec: &str, config: Option<&str>, args: &[&str]) -> (Option<i32>, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("newcomer-{test}"));
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("Up.tla"), spec).expect("write the spec");
+    if let Some(config) = config {
+        std::fs::write(dir.join("Up.cfg"), config).expect("write the config");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).current_dir(&dir).output().expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout)))
+}
+
+const UP: &str = "---- MODULE Up ----\nEXTENDS Naturals\nCONSTANTS Max, Step, Op(_)\nVARIABLE x\nInit == x = 0\n\
+    Next == x < Max /\\ x' = x + Step\nSpec == Init /\\ [][Next]_x\nTypeOK == x \\in Nat\nId(a) == a\n====\n";
+const GIVEN: &str = "CONSTANTS Max = 3 Step = 1 Op <- Id\n";
+
+/// What an algorithm's translation would define is missing without it, and that is said too (#168), also where the lines
+/// that a translation goes between are there.
+#[test]
+fn an_error_names_the_algorithm_that_is_not_translated() {
+    let algorithm = "---- MODULE Up ----\n(* --algorithm up\nvariables x = 0;\nbegin A: x := 1;\nend algorithm; *)\n";
+    for (test, rest, code, says) in [
+        ("name", "Small == x < 2\n====\n", 1, "`x` isn't defined"),
+        ("spec", "====\n", 5, "names `Spec`"),
+        ("lines", "\\* BEGIN TRANSLATION\n\\* END TRANSLATION\n====\n", 5, "names `Spec`"),
+    ] {
+        let (exit, said) =
+            newcomer(&format!("pluscal-{test}"), &format!("{algorithm}{rest}"), Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+        let warning = said.lines().find(|l| l.contains("warning: ")).unwrap_or_default();
+        assert!(exit == Some(code) && said.contains(says), "{test}: {exit:?} {said}");
+        assert!(warning.starts_with("Up.tla:2: warning: the PlusCal algorithm isn't translated"), "{test}: {said}");
+        assert!(warning.ends_with("`tlala translate Up.tla` first"), "{test}: {said}");
+    }
+}
+
+#[test]
+fn a_deadlock_says_how_to_allow_it() {
+    let config = format!("SPECIFICATION Spec\n{GIVEN}");
+    for args in [&["check", "Up.tla"][..], &["check", "Up.tla", "--simulate", "9"]] {
+        let (exit, said) = newcomer("deadlock", UP, Some(&config), args);
+        assert!(exit == Some(11) && said.contains("`CHECK_DEADLOCK FALSE`") && said.contains("`--no-deadlock`"), "{exit:?} {said}");
+    }
+    let (exit, said) = newcomer("deadlock", UP, Some(&config), &["check", "Up.tla", "--no-deadlock"]);
+    assert!(exit == Some(0) && !said.contains("CHECK_DEADLOCK"), "{exit:?} {said}");
+}
+
+/// TLC's command line is still refused, with what it is here.
+#[test]
+fn an_option_of_tlcs_is_named_with_its_own_here() {
+    let config = format!("SPECIFICATION Spec\n{GIVEN}");
+    for (args, says) in [
+        (
+            &["check", "-deadlock", "-config", "Up.cfg", "Up.tla"][..],
+            &["`-config` is an option of TLC's: here it is `--config FILE`", "`--no-deadlock`"][..],
+        ),
+        (&["check", "Up.tla", "-nowarning"], &["`-nowarning` is an option of TLC's that tlala doesn't have: leave it out"]),
+        (&["check", "Up.tla", "--workers", "auto"], &["invalid value 'auto'", "leave `--workers` out"]),
+        (&["check", "Up.tla", "Up.cfg"], &["unexpected argument 'Up.cfg'", "`--config Up.cfg`"]),
+        (&["Up.tla"], &["unrecognized subcommand", "`tlala check Up.tla`"]),
+        (&["check", "Up.tla", "--nonsense"], &["unexpected argument '--nonsense'"]),
+    ] {
+        let (exit, said) = newcomer("options", UP, Some(&config), args);
+        assert!(exit == Some(2) && says.iter().all(|s| said.contains(s)) && !said.contains("No error"), "{args:?}: {exit:?} {said}");
+    }
+}

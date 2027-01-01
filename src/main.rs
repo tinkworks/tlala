@@ -1,5 +1,6 @@
 //! Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 
+mod advice;
 mod all;
 #[expect(dead_code, reason = "proofs are read but not checked")]
 mod ast;
@@ -318,7 +319,16 @@ impl Reports {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| {
+        let args: Vec<_> = std::env::args_os().collect();
+        match advice::usage(&args, &e) {
+            said if said.is_empty() => e.exit(),
+            said => {
+                eprint!("{said}");
+                std::process::exit(e.exit_code())
+            }
+        }
+    });
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
         Cmd::Translate { spec } => translate_one(&spec),
@@ -411,7 +421,10 @@ fn translated(source: &modules::Source) {
     match pluscal::kept(&source.tree) {
         pluscal::Kept::NoAlgorithm | pluscal::Kept::Translation | pluscal::Kept::Unknown(pluscal::Fail::NoAlgorithm) => {}
         pluscal::Kept::Nothing(line) => {
-            eprintln!("{shown}:{line}: warning: the PlusCal algorithm isn't translated, and is read as a comment: {anew} first");
+            eprintln!(
+                "{shown}:{line}: warning: the PlusCal algorithm isn't translated, and is read as a comment, so the spec has none of its \
+                 variables, and no `Init`, `Next` or `Spec` from it: {anew} first"
+            );
         }
         pluscal::Kept::Other(line) => {
             eprintln!(
@@ -821,6 +834,9 @@ fn simulate_one(
         0
     };
     print_trace(&report.trace, report.lasso, only_changes);
+    if report.wrong == Some(check::Wrong::Deadlock) {
+        println!("{}", advice::DEADLOCK);
+    }
     if let Some(coverage) = &report.coverage {
         print_coverage(&loaded, coverage, false, report.wrong.is_none() && report.fault.is_none() && !report.stopped);
     }
@@ -1082,6 +1098,9 @@ fn print_trace(trace: &[(Option<String>, check::Shown)], lasso: Option<check::La
 /// Prints the behavior that shows what is wrong, and how much was looked at.
 fn print_rest(report: &check::Report, only_changes: bool) {
     print_trace(&report.trace, report.lasso, only_changes);
+    if report.wrong == Some(check::Wrong::Deadlock) {
+        println!("{}\n", advice::DEADLOCK);
+    }
     println!(
         "{} states generated, {} distinct states found.",
         check::grouped(report.generated),
