@@ -430,7 +430,7 @@ it has once the steps of the state are found, as in TLC. Refused, by name:
 
 - `TLCGet` in any other part of a property, such as `<>(TLCGet("level") > 2)` or `P ~> Q`: TLC asks that of a state once for each step that leads there, at the
   level of the state before, so it has more than one answer.
-- A register, or how much is done, in a property or the fairness together with a `VIEW`: the steps are worked out once more then. So is
+- A register, or how much is done (the duration too), in a property or the fairness together with a `VIEW`: the steps are worked out once more then. So is
   how much is done in `Next`, a constraint or the `VIEW`, with both a `VIEW` and a temporal property.
 - `TLCSet` in a property or the fairness, also in the `A` of `WF_v(A)`: how often TLC does it depends on which steps it compares.
 - `TLCGet("config")` without a field and its other fields, `"spec"`, `"action"`, `"revision"`, `"all"` and `"-D..."`: they are about TLC itself.
