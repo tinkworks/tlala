@@ -191,7 +191,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 674 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 676 small
 configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
@@ -379,12 +379,13 @@ tlala check Spec.tla --recover states --checkpoint 30                    # goes 
 Without these options nothing is written, and the states stay in memory. The answer is the same with them. States on disk are compared whole too, so
 none is taken for another, where TLC compares fingerprints there as well. A checkpoint replaces the last one only once it is on disk whole, so a check can be killed at any time.
 
-- `--memory` is for the states, the initial ones too, which are worked out twice for it. The values that they are made of stay in memory, each once, and so does the index of the
+- `--memory` is for the states, the initial ones too, which are worked out twice for it, unless `Init` uses what is random, the time or `TLCGet`: then they are all in memory until they are checked. The values that they are made of stay in memory, each once, and so does the index of the
   rows of values that states share: 13 to 26 bytes for each row, which `--memory` counts but can't free. With a temporal property the steps between the states stay too: 4 bytes for
   each and 8 for each state, and more while the property is checked.
 - The first checkpoint comes once all initial states are found.
 - There are 2,147,483,648 (2^31) numbers for states, and as many for the rows that they are made of, with these options or without. Once either are given out the check ends with
   an error that says so, and exit code 5. Threads take numbers for states 8 to 256 at a time and may leave some unused, so it can end a little before there are that many.
+- There are 2,147,467,264 (2^31 - 2^14) numbers for values other than small integers. Once they are given out the check ends at once with an error that says so, and exit code 5. The last checkpoint is still there.
 - Go on with the same spec, modules, config, `--no-deadlock` and version of tlala: with any other the exit code is 18. A folder that has a checkpoint
   isn't written over, two checks can't use one folder at once, and a folder that has a file with the name of one of a check's, as `values`, but no `lock` isn't used (exit code 2).
 - If the disk is full the exit code is 3, and the last checkpoint is still there.
