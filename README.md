@@ -153,6 +153,8 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - An error in a part that can't change the answer isn't looked for, where TLC stops: in the `A` of `[][A]_v` on a step that
   leaves `v` as it is. A `Next` with no action
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
+- A module that is nested in one that is itself nested in an extended file's is found with an `EXTENDS` of the one around it. TLC finds it
+  only if there is a file of its name too, and then doesn't use that file.
 
 Refused by name, as TLC's answer there isn't what the spec says:
 

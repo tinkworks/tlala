@@ -1286,14 +1286,56 @@ fn a_nested_module_that_is_taken_or_out_of_scope_is_refused() {
         assert_eq!(out.status.code(), Some(code), "{units}: {}", text(&out));
         assert!(text(&out).contains(says), "{units}: {}", text(&out));
     }
-    // TLC has 7 for `D` in the nested module here, though the instance says 8.
-    std::fs::write(dir.join("T.cfg"), "CONSTANT K = 7\nINIT Init\nNEXT Next\n").expect("write the config");
-    module("Outer", &format!("CONSTANT K\nD == K\n{}", nested("Nested", "Two == D")));
-    module("Mid", "EXTENDS Outer\nN == INSTANCE Nested");
-    module("T", "EXTENDS Mid\nP == INSTANCE Mid WITH K <- 8\nVARIABLE x\nInit == x = P!N!Two\nNext == UNCHANGED x");
-    let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
-    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
-    assert!(text(&out).contains("`D` reads a constant that this instance has something else for"), "{}", text(&out));
+    // TLC finds one that is nested two deep only if there is a file of its name, which it then doesn't use: 2, not 3. The
+    // README says so.
+    module("Outer", &nested("Nested", &nested("Deep", "Two == 2")));
+    let deep = format!(
+        "{}M == INSTANCE In\nVARIABLE x\nInit == x = M!N!Two\nNext == UNCHANGED x\nKept == x = 2",
+        nested("In", "EXTENDS Nested\nN == INSTANCE Deep")
+    );
+    module("T", &format!("EXTENDS Outer\n{deep}"));
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\nINVARIANT Kept\n").expect("write the config");
+    for file in [false, true] {
+        if file {
+            module("Deep", "Two == 3");
+        }
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(0), "{file}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// TLC has 7 for `D` in each of these but the last, though the instance says 8, as no `INSTANCE` names the module that `D` is
+/// in: one of a module beside it or around it in the file doesn't matter. In the last it has 8.
+#[test]
+fn a_constant_that_tlc_keeps_through_a_nested_module_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-kept-nested");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let nested = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let module = |name: &str, units: &str| std::fs::write(dir.join(format!("{name}.tla")), nested(name, units)).expect("write a module");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT K = 7\nINIT Init\nNEXT Next\nINVARIANT Is8\n").expect("write the config");
+    let two = format!("CONSTANT K\nD == K\n{}", nested("Nested", "Two == D"));
+    let user = format!("{two}{}", nested("User", "M == INSTANCE Nested"));
+    let own = format!("{two}N == INSTANCE Nested");
+    let beside = format!("CONSTANT K\n{}{}", nested("Nested", "D == K"), nested("Z", "EXTENDS Nested\nTwo == D"));
+    for (outer, mid, spec, value, code) in [
+        (&two, "N == INSTANCE Nested", "Mid", "P!N!Two", 5),
+        (&user, "N == INSTANCE Nested", "Mid", "P!N!Two", 5),
+        (&own, "", "Outer", "P!N!Two", 5),
+        (&beside, "N == INSTANCE Z", "Mid", "P!N!Two", 5),
+        (&user, "N == INSTANCE Nested", "Mid", "P!D", 0),
+    ] {
+        module("Outer", outer);
+        module("Mid", &format!("EXTENDS Outer\n{mid}"));
+        module(
+            "T",
+            &format!("EXTENDS {spec}\nP == INSTANCE Mid WITH K <- 8\nVARIABLE x\nInit == x = {value}\nNext == UNCHANGED x\nIs8 == x = 8"),
+        );
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{outer}{mid}: {}", text(&out));
+        let says = "`D` reads a constant that this instance has something else for";
+        assert_eq!(text(&out).contains(says), code == 5, "{outer}{mid}: {}", text(&out));
+    }
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
@@ -1472,25 +1514,29 @@ fn an_operator_of_an_instance_with_arguments_that_passes_itself_on_is_refused() 
 }
 
 /// A nested module that can't be seen where it is used is said with its place, also where there is a file of that name: SANY
-/// reads that and then refuses the nested one. Where an extended file has one of that name too, it is that
-/// one that is used.
+/// reads that and then refuses the nested one. Where a file that is extended there has one of that name too, it is that one,
+/// and an `EXTENDS` somewhere else doesn't help.
 #[test]
 fn a_nested_module_that_cannot_be_seen_is_never_used() {
-    let spec = |extends| {
+    let spec_after = |before, extends| {
         format!(
-            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n---- MODULE A ----\n---- MODULE N ----\nV == 1\n====\n====\n\
-             ---- MODULE B ----\n{extends}I == INSTANCE N\n====\nInit == x = 0\nNext == x' = 1 - x\n====\n"
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\n{before}---- MODULE A ----\n---- MODULE N ----\nV == 1\n====\n====\n\
+             ---- MODULE B ----\n{extends}I == INSTANCE N\nW == I!V\n====\nM == INSTANCE B\nInit == x = 0\nNext == x' = 1 - x\n\
+             One == M!W = 1\nTwo == M!W = 2\n====\n"
         )
     };
+    let spec = |extends| spec_after("", extends);
     let config = "INIT Init\nNEXT Next\n";
     let more = [("N", "---- MODULE N ----\nV == 2\n====\n"), ("O", "---- MODULE O ----\n---- MODULE N ----\nV == 2\n====\n====\n")];
     let out = check_texts("nested-hidden", &spec(""), config, &more);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(text(&out).contains("T.tla:10:15: the module `N` of line 5 can't be seen here"), "{}", text(&out));
-    let other = spec("EXTENDS O\n").replace("Init ==", "J == INSTANCE B\nASSUME J!I!V = 2\nInit ==");
-    let out = check_texts("nested-elsewhere", &other, config, &more[1..]);
+    let out = check_texts("nested-elsewhere", &spec("EXTENDS O\n"), &format!("{config}INVARIANT Two\n"), &more[1..]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let out = check_texts("nested-seen", &spec("EXTENDS A\n"), config, &[]);
+    let out = check_texts("nested-beside", &spec_after("---- MODULE C ----\nEXTENDS O\n====\n", ""), config, &more[1..]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("T.tla:13:15: the module `N` of line 8 can't be seen here"), "{}", text(&out));
+    let out = check_texts("nested-seen", &spec("EXTENDS A\n"), &format!("{config}INVARIANT One\n"), &[]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 

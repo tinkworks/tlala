@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::{Span, Tok, small};
-use crate::modules::{Builtin, Source, coded, find, in_code, in_order, names_changers, standard};
+use crate::modules::{Builtin, Source, coded, find, in_code, in_order, inside, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -425,8 +425,8 @@ struct Compiler<'t> {
     root: HashSet<(usize, u32)>,
     /// The contexts of tlala's own modules ([`Source::own`]).
     ours: HashSet<usize>,
-    /// The files whose module an `INSTANCE` names.
-    instanced: HashSet<usize>,
+    /// The modules that an `INSTANCE` names, by tree and number.
+    instanced: HashSet<(usize, u32)>,
     /// [`Instanced::moved`] of an instance and those around it, by its context.
     moved: HashMap<usize, HashSet<&'t str>>,
     /// The definitions, by tree and number, that TLC gives the value they have in the spec's module where another
@@ -674,10 +674,7 @@ impl<'t> Compiler<'t> {
         for tree in 0..self.sources.len() {
             let t = self.tree(tree);
             let all: Vec<_> = t.instances().iter().filter_map(|i| self.module(i.module, tree)).collect();
-            // One that is nested in another file's says nothing of that.
-            let own = |&(of, m): &(usize, ModuleId)| of == tree || m == self.tree(of).main_module();
-            let all: Vec<_> = all.into_iter().filter(own).collect();
-            self.instanced.extend(all.into_iter().map(|m| m.0));
+            self.instanced.extend(all.into_iter().map(|(of, m)| (of, m.number().get())));
         }
         self.replace()?;
         let root = self.module_ctx(0, main.main_module())?;
@@ -1220,14 +1217,19 @@ impl<'t> Compiler<'t> {
     /// of a module that the spec extends once, with the spec's own.
     fn note_moved(&mut self, ctx: usize, w: &Instanced<'t>) {
         let mut moved = w.moved.take();
+        if let Some(around) = self.moved.get(&self.instance_of(w.scope.ctx)) {
+            moved.extend(around);
+        }
         if !moved.is_empty() {
             let ctxs: Vec<usize> = w.made.borrow().values().copied().chain([ctx]).collect();
             let mut stale = HashSet::new();
             for named in ctxs.iter().flat_map(|&c| self.ctxs[c].values()) {
                 let Bind::Def(g) = &named.own else { continue };
                 let t = self.tree(g.tree);
+                // An `INSTANCE` of a module says nothing of one that is around it or beside it in the file.
+                let within = inside(t, t[g.def].at);
                 if !t[g.def].params.is_empty()
-                    || self.instanced.contains(&g.tree)
+                    || within.is_some_and(|m| self.instanced.contains(&(g.tree, m.number().get())))
                     || !self.root.contains(&(g.tree, t.main_module().number().get()))
                 {
                     continue;
@@ -1243,9 +1245,6 @@ impl<'t> Compiler<'t> {
                 }
             }
             self.stale.insert(ctx, stale);
-        }
-        if let Some(around) = self.moved.get(&self.instance_of(w.scope.ctx)) {
-            moved.extend(around);
         }
         if !moved.is_empty() {
             self.moved.insert(ctx, moved);

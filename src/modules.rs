@@ -408,7 +408,7 @@ fn used(source: &Source) -> Vec<&str> {
 }
 
 /// The innermost module that the text at `place` is in.
-fn inside(tree: &Tree, place: u32) -> Option<ModuleId> {
+pub(crate) fn inside(tree: &Tree, place: u32) -> Option<ModuleId> {
     // Nested ones come first.
     tree.module_ids().find(|&m| tree[m].name.from < place && place < tree[m].end)
 }
