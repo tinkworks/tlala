@@ -76,6 +76,7 @@ open Lean Elab Command in
 run_cmd do
   let setup := System.FilePath.withFileName (← getFileName) "setup.json"
   let arts : NameMap ImportArtifacts ← if ← setup.pathExists then (·.importArts) <$> ModuleSetup.load setup else pure {}
+  let lean ← getEnv
   let env ← importModules #[{ module := `MODULE }] {} (arts := arts)
   let some i := env.getModuleIdx? `MODULE | throwError "the module isn't there"
   let escape (s : String) := ((s.replace "\\" "\\\\").replace "\t" "\\t").replace "\n" "\\n"
@@ -92,10 +93,20 @@ run_cmd do
         say ["rests", kind, shown, toString a]
   let core := (← IO.FS.realPath (← getLibDir (← findSysroot))).components
   let (oleans, irs) := (["olean", "olean.server", "olean.private"], ["ir.sig", "ir"])
-  -- Every file imports `Init` but one that starts with `prelude`.
+  -- Every file imports `Init` but one that starts with `prelude`. That one may import what has only parts of `Init`, as
+  -- Lean's own files do, and have what the other parts have. This program has all of `Init` to compare with. A theorem is no
+  -- harm: its proof is looked through as any other, and Lean adds some where they are first needed.
   let bare (m : Name) : IO Unit := do
     let some i := env.getModuleIdx? m | return
-    unless env.header.moduleData[i]!.imports.any (·.module == `Init) do say ["bare", if m == `MODULE then "" else toString m]
+    let data := env.header.moduleData[i]!
+    if data.imports.any (·.module == `Init) then return
+    let own := (data.constNames.zip data.constants).filterMap fun (n, c) => do
+      if c matches .thmInfo _ then none
+      let of ← lean.getModuleIdxFor? n
+      guard ((← lean.header.moduleNames[of.toNat]?).getRoot == `Init)
+      return toString n
+    let own := own.qsort fun a b => a.length < b.length || a.length == b.length && a < b
+    unless own.isEmpty do say (["bare", if m == `MODULE then "" else toString m] ++ (own.take 3).toList)
   bare `MODULE
   for m in env.header.moduleNames do
     if m == `MODULE then continue
@@ -309,10 +320,11 @@ fn judge(said: &str, allowed: &[String], why: &mut Vec<String>) -> Result<Audit,
                     parts: parts.as_chunks().0.iter().map(|[part, at]| ((*part).to_owned(), PathBuf::from(at))).collect(),
                 });
             }
-            ["tlala", "bare", module] => {
+            ["tlala", "bare", module, ref own @ ..] if !own.is_empty() => {
                 let it = if module.is_empty() { "it".to_owned() } else { format!("`{module}`") };
                 why.push(format!(
-                    "{it} starts with `prelude` and doesn't import `Init`: what a proof takes for granted, as `Nat` and `propext`, may be something else there"
+                    "{it} starts with `prelude` and has its own `{}`: a proof takes for granted that what has such a name is Lean's",
+                    own.join("`, `")
                 ));
             }
             ["tlala", "package", at] => packages.push(at.into()),
@@ -773,11 +785,11 @@ mod tests {
     }
 
     #[test]
-    fn a_module_without_leans_own_basics_is_refused_whatever_is_allowed() {
-        let said = "tlala\ttheorem\ta\ntlala\trests\ttheorem\ta\tpropext\ntlala\tbare\tDep\ntlala\tend\n";
+    fn a_module_with_its_own_basics_is_refused_whatever_is_allowed() {
+        let said = "tlala\ttheorem\ta\ntlala\trests\ttheorem\ta\tpropext\ntlala\tbare\tDep\tFalse\tpropext\ntlala\tend\n";
         let (theorems, why) = why(said, &["propext"]);
         assert_eq!((theorems, why.len()), (1, 1));
-        assert!(why[0].starts_with("`Dep` starts with `prelude`"), "{why:?}");
+        assert!(why[0].starts_with("`Dep` starts with `prelude` and has its own `False`, `propext`:"), "{why:?}");
     }
 
     #[test]

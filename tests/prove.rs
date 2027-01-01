@@ -476,21 +476,32 @@ fn lake_itself_says_what_it_builds_only_when_it_does() {
 
 #[test]
 #[ignore = "needs Lean 4, and git"]
-fn lean_itself_refuses_a_file_without_leans_own_basics() {
+fn lean_itself_refuses_a_file_with_its_own_basics() {
     let d = dir("bare").canonicalize().expect("the directory");
     let own = "inductive False : Prop\naxiom propext : False\ntheorem bad : False := propext\n";
-    let says = "starts with `prelude` and doesn't import `Init`";
-    check(&d, "", &write_in(&d, "Bare.lean", &format!("prelude\n{own}")), 14, &format!("it {says}"));
+    let says = "starts with `prelude` and has its own";
+    check(&d, "", &write_in(&d, "Bare.lean", &format!("prelude\n{own}")), 14, &format!("it {says} `False`, `propext`"));
     // With a part of `Init`, there is no `propext` yet.
     let part = "prelude\nimport Init.Prelude\naxiom propext : False\ntheorem bad : False := propext\n";
-    check(&d, "", &write_in(&d, "Part.lean", part), 14, &format!("it {says}"));
+    check(&d, "", &write_in(&d, "Part.lean", part), 14, &format!("it {says} `propext`:"));
+    let less = "prelude\nimport Init.Prelude\ntheorem t : True := True.intro\n";
+    check(&d, "", &write_in(&d, "Less.lean", less), 0, FINE);
     check(&d, "", &write_in(&d, "Whole.lean", "prelude\nimport Init\ntheorem t : 1 = 1 := rfl\n"), 0, FINE);
     check(&d, "", &write_in(&d, "Module.lean", "module\ntheorem t : 1 = 1 := rfl\n"), 0, FINE);
     // Through a module of the project.
     project(&d, "p", "[[lean_lib]]\nname = \"Dep\"\n");
     write(&d, "p/Dep.lean", &format!("prelude\n{own}"));
     write(&d, "p/Use.lean", "prelude\nimport Dep\ntheorem t : False := bad\n");
-    check(&d, "p", "Use.lean", 14, &format!("`Dep` {says}"));
+    check(&d, "p", "Use.lean", 14, &format!("`Dep` {says} `False`, `propext`"));
+    // Lean's own files import only the parts of `Init` that they need, and so does this one of Aeneas's.
+    let grind = "module\nprelude\npublic import Lean.Meta.Tactic.Grind.Types\nmeta import Lean.Meta.Tactic.Grind.Attr\npublic section\n";
+    write(&d, "p/Dep.lean", &format!("{grind}namespace Lean.Meta.Grind\ntheorem made : 1 = 1 := rfl\n"));
+    write(&d, "p/Use.lean", "import Dep\ntheorem t : 1 = 1 := Lean.Meta.Grind.made\n");
+    check(&d, "p", "Use.lean", 0, FINE);
+    // Those don't have `Erased`, so the file can. The name counts, whatever is allowed or uses it.
+    write(&d, "p/Dep.lean", &format!("{grind}axiom Erased : False\n"));
+    write(&d, "p/Use.lean", "prelude\nimport Dep\ntheorem t : True := True.intro\n");
+    check(&d, "p", "Use.lean", 14, &format!("`Dep` {says} `Erased`:"));
 }
 
 fn write_in(d: &Path, name: &str, text: &str) -> String {
