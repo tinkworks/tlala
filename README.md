@@ -179,6 +179,10 @@ goes through last: one that extends or instances the other, or else the later in
 Also refused, though TLC takes it: `I!K!Op` where there are two of `I`, from two unnamed instances or one in a nested module
 and one around it, each with an instance `K` in it, and only the second `K` has `Op`.
 
+Also refused, though TLC takes it: a definition without arguments that may or may not take a constant which the config gives no value, as in
+`IF FALSE THEN k ELSE c`, in an instance that has something else for a constant that it reads. TLC has the spec's value where it works the
+definition out before the first state, which it can only if it gets by without the former.
+
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice in a module, in one that it extends and again in it, or again in a `LET` or a
 proof. TLC takes the first. Where a module around a nested one has the first, it is checked as in TLC: the one around counts, and the nested
 one gives the names that it lacks.

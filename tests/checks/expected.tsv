@@ -606,6 +606,8 @@ ScopeUnnamed.cfg	0	pass	1	0
 ScopeUnnamed.not.cfg	12	invariant NotKept		1
 ScopeUnread.cfg	0	pass	1	0
 ScopeUnread.not.cfg	12	invariant NotKept		1
+ScopeValueless.cfg	0	pass	1	0
+ScopeValueless.not.cfg	12	invariant NotKept		1
 ScopeWorked.cfg	0	pass	1	0
 Seen.cfg	0	pass	1	0
 SeenFirst.cfg	12	invariant NotTwo		3

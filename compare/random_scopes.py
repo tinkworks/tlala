@@ -65,6 +65,13 @@ class Spec:
         self.files["Twice"] = module("Twice", [f"{kind} t", "INSTANCE Un WITH m <- t", "Tw == <<Zm, Un1, t>>"])
         self.files["Args"] = module("Args", [f"{kind} k", "Q(p) == INSTANCE Lib WITH n <- <<p, k>>", "Q1 == Q(6)!Top", "Q2(a) == Q(a)!Top"])
         self.files["Both"] = module("Both", ["EXTENDS Named", "INSTANCE Lib WITH n <- k", "B1 == <<Deep, Top>>"])
+        # With a constant that the config gives no value, as the spec doesn't extend it: TLC fails to work out before the
+        # first state what takes it, and so has the other constants where that is used.
+        vless = ["EXTENDS C", "CONSTANT u", "Vr(a) == <<a, c>>", "Vd == <<u, Vr(4)>>", "Vs == {u, c}", "Vi == IF u = u THEN c ELSE 0"]
+        vless += ["Vf == IF FALSE THEN u ELSE c", "Vc == c", module("Vn", ["P == <<c, u>>", "Q == P", "R == c"]).rstrip(), "Vj == INSTANCE Vn"]
+        vless += ["Vl == LET y == u IN <<y, c>>", "Vq == <<Vd, Vj!Q>>"]
+        self.files["Vless"] = module("Vless", vless)
+        self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>"])
         # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
         plain = ["CONSTANT w", module("Within", ["P == w", "R == P", "A(a) == <<a, P>>"]).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
         self.files["Plain"] = module("Plain", plain)
@@ -89,11 +96,14 @@ class Spec:
     def instance(self, at, local_ok=True):
         """An instance in a module, and the expressions that read through it."""
         r = self.r
-        of = r.choice(["Lib", "Lib", "More", "Un", "Named", "Twice", "Args", "Both", "Plain", "Idle"])
+        of = r.choice(["Lib", "Lib", "More", "Un", "Named", "Twice", "Args", "Both", "Plain", "Idle", "Vover"])
         name = {"Lib": "n", "More": "n", "Un": "m", "Named": "k", "Twice": "t", "Args": "k", "Both": "k"}.get(of, "w")
         value = self.value(self.kind == "VARIABLE" or r.random() < 0.3)
         shape = r.choice(["named", "named", "unnamed", "unnamed", "local", "param"])
-        if of in ("Plain", "Idle"):
+        if of == "Vover":
+            value = f"{r.choice(['5', 'c', 'c + 1'])}, u <- {r.choice(['2', 'c'])}"
+            name, shape = "c", "named" if shape == "param" else shape
+        elif of in ("Plain", "Idle"):
             value = r.choice(["5", "c", "c + 1"])
         elif "<<" in value or "H(" in value:
             shape = shape if of == "Lib" else "named"
@@ -107,6 +117,7 @@ class Spec:
             "Twice": ["Tw", "Zm", "Top", "Via(8)"],
             "Args": ["Q1", "Q2(3)", "Q(2)!Top", "Q(c)!InLet"],
             "Both": ["B1", "Deep", "Top", "N!Via(2)"],
+            "Vover": ["Vd", "Vs", "Vi", "Vf", "Vc", "Vg", "Vl", "Vq", "Vj!P", "Vj!Q", "Vj!R", "Vr(1)"],
         }[of]
         if shape == "named":
             return f"I{at} == INSTANCE {of} WITH {name} <- {value}", [f"I{at}!{e}" for e in inside]

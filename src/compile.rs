@@ -70,6 +70,13 @@ struct Lets {
 /// The most contexts that [`Compiler::refuse_what_waits`] makes before it gives up on the spec.
 const WALKED: usize = 4096;
 
+/// Whether TLC can work a definition out before the first state, for [`Compiler::worked_out_early`].
+enum Early {
+    Works,
+    Fails,
+    Unsure,
+}
+
 /// What an expression reads, for [`Compiler::what_is_read`].
 enum Read {
     Nothing,
@@ -78,9 +85,11 @@ enum Read {
     /// An `INSTANCE` in a `LET`.
     Instance,
     /// A constant or a variable, by where it is declared, and whether an instance that was gone into puts it there.
+    /// `stopped`: of a module that is extended below where the walk stops, and what is put there isn't followed.
     Declared {
         site: (usize, u32),
         put_there: bool,
+        stopped: bool,
     },
     /// A definition, whether it is an instance's copy, as in `I!Op`, and whether that instance has arguments, as in
     /// `I(1)!Op`.
@@ -1777,6 +1786,9 @@ impl<'t> Compiler<'t> {
     // 4. But one without arguments and of constant level that is of no module that an `INSTANCE` names (or of one without
     //    constants and variables) is worked out once, before the first state, with only what its own copy puts in place.
     //    A copy is of the module with the `INSTANCE`.
+    //    TLC fails at that where it takes a constant that the config gives no value (one of a module that the spec doesn't
+    //    extend), and then has the definition as in 2: [`Compiler::worked_out_early`], and where that can't tell, the spec
+    //    is refused.
     // 5. TLC comes to the files' modules one after another, those that are extended first, and in each to its definitions
     //    before the modules nested in it. What reads a definition before TLC has come to it has it as in 2.
     //
@@ -1876,6 +1888,16 @@ impl<'t> Compiler<'t> {
         if !self.is_constant_level(&once)? {
             return Ok(read);
         }
+        match self.worked_out_early(&once)? {
+            Early::Fails => return Ok(read),
+            Early::Unsure if self.reads_moved(&read, base)? => {
+                return fault(format!(
+                    "`{}` names a constant that the config gives no value, and an instance has something else for a constant that it reads: TLC works it out before the first state only if that gets by without the former, which isn't known here, so it can't be checked",
+                    t.name(def.name)
+                ));
+            }
+            Early::Unsure | Early::Works => {}
+        }
         // Of a module that the spec extends and an instanced one too, read by its name there: TLC has the value it has
         // in the spec's module, which isn't what the instance says.
         if g.owner.is_none()
@@ -1890,6 +1912,85 @@ impl<'t> Compiler<'t> {
             ));
         }
         Ok(once)
+    }
+
+    /// Whether TLC can work out `g`, of constant level, before the first state: it can't where that takes a constant
+    /// that the config gives no value, and then looks its constants up where it is used. Only what is sure to be
+    /// evaluated counts for that: the elements of tuples and sets, what a `LET` is of, and what they name.
+    fn worked_out_early(&mut self, g: &Global) -> Out<Early> {
+        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
+        let given = self.sites(root);
+        // A copy that an instance in `owner` makes has what is put there on the way from it, so only what `owner` has no
+        // value for can lack one. The node that is shared has nothing put.
+        let mut top = g.ctx;
+        if let Some(owner) = g.owner {
+            while !self.is_within(top, owner) {
+                let Some((_, around)) = self.origins.get(&self.made_of(self.instance_of(top))) else { break };
+                top = around.ctx;
+            }
+        }
+        let none: HashSet<_> = self.sites(top).into_keys().filter(|site| !given.contains_key(site)).collect();
+        if none.is_empty() {
+            return Ok(Early::Works);
+        }
+        // First whether it is sure to take one.
+        let mut todo = vec![(g.ctx, g.tree, self.tree(g.tree)[g.def].body)];
+        let mut seen = HashSet::new();
+        let mut parts = Vec::new();
+        while let Some((ctx, tree, e)) = todo.pop() {
+            if !seen.insert((ctx, tree, e.number().get())) {
+                continue;
+            }
+            let t = self.tree(tree);
+            match t[e] {
+                Expr::Tuple(list) | Expr::SetEnum(list) => todo.extend(t.list(list).map(|e| (ctx, tree, e))),
+                // What it is given is only evaluated where it is used.
+                Expr::Call(head, _) => todo.push((ctx, tree, head)),
+                // What it defines is too.
+                Expr::Let(_, body) => todo.push((ctx, tree, body)),
+                Expr::Name(_) | Expr::Member(..) => {
+                    match self.what_is_read((ctx, tree, e), top, &mut parts)? {
+                        Read::Declared { site, put_there: false, stopped: false } if none.contains(&site) => {
+                            return Ok(Early::Fails);
+                        }
+                        Read::Def(d, ..) => {
+                            let def = &self.tree(d.tree)[d.def];
+                            if def.fn_bounds.is_empty() {
+                                todo.push((d.ctx, d.tree, def.body));
+                            }
+                        }
+                        _ => {}
+                    }
+                    // A name has no parts: what is there is what a `WITH` puts for it. The arguments of an instance are
+                    // evaluated only where they are used.
+                    if matches!(t[e], Expr::Name(_)) {
+                        todo.append(&mut parts);
+                    }
+                    parts.clear();
+                }
+                _ => {}
+            }
+        }
+        // Then whether it names one at all, or may.
+        let from = self.tree(g.tree).inside(g.def);
+        let mut todo: Vec<_> = from.into_iter().map(|e| (g.ctx, g.tree, e)).collect();
+        let mut seen = HashSet::new();
+        while let Some((ctx, tree, e)) = todo.pop() {
+            if !seen.insert((ctx, tree, e.number().get())) {
+                continue;
+            }
+            match self.what_is_read((ctx, tree, e), top, &mut todo)? {
+                Read::Unknown | Read::Instance => return Ok(Early::Unsure),
+                // One without a value, or one of an instance in here whose `WITH` isn't followed from a module that it extends.
+                Read::Declared { site, .. } if !given.contains_key(&site) => return Ok(Early::Unsure),
+                Read::Declared { .. } | Read::Nothing => {}
+                Read::Def(d, ..) => {
+                    let inside = self.tree(d.tree).inside(d.def);
+                    todo.extend(inside.into_iter().map(|e| (d.ctx, d.tree, e)));
+                }
+            }
+        }
+        Ok(Early::Works)
     }
 
     /// The module of the tree that has the definition among its units.
@@ -1992,7 +2093,7 @@ impl<'t> Compiler<'t> {
             }
             match self.what_is_read((ctx, tree, e), g.ctx, &mut todo)? {
                 Read::Unknown | Read::Instance => return Ok(true),
-                Read::Declared { site, put_there } if !put_there && moved.contains(&site) => return Ok(true),
+                Read::Declared { site, put_there, .. } if !put_there && moved.contains(&site) => return Ok(true),
                 Read::Declared { .. } | Read::Nothing => {}
                 Read::Def(d, ..) => {
                     let inside = self.tree(d.tree).inside(d.def);
@@ -2064,7 +2165,8 @@ impl<'t> Compiler<'t> {
         let Some(entry) = self.ctxs[ctx].get(name) else { return Ok(Read::Nothing) };
         if let Some(site) = entry.site {
             let put_there = ctx != top && self.origins.contains_key(&self.made_of(ctx));
-            return Ok(Read::Declared { site, put_there });
+            let stopped = ctx != top && self.parts.contains_key(&self.made_of(ctx));
+            return Ok(Read::Declared { site, put_there, stopped });
         }
         let mut bind = self.within(ctx, name);
         if let Some(Bind::Other(other)) = bind {
@@ -2185,7 +2287,8 @@ impl<'t> Compiler<'t> {
                 && !given
                 && !d.owner.is_some_and(|owner| self.has_arguments(d.ctx, owner))
                 && !owner.is_some_and(|owner| self.is_instanced(owner))
-                && self.is_constant_level(&d)?;
+                && self.is_constant_level(&d)?
+                && !matches!(self.worked_out_early(&d)?, Early::Fails);
             // A copy is a definition of its own, which has what the instance says.
             let read = if copy {
                 d.ctx
