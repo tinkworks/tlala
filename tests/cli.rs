@@ -67,6 +67,44 @@ fn parse_holds_a_module_to_its_file() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cut.tla:3:1: module `Cut` has no end"), "{out:?}");
 }
 
+/// A config in place of the spec is named as one, and isn't asked for a `MODULE` line (#169). A module may be in a file
+/// with any ending, so one in a `.cfg` is still read.
+#[test]
+fn a_config_given_as_the_spec_is_named_as_one() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-as-spec");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let [lower, upper, other, module] = ["Spec.cfg", "Upper.CFG", "Spec.txt", "Module.cfg"].map(|name| dir.join(name));
+    for file in [&lower, &upper, &other] {
+        std::fs::write(file, "INIT Init\nNEXT Next\n").expect("write a config");
+    }
+    std::fs::write(&module, "---- MODULE Any ----\nx == 1\n====\n").expect("write a module");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).output().expect("run tlala");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for file in [&lower, &upper] {
+        let said =
+            format!("{}: this is a config, not a spec: give the spec's `.tla` file here, and a config with `--config`\n", file.display());
+        for args in [
+            &["check".as_ref(), file.as_os_str()][..],
+            &["trace".as_ref(), file.as_os_str(), "run.ndjson".as_ref()],
+            &["parse".as_ref(), file.as_os_str()],
+        ] {
+            let config: &[&std::ffi::OsStr] = if args[0] == "parse" { &[] } else { &["--config".as_ref(), file.as_os_str()] };
+            assert_eq!(run(&[args, config].concat()), (Some(1), said.clone()), "{args:?}");
+        }
+    }
+    // Without `--config` too: the config is then looked for where the spec is said to be.
+    let (code, err) = run(&["check".as_ref(), lower.as_os_str()]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("this is a config, not a spec"), "{err}");
+
+    let (code, err) = run(&["parse".as_ref(), other.as_os_str()]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("Spec.txt:1:1: no module: "), "{err}");
+    assert_eq!(run(&["parse".as_ref(), module.as_os_str()]), (Some(0), String::new()));
+}
+
 /// A file with a byte order mark, or with bytes that aren't UTF-8 in comments, is read; elsewhere such a
 /// byte is a syntax error at its place, not a file that can't be read (#34).
 #[test]
