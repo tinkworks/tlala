@@ -2605,6 +2605,43 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     run("operator-config", cfg, spec("B", units, "<<Z!D, D>>"), &more, Ok("<<5, 7>>"));
 }
 
+/// An unnamed instance doesn't put its constants in what SANY has of a module without any, and a named one does, as TLC
+/// 1.7.4 has it (#276).
+#[test]
+fn what_an_unnamed_instance_puts_is_refused_where_tlc_does_not_have_it() {
+    use nests::{module, run, spec};
+    let waits = "of a nested module, is read by what has arguments or reads a variable";
+
+    // `P` is read as TLC reads it, but what reads that isn't: TLC has `<<<<<<7, <<7>>>>>>, 2>>`.
+    let nested = module("N", "P == <<c>>\nQ == <<c, P>>");
+    let more = [
+        ("A", format!("CONSTANT c\n{nested}INSTANCE N")),
+        ("B", format!("CONSTANT k\n{}INSTANCE M\nD == <<Q>>", module("M", "INSTANCE A WITH c <- 25"))),
+    ];
+    let units = format!("{}J == INSTANCE O", module("O", "I == INSTANCE B WITH k <- 27"));
+    run("read-by-the-reader", "CONSTANT c = 7", spec("A", &units, "<<J!I!D, x>>"), &more, Err(waits));
+
+    // `I!F` is of `M`, which has no constants, so the 27 of the unnamed instance of `B` doesn't reach it: TLC has `<<<<7>>, 2>>`.
+    let inner = module("M", &format!("{}I == INSTANCE N", module("N", "F[i \\in {1}] == P")));
+    let more = [
+        ("A", "CONSTANT c\nP == <<c>>".to_owned()),
+        ("B", format!("EXTENDS A\n{inner}INSTANCE M")),
+        ("C", format!("{}J == INSTANCE O", module("O", "INSTANCE B WITH c <- 27"))),
+    ];
+    let units = "INSTANCE C\nINSTANCE A WITH c <- x";
+    run("passed-by-unnamed", "CONSTANT c = 7", spec("B", units, "<<J!I!F[1], x>>"), &more, Err(waits));
+
+    // What a named instance puts there does reach it, whatever is around.
+    let inner = module("M", &format!("{}I == INSTANCE N\nD(a) == <<a, I!J!P>>", module("N", "J == INSTANCE A WITH c <- 27")));
+    let more = [
+        ("A", "CONSTANT c\nP == <<c>>".to_owned()),
+        ("B", "EXTENDS A\nCONSTANT k".to_owned()),
+        ("C", format!("EXTENDS B\n{inner}K(p) == INSTANCE M")),
+    ];
+    let units = "Z == INSTANCE C WITH c <- 27, k <- 27";
+    run("put-by-named", "CONSTANT c = 7\nCONSTANT k = 8", spec("C", units, "<<Z!K(4)!D(3), x>>"), &more, Ok("<<<<3, <<27>>>>, 2>>"));
+}
+
 /// What TLC 1.7.4 prints for each of these, which were refused (#251), and a refusal for what is like them where TLC has
 /// the spec's value.
 #[test]

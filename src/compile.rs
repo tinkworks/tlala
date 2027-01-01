@@ -115,7 +115,19 @@ enum Read {
     /// A definition, whether it is an instance's copy, as in `I!Op`, and whether that instance has arguments, as in
     /// `I(1)!Op`. Last, for `I!Op`, the module with the first `INSTANCE` that leads to a copy, as [`Compiler::member`] has
     /// it, and [`Compiler::home`].
-    Def(Rc<Global>, bool, bool, Option<(Option<ModuleAt>, Option<ModuleAt>)>),
+    Def(Rc<Global>, bool, bool, Option<(Option<ModuleAt>, Home)>),
+}
+
+/// Where SANY has `I!Op`, for [`Compiler::home`].
+#[derive(Default)]
+struct Home {
+    /// The module that it is of.
+    module: Option<ModuleAt>,
+    /// Whether an unnamed `INSTANCE` on the way copied it.
+    copied: bool,
+    /// The unnamed `INSTANCE`s on the way that gave it itself, though their module has constants or variables, by that
+    /// module and the context around: what those put in place doesn't reach it.
+    passed: Vec<(ModuleAt, usize)>,
 }
 
 /// A definition of a module, in the context that says what the module's names are.
@@ -2283,7 +2295,10 @@ impl<'t> Compiler<'t> {
         let (has, there) = (self.sites(g.ctx), self.sites(base));
         // A constant that the config replaces is the same by either name: the line, or what it says.
         let stands = |a: &Bind<'t>| self.standing(a).unwrap_or_else(|| a.clone());
-        let differs = |a: &Bind<'t>, b: &Bind<'t>| !stand_for_same(&stands(a), &stands(b));
+        let differs = |a: &Bind<'t>, b: &Bind<'t>| {
+            let (a, b) = (stands(a), stands(b));
+            !stand_for_same(&a, &b) && !self.is_same_literal(&a, &b)
+        };
         let moved: HashSet<_> = has.iter().filter(|(site, a)| there.get(site).is_some_and(|b| differs(a, b))).map(|(&s, _)| s).collect();
         if moved.is_empty() {
             return Ok(false);
@@ -2310,6 +2325,25 @@ impl<'t> Compiler<'t> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether both are what one `WITH` puts for a constant, and that names nothing: it is the same in any context.
+    fn is_same_literal(&self, a: &Bind<'t>, b: &Bind<'t>) -> bool {
+        let (Bind::Op(a), Bind::Op(b)) = (a, b) else { return false };
+        let Body::Expr(e) = a.body else { return false };
+        if b.body != a.body || b.scope.tree != a.scope.tree || !a.params.is_empty() || !b.params.is_empty() {
+            return false;
+        }
+        let t = self.tree(a.scope.tree);
+        let mut todo = vec![e];
+        while let Some(e) = todo.pop() {
+            match t[e] {
+                Expr::Num(_) | Expr::Str(_) => {}
+                Expr::Tuple(list) | Expr::SetEnum(list) => todo.extend(t.list(list)),
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether `d` is written in a file's own module, not in one nested in it.
@@ -2390,7 +2424,7 @@ impl<'t> Compiler<'t> {
                 let copy = self.makes_copies(head, tree, ctx)?;
                 let name = t.word(part);
                 let first = of.iter().find(|p| p.names.as_ref().is_none_or(|n| n.contains(name)));
-                let home = first.and_then(|p| self.home(p).0);
+                let home = first.map_or_else(Home::default, |p| self.home(p));
                 return Ok(match self.instance_part(of, name)? {
                     Some((Bind::Def(d), owner)) => Read::Def(d, copy, with_arguments(t, head), Some((owner, home))),
                     Some((Bind::Instance(_), _)) => Read::Nothing,
@@ -2556,7 +2590,10 @@ impl<'t> Compiler<'t> {
                 todo.extend(inside(d.ctx, reader));
                 continue;
             }
-            let (owner, home) = member.unwrap_or((d.owner, None));
+            let (owner, Home { module: home, passed, .. }) = member.unwrap_or((d.owner, Home::default()));
+            if self.reads_what_is_passed(&d, root, &passed)? {
+                return Ok(Some(self.has_the_specs(&d)));
+            }
             // A copy is a definition of its own, which has what the instance says.
             let read = if copy {
                 d.ctx
@@ -2586,7 +2623,7 @@ impl<'t> Compiler<'t> {
             // Whether TLC has worked it out by then, and whether this takes it for one that is still to come.
             let had = if of_file { Had::Yes } else { self.had(reader, at) };
             let held = if by_name { d.owner.filter(|_| !self.is_not_copied(&d)).unwrap_or(at) } else { owner.unwrap_or(at) };
-            let waits = self.is_instanced(held) || self.comes_first(held, ctx, reader.is_some() || !self.is_through_unnamed(d.ctx));
+            let waits = self.is_instanced(held) || self.comes_first(held, ctx, !self.is_through_unnamed(d.ctx));
             let read = match (had, waits) {
                 (Had::Yes, false) if by_name => continue,
                 // This has it with the spec's constants around it too: see [`Compiler::def_here`].
@@ -2602,11 +2639,7 @@ impl<'t> Compiler<'t> {
             let base = self.under(d.ctx, root, made_by)?;
             let read = Global { ctx: read, ..(*d).clone() };
             if read.ctx != base && self.reads_moved(&read, base)? {
-                let t = self.tree(d.tree);
-                return Ok(Some(format!(
-                    "`{}`, of a nested module, is read by what has arguments or reads a variable, where an instance has something else for a constant it reads: TLC has the value it has in the spec's module, which isn't what the instance says, so it can't be checked",
-                    t.name(t[d.def].name)
-                )));
+                return Ok(Some(self.has_the_specs(&d)));
             }
             // What an instance in a nested module has of another is worked out with what TLC has by then.
             if !by_name {
@@ -2614,6 +2647,28 @@ impl<'t> Compiler<'t> {
             }
         }
         Ok(None)
+    }
+
+    /// Why `d` can't be checked where TLC has the spec's constants in it, and an instance says something else.
+    fn has_the_specs(&self, d: &Global) -> String {
+        let t = self.tree(d.tree);
+        format!(
+            "`{}`, of a nested module, is read by what has arguments or reads a variable, where an instance has something else for a constant it reads: TLC has the value it has in the spec's module, which isn't what the instance says, so it can't be checked",
+            t.name(t[d.def].name)
+        )
+    }
+
+    /// Whether `d`, as in `I!Op`, reads a constant that an unnamed `INSTANCE` puts something else for, where that doesn't
+    /// reach it ([`Home::passed`]): TLC has there what is around the `INSTANCE`, or else what the spec has.
+    fn reads_what_is_passed(&mut self, d: &Global, root: usize, passed: &[(ModuleAt, usize)]) -> Out<bool> {
+        for &(of, around) in passed {
+            let base = self.under(d.ctx, root, Some(of))?;
+            let base = self.under(base, around, Some(of))?;
+            if base != d.ctx && self.reads_moved(d, base)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// When TLC works out `I!Op`, which is `d`, before the first state, if that is sure: SANY has it of `home`.
@@ -2720,7 +2775,7 @@ impl<'t> Compiler<'t> {
         let Some(parts) = self.instance_named(head, tree, ctx)? else { return Ok(false) };
         Ok(parts.iter().any(|part| {
             let Body::Instance(i) = part.of.body else { return false };
-            self.copies(i, part.of.scope.tree) || self.home(part).1
+            self.copies(i, part.of.scope.tree) || self.home(part).copied
         }))
     }
 
@@ -2729,24 +2784,28 @@ impl<'t> Compiler<'t> {
         self.module(self.tree(tree)[i].module, tree).is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new()))
     }
 
-    /// The module that SANY has `I!Op` of, for an instance `I`, and whether an unnamed `INSTANCE` on the way copied that:
+    /// The module that SANY has `I!Op` of, for an instance `I`, and what the unnamed `INSTANCE`s on the way did with that:
     /// a named one always has definitions of its own, and an unnamed one copies those of a module with constants or
     /// variables, and gives others themselves.
-    fn home(&self, part: &Part<'t>) -> (Option<ModuleAt>, bool) {
-        let (mut home, mut copied) = (self.written_instance(&part.of), false);
-        let Some(owner) = part.owner else { return (home, false) };
+    fn home(&self, part: &Part<'t>) -> Home {
+        let mut home = Home { module: self.written_instance(&part.of), ..Home::default() };
+        let Some(owner) = part.owner else { return home };
         let mut ctx = part.of.scope.ctx;
         while !self.is_within(ctx, owner)
             && let Some((i, around)) = self.origins.get(&self.made_of(self.instance_of(ctx)))
         {
             let unnamed = self.is_unnamed(*i, around.tree);
-            if !unnamed || home.is_some_and(|at| self.declares_at(at)) {
-                home = self.module_with(*i, around.tree);
-                copied |= self.copies(*i, around.tree);
+            if !unnamed || home.module.is_some_and(|at| self.declares_at(at)) {
+                home.module = self.module_with(*i, around.tree);
+                home.copied |= self.copies(*i, around.tree);
+            } else if self.copies(*i, around.tree)
+                && let Some((tree, module)) = self.module(self.tree(around.tree)[*i].module, around.tree)
+            {
+                home.passed.push(((tree, module.number().get()), around.ctx));
             }
             ctx = around.ctx;
         }
-        (home, copied)
+        home
     }
 
     /// Whether the module has constants or variables.
