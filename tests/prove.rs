@@ -112,6 +112,8 @@ fn outside_a_lake_project_a_missing_import_says_what_to_do() {
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("unknown module prefix 'Dep'\n\nThe file is in no Lake project"), "{said}");
     assert!(said.contains("`lakefile.toml`") && said.contains("LEAN_PATH"), "{said}");
+    // Beside the file is the wrong place for `import Proofs.Dep` in `Proofs/Main.lean`.
+    assert!(said.contains("in the directory that their names start from") && !said.contains("beside"), "{said}");
     // In a project the advice would be wrong.
     write(&d, "p/lakefile.toml", "name = \"p\"\n");
     write(&d, "p/A.lean", "import Dep\n");
@@ -459,6 +461,30 @@ fn lean_itself_finds_the_module_beside_a_file_as_the_readme_says() {
     std::fs::remove_file(d.join("proofs/Dep.olean")).expect("remove the compiled file");
     write(&d, "proofs/lakefile.toml", "name = \"proofs\"\n[[lean_lib]]\nname = \"Dep\"\n");
     check(&d, "", "proofs/Main.lean", 0, FINE);
+}
+
+/// A dotted name starts from the directory above, so that is where the lakefile or the search path has to be.
+#[test]
+#[ignore = "needs Lean 4"]
+fn lean_itself_finds_a_dotted_module_from_where_its_name_starts() {
+    let d = dir("dotted");
+    write(&d, "Proofs/Dep.lean", "theorem one : 1 = 1 := rfl\n");
+    write(&d, "Proofs/Main.lean", "import Proofs.Dep\ntheorem two : 1 = 1 := one\n");
+    check(&d, "", "Proofs/Main.lean", 1, "in the directory that their names start from");
+    run(&d, "lean", &["-o", "Proofs/Dep.olean", "Proofs/Dep.lean"]);
+    for (path, code) in [("Proofs", 1), (".", 0)] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        c.args(["prove", "Proofs/Main.lean"]).current_dir(&d).env("TMPDIR", d.join("tmp")).env("LEAN_PATH", path);
+        let out = c.output().expect("run tlala");
+        assert_eq!(out.status.code(), Some(code), "{path}: {out:?}");
+    }
+    std::fs::remove_file(d.join("Proofs/Dep.olean")).expect("remove the compiled file");
+    let lakefile = "name = \"p\"\n[[lean_lib]]\nname = \"Proofs\"\n";
+    write(&d, "Proofs/lakefile.toml", lakefile);
+    check(&d, "", "Proofs/Main.lean", 1, "Proofs");
+    std::fs::remove_file(d.join("Proofs/lakefile.toml")).expect("remove the misplaced lakefile");
+    write(&d, "lakefile.toml", lakefile);
+    check(&d, "", "Proofs/Main.lean", 0, FINE);
 }
 
 const FINE: &str = "1 theorem proved";

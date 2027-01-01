@@ -362,7 +362,8 @@ fn says_sorry(said: &str, file: &Path) -> bool {
 /// What to do about an import that isn't found outside a Lake project. Compiled files beside the file aren't looked for:
 /// they may be older than their sources, and only Lake knows.
 const NO_PROJECT: &str = "\nThe file is in no Lake project, so nothing builds what it imports: put a `lakefile.toml` that names those modules \
-                          beside it, or compile them and name their directory in LEAN_PATH";
+                          in the directory that their names start from (for `A.B`, the one that has `A/`), or compile them and name \
+                          the directory that the compiled files' names start from in LEAN_PATH";
 
 /// Whether Lean didn't find the compiled file of an import: nothing of its name's first part, or only a directory of that name.
 fn lacks_import(said: &str) -> bool {
