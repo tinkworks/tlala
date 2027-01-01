@@ -472,3 +472,14 @@ fn check_all_refuses_a_list_that_is_wrong() {
     let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check-all", "no-such-list.tsv"]).output().expect("run tlala");
     assert_eq!(out.status.code(), Some(3), "{out:?}");
 }
+
+/// No thread is no way to check, as in TLC (#290).
+#[test]
+fn zero_workers_are_a_wrong_command_line() {
+    for args in [&["check", "Any.tla"][..], &["check", "Any.tla", "--simulate", "1"], &["check-all", "any.tsv"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).args(["--workers", "0"]).output().expect("run tlala");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("invalid value '0'") && err.contains("without `--workers` there is one for each core"), "{args:?}: {err}");
+    }
+}

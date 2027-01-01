@@ -116,18 +116,28 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
 }
 
 /// Adds to `e` what the lexer made of `\mod`, if that is what was read last before it but for a name on the
-/// same line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50).
+/// same line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50). Or of `!=`, if that is up to
+/// three tokens before it: `x != y /\ x' = 1` is read as the part `=` of `x`, and a definition of `/\` up to the `'` (#287).
 #[cold]
 fn unknown_operator(source: &Source, e: &mut Fail) {
     let src = source.text.as_str();
     let mut toks = Tokens::new(source);
-    // The token at `e` and the three before it, the last first.
-    let mut last = [*toks.get(0); 4];
+    // The token at `e` and the five before it, the last first.
+    let mut last = [*toks.get(0); 6];
     while last[0].at() < e.at && last[0].tok != Tok::Eof {
         toks.skip(1);
-        last = [*toks.get(0), last[0], last[1], last[2]];
+        last = [*toks.get(0), last[0], last[1], last[2], last[3], last[4]];
     }
-    let [here, one, two, three] = last;
+    let unequal = last.windows(3).any(|w| {
+        let [next, eq, bang] = [w[0], w[1], w[2]];
+        let is_one = bang.tok == Tok::Bang && eq.tok == Tok::Eq && bang.span.to == eq.span.from;
+        is_one && !src[eq.span.to as usize..next.span.from as usize].contains('\n')
+    });
+    if unequal {
+        e.msg = format!("{} (there is no operator `!=`: write `#` or `/=`)", e.msg);
+        return;
+    }
+    let [here, one, two, three, ..] = last;
     let glued = |slash: Token, name: Token| slash.tok == Tok::Setminus && name.tok == Tok::Ident && slash.span.to == name.span.from;
     let name = if glued(one, here) {
         here
@@ -752,6 +762,8 @@ impl<'a> Parser<'a> {
         let at = self.at();
         let mut params = Vec::new();
         let mut fn_bounds = List::EMPTY;
+        // The `=` of `x = y`, which is the definition of it that it looks like only if a `==` comes next.
+        let mut equals = None;
         let first = self.peek();
         let name = if definable_prefix(first) {
             self.toks.skip(1);
@@ -761,6 +773,9 @@ impl<'a> Parser<'a> {
             let first = self.word()?;
             let op = self.peek();
             if infix(op).is_some() && self.peek_at(1) == Tok::Ident {
+                if op == Tok::Eq {
+                    equals = Some((self.at(), first.name));
+                }
                 self.toks.skip(1);
                 params = vec![first, self.word()?];
                 Name::Op(op)
@@ -780,6 +795,9 @@ impl<'a> Parser<'a> {
             }
         };
         if !self.eat(Tok::DefEq) {
+            if let Some((at, name)) = equals {
+                return Self::fail_at(at, format!("expected `==` after `{}`, found `=`", self.name(name)));
+            }
             return self.fail(format!("expected `==` after `{}`, found {}", self.name(name), self.found()));
         }
         let body = if self.is(Tok::Instance) {
@@ -2426,6 +2444,41 @@ mod tests {
         let (line, col, msg, _) = error("x == 1 + ;\ny = 2");
         assert_eq!((line, col, msg.as_str()), (2, 10, "unexpected character `;`"));
         assert_eq!(error("x == 1 (* a\n* b").2, "a `(*` comment that never ends");
+    }
+
+    /// `x = y` starts a definition of `=`, but without a `==` after it the mistake is the `=` (#287).
+    #[test]
+    fn a_definition_written_with_one_equals_sign_says_so() {
+        for src in ["x = y = 0", "x = y", "x = y /\\ z", "x = y\nz == 1"] {
+            assert_eq!(error(src), (2, 3, "expected `==` after `x`, found `=`".to_owned(), false), "{src}");
+        }
+        assert_eq!(error("x == LET a = b IN a").1, 12);
+        module("a = b == TRUE");
+    }
+
+    /// `!=` is a `!` and the `=` that it picks, and the error says what there is for it (#287).
+    #[test]
+    fn an_unequal_sign_of_other_languages_is_named_in_the_error() {
+        let hint = "(there is no operator `!=`: write `#` or `/=`)";
+        let all = [
+            "a != 3",
+            "a != b",
+            "a!=b",
+            "(a != 3)",
+            "a != b + 1",
+            "a != b[1]",
+            "a != f(1)",
+            "a != b /\\ c' = 1",
+            "IF a != b THEN 1 ELSE 2",
+        ];
+        for src in all {
+            let msg = error(&format!("x == {src}\ny == 1")).2;
+            assert!(msg.ends_with(hint), "{src}: {msg}");
+        }
+        for src in ["x == M!=(1, 2) 3", "x == a # b c", "x == M!=\ny = 1", "x == M!Op = 1 2"] {
+            assert!(!error(src).2.contains("no operator"), "{src}: {}", error(src).2);
+        }
+        assert_eq!(body("M!=(1, 2)"), "((! M =) 1 2)");
     }
 
     /// `\mod` is `\` and a name to SANY, and the error says so, where it is one (#50).
