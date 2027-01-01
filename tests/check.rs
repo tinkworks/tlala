@@ -2515,11 +2515,11 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     let more = [("A", a), ("D", "INSTANCE A WITH c <- 27".to_owned())];
     run("unnamed-around", "CONSTANT c = 7", t, &more, Err(waits));
 
-    // The same two deep: TLC has `<<<<1, 1>>, 2>>`, with the spec's `c` in `Q` too (#264).
+    // The same two deep: TLC has the spec's `c` in `P` and in `Q` too.
     let a = format!("CONSTANT c\n{}INSTANCE N", nested("N", "P == c\nQ == <<c, P>>"));
     let more = [("A", a), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
     let t = spec("A", "CONSTANT d\nZ == INSTANCE B WITH d <- 29", "<<Z!Q, x>>");
-    run("unnamed-two-deep", "CONSTANT c = 1\nCONSTANT d = 4", t, &more, Err(waits));
+    run("unnamed-two-deep", "CONSTANT c = 1\nCONSTANT d = 4", t, &more, Ok("<<<<1, 1>>, 2>>"));
 
     // Through `I!`, a nested definition is the instance's copy: TLC has `<<2, 2>>`.
     let a = format!("CONSTANT c\n{}I == INSTANCE N\nD == I!P", nested("N", "P == c"));
@@ -2612,14 +2612,14 @@ fn what_an_unnamed_instance_puts_is_refused_where_tlc_does_not_have_it() {
     use nests::{module, run, spec};
     let waits = "of a nested module, is read by what has arguments or reads a variable";
 
-    // `P` is read as TLC reads it, but what reads that isn't: TLC has `<<<<<<7, <<7>>>>>>, 2>>`.
+    // What an unnamed instance shares, read by what has it from the one around: the spec's value (#264).
     let nested = module("N", "P == <<c>>\nQ == <<c, P>>");
     let more = [
         ("A", format!("CONSTANT c\n{nested}INSTANCE N")),
         ("B", format!("CONSTANT k\n{}INSTANCE M\nD == <<Q>>", module("M", "INSTANCE A WITH c <- 25"))),
     ];
     let units = format!("{}J == INSTANCE O", module("O", "I == INSTANCE B WITH k <- 27"));
-    run("read-by-the-reader", "CONSTANT c = 7", spec("A", &units, "<<J!I!D, x>>"), &more, Err(waits));
+    run("read-by-the-reader", "CONSTANT c = 7", spec("A", &units, "<<J!I!D, x>>"), &more, Ok("<<<<<<7, <<7>>>>>>, 2>>"));
 
     // `I!F` is of `M`, which has no constants, so the 27 of the unnamed instance of `B` doesn't reach it: TLC has `<<<<7>>, 2>>`.
     let inner = module("M", &format!("{}I == INSTANCE N", module("N", "F[i \\in {1}] == P")));
@@ -2753,4 +2753,134 @@ fn what_tlc_has_from_the_instance_is_not_refused() {
     let chain: Vec<_> = chain.collect();
     let more: Vec<_> = chain.iter().map(|(name, units)| (name.as_str(), units.clone())).collect();
     run("chain", "", spec("Naturals", "Z == INSTANCE M11 WITH c <- 5", "<<Z!D11, x>>"), &more, Ok("<<<<5, 1, 2>>, 2>>"));
+}
+
+/// What TLC 1.7.4 prints for each of these: a definition of a nested module that declares nothing is shared through an
+/// unnamed `INSTANCE`, whose `WITH` isn't put in place in it (#264).
+#[test]
+fn what_an_unnamed_instance_shares_is_read_as_tlc_reads_it() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let spec = |head: &str, units: &str, show: &str| {
+        module(
+            "T",
+            &format!("EXTENDS TLC, Naturals, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"),
+        )
+    };
+    let run = |test: &str, cfg: &str, t: String, more: &[(&str, &str)], want: &str| {
+        let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
+        let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &t, &cfg, &more);
+        let said = text(&out);
+        assert!(out.status.success() && said.lines().any(|l| l == want), "{test}: {said}");
+    };
+    let nested = module("N", "P == c\nQ == <<c, P>>\nR(a) == <<a, c, P>>");
+    let a = format!("CONSTANT c\n{nested}INSTANCE N");
+    let b = "CONSTANT d\nINSTANCE A WITH c <- d";
+    let both = [("A", a.as_str()), ("B", b)];
+    let cfg = "CONSTANT c = 1\nCONSTANT d = 29";
+    let shown = "<<Z!P, Z!Q, Z!R(0), x>>";
+    let spec_own = "<<1, <<1, 1>>, <<0, 1, 1>>, 2>>";
+    for (test, with) in [("shared-named", ""), ("shared-named-with", " WITH d <- 7")] {
+        let units = format!("CONSTANT d\nZ == INSTANCE B{with}");
+        run(test, cfg, spec("A", &units, shown), &both, spec_own);
+    }
+    // Through a named instance of the module itself everything is substituted.
+    let t = spec("A", "Z == INSTANCE A WITH c <- 29", shown);
+    run("named-wraps", cfg, t, &both, "<<29, <<29, 1>>, <<0, 29, 1>>, 2>>");
+    let units = "CONSTANT d\nR0 == LET L == INSTANCE B WITH d <- 29 IN <<L!P, L!Q, L!R(0)>>\nF(a) == R0";
+    run("shared-in-let", cfg, spec("A", units, "<<F(0), x>>"), &both, "<<<<1, <<1, 1>>, <<0, 1, 1>>>>, 2>>");
+    let more = [("A", a.as_str()), ("B", "EXTENDS A"), ("C", "CONSTANT e\nINSTANCE B WITH c <- e")];
+    let t = spec("A", "Z == INSTANCE C WITH e <- 29", shown);
+    run("shared-through-a-third", "CONSTANT c = 1", t, &more, spec_own);
+
+    // Two unnamed instances of nested modules, one in the other.
+    let two = format!("CONSTANT c\n{}INSTANCE N\nD == P", module("N", &format!("{}INSTANCE O", module("O", "P == c"))));
+    let t = spec("A", "Z == INSTANCE A WITH c <- 29", "<<Z!D, Z!P, x>>");
+    run("shared-two-deep", "CONSTANT c = 1", t, &[("A", &two)], "<<1, 29, 2>>");
+
+    // The instance in between doesn't see `c`: the substitution above it still holds.
+    let a = format!("EXTENDS A0\n{nested}INSTANCE N\nD == P");
+    let more = [
+        ("A0", "CONSTANT c"),
+        ("A", &a),
+        ("B", "CONSTANT d\nINSTANCE A WITH c <- d\nU == <<R(0), P>>"),
+        ("C", "EXTENDS A0\nCONSTANT e\nINSTANCE B WITH d <- e"),
+    ];
+    let units = "CONSTANT e\nZ == INSTANCE C WITH e <- 29, c <- 29";
+    let t = spec("A0", units, "<<Z!U, Z!D, x>>");
+    run("shared-dynamic", "CONSTANT c = 1\nCONSTANT e = 4", t, &more, "<<<<<<0, 29, 29>>, 29>>, 29, 2>>");
+}
+
+/// What TLC 1.7.4 prints for each of these: a constant or a variable that a module in between declares under the instanced
+/// module's name is another one, which a shared definition doesn't read (the review of #277, #282).
+#[test]
+fn another_constant_of_the_same_name_is_not_the_one_a_shared_definition_reads() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let spec = |units: &str, show: &str| {
+        module("T", &format!("EXTENDS TLC, A\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"))
+    };
+    let run = |test: &str, cfg: &str, t: String, more: &[(&str, &str)], want: &str| {
+        let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
+        let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &t, &cfg, &more);
+        let said = text(&out);
+        assert!(out.status.success() && said.lines().any(|l| l == want), "{test}: {said}");
+    };
+    let instanced = format!("CONSTANT c\n{}INSTANCE N", module("N", "P == c\nQ == <<c, P>>"));
+    let one = "CONSTANT c\nINSTANCE A WITH c <- 1";
+    let five = "CONSTANT c\nINSTANCE A WITH c <- 5";
+    let named = "Z == INSTANCE B WITH c <- 7";
+    let cfg_c = "CONSTANT c = 1";
+    run("own-constant", cfg_c, spec(named, "<<Z!P, x>>"), &[("A", &instanced), ("B", one)], "<<1, 2>>");
+    run("own-constant-read", cfg_c, spec(named, "<<Z!Q, x>>"), &[("A", &instanced), ("B", five)], "<<<<1, 1>>, 2>>");
+    let units = "R0 == LET L == INSTANCE B WITH c <- 7 IN <<L!P, L!Q>>";
+    run("own-constant-let", cfg_c, spec(units, "<<R0, x>>"), &[("A", &instanced), ("B", five)], "<<<<1, <<1, 1>>>>, 2>>");
+    let units = "Z(p) == INSTANCE B WITH c <- p";
+    run("own-constant-argument", cfg_c, spec(units, "<<Z(7)!P, Z(8)!Q, x>>"), &[("A", &instanced), ("B", five)], "<<1, <<1, 1>>, 2>>");
+    let between = "VARIABLE c\nINSTANCE A WITH c <- 5";
+    run("own-variable", cfg_c, spec(named, "<<Z!P, Z!Q, x>>"), &[("A", &instanced), ("B", between)], "<<1, <<1, 1>>, 2>>");
+    let between = "CONSTANT c\nE0 == INSTANCE E WITH d <- c\nINSTANCE A WITH c <- 5";
+    let more = [("A", instanced.as_str()), ("B", between), ("E", "CONSTANT d")];
+    run("own-constant-beside", cfg_c, spec(named, "<<Z!P, Z!Q, x>>"), &more, "<<1, <<1, 1>>, 2>>");
+
+    // An operator constant of its own.
+    let instanced = format!("CONSTANTS c, H(_)\n{}INSTANCE N", module("N", "P == H(c)\nR(a) == H(a)"));
+    let between = "CONSTANTS d, H(_)\nINSTANCE A WITH c <- d, H <- H";
+    let units = "K(a) == <<\"K\", a>>\nTH(a) == <<a>>\nZ == INSTANCE B WITH d <- 29, H <- K";
+    let main = spec(units, "<<Z!P, Z!R(2), x>>");
+    run("own-operator", "CONSTANT c = 1\nCONSTANT H <- TH", main, &[("A", &instanced), ("B", between)], "<<<<1>>, <<2>>, 2>>");
+    // The same name as a constant that the spec gives a value.
+    let instanced = format!("CONSTANT k\n{}INSTANCE N", module("N", "P == k"));
+    let between = "CONSTANT k\nINSTANCE A WITH k <- 5";
+    let main = spec("Z == INSTANCE B WITH k <- 7", "<<Z!P, x>>");
+    run("own-constant-282", "CONSTANT k = 1", main, &[("A", &instanced), ("B", between)], "<<1, 2>>");
+}
+
+/// What TLC 1.7.4 prints for each of these: a variable that no instance on the way puts anything for is the spec's
+/// variable of that name, wherever it is declared (the second review of #277).
+#[test]
+fn a_variable_that_a_shared_definition_reads_is_the_specs_of_that_name() {
+    use nests::{module, run, spec};
+    let more = [
+        ("A", format!("VARIABLE v\n{}INSTANCE N", module("N", "P == v\nQ == <<v, P>>"))),
+        ("B", "VARIABLE d\nINSTANCE A WITH v <- d".to_owned()),
+        ("C", "VARIABLE d\nINSTANCE B WITH d <- d".to_owned()),
+    ];
+    let read = |test: &str, head: &str, units: &str, show: &str, want: &str| {
+        let text = spec(head, units, show).replace("Init == x = 2", "Init == x = 2 /\\ v = 57 /\\ d = 54");
+        let text = text.replace("UNCHANGED x", "UNCHANGED <<x, v, d>>");
+        run(test, "", text, &more, Ok(want));
+    };
+    read("variable-through-a-chain", "B", "VARIABLE v\nZed == INSTANCE C WITH d <- v", "<<Zed!Q, x>>", "<<<<57, 57>>, 2>>");
+    let own = "VARIABLE v, d\n";
+    let units = format!("{own}Zed == INSTANCE C WITH d <- v");
+    read("variable-of-the-spec", "Naturals", &units, "<<Zed!Q, Zed!P, x>>", "<<<<57, 57>>, 57, 2>>");
+    let units = format!("{own}Z == INSTANCE B WITH d <- d");
+    read("variable-beside", "Naturals", &units, "<<Z!Q, x>>", "<<<<57, 57>>, 2>>");
+    let units = "VARIABLE d\nZ == INSTANCE B WITH d <- d\nVARIABLE v";
+    read("variable-declared-after", "Naturals", units, "<<Z!Q, x>>", "<<<<57, 57>>, 2>>");
+    let units = format!("{own}R0 == LET L == INSTANCE C WITH d <- d IN <<L!Q, L!P>>");
+    read("variable-in-let", "Naturals", &units, "<<R0, x>>", "<<<<<<57, 57>>, 57>>, 2>>");
 }
