@@ -34,7 +34,7 @@ struct Symbol {
 
 /// The names of the variables of the first module of `sources`, in TLC's order.
 pub(crate) fn of_variables(sources: &[Source], by_name: &HashMap<String, usize>) -> Out<Vec<String>> {
-    let mut tables = Tables { sources, by_name, known: HashMap::new() };
+    let mut tables = Tables { sources, by_name, known: HashMap::new(), around: HashMap::new() };
     let all = tables.module(0, sources[0].tree.main_module())?;
     let mut table = Table::new();
     (0..LANGUAGE).for_each(|_| table.put(None));
@@ -82,6 +82,8 @@ struct Tables<'t> {
     by_name: &'t HashMap<String, usize>,
     /// Each module's names, by its tree and number.
     known: HashMap<(usize, u32), Rc<Vec<Symbol>>>,
+    /// The names around each nested module where it starts, by its tree and number.
+    around: HashMap<(usize, u32), Rc<HashSet<String>>>,
 }
 
 /// The names of a module so far, each once: a module and a definition may share one.
@@ -111,6 +113,9 @@ impl Tables<'_> {
         self.known.insert(key, Rc::default());
         let sources = self.sources;
         let t = &sources[source].tree;
+        // SANY puts nothing that an instance gives in the table of a nested module if a module around it has the name.
+        // What the nested module extends is put there all the same.
+        let around = self.around.get(&key).cloned().unwrap_or_default();
         let mut names = Names::default();
         for &e in &t[module].extends {
             for s in self.named(t.text(e), source, e.from)?.iter().filter(|s| !s.local) {
@@ -128,9 +133,14 @@ impl Tables<'_> {
                     let (name, local) = (t.name(t[*d].name), t[*d].local);
                     if let Expr::Instance(i) = t[t[*d].body] {
                         for s in self.named(t.text(t[i].module), source, t[i].module.from)?.iter().filter(|s| s.defined()) {
-                            names.add(format!("{name}!{}", s.name), s.kind, local);
+                            let name = format!("{name}!{}", s.name);
+                            if !around.contains(&name) {
+                                names.add(name, s.kind, local);
+                            }
                         }
-                        names.add(name, Kind::Instance, local);
+                        if !around.contains(name) {
+                            names.add(name, Kind::Instance, local);
+                        }
                     } else {
                         names.add(name, Kind::Def, local);
                     }
@@ -138,11 +148,16 @@ impl Tables<'_> {
                 Unit::Instance { local, instance } => {
                     // The name of an instance in it isn't taken along, but what that has is.
                     let all = self.named(t.text(t[*instance].module), source, t[*instance].module.from)?;
-                    for s in all.iter().filter(|s| s.defined() && s.kind != Kind::Instance) {
+                    for s in all.iter().filter(|s| s.defined() && s.kind != Kind::Instance && !around.contains(&s.name)) {
                         names.add(s.name.clone(), s.kind, *local);
                     }
                 }
-                Unit::Module(inner) => names.add(t.text(t[*inner].name), Kind::Module, false),
+                Unit::Module(inner) => {
+                    let here = names.seen.iter().filter(|(_, module)| !module).map(|(name, _)| name);
+                    let here = here.chain(around.iter()).cloned().collect();
+                    self.around.insert((source, inner.number().get()), Rc::new(here));
+                    names.add(t.text(t[*inner].name), Kind::Module, false);
+                }
                 Unit::Use(_) => {}
             }
         }
