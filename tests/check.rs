@@ -3242,3 +3242,16 @@ fn what_is_read_through_a_nested_modules_instance_has_what_the_instance_says() {
     let cfg = "CONSTANT c = 1\nCONSTANT d1 = 5\nCONSTANT d0 = 4";
     run("read-through-nested", cfg, spec("Naturals, A, C", "", "<<U0, x>>"), &more, Ok("<<5, 2>>"));
 }
+
+/// `M0!K` only names `W`, which TLC has worked out with the spec's `c`: the `WITH` of `M0` doesn't reach it.
+#[test]
+fn a_copy_that_reads_only_through_a_shared_definition_has_what_tlc_has() {
+    use nests::{module, run, spec};
+
+    let a = format!("CONSTANT c\n{}INSTANCE N", module("N", "W == c\nK == W"));
+    let b = "EXTENDS A\nM0 == INSTANCE A WITH c <- 27".to_owned();
+    let more = [("A", a), ("B", b), ("C", "CONSTANT d1\nINSTANCE B WITH c <- d1".to_owned())];
+    let cfg = "CONSTANT c = 1\nCONSTANT d1 = 5";
+    let t = spec("Naturals, A, C", "", "<<\"V\", M0!K, \"E\">>");
+    run("copy-through-shared", cfg, t, &more, Ok("<<\"V\", 1, \"E\">>"));
+}

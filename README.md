@@ -224,6 +224,28 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - `EXTENDS C, N`, where `C` is a nested module and `N` comes with what that extends, is taken. Whether TLC takes it depends on what it has read by
   then: not where a module before `C` extends the same file, unless there is a file `N.tla`, which it then doesn't use.
 
+**A wrong value, not a refusal** (#301): a definition of a nested module, read through an instance in a module that also extends
+the module that the instance is of, can have another value than TLC gives it. With `c = 1` in the config, TLC has 1 for
+`M0!I!R(0)` here, and tlala 27:
+
+```tla
+---- MODULE A ----
+CONSTANT c
+---- MODULE N ----
+P == c
+R(a) == P
+====
+I == INSTANCE N
+====
+---- MODULE B ----
+EXTENDS A
+M0 == INSTANCE A WITH c <- 27
+====
+```
+
+The spec extends `B`. TLC has worked `P` out with the config's `c` before the first state, and tlala doesn't follow the order in
+which it does that in all such modules.
+
 Refused by name, as TLC's answer there isn't what the spec says:
 
 - `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module

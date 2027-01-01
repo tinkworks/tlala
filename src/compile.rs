@@ -2152,9 +2152,25 @@ impl<'t> Compiler<'t> {
         false
     }
 
+    /// Whether the text of the definition names a constant or a variable, and not only through other definitions.
+    fn names_a_declared(&self, g: &Global) -> bool {
+        let t = self.tree(g.tree);
+        let mut todo: Vec<_> = t.inside(g.def).collect();
+        while let Some(e) = todo.pop() {
+            if matches!(t[e], Expr::Name(_)) && self.ctxs[g.ctx].get(t.word(e)).is_some_and(|n| n.site.is_some()) {
+                return true;
+            }
+            if let Expr::Let(parts, _) = t[e] {
+                todo.extend(t.let_defs(parts).flat_map(|d| t.inside(d)));
+            }
+            t.parts(e, &mut |part| todo.push(part));
+        }
+        false
+    }
+
     /// The definition `g`, as it is read where `to` has its constants and variables.
-    fn def_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
-        let read = self.read_here(g, to)?;
+    fn def_here(&mut self, g: &Global, to: usize, member: bool) -> Out<Rc<Global>> {
+        let read = self.read_here(g, to, member)?;
         if read.otherwise.is_some() || !self.inner.contains(&read.ctx) {
             return Ok(read);
         }
@@ -2249,8 +2265,11 @@ impl<'t> Compiler<'t> {
     }
 
     /// [`Compiler::def_here`], in the context that the instances give it.
-    fn read_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
+    fn read_here(&mut self, g: &Global, to: usize, member: bool) -> Out<Rc<Global>> {
         let read = Rc::new(Global { ctx: self.under(g.ctx, to, g.owner)?, ..g.clone() });
+        // What is read by its name in a copy may be no copy. `I!Op` is the instance's copy, which has what the `WITH` says
+        // where `Op` names a constant or a variable itself; what it reads through other definitions is what TLC has for those.
+        let g = &Global { owner: if self.is_not_copied(g) && !(member && self.names_a_declared(g)) { None } else { g.owner }, ..g.clone() };
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let Some(owner) = g.owner.or_else(|| self.module_of(g.ctx)) else { return Ok(read) };
@@ -3105,9 +3124,7 @@ impl<'t> Compiler<'t> {
             return Ok(bind);
         }
         Ok(match bind {
-            // What is read by its name in a copy may be no copy.
-            Bind::Def(g) if self.is_not_copied(&g) => Bind::Def(self.def_here(&Global { owner: None, ..(*g).clone() }, scope.ctx)?),
-            Bind::Def(g) => Bind::Def(self.def_here(&g, scope.ctx)?),
+            Bind::Def(g) => Bind::Def(self.def_here(&g, scope.ctx, false)?),
             Bind::Op(of) => {
                 let ctx = self.under(of.scope.ctx, scope.ctx, None)?;
                 if ctx == of.scope.ctx {
@@ -3607,7 +3624,7 @@ impl<'t> Compiler<'t> {
             }
             Some(Bind::Def(g)) => {
                 let copy = Global { owner, ..(**g).clone() };
-                plain = Some(Bind::Def(self.def_here(&copy, scope.ctx)?));
+                plain = Some(Bind::Def(self.def_here(&copy, scope.ctx, true)?));
             }
             Some(Bind::Instance(parts)) => {
                 plain = Some(Bind::Instance(parts.iter().map(|p| Part { owner, ..p.clone() }).collect()));
