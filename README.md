@@ -177,9 +177,6 @@ goes through last: one that extends or instances the other, or else the later in
 Also refused, though TLC takes it: `I!K!Op` where the modules of two unnamed instances each have an `I` with an
 instance `K` in it, and only the second `K` has `Op`.
 
-Also refused, though TLC takes it: where a nested module has something else for a constant than the module around it, a
-definition there without arguments that reads an instance of a module with variables.
-
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
 What is wrong in a proof is refused as SANY refuses it, though nothing there is checked further: a name that isn't known, a step named as
