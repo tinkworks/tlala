@@ -1773,7 +1773,7 @@ impl<'t> Compiler<'t> {
         };
         let Some((tree, module)) = self.module(name, scope.tree) else { return fault(format!("no module `{name}`")) };
         if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
-            return fault("an instance in a LET of a module within this one: SANY fails for that");
+            return fault("an instance in a LET of a module within this one can't be checked yet");
         }
         self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(&with))?;

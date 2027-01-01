@@ -166,7 +166,8 @@ Refused by name, as TLC's answer there isn't what the spec says:
   is refused, and giving it to an instance: `WITH N <- B`, or as the constant of that name. `I!B` is what the line for `B` says.
   Where `B` is only a number or a string, both are what `B = [N]5` says; with `B <- [N]C` TLC fails, and using `A` is an error.
 - A constant or variable that two extended modules both declare: only one of them has a value in TLC.
-- `INSTANCE` in a `LET` of a module that is written inside this one: SANY fails.
+- `INSTANCE` in a `LET` of a module that is written inside this one. SANY refuses it too, unless a unit of this module is an
+  `INSTANCE` of that one as well: TLC takes that.
 
 Of lines `[M]` and `[N]` about one definition that both modules have, `<-` counts before `=`, and then the line for the module that TLC
 goes through last: one that extends or instances the other, or else the later in the order in which they are named.
@@ -186,7 +187,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
 `cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 659 small
-configs in `tests/checks`, which of 198 small modules it refuses for a name that is used twice or a label, which of 1,065 for one that isn't known, a number of
+configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a

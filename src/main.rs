@@ -21,6 +21,7 @@ mod lexer;
 mod live;
 mod modules;
 mod names;
+mod nested;
 mod order;
 mod parser;
 mod pluscal;
