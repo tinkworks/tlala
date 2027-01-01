@@ -187,7 +187,7 @@ struct Again<'t> {
     of: Rc<Recursive<'t>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
     Expr(ExprId),
     /// `f[x \in S] == ...`.
@@ -211,11 +211,18 @@ struct Part<'t> {
     unnamed: bool,
     /// Whether only this module has it.
     local: bool,
+    /// The unnamed instance that it last came through, if any: what that one has is a copy.
+    came: Option<Came>,
+    /// Whether it is of the module around.
+    around: bool,
 }
+
+/// An `INSTANCE` statement, by its tree and number.
+type Came = (usize, InstanceId);
 
 impl<'t> Bind<'t> {
     fn instance(of: Closure<'t>, local: bool) -> Self {
-        Bind::Instance(Rc::new([Part { of: Rc::new(of), names: None, unnamed: false, local }]))
+        Bind::Instance(Rc::new([Part { of: Rc::new(of), names: None, unnamed: false, local, came: None, around: false }]))
     }
 }
 
@@ -1359,7 +1366,14 @@ impl<'t> Compiler<'t> {
         let unnamed = |parts: &[Part<'t>]| parts.iter().all(|p| p.unnamed);
         if let Some(old) = self.ctxs[ctx].get(name) {
             match (&old.own, &entry.own) {
-                (Bind::Instance(a), Bind::Instance(b)) => entry = Entry::instances(self.merged(a, b)),
+                (Bind::Instance(a), Bind::Instance(b)) if unnamed(a) || unnamed(b) => entry = Entry::instances(self.merged(a, b)),
+                // What a nested module names or extends counts before what is around it, which gives the names that
+                // those lack.
+                (Bind::Instance(a), Bind::Instance(b)) => {
+                    let (around, own): (Vec<_>, Vec<_>) = a.iter().cloned().partition(|p| p.around);
+                    let own = self.merged(&own.into(), b);
+                    entry = Entry::instances(self.merged(&own, &around));
+                }
                 (Bind::Instance(a), _) if unnamed(a) => entry.under = Some(a.clone()),
                 (_, Bind::Instance(b)) if unnamed(b) => {
                     let under = old.under.as_ref().map_or_else(|| b.clone(), |a| self.merged(a, b));
@@ -1454,18 +1468,19 @@ impl<'t> Compiler<'t> {
             undone: self.undone.contains(&id),
             site: None,
             under: None,
+            came: None,
         }
     }
 
     /// Gives `ctx`, of the module, the names that an unnamed instance in it has.
-    fn import(&mut self, ctx: usize, (tree, module): (usize, ModuleId), from: usize, local: bool) {
+    fn import(&mut self, ctx: usize, (tree, module): (usize, ModuleId), by: InstanceId, from: usize, local: bool) {
         let known = self.known(tree, module);
         let of = if local { Of::Local } else { Of::Defined };
         let all = self.ctxs[from].iter().filter_map(|(&n, b)| Some((n, b.given()?)));
         let all: Vec<_> = all.filter(|(_, n)| n.of == Of::Defined).collect();
         for (name, named) in all {
             if let Bind::Instance(parts) = &named.own {
-                let parts = parts.iter().map(|p| Part { unnamed: true, local, ..p.clone() }).collect();
+                let parts = parts.iter().map(|p| Part { unnamed: true, local, came: Some((tree, by)), ..p.clone() }).collect();
                 self.put(ctx, name, Entry::instances(parts));
                 continue;
             }
@@ -1479,7 +1494,7 @@ impl<'t> Compiler<'t> {
                 }
                 _ => Entry { of, ..named },
             };
-            self.put(ctx, name, named);
+            self.put(ctx, name, Entry { came: Some((tree, by)), ..named });
         }
     }
 
@@ -1587,7 +1602,7 @@ impl<'t> Compiler<'t> {
                     let scope = Scope { names: None, ctx, tree, primed: false };
                     self.outside.insert((tree, instance.number().get()));
                     let inner = self.instance_ctx(*instance, &scope)?;
-                    self.import(ctx, (tree, module), inner, *local);
+                    self.import(ctx, (tree, module), *instance, inner, *local);
                 }
                 Unit::Assume(name, e) => {
                     if with.is_none() {
@@ -1623,8 +1638,12 @@ impl<'t> Compiler<'t> {
             None => self.module_ctx(tree, around)?,
         };
         self.see_also(ctx, outer, true);
+        // What the one with the instance has of that module's own is that one's here: it may extend the module that
+        // declares a name, or one that reads it, and have other values for them.
+        let holder = with.map(|w| &self.ctxs[w.scope.ctx]);
         let before = self.before.get(&(tree, module.number().get()));
         let around = self.ctxs[outer].iter().map(|(&n, b)| {
+            let b = holder.and_then(|h| h.get(n)).filter(|had| had.is_same(b)).unwrap_or(b);
             let of = if before.is_some_and(|all| all.contains(n)) { Of::Kept } else { Of::Around };
             (n, Entry { of, ..b.around() })
         });
@@ -5534,11 +5553,24 @@ struct Entry<'t> {
     /// What unnamed instances have under this name, where it is another definition's here. If that is `LOCAL`, others
     /// have these.
     under: Option<Rc<[Part<'t>]>>,
+    /// The unnamed instance that it last came through, if any: see [`Part::came`], which says it for instances.
+    came: Option<Came>,
 }
 
 impl<'t> Entry<'t> {
     fn new(bind: Bind<'t>, of: Of) -> Self {
-        Entry { plain: bind.clone(), own: bind.clone(), bind, of, odd: false, over: false, undone: false, site: None, under: None }
+        Entry {
+            plain: bind.clone(),
+            own: bind.clone(),
+            bind,
+            of,
+            odd: false,
+            over: false,
+            undone: false,
+            site: None,
+            under: None,
+            came: None,
+        }
     }
 
     fn instances(parts: Rc<[Part<'t>]>) -> Self {
@@ -5557,11 +5589,29 @@ impl<'t> Entry<'t> {
         (!parts.is_empty()).then(|| Entry::instances(parts))
     }
 
+    /// Whether it is the same declaration or definition as `other`, in whatever context. What an unnamed instance
+    /// has of one is another.
+    fn is_same(&self, other: &Self) -> bool {
+        if self.site.is_some() || other.site.is_some() {
+            return self.site == other.site;
+        }
+        if self.came != other.came {
+            return false;
+        }
+        let part = |p: &Part<'t>| (p.of.scope.tree, p.of.body, p.came);
+        match (&self.own, &other.own) {
+            (Bind::Def(a), Bind::Def(b)) => (a.tree, a.def) == (b.tree, b.def),
+            (Bind::Op(a), Bind::Op(b)) => (a.scope.tree, a.body) == (b.scope.tree, b.body),
+            (Bind::Instance(a), Bind::Instance(b)) => a.iter().map(part).eq(b.iter().map(part)),
+            _ => false,
+        }
+    }
+
     /// What a nested module sees of it.
     fn around(&self) -> Self {
         let mut all = Entry { of: Of::Around, under: None, ..self.clone() };
         if let Bind::Instance(parts) = &self.own {
-            let parts = Bind::Instance(parts.iter().map(|p| Part { local: true, ..p.clone() }).collect());
+            let parts = Bind::Instance(parts.iter().map(|p| Part { local: true, around: true, ..p.clone() }).collect());
             (all.bind, all.plain, all.own) = (parts.clone(), parts.clone(), parts);
         }
         all

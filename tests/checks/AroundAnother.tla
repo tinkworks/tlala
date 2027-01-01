@@ -1,0 +1,3 @@
+---- MODULE AroundAnother ----
+Foo == "another"
+====
