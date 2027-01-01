@@ -1398,6 +1398,43 @@ fn what_reads_a_nested_definition_that_tlc_has_worked_out_is_refused() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// A definition that fails with the spec's constant is worked out again where a nested module uses it only if TLC fails at it
+/// too. In the first ones here TLC does, and then has 4 for `c`. In the others it has 0, the spec's
+/// value, as it never comes to what fails here: 4 would be wrong, so they stay errors.
+#[test]
+fn what_tlc_may_not_fail_at_is_not_worked_out_again() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-fails-early");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("C.tla"), "---- MODULE C ----\nCONSTANT c\n====\n").expect("write a module");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 0\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    for (units, code) in [
+        ("D == <<12 \\div c, c>>", 0),
+        ("D == <<[i \\in {1} |-> 12 \\div c], c>>", 0),
+        ("D == <<{i \\in {1} : 12 \\div c > i}, c>>", 0),
+        ("D == <<[i \\in {1, 2} |-> IF i = 1 THEN 12 \\div c ELSE 1][2], c>>", 5),
+        ("D == LET f == [i \\in {1, 2} |-> IF i = 1 THEN 12 \\div c ELSE 1] IN <<f[2], c>>", 5),
+        ("F[i \\in 0..1] == IF i = 0 THEN 12 \\div c ELSE F[i - 1]\nD == <<F, c>>", 5),
+        ("D == <<[i \\in Nat |-> 12 \\div c], c>>", 5),
+        ("D == <<{i \\in Nat : 12 \\div c > i}, c>>", 5),
+        ("D == <<{i \\in Nat : i > c}, c>>", 5),
+        ("D == <<{s \\in SUBSET {1} : 12 \\div c > 0}, c>>", 5),
+        // These have a value with the spec's constant, so `Inv` is false.
+        ("D == <<Head(IF c = 0 THEN \"ab\" ELSE <<1, 2>>), c>>", 12),
+        ("D == <<Tail(IF c = 0 THEN \"ab\" ELSE <<1, 2>>), c>>", 12),
+        ("D == <<Append(IF c = 0 THEN \"a\" ELSE <<1>>, \"b\"), c>>", 12),
+        // TLC fails at the first of an empty string.
+        ("D == <<Head(IF c = 0 THEN \"\" ELSE <<1, 2>>), c>>", 0),
+    ] {
+        let nested = "---- MODULE N ----\nEXTENDS C, Naturals\nG == D[2]\n====\nJ == INSTANCE N WITH c <- 4";
+        let rest = "Init == x = 1\nNext == UNCHANGED x\nInv == <<J!G, x>> = <<4, 1>>";
+        let spec = format!("---- MODULE T ----\nEXTENDS C, Naturals, Sequences\nVARIABLE x\n{units}\n{nested}\n{rest}\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{units}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 /// The walk that refuses follows only what is read of an instance in a `LET`: it ends where that leads to an instance
 /// with arguments, and doesn't mind what an unused definition of the instanced module says.
 #[test]
@@ -1422,6 +1459,25 @@ fn only_what_is_read_of_an_instance_in_a_let_is_followed() {
         assert_eq!(out.status.code(), Some(0), "{head}: {}", text(&out));
         assert!(text(&out).contains(&format!("<<\"V\", {says}>>")), "{head}: {}", text(&out));
     }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// TLC goes through all subsets of a set this large, so it doesn't finish this one. `D` has a value with the spec's constant.
+#[test]
+fn a_large_filter_that_may_be_worked_out_again_is_gone_through_between_its_bounds() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-large-again");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("C.tla"), "---- MODULE C ----\nCONSTANT c\n====\n").expect("write a module");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 2\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    let nested = "---- MODULE N ----\nEXTENDS C\nVARIABLE y\nI == y \\in D /\\ 1 \\in y\n====\nJ == INSTANCE N WITH c <- 4, y <- x";
+    let spec = format!(
+        "---- MODULE T ----\nEXTENDS C, Naturals\nVARIABLE x\nD == {{s \\in SUBSET (1..60) : s \\subseteq {{1, c}}}}\n{nested}\n\
+        Init == J!I\nNext == UNCHANGED x\nInv == x \\in {{{{1}}, {{1, 2}}}}\n====\n"
+    );
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("2 distinct states found"), "{}", text(&out));
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
@@ -1624,6 +1680,35 @@ fn a_nested_module_that_cannot_be_seen_is_never_used() {
     assert!(text(&out).contains("T.tla:13:15: the module `N` of line 8 can't be seen here"), "{}", text(&out));
     let out = check_texts("nested-seen", &spec("EXTENDS A\n"), &format!("{config}INVARIANT One\n"), &[]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+/// A name in an `EXTENDS` isn't that of a module that comes with what a file before it there extends, unless there is a file of
+/// that name, which SANY reads and doesn't use. tlala takes one more than SANY, by way of a nested module, as the README says.
+#[test]
+fn a_module_from_further_away_is_extended_only_with_a_file_of_its_name() {
+    let nested = |name: &str, body: &str| format!("---- MODULE {name} ----\n{body}\n====\n");
+    let spec = |modules: &str| {
+        format!("---- MODULE T ----\nEXTENDS Naturals\n{modules}VARIABLE x\nInit == x = 0\nNext == x' = x\nOne == M!V = 1\n====\n")
+    };
+    let config = "INIT Init\nNEXT Next\nINVARIANT One\n";
+    let far = nested("Q", &nested("A", "V == 1"));
+    let more = [("O", "---- MODULE O ----\nEXTENDS Q\n====\n"), ("Q", far.as_str()), ("A", "---- MODULE A ----\nV == 2\n====\n")];
+    let itself = spec(&(nested("A", "EXTENDS O, A") + "M == INSTANCE A\n"));
+    let other = spec(&(nested("B", "EXTENDS O, A") + "M == INSTANCE B\n"));
+    let twice = spec(&(nested("D", "EXTENDS O") + &nested("C", "EXTENDS O") + &nested("B", "EXTENDS C, A") + "M == INSTANCE B\n"));
+    let circle = [more[0], ("Q", &nested("Q", &nested("T", "V == 1")))];
+    for (test, spec, more, code, said) in [
+        ("far-itself", &itself, &more[..2], 1, "T.tla:4:12: the module `A` in "),
+        ("far-itself-file", &itself, &more, 1, "T.tla:3:13: there is a module `A` already: that of "),
+        ("far-other", &other, &more[..2], 1, "T.tla:4:12: the module `A` in "),
+        ("far-other-file", &other, &more, 0, "No error"),
+        ("far-twice", &twice, &more[..2], 0, "No error"),
+        ("far-circle", &spec(&(nested("B", "EXTENDS O, T") + "M == INSTANCE B\n")), &circle, 1, "which is in a circle with this one"),
+    ] {
+        let out = check_texts(test, spec, config, more);
+        assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
+        assert!(text(&out).contains(said), "{test}: {}", text(&out));
+    }
 }
 
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
@@ -2380,6 +2465,45 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     let more = [("A", a)];
     run("variable-put", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- x", "Z!J!Q"), &more, Err(waits));
     run("value-put", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- 5", "Z!J!Q"), &more, Ok("<<5, 5>>"));
+
+    // A nested definition that reads one around it: TLC has the spec's `k` where `F` is read (#245).
+    for around in ["A1[i \\in {1, 2}] == k", "A1 == k", "A1[i \\in {k}] == 3", "A1[i \\in {0, 1}] == IF i = 0 THEN k ELSE A1[0]"] {
+        let a = format!("CONSTANT k\n{around}\n{}P(b) == INSTANCE N\nI == INSTANCE N", nested("N", "D == A1\nF(a) == D"));
+        let more = [("A", a)];
+        let refused = "`D`, of a nested module, is read by what has arguments or reads a variable";
+        for show in ["<<Z!P(2)!F(2), x>>", "<<Z!I!F(2), x>>"] {
+            let t = spec("A, Integers", "Z == INSTANCE A WITH k <- 5", show);
+            run("around-read", "CONSTANT k = 1", t, &more, Err(refused));
+        }
+    }
+    // It has the instance's in the copy, and in what it works out before the first state.
+    let a = format!("CONSTANT k\nA1[i \\in {{1, 2}}] == k\n{}I == INSTANCE N", nested("N", "D == A1\nF(a) == D"));
+    let more = [("A", a)];
+    let t = |show: &str| spec("A, Integers", "Z == INSTANCE A WITH k <- 5", show);
+    run("around-copy", "CONSTANT k = 1", t("<<Z!I!D, x>>"), &more, Ok("<<<<5, 5>>, 2>>"));
+    run("around-early", "CONSTANT k = 1", t("Z!I!F(2)"), &more, Ok("<<5, 5>>"));
+
+    // The other shapes of #245.
+    let n4 = nested("N4", "EXTENDS Naturals\nD5 == D2");
+    let a = format!(
+        "CONSTANT c\nVARIABLE x\nCONSTANT O(_)\n{}INSTANCE N1\nP(b) == INSTANCE N1",
+        nested("N1", &format!("D2 == c\n{n4}INSTANCE N4"))
+    );
+    let t =
+        "EXTENDS TLC, A\nI == INSTANCE A WITH c <- 5\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT(<<x, I!P(2)!D5>>)\nCfgO(z) == z";
+    run("nested-in-unnamed", "CONSTANT c = 1\nCONSTANT O <- CfgO", module("T", t), &[("A", a)], Ok("<<2, 1>>"));
+    let n1 = nested("N1", "CONSTANT c2\nVARIABLE v3\nD9 == O(k)");
+    let a = format!("CONSTANT k\nCONSTANT O(_)\n{n1}P(b) == INSTANCE N1 WITH c2 <- 5, v3 <- 5");
+    let t = spec("A", "I == INSTANCE A WITH k <- 5, O <- LAMBDA z : <<z, k>>\nCfgO(z) == z", "<<x, I!P(2)!D9>>");
+    run("lambda-put", "CONSTANT k = 1\nCONSTANT O <- CfgO", t, &[("A", a)], Ok("<<2, <<5, 5>>>>"));
+    let n9 = nested("N9", "CONSTANT c10\nD17 == c\nD19 == A7");
+    let a = format!(
+        "EXTENDS Naturals\nCONSTANT c\nCONSTANT O(_)\nD1 == O(c)\nD3 == D1\nA7[i \\in {{1, 2}}] == 1\n{n9}I28 == INSTANCE N9 WITH c10 <- c"
+    );
+    let c = "EXTENDS A\nD54 == LET Z == INSTANCE A WITH c <- I28!D19 IN <<Z!I28!D17, Z!D3>>";
+    let more = [("A", a), ("B", "EXTENDS A\nF33(a) == c".to_owned()), ("C", c.to_owned())];
+    let t = spec("B", "INSTANCE C WITH O <- F33\nCfgO(z) == z", "<<x, D54>>");
+    run("operator-in-let", "CONSTANT c = 1\nCONSTANT O <- CfgO", t, &more, Ok("<<2, <<<<1, 1>>, <<1, 1>>>>>>"));
 
     // A nested definition that an unnamed instance gives its module.
     let a = format!("CONSTANT c\n{}INSTANCE N\nD == P\nF(a) == P", nested("N", "P == c"));

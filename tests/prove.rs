@@ -112,6 +112,8 @@ fn outside_a_lake_project_a_missing_import_says_what_to_do() {
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("unknown module prefix 'Dep'\n\nThe file is in no Lake project"), "{said}");
     assert!(said.contains("`lakefile.toml`") && said.contains("LEAN_PATH"), "{said}");
+    // Beside the file is the wrong place for `import Proofs.Dep` in `Proofs/Main.lean`.
+    assert!(said.contains("in the directory that their names start from") && !said.contains("beside"), "{said}");
     // In a project the advice would be wrong.
     write(&d, "p/lakefile.toml", "name = \"p\"\n");
     write(&d, "p/A.lean", "import Dep\n");
@@ -130,6 +132,14 @@ fn what_lake_gets_and_builds_is_told_while_it_does() {
     write(&d, "p/A.lean", "");
     write(&d, "p/.lake/packages/mathlib/Mathlib.lean", "");
     write(&d, "p/.lake/packages/batteries/Batteries/Logic.lean", "");
+    write(&d, "p/.lake/packages/doc-gen4/DocGen4/Load.lean", "");
+    write(&d, "p/.lake/packages/foo/Foo/Basic.lean", "");
+    // As Lake writes it: `foo` is a package of the project's that Mathlib doesn't need.
+    let manifest = r#"{"version": "1.1.0", "packagesDir": ".lake/packages", "packages":
+ [{"url": "https://github.com/leanprover-community/batteries", "type": "git", "subDir": null, "name": "batteries"},
+  {"url": "https://github.com/leanprover/doc-gen4", "type": "git", "subDir": null, "name": "«doc-gen4»"}],
+ "name": "mathlib"}"#;
+    write(&d, "p/.lake/packages/mathlib/lake-manifest.json", manifest);
     // At each step Lake goes on only when the test has read what was told of the one before.
     let wait = |step: &str| {
         let file = d.join(step);
@@ -138,7 +148,7 @@ fn what_lake_gets_and_builds_is_told_while_it_does() {
     let lake = format!(
         r#"case "$1" in
   env) echo 'info: mathlib: checking out revision' >&2; {}; echo LEAN_PATH=/of/lake
-    echo LEAN_SRC_PATH=.:.lake/packages/batteries:.lake/packages/mathlib ;;
+    echo LEAN_SRC_PATH=.:.lake/packages/batteries:.lake/packages/doc-gen4:.lake/packages/foo:.lake/packages/mathlib ;;
   setup-file) [ "$3" = -v ] || exit 1
     echo '✔ [1/9] Ran p:extraDep' >&2; echo 'ℹ [2/9] Built Batteries.Logic (1s)' >&2; {}; echo '{{}}' ;;
 esac"#,
@@ -171,12 +181,15 @@ esac"#,
     assert_eq!((out.status.code(), rest.as_str()), (Some(0), ""));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "p/A.lean: 1 theorem proved, resting on propext\n");
 
-    // Mathlib is there, but what is built is the project's own.
+    // Mathlib is there: the advice is only for what comes with it.
     write(&d, "p/Own.lean", "");
-    stand_in(&d, "lake", &lake.replace("Batteries.Logic", "Own"));
-    let (code, said) = with_stand_ins(&d, &["p/A.lean"]);
-    assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("Lake is building what it imports: Own [2/9]") && !said.contains("cache get"), "{said}");
+    for (module, comes) in [("Own", false), ("Foo.Basic", false), ("DocGen4.Load", true), ("Mathlib.Logic", true)] {
+        stand_in(&d, "lake", &lake.replace("Batteries.Logic", module));
+        let (code, said) = with_stand_ins(&d, &["p/A.lean"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains(&format!("Lake is building what it imports: {module} [2/9]")), "{said}");
+        assert_eq!(said.contains("cache get"), comes, "{said}");
+    }
 }
 
 /// Notes the arguments, all but the first directory of the search path, and the files below that one.
@@ -459,6 +472,30 @@ fn lean_itself_finds_the_module_beside_a_file_as_the_readme_says() {
     std::fs::remove_file(d.join("proofs/Dep.olean")).expect("remove the compiled file");
     write(&d, "proofs/lakefile.toml", "name = \"proofs\"\n[[lean_lib]]\nname = \"Dep\"\n");
     check(&d, "", "proofs/Main.lean", 0, FINE);
+}
+
+/// A dotted name starts from the directory above, so that is where the lakefile or the search path has to be.
+#[test]
+#[ignore = "needs Lean 4"]
+fn lean_itself_finds_a_dotted_module_from_where_its_name_starts() {
+    let d = dir("dotted");
+    write(&d, "Proofs/Dep.lean", "theorem one : 1 = 1 := rfl\n");
+    write(&d, "Proofs/Main.lean", "import Proofs.Dep\ntheorem two : 1 = 1 := one\n");
+    check(&d, "", "Proofs/Main.lean", 1, "in the directory that their names start from");
+    run(&d, "lean", &["-o", "Proofs/Dep.olean", "Proofs/Dep.lean"]);
+    for (path, code) in [("Proofs", 1), (".", 0)] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tlala"));
+        c.args(["prove", "Proofs/Main.lean"]).current_dir(&d).env("TMPDIR", d.join("tmp")).env("LEAN_PATH", path);
+        let out = c.output().expect("run tlala");
+        assert_eq!(out.status.code(), Some(code), "{path}: {out:?}");
+    }
+    std::fs::remove_file(d.join("Proofs/Dep.olean")).expect("remove the compiled file");
+    let lakefile = "name = \"p\"\n[[lean_lib]]\nname = \"Proofs\"\n";
+    write(&d, "Proofs/lakefile.toml", lakefile);
+    check(&d, "", "Proofs/Main.lean", 1, "Proofs");
+    std::fs::remove_file(d.join("Proofs/lakefile.toml")).expect("remove the misplaced lakefile");
+    write(&d, "lakefile.toml", lakefile);
+    check(&d, "", "Proofs/Main.lean", 0, FINE);
 }
 
 const FINE: &str = "1 theorem proved";

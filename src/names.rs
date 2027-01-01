@@ -13,7 +13,7 @@ use crate::ast::{
     StepBody, Stmt, Tree, Unit, Use,
 };
 use crate::lexer::{Span, Tok};
-use crate::modules::{Source, find, standard};
+use crate::modules::{Source, find};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -292,7 +292,7 @@ impl<'t> Checker<'t> {
     /// The names that the module `name` has for one in `source` that uses it at `at`. SANY loads no module that
     /// needs itself, and one that did would have its own definitions twice.
     fn names_of(&mut self, name: &str, source: usize, at: u32) -> Result<Vec<(&'t str, Kind)>, Wrong> {
-        if let Some(lists) = standard(name) {
+        if let Some(lists) = self.sources[source].standard(name, at) {
             // tlala has no `Any`, which is for proofs.
             let any = (name == "TLC").then_some("Any");
             return Ok(lists.iter().copied().flatten().map(|&(n, _)| n).chain(any).map(|n| (n, Kind::Other)).collect());

@@ -675,3 +675,14 @@ TLCSet(-1, 2)	error
 TLCSet("nothing", 2)	error
 TLCSet("pause", 2)	TRUE
 TLCSet("exit", "a")	TRUE
+Head("ab")	"a"
+Tail("ab")	"b"
+Tail("a")	""
+Append("a", "b")	"ab"
+Append("", "ab")	"ab"
+Head("")	error
+Tail("")	error
+Head(1)	error
+Append("a", 1)	error
+Append("a", <<"b">>)	error
+Append(1, "a")	error

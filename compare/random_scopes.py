@@ -4,7 +4,7 @@
     python3 -I compare/random_scopes.py <tla2tools.jar> <tlala> [<another tlala>] --seed 1 --count 400
 
 Each spec reads a few constants and variables, some of which the config replaces (`<-`), through what an `INSTANCE` (named, unnamed, `LOCAL`, with an argument, of a
-module that instances or extends others) and modules nested one or two deep give, and prints what it finds. tlala may
+module that instances or extends others) and modules nested one or two deep give, some of it without a value for the spec's constants, and prints what it finds. tlala may
 refuse one, but may not find something else than TLC. With another build, say that of `main`, it also says where that
 one has a value right that this one doesn't.
 
@@ -73,7 +73,9 @@ class Spec:
         self.files["Vless"] = module("Vless", vless)
         self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>"])
         # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
-        plain = ["CONSTANT w", module("Within", ["P == w", "R == P", "A(a) == <<a, P>>"]).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
+        # `O` there reads a definition around it, and `B(a)` reads that.
+        within = ["P == w", "R == P", "A(a) == <<a, P>>", "O == Around", "B(a) == <<a, O>>"]
+        plain = ["CONSTANT w", "Around == w", module("Within", within).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
         self.files["Plain"] = module("Plain", plain)
         # Extends it: the spec may extend it through this, which TLC works out first.
         self.files["Above"] = module("Above", ["EXTENDS Plain"])
@@ -109,8 +111,8 @@ class Spec:
             shape = shape if of == "Lib" else "named"
         inside = {
             "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Ip(1)!R(2)", "Dp!P", "Dp!R", "Dp!A(1)"],
-            "Plain": ["Wi!P", "Wi!R", "Wi!A(1)", "Wd", "Seven"],
-            "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wd"],
+            "Plain": ["Wi!P", "Wi!R", "Wi!A(1)", "Wi!O", "Wi!B(1)", "Wd", "Seven"],
+            "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wi!O", "Wi!B(1)", "Wd"],
             "More": ["Top", "Further", "Via(8)"],
             "Un": ["Zm", "Un1", "Un2(8)", "Top", "Via(8)"],
             "Named": ["Deep", "Deeper(8)", "N!Top", "N!Fun[1]"],
@@ -172,7 +174,7 @@ class Spec:
         extended = r.choice([None, None, None, "Plain", "Above", "Idle"])
         if extended:
             top[0] += ", " + extended
-            known += {"Plain": ["w", "Wi!R", "Wd", "Seven"], "Above": ["w", "Wi!P", "Wi!R", "Wd"], "Idle": ["w", "Own", "Ig", "Iu", "Wd"]}[extended]
+            known += {"Plain": ["w", "Wi!R", "Wi!B(2)", "Wd", "Seven"], "Above": ["w", "Wi!P", "Wi!R", "Wd"], "Idle": ["w", "Own", "Ig", "Iu", "Wd"]}[extended]
         if shared:
             known += ["Mine", "Mine2(1)", "S0!Top", "S0!Via(1)", "S0!Fun[1]"]
         taken = False
@@ -188,6 +190,16 @@ class Spec:
         units, names = self.around("t", known, None)
         top += units
         around = known + names
+        # Definitions that have no value with the spec's constant, 1, but may have one with what an instance has for it: TLC
+        # works those out again where they are used. Only the modules nested in the spec's read them.
+        if r.random() < 0.3:
+            of, fails = r.choice(known), "12 \\div (c - 1)"
+            top += [f"Z0 == {fails}", "Z1 == <<Z0, c>>", "Z2(a) == <<a, Z0>>"]
+            top.append("Z3 == " + r.choice([f"<<{fails}, {of}>>", f"[i \\in {{1, 2}} |-> {fails} + i]", f"{{i \\in {{1, 2}} : {fails} > i}}"]))
+            lazy = f"[i \\in {{1, 2}} |-> IF i = 1 THEN {fails} ELSE c]"
+            top.append("Z4 == " + r.choice([f"LET y == {of} IN <<y, {fails}>>", f"<<{lazy}[2], c>>", f"<<{{i \\in Nat : {fails} > i}}, c>>[2]"]))
+            top += [f"Z5[i \\in 0..1] == IF i = 0 THEN {fails} ELSE Z5[i - 1]", "Z6 == <<Z5, c>>"]
+            around += r.sample(["Z0", "Z1", "Z2(4)", "Z3", "Z4", "Z6[2]"], 2)
 
         # The modules nested in the spec's, the second maybe in the first.
         mids = []

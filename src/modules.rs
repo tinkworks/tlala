@@ -25,6 +25,8 @@ pub(crate) struct Source {
     /// The nested modules that its `EXTENDS` and `INSTANCE` name, by where the name is, that come with an `EXTENDS` of the
     /// module that they are nested in, most often one of another file.
     inherited: HashMap<u32, Nested>,
+    /// Those of them, in an `EXTENDS`, for which SANY reads a file of that name all the same ([`Loader::resolve`]).
+    read_too: HashSet<u32>,
 }
 
 /// A nested module, by its file's place in the sources.
@@ -34,12 +36,18 @@ type Scope = HashMap<String, Nested>;
 
 impl Source {
     fn new(path: PathBuf, tree: Tree, own: bool) -> Self {
-        Self { path, tree, own, code: None, inherited: HashMap::new() }
+        Self { path, tree, own, code: None, inherited: HashMap::new(), read_too: HashSet::new() }
     }
 
     /// The module that is named at `place`, if it is a nested one that comes with an `EXTENDS`.
     pub(crate) fn inherited(&self, place: u32) -> Option<(usize, ModuleId)> {
         self.inherited.get(&place).copied()
+    }
+
+    /// [`standard`] of the module that `name` is where it is at `place`: nothing where that is a nested one, which comes
+    /// before a standard one of its name, as it does before a file's.
+    pub(crate) fn standard(&self, name: &str, place: u32) -> Option<Operators> {
+        standard(name).filter(|_| !self.inherited.contains_key(&place) && nested(&self.tree, name).is_none())
     }
 }
 
@@ -120,8 +128,11 @@ const TLC: &[(&str, Builtin)] = &[
     ("JavaTime", Builtin::Lib(Lib::JavaTime)),
 ];
 
-/// The operators of a standard module, and which others it extends.
-pub(crate) fn standard(name: &str) -> Option<&'static [&'static [(&'static str, Builtin)]]> {
+/// Those of a standard module, and of each that it extends.
+type Operators = &'static [&'static [(&'static str, Builtin)]];
+
+/// The operators of a standard module, and which others it extends. [`Source::standard`] is for a name that is in a spec.
+pub(crate) fn standard(name: &str) -> Option<Operators> {
     Some(match name {
         "Naturals" => &[NATURALS],
         "Integers" => &[NATURALS, INTEGERS],
@@ -403,8 +414,21 @@ fn used(source: &Source) -> Vec<&str> {
     }
     names.extend(instanced);
     let nested: HashSet<&str> = tree.modules().iter().map(|m| tree.text(m.name)).collect();
-    let names = names.into_iter().filter(|m| !source.inherited.contains_key(&m.from)).map(|m| tree.text(m));
-    names.filter(|n| standard(n).is_some() || !nested.contains(n)).collect()
+    let is_file = |m: &lexer::Span| !source.inherited.contains_key(&m.from) && !nested.contains(tree.text(*m));
+    names.into_iter().filter(|m| source.read_too.contains(&m.from) || is_file(m)).map(|m| tree.text(m)).collect()
+}
+
+/// The module of this file with that name that is before the module `m`, in one that is around `m`.
+fn before(tree: &Tree, name: &str, m: ModuleId) -> Option<ModuleId> {
+    let at = tree[m].name.from;
+    let around = |x: ModuleId| inside(tree, tree[x].name.from).is_some_and(|o| tree[o].name.from < at && at < tree[o].end);
+    nested(tree, name).filter(|&x| tree[x].end < at && around(x))
+}
+
+/// The names of the modules that are directly in the one that a file is.
+fn directly(tree: &Tree) -> impl Iterator<Item = String> {
+    let inner = tree.module().units.iter().filter_map(|u| if let Unit::Module(i) = u { Some(*i) } else { None });
+    inner.map(|i| tree.text(tree[i].name).to_owned())
 }
 
 /// The innermost module that the text at `place` is in.
@@ -494,19 +518,29 @@ fn taken(source: &Source, inner: ModuleId, by: &str) -> LoadError {
     LoadError::Wrong(source.path.clone(), ParseError { line, col, msg, unsupported: false })
 }
 
-/// Refuses a nested module with the name of a file's that SANY is done with by then: it takes it for the same one.
+/// The error that the `EXTENDS` at `place` names a module of `other` that SANY doesn't find there.
+fn far(source: &Source, place: u32, name: &str, other: &Source, why: &str) -> LoadError {
+    let (line, col) = source.tree.place(place);
+    let msg = format!("the module `{name}` in {} can't be seen here: {why}", other.path.display());
+    LoadError::Wrong(source.path.clone(), ParseError { line, col, msg, unsupported: false })
+}
+
+/// Refuses a nested module with the name of a file's or a standard one that SANY is done with by then: it takes it for the
+/// same one.
 fn unlike_files(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), LoadError> {
     let mut done = HashMap::new();
     for name in in_order(sources, by_name) {
-        let Some(at) = by_name.get(name).copied() else { continue };
+        let Some(at) = by_name.get(name).copied() else {
+            done.insert(name, "the standard module".to_owned());
+            continue;
+        };
         let tree = &sources[at].tree;
         for m in tree.module_ids().filter(|&m| m != tree.main_module()) {
-            if let Some(&file) = done.get(tree.text(tree[m].name)) {
-                let file: &Source = &sources[file];
-                return Err(taken(&sources[at], m, &format!("that of {}", file.path.display())));
+            if let Some(by) = done.get(tree.text(tree[m].name)) {
+                return Err(taken(&sources[at], m, by));
             }
         }
-        done.insert(name, at);
+        done.insert(name, format!("that of {}", sources[at].path.display()));
     }
     Ok(())
 }
@@ -556,9 +590,8 @@ impl Loader<'_> {
             return Ok(at);
         }
         let path = self.path;
-        let file = format!("{name}.tla");
-        let mut files = std::iter::once(path.with_file_name(&file)).chain(self.library.iter().map(|dir| dir.join(&file)));
-        let source = if let Some(file) = files.find(|f| f.exists()) {
+        let there = self.places(name).find(|f| f.exists());
+        let source = if let Some(file) = there {
             let tree = read(&file, Some(name), bytes(&file)?)?;
             Source::new(file, tree, false)
         } else if let Some((text, own)) = bundled(name) {
@@ -584,8 +617,43 @@ impl Loader<'_> {
         Ok(at)
     }
 
+    /// Reads the file that SANY reads for the `name` at `place` in the source `at`, which is that of a module nested in `other`.
+    /// A standard one is always there.
+    fn same_name(&mut self, at: usize, place: u32, name: &str, other: usize) -> Result<Option<usize>, LoadError> {
+        if standard(name).is_some() {
+            return Ok(None);
+        }
+        let why = "it comes with what a module before it extends, and SANY looks for a file of its name";
+        // What is nested in the spec isn't further down in its file.
+        if !self.by_name.contains_key(name) && nested(&self.sources[0].tree, name).is_some() && !self.is_beside(name) {
+            return Err(far(&self.sources[at], place, name, &self.sources[other], why));
+        }
+        match self.file(name, at) {
+            Ok(file) if file == 0 || file == at => {
+                Err(far(&self.sources[at], place, name, &self.sources[other], &format!("{why}, which is in a circle with this one")))
+            }
+            Err(LoadError::Missing(..)) => Err(far(&self.sources[at], place, name, &self.sources[other], why)),
+            file => file.map(Some),
+        }
+    }
+
+    /// The places where a file with the module `name` can be.
+    fn places(&self, name: &str) -> impl Iterator<Item = PathBuf> {
+        let file = format!("{name}.tla");
+        std::iter::once(self.path.with_file_name(&file)).chain(self.library.iter().map(move |dir| dir.join(&file)))
+    }
+
+    /// Whether there is a file with the module `name`, or tlala has its text.
+    fn is_beside(&self, name: &str) -> bool {
+        self.places(name).any(|f| f.exists()) || bundled(name).is_some()
+    }
+
     /// Finds which of the names in the source `at` are of modules nested in those that it extends, which it reads first, as
     /// SANY does.
+    ///
+    /// When SANY decides which files to read, a name in an `EXTENDS` can be that of a module directly in a file that is named
+    /// before it there, but not yet of one that comes with what that file extends. It reads a file of that name for it, which
+    /// there must be, and then uses the nested one.
     fn resolve(&mut self, at: usize) -> Result<(), LoadError> {
         if !self.resolved.insert(at) {
             return Ok(());
@@ -601,23 +669,42 @@ impl Loader<'_> {
             let extends: Vec<(u32, String)> = tree[m].extends.iter().map(|&e| (e.from, tree.text(e).to_owned())).collect();
             let outer = around.remove(&m.number().get()).unwrap_or_default();
             let mut extended = Scope::new();
+            // The names in `extended` that SANY has found by the time it gets to the next name.
+            let mut found: HashSet<String> = HashSet::new();
             for (place, name) in extends {
-                if standard(&name).is_some() {
-                    continue;
-                }
                 let of = if let Some(&of) = extended.get(&name).or_else(|| outer.get(&name)) {
                     self.sources[at].inherited.insert(place, of);
+                    // What SANY has for the name by then may be another module, and it goes on with what is in that.
+                    if let Some(other) = before(&self.sources[at].tree, &name, m) {
+                        found.extend(self.gives.get(&(at, other.number().get())).iter().flat_map(|g| g.keys().cloned()));
+                    } else if !found.contains(&name) && !outer.contains_key(&name) {
+                        if let Some(file) = self.same_name(at, place, &name, of.0)? {
+                            found.extend(directly(&self.sources[file].tree));
+                        }
+                        self.sources[at].read_too.insert(place);
+                    }
                     of
                 } else if let Some(here) = nested(&self.sources[at].tree, &name) {
                     (at, here)
+                } else if standard(&name).is_some() {
+                    continue;
                 } else {
                     let file = self.file(&name, at)?;
                     self.resolve(file)?;
                     (file, self.sources[file].tree.main_module())
                 };
+                let tree = &self.sources[of.0].tree;
+                let is_file = of.1 == tree.main_module();
+                if is_file {
+                    found.extend(directly(tree));
+                }
                 // One that extends itself has nothing yet: it is refused later.
                 for (name, &of) in self.gives.get(&(of.0, of.1.number().get())).iter().flat_map(|g| g.iter()) {
                     extended.entry(name.clone()).or_insert(of);
+                    // SANY may have been through a nested one and what that extends, or not yet: it is taken either way.
+                    if !is_file {
+                        found.insert(name.clone());
+                    }
                 }
             }
             let mut seen = extended.clone();
@@ -648,7 +735,7 @@ impl Loader<'_> {
         }
         let source = &mut self.sources[at];
         let tree = &source.tree;
-        for name in tree.instances().iter().map(|i| i.module).filter(|&m| standard(tree.text(m)).is_none()) {
+        for name in tree.instances().iter().map(|i| i.module) {
             let seen = inside(tree, name.from).and_then(|m| scopes.get(&m.number().get()));
             if let Some(&of) = seen.and_then(|s| s.get(tree.text(name))) {
                 source.inherited.insert(name.from, of);

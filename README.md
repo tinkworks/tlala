@@ -156,14 +156,17 @@ Where its answer isn't TLC 1.7.4's, on purpose:
   that can happen (`\E i \in {} : A`) is one that is never taken; TLC refuses it.
 - A module that is nested in one that is itself nested in an extended file's is found with an `EXTENDS` of the one around it. TLC finds it
   only if there is a file of its name too, and then doesn't use that file.
+- `EXTENDS C, N`, where `C` is a nested module and `N` comes with what that extends, is taken. Whether TLC takes it depends on what it has read by
+  then: not where a module before `C` extends the same file, unless there is a file `N.tla`, which it then doesn't use.
 
 Refused by name, as TLC's answer there isn't what the spec says:
 
 - `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
   the value it has in the spec. Only using such a `C` is refused.
-- A module nested in one with constants, without any of its own: `P` there reads one of those, and `R(a)` or a definition
-  that reads a variable reads `P`, in an instance with something else for the constant (or the same value written another
-  way). TLC has the spec's value for `P` there, as it has worked `P` out before the first state.
+- A module nested in one with constants, without any of its own: `P` there reads one of those, itself or by a definition
+  around it, and `R(a)` or a definition that reads a variable reads `P`, in an instance with something else for the
+  constant (or the same value written another way). TLC has the spec's value for `P` there, as it has worked `P` out
+  before the first state.
 - A definition that the config puts in place of another, used in an instance that has something else for what it reads.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
@@ -183,6 +186,12 @@ Also refused, though TLC takes it: a definition without arguments that may or ma
 `IF FALSE THEN k ELSE c`, in an instance that has something else for a constant that it reads. TLC has the spec's value where it works the
 definition out before the first state, which it can only if it gets by without the former.
 
+A definition without arguments that has no value with the spec's constant, as `12 \div c` where `c` is 0, is worked out where it is used, as in
+TLC: in a nested module with `c <- 4` it is 3. But it stays an error, though TLC has a value for it, where TLC may not fail at the same: if what
+fails is in a function or a set that the definition only asks something of, as `[i \in S |-> 12 \div c][2]`, in the domain or the body of a
+function that uses itself, in a set that is infinite or can't be listed, or in a definition that is random or prints; and where it
+reads a definition of a nested module without constants of its own, which TLC has worked out by then or has failed at too.
+
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice in a module, in one that it extends and again in it, or again in a `LET` or a
 proof. TLC takes the first. Where a module around a nested one has the first, it is checked as in TLC: the one around counts, and the nested
 one gives the names that it lacks.
@@ -196,8 +205,8 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 684 small
-configs in `tests/checks`, which of 233 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 712 small
+configs in `tests/checks`, which of 293 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
@@ -524,6 +533,9 @@ name = "proofs"
 [[lean_lib]]
 name = "Dep"
 ```
+
+For a dotted name the place is the directory that the name starts from: for `import Proofs.Dep` in `Proofs/Main.lean`, the one that
+has `Proofs/`, with `name = "Proofs"` for the library.
 
 Or compile `Dep.lean` yourself, again after each change, and name the directory in `LEAN_PATH`: a `Dep.olean` that is older than its
 source is taken as it is, and the answer is about that one.

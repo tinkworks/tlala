@@ -46,6 +46,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   stand-ins there, and Lean itself with `cargo test --test prove -- --ignored`. Run that after a change here.
 - `src/config.rs`, `src/modules.rs`: a TLC config, and a spec with the modules it extends.
   `modules::find` is the module that a name stands for where it is written: one nested in a module that is extended comes before a file's.
+  A nested one comes before a standard one too: ask `Source::standard` of a name in a spec, not `standard`.
   `src/modules/`: the standard modules that are written in TLA+ (`Reals` is TLC's own text: it has no Java for it), and definitions to use for those of the CommunityModules
   that can't be worked out as written (`coded`); `standard_names` has their names in TLC's order.
 - `src/nested.rs`: refuses a use of a nested module where SANY doesn't see it. What looks one up in its file after that goes by its name alone.
