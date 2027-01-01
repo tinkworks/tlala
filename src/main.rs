@@ -714,12 +714,16 @@ fn check_one(
         eprintln!("{}: it names no behavior, so there is no state or action to report on", config.display());
         return EVALUATION;
     }
-    if p.no_behavior && p.assumes.is_empty() {
+    // As TLC has it, the assumptions alone are checked only for a spec without variables.
+    if p.no_behavior && !p.vars.is_empty() {
         eprintln!(
-            "{}: nothing to check: the config names no behavior, and the spec has no `ASSUME`. Add `SPECIFICATION Spec`, or `INIT Init` and `NEXT Next`, \
-             with the spec's own names",
+            "{}: nothing to check: it names no behavior. Add `SPECIFICATION Spec`, or `INIT Init` and `NEXT Next`, with the spec's own names",
             config.display()
         );
+        return EVALUATION;
+    }
+    if p.no_behavior && p.assumes.is_empty() {
+        eprintln!("{}: nothing to check: it has no variable and no `ASSUME`", spec.display());
         return EVALUATION;
     }
     let store = match storage.open(&loaded, deadlock) {
@@ -764,10 +768,13 @@ fn check_one(
         answer(report.wrong.as_ref())
     };
     if code == 0 {
-        println!("{}", checked(p));
-        if report.distinct == 0 && !p.no_behavior {
-            println!("Warning: the specification allows no first state, so nothing was checked in any state.");
-        }
+        // On one line, which `check-all` shows.
+        let nowhere = if report.generated == 0 && !p.no_behavior {
+            " Warning: the specification allows no first state, so that is in no state."
+        } else {
+            ""
+        };
+        println!("{}{nowhere}", checked(p));
     }
     print_rest(&report, reports.difftrace);
     if let Some(coverage) = &report.coverage {
@@ -1053,7 +1060,7 @@ fn print_coverage(loaded: &Loaded, coverage: &coverage::Coverage, new: bool, who
 /// found nothing wrong. A property counts as each kind that a part of it is: `[]P` is an invariant.
 fn checked(p: &program::Program) -> String {
     if p.no_behavior {
-        return "Checked only the assumptions: the config names no behavior.".to_owned();
+        return "Checked only the assumptions: the spec has no variable.".to_owned();
     }
     let count = |names: &mut dyn Iterator<Item = &String>| names.collect::<std::collections::HashSet<_>>().len();
     let kinds = [
