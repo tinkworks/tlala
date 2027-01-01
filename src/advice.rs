@@ -7,13 +7,20 @@ use std::path::Path;
 
 use clap::error::{Error, ErrorKind};
 
-/// The one of `names` that `name` is most likely meant to be: with as few letters to change as there are, and not many.
+/// The one of `names` that `name` is sure enough to be meant for: with a letter or two to change, and less than any other.
 pub(crate) fn nearest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let low = name.to_lowercase();
     // A word of two letters is near to too many.
-    let most = low.chars().count() / 3;
-    let all = names.into_iter().filter(|other| *other != name).map(|other| (changes(&low, &other.to_lowercase()), other));
-    all.filter(|&(n, _)| n <= most).min().map(|(_, other)| other)
+    let most = (low.chars().count() / 3).min(2);
+    let mut near: Vec<(usize, &str)> = names.into_iter().map(|other| (changes(&low, &other.to_lowercase()), other)).collect();
+    near.retain(|&(n, other)| n <= most && other != name);
+    near.sort_unstable();
+    near.dedup();
+    match near[..] {
+        [(_, one)] => Some(one),
+        [(n, one), (next, _), ..] if n < next => Some(one),
+        _ => None,
+    }
 }
 
 /// How many letters have to be put in, left out, replaced or swapped with the next to make `b` of `a`.
@@ -39,76 +46,188 @@ fn changes(a: &str, b: &str) -> usize {
 pub(crate) const DEADLOCK: &str = "The last state has no next one. If the spec may end there, say so with `CHECK_DEADLOCK FALSE` in the \
      config, or with `--no-deadlock`.";
 
-/// TLC's options, and what tlala has for each: nothing where it needs none.
-const TLCS: &[(&str, &str)] = &[
-    ("-aril", ""),
-    ("-checkpoint", "`--checkpoint MINUTES`, with a folder as `--metadir DIR`"),
-    ("-cleanup", ""),
-    ("-config", "`--config FILE`"),
-    ("-continue", "`--continue`"),
-    ("-coverage", "`--coverage`, without a number of minutes"),
-    ("-deadlock", "`--no-deadlock`: it has TLC not look for deadlocks"),
-    ("-debug", ""),
-    ("-depth", "`--depth STATES`"),
-    ("-dfid", ""),
-    ("-difftrace", "`--difftrace`"),
-    ("-dump", "`--dump FILE`, or `--dot FILE` for `-dump dot FILE`"),
-    ("-dumpTrace", ""),
-    ("-fp", ""),
-    ("-fpbits", ""),
-    ("-fpmem", ""),
-    ("-generateSpecTE", ""),
-    ("-gzip", ""),
-    ("-lncheck", ""),
-    ("-maxSetSize", ""),
-    ("-metadir", "`--metadir DIR`, and only for `--memory` or `--checkpoint`"),
-    ("-noGenerateSpecTE", ""),
-    ("-noTE", ""),
-    ("-noTESpecBin", ""),
-    ("-nowarning", ""),
-    ("-recover", "`--recover DIR`"),
-    ("-seed", "`--seed SEED`"),
-    ("-simulate", "`--simulate BEHAVIORS`"),
-    ("-teSpecOutDir", ""),
-    ("-terse", ""),
-    ("-tool", ""),
-    ("-userFile", ""),
-    ("-view", ""),
-    ("-workers", "`--workers N`; without it there is one for each core, as with TLC's `auto`"),
+/// TLC's options that only change how it goes about its work or what it prints, whether each takes a value, or a word that may be
+/// left out: nothing is checked less without them. They are those of TLC 1.7.4 and of 1.8.
+const NEEDLESS: &[(&str, Takes)] = &[
+    ("-cleanup", Takes::Nothing),
+    ("-debug", Takes::Nothing),
+    ("-fp", Takes::Value),
+    ("-fpbits", Takes::Value),
+    ("-fpmem", Takes::Value),
+    ("-generateSpecTE", Takes::Word("nomonolith")),
+    ("-gzip", Takes::Nothing),
+    ("-lncheck", Takes::Value),
+    ("-modelcheck", Takes::Nothing),
+    ("-noGenerateSpecTE", Takes::Nothing),
+    ("-nowarning", Takes::Nothing),
+    ("-teSpecOutDir", Takes::Value),
+    ("-terse", Takes::Nothing),
+    ("-tool", Takes::Nothing),
+    ("-view", Takes::Nothing),
 ];
 
-/// What is said of a wrong command line in place of clap's words, or after them: most often it is TLC's.
-pub(crate) fn usage(args: &[OsString], e: &Error) -> String {
-    let said = e.to_string();
-    let args: Vec<&str> = args.iter().skip(1).filter_map(|a| a.to_str()).collect();
-    let ends = |arg: &str, ending: &str| Path::new(arg).extension().is_some_and(|e| e.eq_ignore_ascii_case(ending));
+#[derive(Clone, Copy)]
+enum Takes {
+    Nothing,
+    Value,
+    Word(&'static str),
+}
+
+/// What there is here for an option of TLC's, as it was given.
+enum Here {
+    /// This does the same.
+    Is(Vec<String>),
+    /// Without it tlala does the same, or nothing that it says is missing.
+    Without,
+    /// What there is takes more than a word in its place.
+    Says(&'static str),
+}
+
+fn ends(arg: &str, ending: &str) -> bool {
+    Path::new(arg).extension().is_some_and(|e| e.eq_ignore_ascii_case(ending))
+}
+
+/// The option of TLC's that `args` start with, and how many of them it takes.
+fn tlcs(args: &[&str], all: &[&str]) -> Option<(usize, Here)> {
+    let given = |option: &str| all.iter().position(|a| *a == option).map(|i| all.get(i + 1).copied().unwrap_or_default());
+    let simulates = given("-simulate").is_some() || all.iter().any(|a| a.starts_with("--simulate"));
+    let needs_folder = given("-checkpoint").is_some_and(|minutes| minutes.parse::<u64>().is_ok_and(|n| n > 0))
+        || all.iter().any(|a| a.starts_with("--checkpoint") || a.starts_with("--memory"));
+    // The spec isn't one, if the value was forgotten.
+    let value = args.get(1).copied().filter(|v| !v.starts_with('-') && !ends(v, "tla"));
+    let number = value.filter(|v| v.parse::<u64>().is_ok_and(|n| n > 0));
+    let with = |option: &str, value: &str| Here::Is(vec![option.to_owned(), value.to_owned()]);
+    let taken = 1 + usize::from(value.is_some());
+    Some(match (*args.first()?, value) {
+        ("-deadlock", _) => (1, Here::Is(vec!["--no-deadlock".to_owned()])),
+        (option @ ("-continue" | "-difftrace"), _) => (1, Here::Is(vec![format!("-{option}")])),
+        ("-config", Some(file)) => (2, with("--config", file)),
+        ("-config", None) => (1, Here::Says("`--config FILE`")),
+        // TLC takes its number of minutes for how often to say it.
+        ("-coverage", _) => (taken, Here::Is(vec!["--coverage".to_owned()])),
+        ("-workers", Some("auto")) if simulates => (2, with("--workers", &crate::check::cores().to_string())),
+        // To TLC no minutes are never.
+        ("-workers", Some("auto")) | ("-checkpoint", Some("0")) => (2, Here::Without),
+        ("-workers", _) => (taken, number.map_or(Here::Says("`--workers N`"), |n| with("--workers", n))),
+        ("-dump", Some(dot)) if dot == "dot" || dot.starts_with("dot,") => match args.get(2) {
+            Some(file) => (3, with("--dot", file)),
+            None => (2, Here::Says("`--dot FILE`")),
+        },
+        ("-dump", Some(file)) => (2, with("--dump", file)),
+        ("-dump", None) => (1, Here::Says("`--dump FILE`")),
+        ("-simulate", _) => {
+            let many = value.filter(|v| v.contains('='));
+            let number = many.and_then(|v| v.strip_prefix("num=")).filter(|n| n.parse::<u64>().is_ok_and(|n| n > 0));
+            let here = number.map_or(Here::Says("`--simulate N`, which takes how many behaviors to look at"), |n| with("--simulate", n));
+            (1 + usize::from(many.is_some()), here)
+        }
+        (option @ ("-depth" | "-seed"), Some(n)) if simulates && n.parse::<i64>().is_ok() => (2, with(&format!("-{option}"), n)),
+        ("-depth", _) => (taken, Here::Says("`--depth STATES`, which goes with `--simulate`")),
+        ("-seed", _) => (taken, Here::Says("`--seed SEED`, which goes with `--simulate`")),
+        ("-checkpoint", _) => match number.filter(|_| given("-metadir").is_some()) {
+            Some(minutes) => (2, with("--checkpoint", minutes)),
+            None => (taken, Here::Says("`--checkpoint MINUTES`, which goes with a folder for them, `--metadir DIR`")),
+        },
+        ("-metadir", Some(dir)) if needs_folder => (2, with("--metadir", dir)),
+        // Nothing is written to it here.
+        ("-metadir", Some(_)) => (2, Here::Without),
+        ("-metadir", None) => (1, Here::Says("`--metadir DIR`")),
+        ("-recover", _) => (taken, Here::Says("`--recover DIR`, for what a check of tlala's wrote with `--checkpoint`")),
+        ("-postCondition", _) => (taken, Here::Says("a line `POSTCONDITION` of the config, with the name of a definition")),
+        ("-inv", _) => (taken, Here::Says("a line `INVARIANT` of the config, with the name of a definition")),
+        (option, _) => {
+            let needless = NEEDLESS.iter().find(|n| n.0 == option)?;
+            let taken = match needless.1 {
+                Takes::Nothing => 1,
+                Takes::Value => taken,
+                Takes::Word(word) => 1 + usize::from(value == Some(word)),
+            };
+            (taken, Here::Without)
+        }
+    })
+}
+
+/// What is said of a command line of TLC's: each of its options as it is here and, if that is sure to be all, the whole line.
+fn from_tlc(args: &[&str]) -> Option<String> {
     let mut out = String::new();
-    match (e.kind(), args.as_slice()) {
-        (ErrorKind::InvalidSubcommand, [file, ..]) if ends(file, "tla") => {
-            let _ = writeln!(out, "{said}\nhelp: to check a spec: `tlala check {file}`");
-        }
-        (ErrorKind::UnknownArgument, ["check", rest @ ..]) => {
-            for &(tlcs, ours) in TLCS.iter().filter(|(tlcs, _)| rest.contains(tlcs)) {
-                let _ = if ours.is_empty() {
-                    writeln!(out, "error: `{tlcs}` is an option of TLC's that tlala doesn't have: leave it out, with what it is given")
-                } else {
-                    writeln!(out, "error: `{tlcs}` is an option of TLC's: here it is {ours}")
-                };
+    let mut line = vec!["tlala".to_owned(), "check".to_owned()];
+    let mut whole = true;
+    // `-config=FILE` is no option to TLC either, but it is clear what it is for.
+    let split: Vec<&str> = args
+        .iter()
+        .flat_map(|a| match a.split_once('=') {
+            Some((option, value)) if matches!(option, "-config" | "-workers" | "-depth" | "-seed") => vec![option, value],
+            _ => vec![*a],
+        })
+        .collect();
+    let mut rest = split.as_slice();
+    while let Some(&first) = rest.first() {
+        let Some((taken, here)) = tlcs(rest, &split) else {
+            if first.starts_with('-') && !first.starts_with("--") && first.len() > 2 && first.parse::<f64>().is_err() {
+                whole = false;
+                let _ = writeln!(out, "error: tlala has no option `{first}`");
+                rest = &rest[1..];
+                continue;
             }
-            if !out.is_empty() {
-                let _ = writeln!(out, "\nFor more information, try `tlala check --help`.");
-            } else if let Some(at) = rest.iter().position(|a| ends(a, "cfg") && said.contains(&format!("'{a}'"))) {
-                let _ = writeln!(out, "{said}\nhelp: a config is named with `--config {}`", rest[at]);
+            line.push(first.to_owned());
+            rest = &rest[1..];
+            continue;
+        };
+        let (given, after) = rest.split_at(taken);
+        rest = after;
+        let _ = match here {
+            Here::Is(ours) => {
+                let said = writeln!(out, "error: `{}` is an option of TLC's: here it is `{}`", given.join(" "), ours.join(" "));
+                line.extend(ours);
+                said
             }
+            Here::Without => writeln!(out, "error: `{}` is an option of TLC's that isn't needed here: leave it out", given.join(" ")),
+            Here::Says(ours) => {
+                whole = false;
+                writeln!(out, "error: `{}` is an option of TLC's: here there is {ours}", given.join(" "))
+            }
+        };
+    }
+    if out.is_empty() {
+        return None;
+    }
+    match <crate::Cli as clap::Parser>::try_parse_from(&line) {
+        Ok(_) if whole && line.iter().all(|a| a.chars().all(|c| c.is_alphanumeric() || "-_./=,+:@".contains(c))) => {
+            let _ = writeln!(out, "help: that is `{}`", line.join(" "));
         }
-        (ErrorKind::ValueValidation, ["check" | "check-all", rest @ ..])
-            if rest.contains(&"--workers=auto") || rest.windows(2).any(|w| w == ["--workers", "auto"]) =>
-        {
-            let _ = writeln!(out, "{said}\nhelp: leave `--workers` out for one thread for each core");
+        // What else is wrong, as an option that neither has, or two that don't go together here.
+        Err(e) if whole || e.to_string().starts_with("error: unexpected argument '-") => {
+            let _ = writeln!(out, "{}", e.to_string().lines().next().unwrap_or_default());
         }
         _ => {}
     }
-    out
+    let _ = writeln!(out, "\nFor more information, try `tlala check --help`.");
+    Some(out)
+}
+
+/// What is said of a wrong command line in place of clap's words, or after them: most often it is TLC's. Nothing if clap's are all.
+pub(crate) fn usage(args: &[OsString], e: &Error) -> String {
+    let said = e.to_string();
+    let args: Vec<&str> = args.iter().skip(1).filter_map(|a| a.to_str()).collect();
+    let helped = |help: String| format!("{said}\nhelp: {help}\n");
+    match (e.kind(), args.as_slice()) {
+        (ErrorKind::InvalidSubcommand, [file]) if ends(file, "tla") => helped(format!("to check a spec: `tlala check {file}`")),
+        (ErrorKind::UnknownArgument, ["check", rest @ ..]) => from_tlc(rest).unwrap_or_else(|| {
+            let config = rest.iter().find(|a| ends(a, "cfg") && said.contains(&format!("'{a}'")));
+            let named = rest.iter().any(|a| a.starts_with("--config"));
+            config.filter(|_| !named).map_or_else(String::new, |file| helped(format!("a config is named with `--config {file}`")))
+        }),
+        (ErrorKind::ValueValidation, ["check" | "check-all", rest @ ..])
+            if rest.contains(&"--workers=auto") || rest.windows(2).any(|w| w == ["--workers", "auto"]) =>
+        {
+            helped(if rest.iter().any(|a| a.starts_with("--simulate")) {
+                format!("for one thread for each core here: `--workers {}`", crate::check::cores())
+            } else {
+                "leave `--workers` out for one thread for each core".to_owned()
+            })
+        }
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -125,22 +244,26 @@ mod tests {
             ("N", &["M"], None),
             ("Safety", &["TypeOK"], None),
             ("Same", &["Same"], None),
+            ("CONSTRAINTZ", &["CONSTRAINT", "CONSTRAINTS"], None),
+            ("TYPE_CONSTRAINTS", &["ACTION_CONSTRAINTS", "CONSTRAINTS"], None),
         ] {
             assert_eq!(nearest(name, names.iter().copied()), near, "{name}");
         }
     }
 
-    /// Every option that is named in place of one of TLC's is one that `check` has.
+    /// None of TLC's options is without an answer, and none that is taken to be needless is mapped to something too.
     #[test]
-    fn names_only_options_that_there_are() {
-        use clap::CommandFactory as _;
-        let cli = crate::Cli::command();
-        let check = cli.find_subcommand("check").expect("the command");
-        let has: Vec<&str> = check.get_arguments().filter_map(clap::Arg::get_long).collect();
-        for (tlcs, ours) in TLCS {
-            for word in ours.split(['`', ' ']).filter_map(|w| w.strip_prefix("--")) {
-                assert!(has.contains(&word), "{tlcs}: --{word}");
-            }
+    fn knows_the_options_of_tlc() {
+        for option in "-checkpoint -cleanup -config -continue -coverage -deadlock -debug -depth -difftrace -dump -fp -fpbits -fpmem \
+                       -generateSpecTE -gzip -lncheck -metadir -modelcheck -nowarning -recover -seed -simulate -terse -tool -view -workers"
+            .split_whitespace()
+        {
+            let (taken, _) = tlcs(&[option, "-other"], &[option, "-other"]).unwrap_or_else(|| panic!("{option}"));
+            assert_eq!(taken, 1, "{option}");
+        }
+        // Without these something else is checked or kept: nothing is said that could be wrong.
+        for option in ["-aril", "-maxSetSize", "-messagesAsErrors", "-userFile", "-nonsense"] {
+            assert!(tlcs(&[option, "1"], &[option, "1"]).is_none(), "{option}");
         }
     }
 }

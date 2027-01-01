@@ -421,10 +421,12 @@ fn translated(source: &modules::Source) {
     match pluscal::kept(&source.tree) {
         pluscal::Kept::NoAlgorithm | pluscal::Kept::Translation | pluscal::Kept::Unknown(pluscal::Fail::NoAlgorithm) => {}
         pluscal::Kept::Nothing(line) => {
-            eprintln!(
-                "{shown}:{line}: warning: the PlusCal algorithm isn't translated, and is read as a comment, so the spec has none of its \
-                 variables, and no `Init`, `Next` or `Spec` from it: {anew} first"
-            );
+            let what = "warning: the PlusCal algorithm isn't translated, and is read as a comment";
+            if pluscal::has_room(&source.tree) {
+                eprintln!("{shown}:{line}: {what}, so what it declares and defines isn't there: {anew} first");
+            } else {
+                eprintln!("{shown}:{line}: {what}: only what is written outside it is checked");
+            }
         }
         pluscal::Kept::Other(line) => {
             eprintln!(

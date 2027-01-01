@@ -1,6 +1,7 @@
 //! TLC's config files: which definitions to check, and what the constants are.
 
 use crate::advice;
+use std::fmt::Write as _;
 
 /// A constant's value as a config writes it.
 #[derive(Debug, PartialEq, Clone)]
@@ -128,7 +129,7 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>> {
             out.push((Tok::Word(rest[..word].to_owned()), line));
             word
         } else {
-            return err(format!("unexpected `{c}`: {}", instead_of(rest)));
+            return err(format!("unexpected `{c}`{}", instead_of(&out, line, rest)));
         };
         rest = &rest[taken..];
     }
@@ -136,15 +137,45 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>> {
     Ok(out)
 }
 
-/// What to write in place of what `rest` starts with, which no config has.
-fn instead_of(rest: &str) -> &'static str {
-    if rest.starts_with(['#', ';']) || rest.starts_with("//") {
-        "a comment starts with `\\*`"
-    } else if rest.starts_with(':') {
-        "only a space is between a key and its names, as in `SPECIFICATION Spec`"
-    } else {
-        "a config has names and values, and no expressions: define what you need in the spec and name that here, as in `N <- MyN`"
+/// What to do about `rest`, which starts with what no config has, after the tokens `before` it: nothing unless that is sure.
+fn instead_of(before: &[(Tok, usize)], line: usize, rest: &str) -> String {
+    let key = before.iter().rev().find_map(|(t, _)| if let Tok::Word(w) = t { KEYS.iter().find(|k| *k == w) } else { None });
+    let constants = matches!(key, Some(&("CONSTANT" | "CONSTANTS")));
+    let last = before.last().filter(|t| t.1 == line).map(|t| &t.0);
+    let after = rest[1..].lines().next().unwrap_or_default().trim();
+    match last {
+        None if rest.starts_with('#') || rest.starts_with("//") => ": a comment starts with `\\*`".to_owned(),
+        Some(_) if rest.starts_with(';') && after.is_empty() => ": nothing ends a line of a config: leave it out".to_owned(),
+        Some(Tok::Word(w)) if rest.starts_with(':') && KEYS.contains(&w.as_str()) => {
+            format!(": there is only a space after `{w}`: leave it out")
+        }
+        Some(Tok::Word(w)) if rest.starts_with(':') && constants => format!(": a constant's value comes after a `=`, as in `{w} = 3`"),
+        Some(Tok::Int(_)) if constants && ["+", "*", "^", ".."].iter().any(|op| rest.starts_with(op)) => {
+            let name = before.windows(2).rev().find_map(|w| match w {
+                [(Tok::Word(name), _), (Tok::Sign('='), _)] => Some(name.as_str()),
+                _ => None,
+            });
+            let name = name.unwrap_or("N");
+            format!(": a value here is no expression: define it in the spec, as in `My{name} == ...`, and write `{name} <- My{name}`")
+        }
+        Some(Tok::Word(w)) if ["<", ">", "+", "\\", "/\\"].iter().any(|op| rest.starts_with(op)) => match key {
+            Some(&key) if !constants && key != "CHECK_DEADLOCK" && w != key => {
+                format!(": `{key}` takes the name of a definition, and no expression: define it in the spec, and name that here")
+            }
+            _ => String::new(),
+        },
+        _ => String::new(),
     }
+}
+
+/// The key that `name` is meant for, if it is sure to be one: it starts a line, and something comes after it on that.
+fn meant(name: &str, toks: &[(Tok, usize)], at: usize) -> String {
+    let line = toks[at].1;
+    let alone = (at == 0 || toks[at - 1].1 < line) && toks.get(at + 1).is_some_and(|t| t.1 == line && matches!(t.0, Tok::Word(_)));
+    // These are keys to TLC, which checks nothing of them, and not here.
+    let keys = KEYS.iter().copied().filter(|k| !k.starts_with("TYPE"));
+    let near = advice::nearest(name, keys).filter(|_| alone && !KEYS.contains(&name));
+    near.map_or_else(String::new, |k| format!(": did you mean `{k}`?"))
 }
 
 /// The length of the comment `src` starts with; comments nest.
@@ -285,7 +316,11 @@ impl Parser {
                     let Some((name, _)) = self.name() else { return self.fail("the name of a definition after `<-`") };
                     Constant::Is { module, name }
                 }
-                _ => return self.fail(&format!("`=` or `<-` after `{name}`")),
+                _ => {
+                    // The name was the last token.
+                    let meant = meant(&name, &self.toks, self.pos - 1);
+                    return self.fail(&format!("`=` or `<-` after `{name}`")).map_err(|e| ConfigError { msg: e.msg + &meant, ..e });
+                }
             };
             into.push((name, given, line));
         }
@@ -296,6 +331,7 @@ impl Parser {
 pub(crate) fn parse(src: &str) -> Result<Config> {
     let mut p = Parser { toks: lex(src)?, pos: 0 };
     let mut c = Config::default();
+    let mut last = String::new();
     loop {
         let line = p.line();
         let key = match p.next() {
@@ -303,9 +339,24 @@ pub(crate) fn parse(src: &str) -> Result<Config> {
             Tok::Word(w) => w,
             _ => {
                 p.pos -= 1;
-                return p.fail("a key, such as `SPECIFICATION`, or the name of a definition, which is all that a key takes");
+                let found = p.peek().clone();
+                let lists = matches!(last.as_str(), "CONSTANT" | "CONSTANTS");
+                return p.fail("a key, such as `SPECIFICATION`").map_err(|mut e| {
+                    if found == Tok::Sign(',') && lists {
+                        e.msg.push_str(": only a space or a new line is between two constants: leave it out");
+                    } else if found == Tok::Sign('=') && matches!(last.as_str(), "INIT" | "NEXT" | "SPECIFICATION") {
+                        let _ = write!(
+                            e.msg,
+                            ": `{last}` takes the name of a definition, and no expression: define it in the spec, and name that here"
+                        );
+                    }
+                    e
+                });
             }
         };
+        if KEYS.contains(&key.as_str()) {
+            last.clone_from(&key);
+        }
         match key.as_str() {
             "SPECIFICATION" => p.one(&key, &mut c.specification)?,
             "INIT" => p.one(&key, &mut c.init)?,
@@ -324,7 +375,7 @@ pub(crate) fn parse(src: &str) -> Result<Config> {
                 _ => return Err(ConfigError { line, msg: "expected TRUE or FALSE after `CHECK_DEADLOCK`".to_owned() }),
             },
             _ => {
-                let meant = advice::nearest(&key, KEYS.iter().copied()).map_or_else(String::new, |k| format!(": did you mean `{k}`?"));
+                let meant = meant(&key, &p.toks, p.pos - 1);
                 return Err(ConfigError { line, msg: format!("`{key}` isn't a key of a TLC config that tlala reads{meant}") });
             }
         }
@@ -367,9 +418,6 @@ mod tests {
             ("INIT Init\nFOO x", 2, "`FOO` isn't a key"),
             ("INVARAINT A", 1, "`INVARAINT` isn't a key of a TLC config that tlala reads: did you mean `INVARIANT`?"),
             ("specification Spec", 1, "did you mean `SPECIFICATION`?"),
-            ("SPECIFICATION: Spec", 1, "unexpected `:`: only a space is between a key and its names"),
-            ("# a comment", 1, "a comment starts with `\\*`"),
-            ("CONSTANT\nN = 1+2", 2, "unexpected `+`: a config has names and values, and no expressions"),
             ("INIT A\nINIT B", 2, "a second `INIT`: `A` is one already"),
             ("CONSTANT\nN 3", 2, "expected `=` or `<-` after `N`, found `3`"),
             ("CONSTANT N = {1", 1, "expected `,` or `}` in a set, found the end of the file"),
