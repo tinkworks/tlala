@@ -1568,13 +1568,6 @@ fn what_cannot_be_checked_has_its_own_exit_code() {
             1,
             "T.tla:9:26: the module `N` of line 6 is inside this one",
         ),
-        (
-            "nested-found",
-            SPEC.replace("OK ==", "---- MODULE N ----\nA == 1\n====\nJ == INSTANCE N\nOK == (LET I == INSTANCE N IN I!A = 1) /\\"),
-            CONFIG,
-            5,
-            "an instance in a LET of a module within this one",
-        ),
         ("no-init", SPEC.replace("Init == x = 0", "Init == TRUE"), CONFIG, 5, "no variable in it"),
         ("post", SPEC.to_owned(), "INIT Init\nNEXT Next\nPOSTCONDITION Ok\n", 5, "`Ok`, which the spec doesn't define"),
         ("set-name", format!("{HEAD}ASSUME TLCSet(\"paws\", TRUE)\n====\n"), "", 5, "TLCSet of \"paws\", which isn't"),

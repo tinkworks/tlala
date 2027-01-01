@@ -2148,10 +2148,6 @@ impl<'t> Compiler<'t> {
             moved: RefCell::default(),
         };
         let Some((tree, module)) = self.module(instance.module, scope.tree) else { return fault(format!("no module `{name}`")) };
-        let within = tree == scope.tree && module != self.tree(tree).main_module();
-        if within && !self.outside.contains(&(scope.tree, i.number().get())) {
-            return fault("an instance in a LET of a module within this one can't be checked yet");
-        }
         self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(&with))?;
         self.note_moved(ctx, &with);
