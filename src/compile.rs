@@ -1821,7 +1821,8 @@ impl<'t> Compiler<'t> {
         let binds = Rc::new(binds);
         self.overridden.entry((ctx, until)).or_default().push(Overridden { binds: binds.clone(), ctx: new });
         self.in_instance.insert(new);
-        if self.inner.contains(&ctx) {
+        // What is read there may have for a constant what is of a frame at `to`: then so is what reads it here.
+        if self.inner.contains(&ctx) || self.inner.contains(&to) {
             self.inner.insert(new);
         }
         self.made_of.insert(new, self.made_of(ctx));
@@ -2474,10 +2475,6 @@ impl<'t> Compiler<'t> {
             moved: RefCell::default(),
         };
         let Some((tree, module)) = self.module(instance.module, scope.tree) else { return fault(format!("no module `{name}`")) };
-        let within = tree == scope.tree && module != self.tree(tree).main_module();
-        if within && !self.outside.contains(&(scope.tree, i.number().get())) {
-            return fault("an instance in a LET of a module within this one can't be checked yet");
-        }
         self.in_instance.insert(ctx);
         self.fill(ctx, tree, module, Some(&with))?;
         self.note_moved(ctx, &with);

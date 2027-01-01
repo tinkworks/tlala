@@ -246,6 +246,10 @@ Lent.passed.cfg	12	invariant Passed		4
 Lent.read.cfg	0	pass	4	0
 LetFunctions.cfg	0	pass	5	0
 LetFunctions.low.cfg	12	invariant Low		2
+LetNested.cfg	0	pass	3	0
+LetNested.not.cfg	12	invariant Low		3
+LetShared.cfg	0	pass	1	0
+LetShared.not.cfg	12	invariant NotOwn		1
 Level.argument.cfg	0	pass	2	0
 Level.bound.cfg	12	invariant BoundFew		3
 Level.cycle.cfg	0	pass	4	0
