@@ -177,6 +177,9 @@ goes through last: one that extends or instances the other, or else the later in
 Also refused, though TLC takes it: `I!K!Op` where the modules of two unnamed instances each have an `I` with an
 instance `K` in it, and only the second `K` has `Op`.
 
+Also refused, though TLC takes it: where a nested module has something else for a constant than the module around it, a
+definition there without arguments that reads an instance of a module with variables.
+
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
 
 What is wrong in a proof is refused as SANY refuses it, though nothing there is checked further: a name that isn't known, a step named as
@@ -188,7 +191,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 660 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 674 small
 configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
