@@ -70,6 +70,42 @@ fn a_nested_module_has_no_definition_of_what_is_around_it() {
     assert!(said.contains("the module of `N` has no `Two`"), "{said}");
 }
 
+/// What TLC 1.7.4 gets by without, though a definition names it: `k` has no value, so TLC works the definition out before the
+/// first state only where it doesn't take `k`, and then has the 7 of the config for `c` in the instance too. It is refused, as
+/// the instance's 5 would be wrong.
+#[test]
+fn a_constant_without_a_value_that_may_not_be_taken_is_refused() {
+    let forms = [
+        "IF FALSE THEN k ELSE c",
+        "LET y == k IN c",
+        "LET f(a) == c IN f(k)",
+        "Snd(k, c)",
+        "<<c, FALSE /\\ k = 1>>",
+        "<<c, TRUE \\/ k = 1>>",
+        "<<c, FALSE => k = 1>>",
+        "<<c, CASE TRUE -> 1 [] k = 2 -> 2>>",
+        "<<c, [i \\in {} |-> k]>>",
+        "<<c, {k : i \\in {}}>>",
+        "<<c, \\A i \\in {} : k = i>>",
+        "<<c, <<[i \\in {1} |-> k], 1>>[2]>>",
+        "<<c, SelectSeq(<<>>, LAMBDA q : q = k)>>",
+        // There is nothing at 3 to replace.
+        "[<<1, c>> EXCEPT ![3] = k]",
+        // TLC leaves a function that uses itself as it is written.
+        "<<c, LET f[i \\in {0, 1}] == <<k, IF i = 0 THEN 0 ELSE f[i - 1]>> IN f>>",
+    ];
+    let spec = "---- MODULE T ----\nEXTENDS A\nVARIABLE x\nZ == INSTANCE C WITH c <- 5, k <- 2\nInit == x = 2\nNext == UNCHANGED x\n\
+                Show == Z!G = Z!G\n====\n";
+    for form in forms {
+        let b = format!("---- MODULE B ----\nEXTENDS Integers, Sequences, A\nCONSTANT k\nSnd(a, b) == b\nD == {form}\n====\n");
+        let more =
+            [("A", "---- MODULE A ----\nCONSTANT c\n====\n"), ("B", b.as_str()), ("C", "---- MODULE C ----\nEXTENDS B\nG == D\n====\n")];
+        let out = check_texts("may-not-take", spec, "INIT Init\nNEXT Next\nINVARIANT Show\nCONSTANT c = 7\n", &more);
+        let said = text(&out);
+        assert!(!out.status.success() && said.contains("`D` names a constant that the config gives no value"), "{form}: {said}");
+    }
+}
+
 /// How much of the check is done, on levels large enough for several threads: with each `--workers` as with one, as only
 /// one works then. What reads only the level or the time still has them all.
 #[test]
