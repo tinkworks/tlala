@@ -1902,7 +1902,7 @@ impl<'t> Compiler<'t> {
         }
         // Where the definition is: a copy is in the module with the `INSTANCE`, another where it is written.
         let held = g.owner.unwrap_or_else(|| (g.tree, self.written_in_module(g.tree, g.def).unwrap_or(owner.1)));
-        if self.comes_first(held, to) {
+        if self.comes_first(held, to, true) {
             return Ok(read);
         }
         let root = self.modules[&(0, self.tree(0).main_module().number().get())];
@@ -2063,7 +2063,7 @@ impl<'t> Compiler<'t> {
     /// Whether what is read where `to` is gets worked out before TLC comes to `of`. It goes through the files' modules,
     /// those that others extend first, and of each through its definitions before the modules nested in it. So what is
     /// in a nested module waits, unless a file before the reader's extends the file that has it.
-    fn comes_first(&self, (tree, at): ModuleAt, mut to: usize) -> bool {
+    fn comes_first(&self, (tree, at): ModuleAt, mut to: usize, by_instance: bool) -> bool {
         if at == self.tree(tree).main_module().number().get() {
             return false;
         }
@@ -2075,7 +2075,7 @@ impl<'t> Compiler<'t> {
         if module != self.tree(reader).main_module().number().get() {
             return false;
         }
-        if self.is_given(reader, (tree, at)) {
+        if by_instance && self.is_given(reader, (tree, at)) {
             return false;
         }
         let before: Vec<_> = if reader == 0 { (1..self.sources.len()).collect() } else { self.extended_files(reader) };
@@ -2303,6 +2303,8 @@ impl<'t> Compiler<'t> {
             }
             let read = self.what_is_read((ctx, tree, e), usize::MAX, &mut more)?;
             todo.extend(more.drain(..).map(|at| (at, lets.clone())));
+            // `I!P` is the instance's copy to TLC, unlike `P` read by its name.
+            let by_name = !matches!(t[e], Expr::Member(..));
             let local = match t[e] {
                 Expr::Member(head, _) => self.instance_in_lets(tree, head),
                 _ => None,
@@ -2319,7 +2321,7 @@ impl<'t> Compiler<'t> {
                 todo.extend(t[i].with.iter().map(|&(_, e)| ((ctx, of.tree, e), Some(of.clone()))));
                 continue;
             }
-            let may_be_first = !given && self.may_be_first(&d, (!copy).then_some(root))?;
+            let may_be_first = !given && self.may_be_first(&d, (by_name && !copy).then_some(root))?;
             // A copy is a definition of its own, which has what the instance says.
             let read = if copy {
                 d.ctx
@@ -2370,13 +2372,29 @@ impl<'t> Compiler<'t> {
         Ok(self.is_constant_level(&there)? && !matches!(self.worked_out_early(&there)?, Early::Fails))
     }
 
+    /// Whether an unnamed `INSTANCE` of a module with constants or variables is on the way to `ctx`.
+    fn is_through_unnamed(&self, mut ctx: usize) -> bool {
+        while let Some((i, around)) = self.origins.get(&self.made_of(self.instance_of(ctx))) {
+            let t = self.tree(around.tree);
+            let unnamed = t.module_ids().flat_map(|m| &t[m].units).any(|u| matches!(u, Unit::Instance { instance, .. } if instance == i));
+            let module = self.module(t[*i].module, around.tree);
+            if unnamed && module.is_some_and(|(tree, m)| self.declares(tree, m, &mut HashSet::new())) {
+                return true;
+            }
+            ctx = around.ctx;
+        }
+        false
+    }
+
     /// Whether `d` is in a module that is nested and declares nothing, which TLC comes to after what is read where `to`
     /// is, and does come to.
     fn waits_and_comes(&self, d: &Global, to: usize) -> bool {
         let t = self.tree(d.tree);
         let Some(at) = self.written_in_module(d.tree, d.def) else { return false };
         let free = t.module_ids().find(|m| m.number().get() == at).is_some_and(|m| !self.declares(d.tree, m, &mut HashSet::new()));
-        free && self.comes_first((d.tree, at), to)
+        // Through an unnamed instance of a module with constants, what reads `d` may have the instance's where TLC has
+        // the spec's (#264): that stays refused, though `d` itself is read as TLC reads it.
+        free && self.comes_first((d.tree, at), to, !self.is_through_unnamed(d.ctx))
             && (0..self.sources.len()).any(|file| {
                 let main = self.tree(file).main_module();
                 !self.is_instanced((file, main.number().get())) && (file == d.tree || self.extended_files(file).contains(&d.tree))

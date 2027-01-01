@@ -2365,6 +2365,16 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     let more = [("A", a), ("D", "INSTANCE A WITH c <- 27".to_owned())];
     run("unnamed-around", "CONSTANT c = 7", t, &more, Err(waits));
 
+    // The same two deep: TLC has `<<<<1, 1>>, 2>>`, with the spec's `c` in `Q` too (#264).
+    let a = format!("CONSTANT c\n{}INSTANCE N", nested("N", "P == c\nQ == <<c, P>>"));
+    let more = [("A", a), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
+    let t = spec("A", "CONSTANT d\nZ == INSTANCE B WITH d <- 29", "<<Z!Q, x>>");
+    run("unnamed-two-deep", "CONSTANT c = 1\nCONSTANT d = 4", t, &more, Err(waits));
+
+    // Through `I!`, a nested definition is the instance's copy: TLC has `<<2, 2>>`.
+    let a = format!("CONSTANT c\n{}I == INSTANCE N\nD == I!P", nested("N", "P == c"));
+    run("through-name", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- x", "<<Z!D, x>>"), &[("A", a)], Ok("<<2, 2>>"));
+
     // A variable put for the constant that a nested definition reads.
     let a = format!("CONSTANT c\n{}J == INSTANCE O", nested("O", "P == c\nQ == <<c, P>>"));
     let more = [("A", a)];
