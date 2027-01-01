@@ -11,7 +11,7 @@ use crate::ast::{
 };
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
-use crate::lexer::{Tok, small};
+use crate::lexer::{Span, Tok, small};
 use crate::modules::{Builtin, Source, coded, in_code, in_order, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
@@ -408,6 +408,8 @@ struct Compiler<'t> {
     standard: HashMap<&'t str, usize>,
     /// The names that are there where a nested module starts, by its tree and number.
     before: HashMap<(usize, u32), HashSet<&'t str>>,
+    /// All the names that are there where a nested module starts: what it can use of what is around it.
+    visible: HashMap<(usize, u32), HashSet<&'t str>>,
     /// Of each context, the modules that it is of, is written in and extends, each once.
     sees: HashMap<usize, Vec<Seen>>,
     /// The definitions that each module sees, by its tree and number.
@@ -448,6 +450,15 @@ struct Compiler<'t> {
     composing: Vec<Apart>,
     /// The contexts of instances.
     in_instance: HashSet<usize>,
+    /// The statement of each instance's context, and where that is.
+    origins: HashMap<usize, (InstanceId, Scope<'t>)>,
+    /// Of a context that is made again where a nested module has something else for a constant, and of those of the
+    /// instances in it, the context that it is made of: what TLC works out before the first state is as it is there.
+    first: HashMap<usize, usize>,
+    /// The module of each context in `parts`.
+    part_modules: HashMap<usize, ModuleAt>,
+    /// The contexts in `parts`, by that of their instance and their module.
+    part_ctxs: HashMap<(usize, ModuleAt), usize>,
     /// Those that have something else than a variable in place of one of their own, or one variable for two.
     mapping: HashSet<usize>,
     /// Of each node, whether it may say something else, or do something, each time that it is worked out in one state.
@@ -600,6 +611,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         constants: HashMap::new(),
         standard: HashMap::new(),
         before: HashMap::new(),
+        visible: HashMap::new(),
         sees: HashMap::new(),
         known: HashMap::new(),
         replaced: HashMap::new(),
@@ -622,6 +634,10 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         subscripts: Vec::new(),
         composing: Vec::new(),
         in_instance: HashSet::new(),
+        origins: HashMap::new(),
+        first: HashMap::new(),
+        part_modules: HashMap::new(),
+        part_ctxs: HashMap::new(),
         mapping: HashSet::new(),
         unsteady: Vec::new(),
         again: 0,
@@ -1162,7 +1178,14 @@ impl<'t> Compiler<'t> {
                     todo.push(head);
                     continue;
                 }
-                Expr::Member(..) | Expr::Instance(_) => {
+                Expr::Member(head, _) => {
+                    all.insert("!", true);
+                    if !self.is_constant_instance(head, tree, ctx) {
+                        all.insert("?", true);
+                    }
+                    continue;
+                }
+                Expr::Instance(_) => {
                     all.insert("!", true);
                     continue;
                 }
@@ -1362,11 +1385,15 @@ impl<'t> Compiler<'t> {
 
     /// Names something in `ctx`, unless it has the name: the first counts. What is around a nested module is not in it.
     /// Instances share a name, and one that an unnamed instance has leaves it to any other definition.
-    fn put(&mut self, ctx: usize, name: &'t str, mut entry: Entry<'t>) {
+    fn put(&mut self, ctx: usize, name: &'t str, mut entry: Entry<'t>, extended: bool) {
         let unnamed = |parts: &[Part<'t>]| parts.iter().all(|p| p.unnamed);
         if let Some(old) = self.ctxs[ctx].get(name) {
             match (&old.own, &entry.own) {
-                (Bind::Instance(a), Bind::Instance(b)) if unnamed(a) || unnamed(b) => entry = Entry::instances(self.merged(a, b)),
+                // What a nested module extends counts before what is around it, and that before what its own unnamed
+                // instances have.
+                (Bind::Instance(a), Bind::Instance(b)) if (unnamed(a) || unnamed(b)) && !(extended && a.iter().any(|p| p.around)) => {
+                    entry = Entry::instances(self.merged(a, b));
+                }
                 // What a nested module names or extends counts before what is around it, which gives the names that
                 // those lack.
                 (Bind::Instance(a), Bind::Instance(b)) => {
@@ -1481,7 +1508,7 @@ impl<'t> Compiler<'t> {
         for (name, named) in all {
             if let Bind::Instance(parts) = &named.own {
                 let parts = parts.iter().map(|p| Part { unnamed: true, local, came: Some((tree, by)), ..p.clone() }).collect();
-                self.put(ctx, name, Entry::instances(parts));
+                self.put(ctx, name, Entry::instances(parts), false);
                 continue;
             }
             if self.ctxs[ctx].get(name).is_some_and(|old| old.of == Of::Kept) {
@@ -1494,7 +1521,7 @@ impl<'t> Compiler<'t> {
                 }
                 _ => Entry { of, ..named },
             };
-            self.put(ctx, name, Entry { came: Some((tree, by)), ..named });
+            self.put(ctx, name, Entry { came: Some((tree, by)), ..named }, false);
         }
     }
 
@@ -1529,21 +1556,26 @@ impl<'t> Compiler<'t> {
         let m = &t[module];
         self.ours.extend(self.sources[tree].own.then_some(ctx));
         self.sees.entry(ctx).or_default().push(Seen { module: (tree, module.number().get()), ctx, around: false });
-        if module != t.main_module() {
-            self.see_around(ctx, tree, module, with)?;
-        }
+        let outer = if module == t.main_module() { None } else { Some(self.see_around(ctx, tree, module, with)?) };
         for &extended in &m.extends {
             self.at = (crate::lexer::small(tree), extended.from);
             self.extend(ctx, tree, t.text(extended), with)?;
         }
+        if let (Some(outer), Some(_)) = (outer, with) {
+            self.rescope_around(ctx, outer, (tree, module.number().get()))?;
+        }
         for unit in &m.units {
             match unit {
+                Unit::Module(inner) if with.is_some_and(|w| self.holds(tree, *inner, w.until)) => break,
                 Unit::Constants(decls) => {
                     for d in decls {
                         let name = t.name(d.name);
                         self.at = (crate::lexer::small(tree), place_of(d));
                         let bind = if let Some(w) = with {
-                            let bind = self.instanced(w, name)?;
+                            let bind = match self.stays(w, (tree, place_of(d)), name)? {
+                                Some(bind) => bind,
+                                None => self.instanced(w, name)?,
+                            };
                             self.moves(w, (tree, module), name, &bind);
                             bind
                         } else {
@@ -1552,34 +1584,12 @@ impl<'t> Compiler<'t> {
                         if with.is_none() && d.arity == 0 && matches!(bind, Bind::Other(_)) {
                             self.put_in.push((name, ctx, tree));
                         }
-                        self.put(ctx, name, Entry::declared(bind, tree, place_of(d)));
+                        self.put(ctx, name, Entry::declared(bind, tree, place_of(d)), false);
                     }
                 }
                 Unit::Variables(names) => {
                     for &v in names {
-                        let name = t.text(v);
-                        self.at = (crate::lexer::small(tree), v.from);
-                        let bind = if let Some(w) = with {
-                            let bind = self.instanced(w, name)?;
-                            self.moves(w, (tree, module), name, &bind);
-                            // Two that stand for one variable still have a next value each.
-                            let taken = |v| w.taken.borrow().iter().any(|&(n, u)| n != name && u == v);
-                            if let Bind::Var(v) = bind
-                                && !taken(v)
-                            {
-                                w.taken.borrow_mut().push((name, v));
-                                bind
-                            } else {
-                                self.mapped(ctx, bind)
-                            }
-                        } else if self.ctxs[ctx].get(name).is_some_and(|n| matches!(n.bind, Bind::Var(_))) {
-                            // Declared twice, here or in a module this one extends, it is still one.
-                            continue;
-                        } else {
-                            self.p.vars.push(name.to_owned());
-                            Bind::Var(crate::lexer::small(self.p.vars.len() - 1))
-                        };
-                        self.put(ctx, name, Entry::declared(bind, tree, v.from));
+                        self.variable(ctx, (tree, module), v, with)?;
                     }
                 }
                 Unit::Def(d) => {
@@ -1593,8 +1603,12 @@ impl<'t> Compiler<'t> {
                         self.defined(ctx, tree, *d)?
                     };
                     let of = if def.local { Of::Local } else { Of::Defined };
+                    let bind = match self.first.get(&self.instance_of(ctx)) {
+                        Some(&first) => self.worked_out_there(first, tree, *d, ctx)?.unwrap_or(bind),
+                        None => bind,
+                    };
                     let named = self.define(Which::Def(tree, d.number().get()), bind, of);
-                    self.put(ctx, name, named);
+                    self.put(ctx, name, named, false);
                 }
                 Unit::Instance { instance, local } => {
                     let i = &t[*instance];
@@ -1624,9 +1638,55 @@ impl<'t> Compiler<'t> {
         Ok(())
     }
 
+    /// Names the variable that is declared at `v` in `ctx`, of that module, as [`Compiler::fill`] does.
+    fn variable(&mut self, ctx: usize, (tree, module): (usize, ModuleId), v: Span, with: Option<&Instanced<'t>>) -> Out<()> {
+        let name = self.tree(tree).text(v);
+        self.at = (crate::lexer::small(tree), v.from);
+        let bind = if let Some(w) = with
+            && let Some(bind) = self.stays(w, (tree, v.from), name)?
+        {
+            self.moves(w, (tree, module), name, &bind);
+            bind
+        } else if let Some(w) = with {
+            let bind = self.instanced(w, name)?;
+            self.moves(w, (tree, module), name, &bind);
+            // Two that stand for one variable still have a next value each.
+            let taken = |v| w.taken.borrow().iter().any(|&(n, u)| n != name && u == v);
+            if let Bind::Var(v) = bind
+                && !taken(v)
+            {
+                w.taken.borrow_mut().push((name, v));
+                bind
+            } else {
+                self.mapped(ctx, bind)
+            }
+        } else if self.ctxs[ctx].get(name).is_some_and(|n| matches!(n.bind, Bind::Var(_))) {
+            // Declared twice, here or in a module this one extends, it is still one.
+            return Ok(());
+        } else {
+            self.p.vars.push(name.to_owned());
+            Bind::Var(crate::lexer::small(self.p.vars.len() - 1))
+        };
+        self.put(ctx, name, Entry::declared(bind, tree, v.from), false);
+        Ok(())
+    }
+
+    /// Whether the module `outer` of `tree` is the one at `at`, or that is written in it.
+    fn holds(&self, tree: usize, outer: ModuleId, at: Option<(usize, u32)>) -> bool {
+        let t = self.tree(tree);
+        let mut todo = vec![outer];
+        while let Some(m) = todo.pop() {
+            if at == Some((tree, m.number().get())) {
+                return true;
+            }
+            todo.extend(t[m].units.iter().filter_map(|u| if let Unit::Module(inner) = u { Some(*inner) } else { None }));
+        }
+        false
+    }
+
     /// Gives `ctx`, of a nested module, what is around it: that of the module it is written in, which need not be the
     /// one that has the instance, as that may be beside it and extend other definitions of the same names.
-    fn see_around(&mut self, ctx: usize, tree: usize, module: ModuleId, with: Option<&Instanced<'t>>) -> Out<()> {
+    fn see_around(&mut self, ctx: usize, tree: usize, module: ModuleId, with: Option<&Instanced<'t>>) -> Out<usize> {
         let t = self.tree(tree);
         let written = |&m: &ModuleId| t[m].units.iter().any(|u| matches!(u, Unit::Module(inner) if *inner == module));
         let around = t.module_ids().find(written).unwrap_or_else(|| t.main_module());
@@ -1649,7 +1709,235 @@ impl<'t> Compiler<'t> {
         });
         let around: Vec<_> = around.collect();
         self.ctxs[ctx].extend(around);
+        Ok(outer)
+    }
+
+    /// TLC looks a constant or a variable up where it is used, not where that is written: what a nested module has for
+    /// one that is declared around it too is what the definitions around it read, when it is they that the module
+    /// uses. So each of them is taken to a context where that is so.
+    fn rescope_around(&mut self, ctx: usize, outer: usize, nested: (usize, u32)) -> Out<()> {
+        let sites = |c: &HashMap<&'t str, Entry<'t>>| {
+            let all = c.iter().filter_map(|(&n, e)| Some((e.site?, (n, e.bind.clone()))));
+            all.collect::<HashMap<_, _>>()
+        };
+        let (had, has) = (sites(&self.ctxs[outer]), sites(&self.ctxs[ctx]));
+        let differs =
+            |(site, (_, bind)): &(&(usize, u32), &(&str, Bind<'t>))| had.get(*site).is_some_and(|(_, had)| !stand_for_same(had, bind));
+        let binds: HashMap<_, _> = has.iter().filter(differs).map(|(&site, (_, bind))| (site, bind.clone())).collect();
+        if binds.is_empty() {
+            return Ok(());
+        }
+        let constants = binds.keys().any(|site| had.get(site).is_some_and(|(_, b)| !matches!(b, Bind::Var(_) | Bind::Mapped(..))));
+        let instead = Instead { binds, constants };
+        let mut again = Rescoped { nested, instead: Rc::new(instead), made: HashMap::new() };
+        let Some(visible) = self.visible.get(&nested) else { return Ok(()) };
+        let mut around: Vec<_> =
+            self.ctxs[ctx].iter().filter(|(n, e)| e.of.is_around() && e.site.is_none() && visible.contains(*n)).map(|(&n, _)| n).collect();
+        // For the same order of the contexts on each run.
+        around.sort_unstable();
+        for name in around {
+            let Some(mut entry) = self.ctxs[ctx].get(name).cloned() else { continue };
+            let came = entry.came.is_some();
+            entry.own = self.rescoped(&entry.own, came, &mut again)?;
+            entry.plain = self.rescoped(&entry.plain, came, &mut again)?;
+            entry.bind = self.rescoped(&entry.bind, came, &mut again)?;
+            self.ctxs[ctx].insert(name, entry);
+        }
+        // The modules around it that it may name have those too.
+        let seen = self.sees.get(&ctx).cloned().unwrap_or_default();
+        for (at, seen) in seen.into_iter().enumerate().filter(|(_, s)| s.around) {
+            let new = self.rescope(seen.ctx, false, &mut again)?;
+            if let Some(all) = self.sees.get_mut(&ctx) {
+                all[at].ctx = new;
+            }
+        }
         Ok(())
+    }
+
+    /// `bind` as the nested module that `again` is for has it. `came` says whether it is from an unnamed instance.
+    fn rescoped(&mut self, bind: &Bind<'t>, came: bool, again: &mut Rescoped<'t>) -> Out<Bind<'t>> {
+        Ok(match bind {
+            Bind::Def(g) => {
+                if again.instead.constants && self.is_worked_out(g, g.ctx)? {
+                    return Ok(bind.clone());
+                }
+                let ctx = self.rescope(g.ctx, came, again)?;
+                Bind::Def(Rc::new(Global { ctx, tree: g.tree, def: g.def }))
+            }
+            Bind::Op(of) => {
+                let ctx = self.rescope(of.scope.ctx, came, again)?;
+                let scope = Scope { ctx, ..of.scope.clone() };
+                Bind::Op(Rc::new(Closure { params: of.params.clone(), body: of.body, scope }))
+            }
+            Bind::Instance(parts) => {
+                let mut all = Vec::new();
+                for p in parts.iter() {
+                    let ctx = self.rescope(p.of.scope.ctx, p.came.is_some(), again)?;
+                    let scope = Scope { ctx, ..p.of.scope.clone() };
+                    let of = Closure { params: p.of.params.clone(), body: p.of.body, scope };
+                    all.push(Part { of: Rc::new(of), ..p.clone() });
+                }
+                Bind::Instance(all.into())
+            }
+            other => other.clone(),
+        })
+    }
+
+    /// The context that the nested module of `again` has in place of `ctx`. One that an unnamed instance gave is made
+    /// again from where its statement is, as its `WITH` counts before what the nested module has. A definition that is
+    /// written around it is read in its module, with what the nested one has for the constants and variables.
+    fn rescope(&mut self, ctx: usize, came: bool, again: &mut Rescoped<'t>) -> Out<usize> {
+        if let Some(&new) = again.made.get(&ctx) {
+            return Ok(new);
+        }
+        if self.ours.contains(&ctx) || self.standard.values().any(|&c| c == ctx) {
+            return Ok(ctx);
+        }
+        let new = if let Some((i, scope)) = self.origins.get(&ctx).cloned().filter(|_| came) {
+            let outer = self.rescope(scope.ctx, false, again)?;
+            if outer == scope.ctx { ctx } else { self.instance_ctx(i, &Scope { ctx: outer, ..scope })? }
+        } else if let Some((&of, &at)) = self.parts.get(&ctx).filter(|_| came).zip(self.part_modules.get(&ctx)) {
+            let of = self.rescope(of, came, again)?;
+            let Some(&new) = self.part_ctxs.get(&(of, at)) else {
+                return fault("a nested module reads a definition around it through an unnamed instance: that can't be checked yet");
+            };
+            new
+        } else {
+            let Some(own) = self.sees.get(&ctx).and_then(|all| all.first()).map(|s| s.module) else { return Ok(ctx) };
+            let (tree, t) = (own.0, self.tree(own.0));
+            let Some(module) = t.module_ids().find(|m| m.number().get() == own.1) else { return Ok(ctx) };
+            let new = self.ctxs.len();
+            self.ctxs.push(HashMap::new());
+            again.made.insert(ctx, new);
+            self.in_instance.insert(new);
+            if again.instead.constants {
+                self.first.insert(new, ctx);
+            }
+            let with = Instanced {
+                with: Vec::new(),
+                instead: Some(again.instead.clone()),
+                until: Some(again.nested),
+                scope: Scope { names: None, ctx, tree, primed: false },
+                made: RefCell::default(),
+                taken: RefCell::default(),
+                moved: RefCell::default(),
+            };
+            self.fill(new, tree, module, Some(&with))?;
+            self.note_moved(new, &with);
+            new
+        };
+        again.made.insert(ctx, new);
+        Ok(new)
+    }
+
+    /// What `ctx` has for the definition `def`, if TLC works it out before the first state: see
+    /// [`Compiler::is_worked_out`].
+    fn worked_out_there(&mut self, ctx: usize, tree: usize, def: DefId, at: usize) -> Out<Option<Bind<'t>>> {
+        let name = self.tree(tree).name(self.tree(tree)[def].name);
+        match self.ctxs[ctx].get(name).map(|e| e.own.clone()) {
+            Some(Bind::Def(g)) if g.tree == tree && g.def == def && self.is_worked_out(&g, at)? => Ok(Some(Bind::Def(g))),
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether TLC works the definition out before the first state, with what the spec's own module has for the
+    /// constants: it has no arguments, reads no variable, and no `INSTANCE` names the module that has it, which for
+    /// `I!Op` is the one with `I`: `at` is the context that has it here. Variables are looked for in its text, as working out its level would make the
+    /// instances that it names.
+    fn is_worked_out(&self, g: &Global, at: usize) -> Out<bool> {
+        let t = self.tree(g.tree);
+        if !t[g.def].params.is_empty() {
+            return Ok(false);
+        }
+        let mut ctx = at;
+        while let Some((_, scope)) = self.origins.get(&ctx) {
+            ctx = scope.ctx;
+        }
+        let Some((tree, module)) = self.sees.get(&ctx).and_then(|all| all.first()).map(|s| s.module) else {
+            return Ok(false);
+        };
+        // The spec's own module is no instance's, whatever `INSTANCE` names one within it.
+        if tree != 0 && self.instanced.contains(&tree) || module != self.tree(tree).main_module().number().get() {
+            return Ok(false);
+        }
+        let (mut reads, mut seen) = (HashMap::new(), HashSet::new());
+        for e in t.inside(g.def) {
+            self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+        }
+        if reads.iter().any(|(&n, &varies)| varies && n != "!" && n != "?") {
+            return Ok(false);
+        }
+        if reads.contains_key("?") {
+            return fault(format!(
+                "`{}`, around a nested module that has something else for a constant, reads an instance of a module with variables: that can't be checked yet",
+                t.name(t[g.def].name)
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Whether `head`, the `I` of an `I!Op`, is an instance that no variable can be read through: its module has none,
+    /// and no `WITH` of it reads one.
+    fn is_constant_instance(&self, head: ExprId, tree: usize, ctx: usize) -> bool {
+        let t = self.tree(tree);
+        let head = if let Expr::Call(h, _) = t[head] { h } else { head };
+        let Expr::Name(_) = t[head] else { return false };
+        let Some(Bind::Instance(parts)) = self.within(ctx, t.word(head)) else { return false };
+        parts.iter().all(|p| {
+            let Body::Instance(i) = p.of.body else { return false };
+            let own = self.tree(p.of.scope.tree);
+            let with = own[i].with.iter().all(|&(_, e)| {
+                let (mut reads, mut seen) = (HashMap::new(), HashSet::new());
+                self.reads(e, p.of.scope.tree, p.of.scope.ctx, &mut seen, &mut reads);
+                reads.iter().all(|(&n, &varies)| !varies || n == "!")
+            });
+            with && self.has_no_variables(own.text(own[i].module), p.of.scope.tree)
+        })
+    }
+
+    /// Whether the module `name`, as `tree` sees it, is a file's that has no variable and needs none: nor does one
+    /// that it extends or instances.
+    fn has_no_variables(&self, name: &str, tree: usize) -> bool {
+        let (mut todo, mut seen) = (vec![(name, tree)], HashSet::new());
+        while let Some((name, tree)) = todo.pop() {
+            if standard(name).is_some() {
+                continue;
+            }
+            let Some((tree, module)) = self.module(name, tree) else { return false };
+            let t = self.tree(tree);
+            if module != t.main_module() {
+                return false;
+            }
+            if !seen.insert(tree) {
+                continue;
+            }
+            todo.extend(t[module].extends.iter().map(|&e| (t.text(e), tree)));
+            for unit in &t[module].units {
+                match unit {
+                    Unit::Variables(_) => return false,
+                    Unit::Instance { instance, .. } => todo.push((t.text(t[*instance].module), tree)),
+                    Unit::Def(d) => {
+                        if let Expr::Instance(i) = t[t[*d].body] {
+                            todo.push((t.text(t[i].module), tree));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        true
+    }
+
+    /// For a context that is made again, what it has for the constant or variable `name`, which is declared at `site`.
+    fn stays(&mut self, w: &Instanced<'t>, site: (usize, u32), name: &str) -> Out<Option<Bind<'t>>> {
+        let Some(instead) = &w.instead else { return Ok(None) };
+        if let Some(bind) = instead.binds.get(&site) {
+            return Ok(Some(bind.clone()));
+        }
+        match self.find(name, &w.scope) {
+            Some(bind) => Ok(Some(bind)),
+            None => fault(format!("the instance doesn't say what `{name}` is")),
+        }
     }
 
     /// Adds to the modules that `ctx` sees those that `other` does, which is around it or which it extends. What it has
@@ -1673,13 +1961,18 @@ impl<'t> Compiler<'t> {
         let stays = |e: &Entry<'t>| e.of != Of::Around && !matches!(e.own, Bind::Instance(_));
         let there = self.ctxs[ctx].iter().filter(|(_, e)| stays(e)).map(|(&n, _)| n).collect();
         self.before.insert((tree, inner.number().get()), there);
+        // Where this is a nested module too, it has all of what is around it, and can use only what was there before it.
+        let had = self.sees.get(&ctx).and_then(|all| all.first()).and_then(|s| self.visible.get(&s.module));
+        let there = |(n, e): &(&&str, &Entry<'t>)| !e.of.is_around() || had.is_none_or(|had| had.contains(**n));
+        let visible = self.ctxs[ctx].iter().filter(there).map(|(&n, _)| n).collect();
+        self.visible.insert((tree, inner.number().get()), visible);
     }
 
     /// Names what an assumption or a theorem says.
     fn fact(&mut self, ctx: usize, tree: usize, name: &'t str, e: ExprId) {
         let scope = Scope { names: None, ctx, tree, primed: false };
         let bind = Bind::Op(Rc::new(Closure { params: Vec::new(), body: Body::Expr(e), scope }));
-        self.put(ctx, name, Entry::new(bind, Of::Defined));
+        self.put(ctx, name, Entry::new(bind, Of::Defined), false);
     }
 
     /// Gives `ctx` the names of a module that its own extends. In an instance that module has a context of its own too,
@@ -1700,7 +1993,7 @@ impl<'t> Compiler<'t> {
                     "two of the modules that this one extends declare `{name}`: to TLC they are two, and only one of them has a value"
                 ));
             }
-            self.put(ctx, name, named);
+            self.put(ctx, name, named, true);
         }
         Ok(())
     }
@@ -1713,7 +2006,10 @@ impl<'t> Compiler<'t> {
         let ctx = self.ctxs.len();
         self.ctxs.push(HashMap::new());
         with.made.borrow_mut().insert(at, ctx);
-        self.parts.insert(ctx, self.instance_of(of));
+        let instance = self.instance_of(of);
+        self.parts.insert(ctx, instance);
+        self.part_modules.insert(ctx, at);
+        self.part_ctxs.insert((instance, at), ctx);
         if self.inner.contains(&of) {
             self.inner.insert(ctx);
         }
@@ -1764,8 +2060,15 @@ impl<'t> Compiler<'t> {
         if scope.names.is_some() || self.inner.contains(&scope.ctx) {
             self.inner.insert(ctx);
         }
+        self.origins.insert(ctx, (i, scope.clone()));
+        if let Some(&ctx_first) = self.first.get(&scope.ctx).or_else(|| self.first.get(&self.instance_of(scope.ctx))) {
+            let first = self.instance_ctx(i, &Scope { ctx: ctx_first, ..scope.clone() })?;
+            self.first.insert(ctx, first);
+        }
         let with = Instanced {
             with: instance.with.iter().map(|&(n, e)| (t.name(n), e)).collect(),
+            instead: None,
+            until: None,
             scope: scope.clone(),
             made: RefCell::default(),
             taken: RefCell::default(),
@@ -5524,6 +5827,12 @@ type Lines<'t> = Vec<(&'t str, &'t Constant)>;
 
 struct Instanced<'t> {
     with: Vec<(&'t str, ExprId)>,
+    /// For a context that is made again for a nested module ([`Compiler::rescope`]): there is no `INSTANCE`, and a
+    /// constant or a variable is what that module has for it, or else what the context had at `scope`.
+    instead: Option<Rc<Instead<'t>>>,
+    /// Where such a one ends, by tree and number: at this nested module. What is after it the module can't use, and an
+    /// `INSTANCE` of it there would make the same again.
+    until: Option<(usize, u32)>,
     scope: Scope<'t>,
     /// The contexts of the modules that the instanced one extends.
     made: RefCell<HashMap<(usize, u32), usize>>,
@@ -5531,6 +5840,21 @@ struct Instanced<'t> {
     taken: RefCell<Vec<(&'t str, u32)>>,
     /// The spec's own constants and variables that it puts something else in place of.
     moved: RefCell<HashSet<&'t str>>,
+}
+
+/// What a nested module has for constants and variables, by where they are declared.
+struct Instead<'t> {
+    binds: HashMap<(usize, u32), Bind<'t>>,
+    /// Whether a constant is among them, and not only variables.
+    constants: bool,
+}
+
+/// The contexts made again for one nested module.
+struct Rescoped<'t> {
+    /// The nested module that they are made for, by tree and number.
+    nested: (usize, u32),
+    instead: Rc<Instead<'t>>,
+    made: HashMap<usize, usize>,
 }
 
 /// What a module has under a name.
@@ -5661,6 +5985,20 @@ struct Known<'t> {
     local: bool,
     /// Whether the module that defines it has no constant or variable.
     free: bool,
+}
+
+/// Whether two instances have the same for a constant or a variable: a variable of one only has values of its own
+/// besides.
+fn stand_for_same(a: &Bind, b: &Bind) -> bool {
+    match (a, b) {
+        (Bind::Mapped(.., a), b) => stand_for_same(a, b),
+        (a, Bind::Mapped(.., b)) => stand_for_same(a, b),
+        (Bind::Var(a), Bind::Var(b)) => a == b,
+        (Bind::Const(a), Bind::Const(b)) => a == b,
+        (Bind::Node(f, a), Bind::Node(g, b)) => (f, a) == (g, b),
+        (Bind::Def(a), Bind::Def(b)) => (a.ctx, a.tree, a.def) == (b.ctx, b.tree, b.def),
+        _ => false,
+    }
 }
 
 fn place_of(d: &Decl) -> u32 {

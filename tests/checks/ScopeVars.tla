@@ -1,0 +1,3 @@
+---- MODULE ScopeVars ----
+VARIABLE x
+====

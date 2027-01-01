@@ -560,6 +560,13 @@ Rounds.let.cfg	0	pass	4	0
 Rounds.own.cfg	0	pass	4	0
 Rounds.parameter.cfg	0	pass	4	0
 Rounds.parameterfew.cfg	12	invariant Few		3
+ScopeExtended.cfg	0	pass	1	0
+ScopeInstanced.cfg	0	pass	1	0
+ScopeKept.cfg	0	pass	1	0
+ScopeLooked.cfg	0	pass	1	0
+ScopeNest.cfg	0	pass	1	0
+ScopeTwice.cfg	0	pass	1	0
+ScopeWorked.cfg	0	pass	1	0
 Seen.cfg	0	pass	1	0
 SeenFirst.cfg	12	invariant NotTwo		3
 SeenFirst.fixed.cfg	151	error		0
