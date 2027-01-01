@@ -185,7 +185,8 @@ pub(crate) fn prove(file: &Path, allowed: &[String], tell: Tell) -> Result<Prove
         return Err(Failure::Tool(format!("Lean didn't come to an answer:\n{said}")));
     }
     if !ok {
-        return Err(Failure::Wrong(said));
+        let hint = if !lean.in_project && lacks_import(&said) { NO_PROJECT } else { "" };
+        return Err(Failure::Wrong(said + hint));
     }
     let unfinished = says_sorry(&said, &file);
     let (mut why, header) = left_out(&std::fs::read_to_string(&notes).unwrap_or_default())?;
@@ -344,6 +345,17 @@ fn judge(said: &str, allowed: &[String], why: &mut Vec<String>) -> Result<Audit,
 fn says_sorry(said: &str, file: &Path) -> bool {
     let start = format!("{}:", file.display());
     said.lines().any(|l| l.starts_with(&start) && l.contains("declaration uses") && l.contains("sorry"))
+}
+
+/// What to do about an import that isn't found outside a Lake project. Compiled files beside the file aren't looked for:
+/// they may be older than their sources, and only Lake knows.
+const NO_PROJECT: &str = "\nThe file is in no Lake project, so nothing builds what it imports: put a `lakefile.toml` that names those modules \
+                          beside it, or compile them and name their directory in LEAN_PATH";
+
+/// Whether Lean didn't find the compiled file of an import: nothing of its name's first part, or only a directory of that name.
+fn lacks_import(said: &str) -> bool {
+    said.lines()
+        .any(|l| l.contains("error: unknown module prefix '") || l.contains("error: object file '") && l.ends_with(" does not exist"))
 }
 
 /// The Lake project a file is in: the nearest directory above it with a lakefile.
@@ -754,7 +766,7 @@ impl Drop for Scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Building, Failure, judge, left_out, less_verbose, says_sorry};
+    use super::{Building, Failure, judge, lacks_import, left_out, less_verbose, says_sorry};
     use std::path::Path;
     use std::time::Instant;
 
@@ -841,6 +853,13 @@ mod tests {
                    warning: B.lean:2:8: no\n✖ [7/9] Building C\ntrace: .> lean C\nerror: C.lean:3:0: no\n  1\n✔ [9/9] Ran it\nfailed\n";
         let kept = "⚠ [5/9] Built B\nwarning: B.lean:2:8: no\n✖ [7/9] Building C\ntrace: .> lean C\nerror: C.lean:3:0: no\n  1\nfailed\n";
         assert_eq!(less_verbose(log), kept);
+    }
+
+    #[test]
+    fn an_import_that_lean_does_not_find_is_told_from_other_errors() {
+        assert!(lacks_import("/p/A.lean:1:0: error: unknown module prefix 'Dep'\n\nNo directory 'Dep' or file 'Dep.olean' in"));
+        assert!(lacks_import("/p/A.lean:1:0: error: object file '/p/Dep/Sub.olean' of module Dep.Sub does not exist\n"));
+        assert!(!lacks_import("/p/A.lean:2:8: error: unknown identifier 'Dep'"));
     }
 
     #[test]

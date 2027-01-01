@@ -503,6 +503,23 @@ gets it. In a Lake project it has Lake build what the file imports first, which 
 `lake exe cache get` before, or Lake builds that too. While Lake gets packages or builds, the error output says so, with a
 module it built every ten seconds or more, and names that command if what it builds comes with Mathlib.
 
+Outside a Lake project nothing builds what a file imports, not a module beside it either. For a `Main.lean` that imports the
+`Dep.lean` beside it, put a `lakefile.toml` there:
+
+```toml
+name = "proofs"
+[[lean_lib]]
+name = "Dep"
+```
+
+Or compile `Dep.lean` yourself, again after each change, and name the directory in `LEAN_PATH`: a `Dep.olean` that is older than its
+source is taken as it is, and the answer is about that one.
+
+```bash
+(cd proofs && lean -o Dep.olean Dep.lean)
+LEAN_PATH=proofs tlala prove proofs/Main.lean
+```
+
 Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tlala prove` exits 0 only if
 
 - Lean finds no error;
