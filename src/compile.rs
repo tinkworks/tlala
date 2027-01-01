@@ -2877,7 +2877,10 @@ impl<'t> Compiler<'t> {
         } else {
             Some(home.0)
         };
-        Ok(file.map(|file| Reader { file, nested }))
+        // An unnamed `INSTANCE` gives the file's module what a nested one without constants and variables defines: TLC works
+        // that out with the file's own definitions, before it comes to those of the modules nested there (#283).
+        let is_given = |file| self.is_free_nested(home) && self.has_unnamed((file, self.tree(file).main_module().number().get()), home);
+        Ok(file.map(|file| Reader { file, nested: nested && !is_given(file) }))
     }
 
     /// Whether TLC goes through the definitions of the file's module: not if it is instanced, and has constants or variables.
