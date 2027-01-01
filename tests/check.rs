@@ -1626,6 +1626,35 @@ fn a_nested_module_that_cannot_be_seen_is_never_used() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
+/// A name in an `EXTENDS` isn't that of a module that comes with what a file before it there extends, unless there is a file of
+/// that name, which SANY reads and doesn't use. tlala takes one more than SANY, by way of a nested module, as the README says.
+#[test]
+fn a_module_from_further_away_is_extended_only_with_a_file_of_its_name() {
+    let nested = |name: &str, body: &str| format!("---- MODULE {name} ----\n{body}\n====\n");
+    let spec = |modules: &str| {
+        format!("---- MODULE T ----\nEXTENDS Naturals\n{modules}VARIABLE x\nInit == x = 0\nNext == x' = x\nOne == M!V = 1\n====\n")
+    };
+    let config = "INIT Init\nNEXT Next\nINVARIANT One\n";
+    let far = nested("Q", &nested("A", "V == 1"));
+    let more = [("O", "---- MODULE O ----\nEXTENDS Q\n====\n"), ("Q", far.as_str()), ("A", "---- MODULE A ----\nV == 2\n====\n")];
+    let itself = spec(&(nested("A", "EXTENDS O, A") + "M == INSTANCE A\n"));
+    let other = spec(&(nested("B", "EXTENDS O, A") + "M == INSTANCE B\n"));
+    let twice = spec(&(nested("D", "EXTENDS O") + &nested("C", "EXTENDS O") + &nested("B", "EXTENDS C, A") + "M == INSTANCE B\n"));
+    let circle = [more[0], ("Q", &nested("Q", &nested("T", "V == 1")))];
+    for (test, spec, more, code, said) in [
+        ("far-itself", &itself, &more[..2], 1, "T.tla:4:12: the module `A` in "),
+        ("far-itself-file", &itself, &more, 1, "T.tla:3:13: there is a module `A` already: that of "),
+        ("far-other", &other, &more[..2], 1, "T.tla:4:12: the module `A` in "),
+        ("far-other-file", &other, &more, 0, "No error"),
+        ("far-twice", &twice, &more[..2], 0, "No error"),
+        ("far-circle", &spec(&(nested("B", "EXTENDS O, T") + "M == INSTANCE B\n")), &circle, 1, "which is in a circle with this one"),
+    ] {
+        let out = check_texts(test, spec, config, more);
+        assert_eq!(out.status.code(), Some(code), "{test}: {}", text(&out));
+        assert!(text(&out).contains(said), "{test}: {}", text(&out));
+    }
+}
+
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
 #[test]
 fn what_cannot_be_checked_has_its_own_exit_code() {
