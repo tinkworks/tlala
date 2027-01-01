@@ -140,6 +140,17 @@ fn small_specs_have_tlcs_answers() {
     all_have_tlcs_answers(&checks());
 }
 
+/// The same with as few states in memory as can be: all others are looked for in files. Nothing of them is left after an answer.
+#[test]
+fn small_specs_have_tlcs_answers_with_their_states_on_disk() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("on-disk");
+    let _ = std::fs::remove_dir_all(&dir);
+    all_have_tlcs_answers_with(&checks(), &["--memory", "0", "--metadir", dir.to_str().expect("a path")]);
+    let left: Vec<_> = std::fs::read_dir(&dir).expect("list the folder").map(|f| f.expect("a file").file_name()).collect();
+    assert_eq!(left, ["lock"]);
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 /// What no TLC can check, `\EE` in the specification: the answers are Spot's, which `compare/hidden.py --record` writes.
 #[test]
 fn hidden_variables_have_spots_answers() {
@@ -455,6 +466,29 @@ fn a_composition_that_is_not_checked_is_an_error() {
         let said = text(&out);
         assert_eq!(out.status.success(), says.is_empty(), "{next}: {said}");
         assert!(said.contains(says), "{next}: {said}");
+    }
+}
+
+/// An argument with primes that an operator given at run time asks about with an `ENABLED` is an error that says so, and not an
+/// answer. So is one that is asked for a next value that nothing has given yet.
+#[test]
+fn an_argument_that_an_enabled_can_not_ask_about_is_an_error() {
+    for (holds, says) in [
+        ("Give(Can, x' = 5, 2)", "can't be given yet to an operator with a `\\cdot` or an `ENABLED`"),
+        ("Give(LAMBDA A : ENABLED (A /\\ x' = 6), x' = 5, 2)", "can't be given yet to an operator with a `\\cdot` or an `ENABLED`"),
+        ("Give(LAMBDA A : ~A, x' = 5, 2)", ""),
+        ("Give(Can, x < 2, 2)", ""),
+        ("Is(x', 2)", "`x'` has no value yet"),
+    ] {
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nCan(A) == ENABLED A\n\
+             RECURSIVE Give(_, _, _), Is(_, _)\nGive(Op(_), A, n) == IF n = 0 THEN Op(A) ELSE Give(Op, A, n - 1)\n\
+             Is(v, n) == IF n = 0 THEN ENABLED (v = 5) ELSE Is(v, n - 1)\nHolds == [][{holds}]_x\n====\n"
+        );
+        let out = check_texts("asked", &spec, "INIT Init\nNEXT Next\nPROPERTY Holds\n", &[]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(if says.is_empty() { 0 } else { 5 }), "{holds}: {said}");
+        assert!(said.contains(says), "{holds}: {said}");
     }
 }
 
@@ -818,6 +852,31 @@ fn a_counterexample_takes_the_nearest_loop() {
     }
 }
 
+/// Staying in a state for ever is fair where no fair action can be taken, though that state is in a loop too: here in
+/// the first state, and with `Leaves` in the second.
+#[test]
+fn a_counterexample_stays_in_a_state_if_that_is_shorter() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nStart == x = 0 /\\ x' = 1\nLeave == x = 1 /\\ x' = 2\n\
+        Go == x > 1 /\\ x' = (x + 1) % 5\nNext == Start \\/ Leave \\/ Go\nSpec == Init /\\ [][Next]_x /\\ WF_x(Go)\n\
+        Leaves == Spec /\\ WF_x(Start)\nEnds == <>(x = 9)\n====\n";
+    for (name, lines) in [("Spec", 2), ("Leaves", 3)] {
+        let said = same_by_any_threads(&format!("stays-{name}"), spec, &format!("SPECIFICATION {name}\nPROPERTY Ends\n"));
+        assert!(said.contains("Error: Temporal property Ends is violated.") && shown(&said) == lines, "{name}: {said}");
+        assert!(said.contains(&format!("State {lines}: Stuttering")), "{name}: {said}");
+    }
+}
+
+/// A loop needn't take a fair action that can't be taken in it: here `Down`, which only 2 has, a state that the loop
+/// could go through too.
+#[test]
+fn a_counterexample_leaves_out_what_its_loop_need_not_do() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nUp == x = 0 /\\ x' = 1\n\
+        Turn == \\/ x = 0 /\\ x' = 2\n        \\/ x = 1 /\\ x' = 0\nDown == x = 2 /\\ x' \\in {0, 1}\nNext == Up \\/ Turn \\/ Down\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Up) /\\ WF_x(Turn) /\\ SF_x(Down)\nEnds == <>(x = 9)\n====\n";
+    let said = same_by_any_threads("leaves-out", spec, "SPECIFICATION Spec\nPROPERTY Ends\n");
+    assert!(said.contains("Back to state 1.") && shown(&said) == 2, "{said}");
+}
+
 /// Two invariants break in the same level, in states that different threads come to: the one that the config
 /// lists first is named, and the counts are the same, whatever the threads did. TLC with one worker names
 /// the one it comes to first, `Early`, and with several either.
@@ -894,13 +953,17 @@ fn same_by_any_threads(test: &str, spec: &str, config: &str) -> String {
 }
 
 fn all_have_tlcs_answers(folder: &Path) {
+    all_have_tlcs_answers_with(folder, &[]);
+}
+
+fn all_have_tlcs_answers_with(folder: &Path, more: &[&str]) {
     let table = std::fs::read_to_string(folder.join("expected.tsv")).expect("read the answers");
     let mut seen = 0;
     for line in table.lines().skip(1) {
         let row: Vec<&str> = line.split('\t').collect();
         let [config, exit, verdict, states, length] = row[..] else { panic!("{line}") };
         let spec = format!("{}.tla", config.split('.').next().expect("a name"));
-        let out = check(&folder.join(spec), &folder.join(config), &[]);
+        let out = check(&folder.join(spec), &folder.join(config), more);
         let said = text(&out);
         let code = out.status.code().expect("an exit code").to_string();
         let found = match verdict {
@@ -2020,8 +2083,8 @@ fn tlcget_is_refused_where_it_has_no_one_answer() {
 
 #[test]
 fn a_view_without_a_variable_is_refused() {
-    let spec = "---- MODULE T ----\nCONSTANT P\nVARIABLE x\nInit == x \\in P\nNext == x' \\in P\nSame == P\nZero == 0\n====\n";
-    for (view, code) in [("Same", 5), ("Zero", 0)] {
+    let spec = "---- MODULE T ----\nCONSTANT P\nVARIABLE x\nInit == x \\in P\nNext == x' \\in P\nSame == P\nZero == 0\nWord == \"a\"\nAlso == Zero\n====\n";
+    for (view, code) in [("Same", 5), ("Zero", 0), ("Word", 0), ("Also", 5)] {
         let out = check_text("same-view", spec, &format!("CONSTANT P = {{a, b}}\nINIT Init\nNEXT Next\nVIEW {view}\n"));
         assert_eq!(out.status.code(), Some(code), "{view}: {}", text(&out));
     }

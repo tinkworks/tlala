@@ -6,24 +6,35 @@
 //!
 //! The table that finds a state by its key is open, and threads read and fill it without a lock. It grows
 //! between batches of states, when no thread is in it.
+//!
+//! With a folder for them ([`States::keep_in`]) the states may take more than the memory there is: once the table and the rows
+//! take what they may, the keys go to a sorted file ([`disk::Keys`]) and the table starts empty again. A state that isn't in the
+//! table is looked for in that file, by its key, so it is still taken for no other. The numbers of the rows by hash, and the
+//! values, stay in memory.
 
+use crate::disk::{self, Failure};
 use crate::lexer::small;
 use crate::table::{Index, Rows, hash};
 use crate::value::Val;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path as File, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 const WIDTH: usize = 4;
 /// The state that an initial state came from.
 pub(crate) const NONE: u32 = u32::MAX;
+/// How many numbers a search gives to states, and to rows, before it stops: half of those there are, as threads look only between
+/// two batches whether any are left.
+pub(crate) const NUMBERS: u32 = 1 << 31;
 
 /// What a state is known by.
 pub(crate) type Key = [u32; WIDTH];
 
 pub(crate) struct States {
     vars: usize,
+    threads: usize,
     /// The variables in each row, and the place of each variable: its row times four, and where in that.
     order: Vec<Vec<u32>>,
     places: Vec<u32>,
@@ -42,6 +53,20 @@ pub(crate) struct States {
     one_by_one: Mutex<()>,
     /// The numbers that no state got.
     holes: AtomicU32,
+    /// How many numbers may be given out: [`NUMBERS`], or fewer in a test.
+    pub(crate) most: u32,
+    disk: Option<Disk>,
+    /// The states before this number are in the file of keys, and those from it on in the table.
+    spilled: u32,
+}
+
+/// Where states go that aren't kept in memory.
+struct Disk {
+    folder: PathBuf,
+    /// How many bytes the states may take in memory, if that has an end.
+    most: Option<u64>,
+    /// The states that aren't in the table.
+    keys: Option<disk::Keys>,
 }
 
 /// Numbers that one thread gives its new states: states found one after the other are alike, and a thread
@@ -58,14 +83,59 @@ pub(crate) struct Block {
 const FIRST: u32 = 1 << 3;
 const BLOCK: u32 = 1 << 8;
 
-/// An open table: the hash of a key in the high half, and the number of its state in the low one, plus one.
-/// 0 is a free place.
+/// How many states a bucket has room for: as many as make it one line of the processor's cache.
+const PLACES: usize = 12;
+/// How many places a word of tags is for, and the bits of each tag.
+const LANES: usize = PLACES / 2;
+const TAG: u32 = 10;
+/// How many places of a bucket are taken when the table is as full as it gets, on average.
+const TAKEN: u64 = 10;
+/// How many states are put back at once when the table grows, and for how many each thread is started.
+const TOGETHER: u32 = 1 << 7;
+const MANY: u32 = 1 << 15;
+
+/// An open table of buckets. A state is in the bucket that its hash says or, where that is full, in the first after it that
+/// isn't. Places are taken from the first on and are never freed, so what isn't before a free place isn't there.
 pub(crate) struct Keys {
-    all: Vec<AtomicU64>,
+    all: Vec<Bucket>,
 }
 
-/// Stands for the number of a state that a thread has just found and is still putting in place.
-const SOON: u64 = 0xFFFF_FFFF;
+/// A few bits of the hash of each state, by which most others are passed over, and the numbers of the states, plus one.
+/// A tag of 0 is a free place. A number of 0 beside a tag is of a state that a thread has just found and is still putting in place.
+#[derive(Default)]
+#[repr(align(64))]
+struct Bucket {
+    tags: [AtomicU64; 2],
+    numbers: [AtomicU32; PLACES],
+}
+
+/// A one in each place of a word of tags.
+const ONES: u64 = {
+    let (mut ones, mut lane) = (0, 0);
+    while lane < LANES {
+        ones |= 1 << (lane * TAG as usize);
+        lane += 1;
+    }
+    ones
+};
+
+/// The places in a word of tags that have this one, from the first on.
+fn lanes(word: u64, tag: u64) -> impl Iterator<Item = usize> {
+    const LOW: u64 = ONES * ((1 << (TAG - 1)) - 1);
+    let other = word ^ (tag * ONES);
+    // The high bit of each place where `other` is 0: no carry goes from one place to the next.
+    let mut same = !(((other & LOW) + LOW) | other) & (ONES << (TAG - 1));
+    std::iter::from_fn(move || {
+        let at = (same != 0).then(|| (same.trailing_zeros() / TAG) as usize);
+        same &= same.wrapping_sub(1);
+        at
+    })
+}
+
+/// The tag of a state with this hash, which is never 0.
+fn tag(hash: u64) -> u64 {
+    (hash & ((1 << TAG) - 1)).max(1)
+}
 
 /// The rows of one state, kept to find those of the states after it faster.
 #[derive(Default, Clone)]
@@ -84,6 +154,8 @@ pub(crate) struct Lately {
 }
 
 const NEAR: usize = 1 << 16;
+/// The buckets of a table that nothing is in yet.
+const LEAST: usize = 1 << 8;
 
 impl Lately {
     pub(crate) fn new() -> Self {
@@ -94,48 +166,61 @@ impl Lately {
 
 impl Keys {
     fn new(size: usize) -> Self {
-        Self { all: (0..size).map(|_| AtomicU64::new(0)).collect() }
+        Self { all: (0..size).map(|_| Bucket::default()).collect() }
     }
 
-    fn place(&self, tag: u64) -> usize {
-        (tag >> 32) as usize & (self.all.len() - 1)
+    /// The bucket that a state with this hash goes to first.
+    fn bucket(&self, hash: u64) -> usize {
+        (hash >> 32) as usize & (self.all.len() - 1)
     }
 
-    /// Whether so many keys leave enough places free: half of them.
+    /// Whether so many states leave enough places free.
     fn has_room(&self, need: u64) -> bool {
-        need * 2 <= self.all.len() as u64
+        need <= self.all.len() as u64 * TAKEN
     }
 
-    /// Makes the table twice as large where it is: another one beside it would take half as much memory again.
-    fn double(&mut self) {
-        let before = self.all.len();
-        // From a free place on, no key was pushed on by one that is before it here.
-        let Some(free) = self.all.iter_mut().position(|slot| *slot.get_mut() == 0) else { return };
-        self.all.resize_with(before * 2, || AtomicU64::new(0));
-        // Each key goes to the first free place from its own. Those before it did too, so that is no later than where it was,
-        // or than the same place in the new half, and no place that keys were pushed over is freed after them.
-        for at in (free..before).chain(0..free) {
-            let is = std::mem::take(self.all[at].get_mut());
-            if is != 0 {
-                let mut to = self.place(is);
-                while *self.all[to].get_mut() != 0 {
-                    to = (to + 1) & (before * 2 - 1);
+    /// Reads something of the bucket that a state with this hash goes to first.
+    fn first(&self, hash: u64) -> u64 {
+        self.all[self.bucket(hash)].tags[0].load(Ordering::Relaxed)
+    }
+
+    /// Puts a state that isn't there in its place.
+    fn put(&self, n: u32, hash: u64) {
+        let mut at = self.bucket(hash);
+        loop {
+            let bucket = &self.all[at];
+            for (word, numbers) in bucket.tags.iter().zip(bucket.numbers.as_chunks::<LANES>().0) {
+                let mut is = word.load(Ordering::Relaxed);
+                while let Some(free) = lanes(is, 0).next() {
+                    match word.compare_exchange(is, is | tag(hash) << (free * TAG as usize), Ordering::Relaxed, Ordering::Relaxed) {
+                        Ok(_) => return numbers[free].store(n + 1, Ordering::Release),
+                        Err(other) => is = other,
+                    }
                 }
-                *self.all[to].get_mut() = is;
             }
+            at = (at + 1) & (self.all.len() - 1);
         }
     }
 }
 
-fn tag(key: &Key, view: Option<Val>) -> u64 {
-    let hash = view.map_or_else(|| hash(3, *key), |v| hash(3, [v.0]));
-    hash & !SOON
+/// What a state is known by in a file: its key, or its view.
+fn known_by(key: Key, view: Option<Val>) -> Key {
+    view.map_or(key, |v| [v.0, 0, 0, 0])
+}
+
+fn hash_of(key: &Key, view: Option<Val>) -> u64 {
+    view.map_or_else(|| hash(3, *key), |v| hash(3, [v.0]))
+}
+
+/// The half of a hash that the keys in a file are sorted by.
+fn high(hash: u64) -> u32 {
+    small((hash >> 32) as usize)
 }
 
 impl States {
     /// An empty store. The variables are put in rows in this order: first those that change most, and those
-    /// that change together next to each other.
-    pub(crate) fn new(order: &[u32], view: bool) -> Self {
+    /// that change together next to each other. The table grows on so many threads.
+    pub(crate) fn new(order: &[u32], view: bool, threads: usize) -> Self {
         let vars = order.len();
         let mut rows: Vec<Vec<u32>> = Vec::new();
         if vars <= WIDTH * WIDTH {
@@ -163,18 +248,169 @@ impl States {
         }
         Self {
             vars,
+            threads,
             order: rows,
             places,
             parts,
             rows: Rows::new(),
             rows_at: Index::new(),
-            all: Rows::new(),
+            all: Rows::of(NONE),
             views: view.then(Rows::new),
-            keys: RwLock::new(Keys::new(1 << 12)),
+            keys: RwLock::new(Keys::new(LEAST)),
             taken: AtomicU64::new(0),
             one_by_one: Mutex::new(()),
             holes: AtomicU32::new(0),
+            most: NUMBERS,
+            disk: None,
+            spilled: 0,
         }
+    }
+
+    /// Has files in `folder` for the states, so that they take about `most` bytes in memory, if that is given.
+    pub(crate) fn keep_in(&mut self, folder: &File, most: Option<u64>) -> Result<(), Failure> {
+        self.open(folder, most, None)
+    }
+
+    fn open(&mut self, folder: &File, most: Option<u64>, len: Option<(u32, u32)>) -> Result<(), Failure> {
+        self.rows.keep_in(folder.join("rows"), len.map(|l| l.0))?;
+        self.all.keep_in(folder.join("states"), len.map(|l| l.1))?;
+        if let Some(views) = &mut self.views {
+            views.keep_in(folder.join("views"), len.map(|l| l.1))?;
+        }
+        self.disk = Some(Disk { folder: folder.to_owned(), most, keys: None });
+        Ok(())
+    }
+
+    /// How many rows there are, how many numbers of states were given out, and how many of these no state got: what
+    /// [`States::recover`] needs besides the files.
+    pub(crate) fn sizes(&self) -> [u32; 3] {
+        [self.rows.len(), self.all.len(), self.holes.load(Ordering::Relaxed)]
+    }
+
+    /// Has the states that [`States::save`] left in `folder`.
+    pub(crate) fn recover(&mut self, folder: &File, most: Option<u64>, [rows, states, holes]: [u32; 3]) -> Result<(), Failure> {
+        self.open(folder, most, Some((rows, states)))?;
+        *self.holes.get_mut() = holes;
+        for chunk in self.rows.by_chunk() {
+            self.rows.load(chunk.clone())?;
+            for n in chunk {
+                if let Err(gap) = self.rows_at.find_or_add(hash(1, self.rows.get(n)), |_| false) {
+                    gap.fill(n);
+                }
+            }
+            self.free_rows();
+        }
+        for chunk in self.all.by_chunk() {
+            self.all.load(chunk.clone())?;
+            if let Some(views) = &self.views {
+                views.load(chunk.clone())?;
+            }
+            let need = self.taken.load(Ordering::Relaxed) + chunk.clone().filter(|&n| !self.hole(n)).count() as u64;
+            *self.taken.get_mut() = need;
+            let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+            if keys.has_room(need) {
+                self.put_back(&keys, chunk.clone());
+            } else {
+                self.enlarge(&mut keys, need, chunk.end);
+            }
+            drop(keys);
+            if self.is_full() {
+                self.spill_to(chunk.end)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes all there is to the files. No thread may be adding any.
+    pub(crate) fn save(&mut self) -> Result<(), Failure> {
+        self.rows.write()?;
+        self.rows.sync()?;
+        self.all.write()?;
+        self.all.sync()?;
+        if let Some(views) = &mut self.views {
+            views.write()?;
+            views.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the states take the memory that they may, so that it is time to [`States::spill`].
+    pub(crate) fn is_full(&self) -> bool {
+        let Some(Disk { most: Some(most), keys, .. }) = &self.disk else { return false };
+        let new = self.taken.load(Ordering::Relaxed);
+        // Each time all keys on disk are written anew. With few new ones that would take most of the time.
+        if new == 0 || new < keys.as_ref().map_or(0, |k| k.len) / 64 {
+            return false;
+        }
+        let table = self.keys.read().unwrap_or_else(PoisonError::into_inner).all.len() as u64;
+        // It is about to take twice as much.
+        let table = if new * 8 > table * TAKEN * 7 { table * 2 } else { table } * size_of::<Bucket>() as u64;
+        // A number of a row takes 13 to 26 bytes in the index.
+        let rows = self.rows.bytes() + u64::from(self.rows.len()) * 20;
+        table + rows + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
+    }
+
+    /// Whether so many states or rows are numbered that the search must stop.
+    pub(crate) fn is_out(&self) -> bool {
+        self.all.len().max(self.rows.len()) >= self.most
+    }
+
+    /// The state's view, if the spec has one.
+    fn view_of(&self, n: u32) -> Option<Val> {
+        self.views.as_ref().map(|views| Val(views.get(n)[0]))
+    }
+
+    /// Frees rows until they take half of what the states may.
+    fn free_rows(&mut self) {
+        if let Some(Disk { most: Some(most), .. }) = self.disk {
+            self.rows.free(most / 2);
+        }
+    }
+
+    /// Writes the states to the files and frees the memory that they take. No thread may be adding any, or have a [`Block`] open.
+    pub(crate) fn spill(&mut self) -> Result<(), Failure> {
+        self.spill_to(self.len())
+    }
+
+    /// The same where the states in the table are those before the number `end`.
+    fn spill_to(&mut self, end: u32) -> Result<(), Failure> {
+        let Some(folder) = self.disk.as_ref().map(|d| d.folder.clone()) else { return Ok(()) };
+        self.rows.write()?;
+        self.free_rows();
+        self.all.write()?;
+        if let Some(views) = &mut self.views {
+            views.write()?;
+        }
+        let keys = self.keys.get_mut().unwrap_or_else(PoisonError::into_inner);
+        // The table goes first: what is sorted here takes about as much.
+        let size = keys.all.len();
+        keys.all = Vec::new();
+        // The table has only a few bits of each hash, so they are worked out again: each with its state's number.
+        let mut new = Vec::with_capacity(usize::try_from(*self.taken.get_mut()).unwrap_or(0));
+        for n in (self.spilled..end).filter(|&n| !self.hole(n)) {
+            new.push(u64::from(high(hash_of(&self.key_of(n), self.view_of(n)))) << 32 | u64::from(n));
+        }
+        new.sort_unstable();
+        let old = self.disk.as_mut().and_then(|d| d.keys.take());
+        let entries = new.iter().map(|&is| {
+            let n = small((is & 0xFFFF_FFFF) as usize);
+            (high(is), known_by(self.key_of(n), self.view_of(n)), n)
+        });
+        let merged = disk::Keys::merged(&folder, old, entries)?;
+        if let Some(disk) = &mut self.disk {
+            disk.keys = Some(merged);
+        }
+        drop(new);
+        // As large as before: each time it grew again, the threads would leave behind tables that the allocator keeps.
+        *self.keys.get_mut().unwrap_or_else(PoisonError::into_inner) = Keys::new(size);
+        *self.taken.get_mut() = 0;
+        self.spilled = end;
+        // Those in the table from now on are new, and in memory.
+        self.all.free(0);
+        if let Some(views) = &mut self.views {
+            views.free(0);
+        }
+        Ok(())
     }
 
     /// The place of each variable: its row, times four, and where it is in that.
@@ -191,9 +427,9 @@ impl States {
         self.all.len() - self.holes.load(Ordering::Relaxed)
     }
 
-    /// Whether no state got the number `n`.
+    /// Whether no state got the number `n`, or none yet.
     pub(crate) fn hole(&self, n: u32) -> bool {
-        self.all.get(n) == [NONE; WIDTH + 1]
+        self.all.is_new(n)
     }
 
     /// Gives up the numbers of a block that weren't used.
@@ -346,27 +582,75 @@ impl States {
 
     #[cold]
     fn grow(&self, need: u64) {
-        let mut old = self.keys.write().unwrap_or_else(PoisonError::into_inner);
-        while !old.has_room(need) {
-            old.double();
+        let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        if !keys.has_room(need) {
+            self.enlarge(&mut keys, need, self.all.len());
         }
     }
 
-    /// Reads what [`States::add_tagged`] will for these keys, all at once: the processor fetches many from memory
-    /// at a time, where one after the other would wait for each. Their tags are put in `tags`.
-    pub(crate) fn touch(&self, keys: &Keys, all: &[Key], tags: &mut Vec<u64>) -> u32 {
-        let mut seen = 0;
-        tags.clear();
-        tags.extend(all.iter().map(|key| tag(key, None)));
-        for &tag in &*tags {
-            #[expect(clippy::cast_possible_truncation, reason = "it is only read")]
-            let is = keys.all[keys.place(tag)].load(Ordering::Relaxed) as u32;
-            seen ^= is;
+    /// Makes the table large enough, and puts the states in it again: those before the number `end` that aren't on disk.
+    fn enlarge(&self, keys: &mut Keys, need: u64, end: u32) {
+        let mut size = keys.all.len();
+        while size as u64 * TAKEN < need {
+            size *= 2;
         }
-        for &tag in &*tags {
-            let is = keys.all[keys.place(tag)].load(Ordering::Acquire);
-            if is & !SOON == tag && is & SOON != SOON && is != 0 {
-                seen ^= self.all.get(small((is & SOON) as usize - 1))[0];
+        // The old one goes first: the two would take half as much memory again.
+        keys.all = Vec::new();
+        *keys = Keys::new(size);
+        // No thread adds states meanwhile: each number has its state or is a hole.
+        let (from, len, keys) = (self.spilled, end - self.spilled, &*keys);
+        let threads = small(self.threads).min(len / MANY).max(1);
+        if threads == 1 {
+            return self.put_back(keys, from..end);
+        }
+        std::thread::scope(|s| {
+            for from in (from..end).step_by(len.div_ceil(threads) as usize) {
+                s.spawn(move || self.put_back(keys, from..end.min(from + len.div_ceil(threads))));
+            }
+        });
+    }
+
+    /// Puts these states in a table that they aren't in.
+    fn put_back(&self, keys: &Keys, states: Range<u32>) {
+        let mut some = Vec::new();
+        for from in states.clone().step_by(TOGETHER as usize) {
+            some.clear();
+            some.extend(
+                (from..states.end.min(from + TOGETHER)).filter(|&n| !self.hole(n)).map(|n| (n, hash_of(&self.key_of(n), self.view_of(n)))),
+            );
+            // As in [`States::touch`].
+            std::hint::black_box(some.iter().fold(0, |seen, &(_, hash)| seen ^ keys.first(hash)));
+            for &(n, hash) in &some {
+                keys.put(n, hash);
+            }
+        }
+    }
+
+    /// The key of the state `n`.
+    fn key_of(&self, n: u32) -> Key {
+        let all = self.all.get(n);
+        std::array::from_fn(|i| all[i])
+    }
+
+    /// Reads what [`States::add_hashed`] will for these keys, all at once: the processor fetches many from memory
+    /// at a time, where one after the other would wait for each. Their hashes are put in `hashes`.
+    pub(crate) fn touch(&self, keys: &Keys, all: &[Key], hashes: &mut Vec<u64>) -> u64 {
+        let mut seen = 0;
+        hashes.clear();
+        hashes.extend(all.iter().map(|key| hash_of(key, None)));
+        for &hash in &*hashes {
+            seen ^= keys.first(hash);
+        }
+        for &hash in &*hashes {
+            let bucket = &keys.all[keys.bucket(hash)];
+            for (word, numbers) in bucket.tags.iter().zip(bucket.numbers.as_chunks::<LANES>().0) {
+                if let Some(lane) = lanes(word.load(Ordering::Relaxed), tag(hash)).next() {
+                    let number = numbers[lane].load(Ordering::Acquire);
+                    if number != 0 {
+                        seen ^= u64::from(self.all.get(number - 1)[0]);
+                    }
+                    break;
+                }
             }
         }
         seen
@@ -375,73 +659,82 @@ impl States {
     /// Adds the state with this key, which was reached from the state `from`: its number, and whether it is
     /// new. With a `view`, two states are the same when that is.
     pub(crate) fn add(&self, keys: &Keys, key: Key, from: u32, view: Option<Val>, block: Option<&mut Block>) -> (u32, bool) {
-        self.add_tagged(keys, (key, tag(&key, view)), from, view, block)
+        self.add_hashed(keys, (key, hash_of(&key, view)), from, view, block)
     }
 
-    /// The same for a key with its tag, which [`States::touch`] gives for one without a `view`.
-    #[expect(clippy::many_single_char_names, reason = "the four parts of a key")]
-    pub(crate) fn add_tagged(
+    /// The same for a key with its hash, which [`States::touch`] gives for one without a `view`.
+    pub(crate) fn add_hashed(
         &self,
         keys: &Keys,
-        (key, tag): (Key, u64),
+        (key, hash): (Key, u64),
         from: u32,
         view: Option<Val>,
-        mut block: Option<&mut Block>,
+        block: Option<&mut Block>,
     ) -> (u32, bool) {
-        let mut at = keys.place(tag);
+        let tag = tag(hash);
+        let mut at = keys.bucket(hash);
+        let mut on_disk = self.disk.as_ref().and_then(|d| d.keys.as_ref());
         loop {
-            let slot = &keys.all[at];
-            let mut is = slot.load(Ordering::Acquire);
-            if is == 0 {
-                match slot.compare_exchange(0, tag | SOON, Ordering::AcqRel, Ordering::Acquire) {
-                    Ok(_) => {
-                        // Views first: a state that is in `all` has one.
-                        let [a, b, c, d] = key;
-                        let n = match (&self.views, view) {
-                            (Some(views), Some(view)) => {
-                                // The two are numbered together.
-                                let _one = self.one_by_one.lock().unwrap_or_else(PoisonError::into_inner);
-                                views.push([view.0]);
-                                self.all.push([a, b, c, d, from])
-                            }
-                            _ => match block.as_deref_mut() {
-                                Some(block) => {
-                                    if block.next == block.end {
-                                        // Small ones first: a level of few states leaves few numbers unused.
-                                        let size = (FIRST << block.taken.len().min(8)).min(BLOCK);
-                                        block.next = self.all.take(size);
-                                        block.end = block.next + size;
-                                        block.taken.push((block.next, block.end));
-                                    }
-                                    block.next += 1;
-                                    self.all.put(block.next - 1, [a, b, c, d, from]);
-                                    block.next - 1
-                                }
-                                None => self.all.push([a, b, c, d, from]),
-                            },
+            let bucket = &keys.all[at];
+            for (word, numbers) in bucket.tags.iter().zip(bucket.numbers.as_chunks::<LANES>().0) {
+                let mut is = word.load(Ordering::Acquire);
+                loop {
+                    for lane in lanes(is, tag) {
+                        let mut number = numbers[lane].load(Ordering::Acquire);
+                        while number == 0 {
+                            std::hint::spin_loop();
+                            number = numbers[lane].load(Ordering::Acquire);
+                        }
+                        let n = number - 1;
+                        let same = match (&self.views, view) {
+                            (Some(views), Some(view)) => views.get(n) == [view.0],
+                            _ => self.key_of(n) == key,
                         };
-                        slot.store(tag | (u64::from(n) + 1), Ordering::Release);
-                        return (n, true);
+                        if same {
+                            return (n, false);
+                        }
                     }
-                    Err(other) => is = other,
-                }
-            }
-            if is & !SOON == tag {
-                while is & SOON == SOON {
-                    std::hint::spin_loop();
-                    is = slot.load(Ordering::Acquire);
-                }
-                let n = small((is & SOON) as usize - 1);
-                let same = match (&self.views, view) {
-                    (Some(views), Some(view)) => views.get(n) == [view.0],
-                    _ => self.all.get(n)[..WIDTH] == key,
-                };
-                if same {
-                    return (n, false);
+                    let Some(free) = lanes(is, 0).next() else { break };
+                    // It isn't in the table. No thread changes the file now, so it is asked once.
+                    if let Some(n) = on_disk.take().and_then(|keys| keys.find(high(hash), &known_by(key, view))) {
+                        return (n, false);
+                    }
+                    let with = is | tag << (free * TAG as usize);
+                    match word.compare_exchange(is, with, Ordering::AcqRel, Ordering::Acquire) {
+                        Ok(_) => {
+                            let n = self.number(key, from, view, block);
+                            numbers[free].store(n + 1, Ordering::Release);
+                            return (n, true);
+                        }
+                        // Another thread took the place, maybe for the same state.
+                        Err(other) => is = other,
+                    }
                 }
             }
             at = (at + 1) & (keys.all.len() - 1);
         }
+    }
+
+    /// Puts a new state in place: its number.
+    fn number(&self, [a, b, c, d]: Key, from: u32, view: Option<Val>, block: Option<&mut Block>) -> u32 {
+        // Views first: a state that is in `all` has one.
+        if let (Some(views), Some(view)) = (&self.views, view) {
+            // The two are numbered together.
+            let _one = self.one_by_one.lock().unwrap_or_else(PoisonError::into_inner);
+            views.push([view.0]);
+            return self.all.push([a, b, c, d, from]);
+        }
+        let Some(block) = block else { return self.all.push([a, b, c, d, from]) };
+        if block.next == block.end {
+            // Small ones first: a level of few states leaves few numbers unused.
+            let size = (FIRST << block.taken.len().min(8)).min(BLOCK);
+            block.next = self.all.take(size);
+            block.end = block.next + size;
+            block.taken.push((block.next, block.end));
+        }
+        block.next += 1;
+        self.all.put(block.next - 1, [a, b, c, d, from]);
+        block.next - 1
     }
 
     /// The numbers of the states by their views, if the spec has one.
@@ -451,10 +744,8 @@ impl States {
     }
 
     /// Puts the state `n` in `vals`, and its rows in `path`.
-    #[expect(clippy::many_single_char_names, reason = "the four parts of a key")]
     pub(crate) fn get(&self, n: u32, vals: &mut Vec<Val>, path: &mut Path) {
-        let [a, b, c, d, _] = self.all.get(n);
-        path.key = [a, b, c, d];
+        path.key = self.key_of(n);
         path.rows.clear();
         for (i, part) in self.parts.iter().enumerate() {
             let above = &mut path.above[i];
@@ -495,8 +786,7 @@ impl States {
         if vals.len() != self.vars || path.rows.len() != self.order.len() {
             return self.get(n, vals, path);
         }
-        let all = self.all.get(n);
-        let key = [all[0], all[1], all[2], all[3]];
+        let key = self.key_of(n);
         for (i, part) in self.parts.iter().enumerate() {
             if key[i] == path.key[i] {
                 continue;
@@ -584,7 +874,7 @@ mod tests {
     #[test]
     fn a_state_has_one_number_and_is_read_back() {
         for vars in (1..=20).chain([31, 32, 33, 63, 64, 65, 80, 81, 127, 128, 129, 255, 256, 257, 300, 1023, 1025]) {
-            let s = States::new(&(0..small(vars)).rev().collect::<Vec<_>>(), false);
+            let s = States::new(&(0..small(vars)).rev().collect::<Vec<_>>(), false, 1);
             let lately = &mut Lately::new();
             let base: Vec<Val> = (0..vars).map(|i| Val(small(i) * 7 + 1)).collect();
             let mut all = vec![base.clone()];
@@ -625,7 +915,7 @@ mod tests {
 
     #[test]
     fn states_with_one_view_are_one() {
-        let s = States::new(&[0, 1], true);
+        let s = States::new(&[0, 1], true, 1);
         let lately = &mut Lately::new();
         assert_eq!(add(&s, s.key(lately, &[Val(1), Val(3)]), NONE, Some(Val(0))), (0, true));
         assert_eq!(add(&s, s.key(lately, &[Val(1), Val(5)]), 0, Some(Val(0))), (0, false));
@@ -635,7 +925,7 @@ mod tests {
 
     #[test]
     fn numbers_that_no_state_got_are_not_counted() {
-        let s = States::new(&[0], false);
+        let s = States::new(&[0], false, 1);
         let (mut a, mut b, mut lately) = (Block::default(), Block::default(), Lately::new());
         let mut add = |v: u32, block: &mut Block| {
             let key = s.key(&mut lately, &[Val(v)]);
@@ -651,38 +941,114 @@ mod tests {
         assert_eq!((a.taken, b.taken), (vec![(0, 2)], vec![(FIRST, FIRST + 1)]));
     }
 
-    /// A table that is made larger where it is has each key once, and each is found from its own place on, also those that
-    /// were pushed on around the end of it.
+    /// A tag is found in each place that has it, and in no other, whatever is beside it.
     #[test]
-    fn a_table_that_grows_in_place_keeps_every_key() {
-        for size in [4, 8, 64, 512] {
-            for seed in 0..200 {
-                let mut keys = Keys::new(size);
-                // Half of the places are taken, for some seeds by keys that all want to be near the end.
-                let near = if seed % 2 == 0 { 0 } else { size as u64 - 2 };
-                let key = |n: u32| hash(seed, [n]) & !SOON | (near << 32) | u64::from(n + 1);
-                let mut all: Vec<u64> = (0..small(size / 2)).map(key).collect();
-                for _ in 0..3 {
-                    for &key in &all {
-                        let mut at = keys.place(key);
-                        loop {
-                            let slot = keys.all[at].get_mut();
-                            if *slot == 0 || *slot == key {
-                                *slot = key;
-                                break;
-                            }
-                            at = (at + 1) & (keys.all.len() - 1);
-                        }
-                    }
-                    let mut there: Vec<u64> = keys.all.iter().map(|s| s.load(Ordering::Relaxed)).filter(|&s| s != 0).collect();
-                    there.sort_unstable();
-                    all.sort_unstable();
-                    // One that wasn't found would be there twice.
-                    assert_eq!(there, all, "{size} places, seed {seed}");
-                    keys.double();
-                }
+    fn a_tag_is_found_where_it_is() {
+        let most = (1 << TAG) - 1;
+        let tags = [0, 1, 2, 3, 1 << (TAG - 1), most - 1, most];
+        for seed in 0..2_000 {
+            let word: [u64; LANES] = std::array::from_fn(|i| tags[(hash(seed, [small(i)]) >> 32) as usize % tags.len()]);
+            let packed = word.iter().rev().fold(0, |all, tag| all << TAG | tag);
+            for tag in tags {
+                let there: Vec<usize> = (0..LANES).filter(|&i| word[i] == tag).collect();
+                assert_eq!(lanes(packed, tag).collect::<Vec<_>>(), there, "{tag} in {word:?}");
             }
         }
+    }
+
+    /// A table that is made larger has each state again, on one thread and on several, while some numbers have no state yet
+    /// and others never get one; with views, by their views.
+    #[test]
+    fn a_table_that_grows_keeps_every_state() {
+        for (threads, count) in [(1, 5_000), (4, 3 * MANY)] {
+            for view in [false, true] {
+                let s = States::new(&[0], view, threads);
+                let of = |n: u32| ([n * 2 + 1, 0, 0, 0], view.then_some(Val(n * 2 + 3)));
+                let mut blocks = [Block::default(), Block::default(), Block::default()];
+                let numbers: Vec<u32> = (0..count)
+                    .map(|n| {
+                        if n == count / 2 {
+                            s.close(&mut blocks[0]);
+                        }
+                        let (key, view) = of(n);
+                        let (at, new) = s.add(&s.room(1), key, NONE, view, Some(&mut blocks[n as usize % 3]));
+                        assert!(new, "{n} was not there");
+                        at
+                    })
+                    .collect();
+                for (n, &at) in (0..count).zip(&numbers) {
+                    let (key, view) = of(n);
+                    assert_eq!(s.add(&s.room(1), key, NONE, view, None), (at, false), "{threads} threads");
+                    s.done(1);
+                }
+                let keys = s.keys.read().expect("no thread failed");
+                let there = keys.all.iter().flat_map(|b| &b.numbers).filter(|n| n.load(Ordering::Relaxed) != 0).count();
+                assert_eq!(there, count as usize);
+            }
+        }
+    }
+
+    /// The table grows after some states went to disk, and has only those that didn't: all are found, also by a check that goes on
+    /// from the files, which puts them back a part at a time.
+    #[test]
+    fn states_on_disk_and_in_a_table_that_grows_are_all_found() {
+        const STATES: u32 = 3 * MANY;
+        let dir = disk::tests::folder("grows");
+        for (threads, view) in [(1, false), (4, false), (4, true)] {
+            let of = |n: u32| ([n * 2 + 1, 0, 0, 0], view.then_some(Val(n * 2 + 3)));
+            let there = |s: &States, numbers: &[u32], what: &str| {
+                for (n, &at) in (0..).zip(numbers) {
+                    let (key, view) = of(n);
+                    assert_eq!(s.add(&s.room(1), key, NONE, view, None), (at, false), "{what}, {threads} threads, {view:?}");
+                    s.done(1);
+                }
+            };
+            let mut s = States::new(&[0], view, threads);
+            s.keep_in(&dir, None).expect("make the files");
+            let mut numbers = Vec::new();
+            for part in 0..3 {
+                let mut blocks = [Block::default(), Block::default()];
+                for n in part * MANY..(part + 1) * MANY {
+                    let (key, view) = of(n);
+                    let (at, new) = s.add(&s.room(1), key, NONE, view, Some(&mut blocks[n as usize % 2]));
+                    assert!(new, "{n} was not there");
+                    numbers.push(at);
+                }
+                for block in &mut blocks {
+                    s.close(block);
+                }
+                if part < 2 {
+                    s.spill().expect("write the files");
+                    assert_eq!((s.taken.load(Ordering::Relaxed), s.spilled), (0, s.len()));
+                }
+                there(&s, &numbers, "at first");
+            }
+            s.save().expect("write the files");
+            let sizes = s.sizes();
+            drop(s);
+            for most in [None, Some(0), Some(1 << 20)] {
+                let mut s = States::new(&[0], view, threads);
+                s.recover(&dir, most, sizes).expect("read the files");
+                assert_eq!((s.count(), s.spilled > 0), (STATES, most.is_some()));
+                there(&s, &numbers, "once more");
+            }
+        }
+        std::fs::remove_dir_all(dir).expect("remove the test directory");
+    }
+
+    /// States that all want to be in the last bucket go on from the first, and are found there.
+    #[test]
+    fn a_full_bucket_is_passed_on_from() {
+        let s = States::new(&[0], false, 1);
+        let keys = s.room(1);
+        let hash = |n: u32| (keys.all.len() as u64 - 1) << 32 | u64::from(n % 3);
+        for new in [true, false] {
+            for n in 0..small(PLACES) * 3 {
+                assert_eq!(s.add_hashed(&keys, ([n, 0, 0, 0], hash(n)), NONE, None, None), (n, new));
+            }
+        }
+        let first = |at: usize| keys.all[at].numbers.each_ref().map(|n| n.load(Ordering::Relaxed));
+        assert_eq!((first(keys.all.len() - 1)[0], first(0)[0]), (1, small(PLACES) + 1));
     }
 
     /// Threads that add the same states at once, while the table grows under them, agree on the numbers,
@@ -690,7 +1056,7 @@ mod tests {
     #[test]
     fn threads_agree_on_every_state() {
         const STATES: u32 = 30_000;
-        let s = States::new(&[0, 1, 2, 3, 4], false);
+        let s = States::new(&[0, 1, 2, 3, 4], false, 4);
         let work = || {
             let mut lately = Lately::new();
             let mut numbers = Vec::new();

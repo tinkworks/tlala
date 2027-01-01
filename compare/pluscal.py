@@ -6,7 +6,7 @@
 
 Each config there (`Spec.cfg`, or `Spec.what.cfg` of the same module): TLC's exit code, its verdict, the states
 generated and the distinct states of a pass, and the states of a counterexample. `cargo t` holds `tlala translate`
-and `tlala check` to them, but for the length of a temporal property's counterexample. The modules as `pcal.trans` leaves
+and `tlala check` to them, but a temporal property's counterexample may be shorter. The modules as `pcal.trans` leaves
 them go to tests/pluscal/translated/: `tlala check` must take each for the translation that it is.
 """
 

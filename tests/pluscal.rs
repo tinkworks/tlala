@@ -70,8 +70,10 @@ fn translations_check_as_pcals_do() {
                 assert_eq!(states.to_string(), shown, "{config}: {said}");
             }
             _ if verdict == "deadlock" => assert_eq!(states.to_string(), shown, "{config}: {said}"),
-            // Which fair loop is shown is `check`'s to choose: the translation gives it the same ones to choose from.
-            _ if verdict == "temporal property" => assert!(states > 0, "{config}: {said}"),
+            // Which fair loop is shown is `check`'s to choose, but not one that takes longer to show than TLC's.
+            _ if verdict == "temporal property" => {
+                assert!(states > 0 && states <= shown.parse().expect("a length"), "{config}: TLC shows {shown}: {said}");
+            }
             _ => assert_eq!(verdict, "assert", "{config}: a verdict that this test doesn't know"),
         }
         configs += 1;

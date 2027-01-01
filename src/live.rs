@@ -952,6 +952,101 @@ impl Search<'_> {
         Ok(loops.pop())
     }
 
+    /// Steps from `first` back to it, in a group, that do all that is wanted of a loop: of an `unless`, its second if it is `asked`.
+    fn round(&mut self, first: u32, inside: &HashMap<u32, u32>, never: &[u32], asked: &[bool]) -> Out<Option<Vec<Step>>> {
+        let wanted = self.wanted;
+        let mut goals: Vec<Goal<Self>> = Vec::new();
+        let seconds = wanted.unless.iter().zip(asked).filter(|(_, asked)| **asked).filter_map(|((_, b), _)| b.as_ref());
+        for &f in wanted.again.iter().chain(seconds) {
+            goals.push(Box::new(move |s: &Self, step: &Step| s.holds(f, step.said)));
+        }
+        for bit in 0..self.eventual.len() {
+            goals.push(Box::new(move |_: &Self, step: &Step| step.put_off >> bit & 1 == 0));
+        }
+        // The nearest step that a goal still asks for, again and again: a step on the way to one may be what
+        // others ask for. One that no step of the group meets is the second of an `unless` that isn't needed.
+        let mut met = vec![false; goals.len()];
+        let mut round: Vec<Step> = Vec::new();
+        let mut at = first;
+        while met.contains(&false) {
+            let asked = |s: &Self, step: &Step| goals.iter().zip(&met).any(|(goal, met)| !met && goal(s, step));
+            let Some((_, more)) = self.way_of_steps(&[at], never, Some(inside), &asked)? else { break };
+            for step in more {
+                for (goal, met) in goals.iter().zip(&mut met) {
+                    *met = *met || goal(self, &step);
+                }
+                at = step.to;
+                round.push(step);
+            }
+        }
+        if at != first || round.is_empty() {
+            let Some((_, more)) = self.way_of_steps(&[at], never, Some(inside), &|_, s| s.to == first)? else { return Ok(None) };
+            round.extend(more);
+        }
+        Ok(Some(round))
+    }
+
+    /// How many of the steps from `first` lead to another state: the others aren't shown.
+    fn moves(&self, first: u32, steps: &[Step]) -> usize {
+        let state = |p: u32| self.places[p as usize].0;
+        let from = std::iter::once(first).chain(steps.iter().map(|s| s.to));
+        from.zip(steps).filter(|(from, s)| state(*from) != state(s.to)).count()
+    }
+
+    /// Whether a behavior may repeat the step `s` alone for ever.
+    fn is_fair_alone(&self, s: &Step) -> bool {
+        let holds = |f: u32| self.holds(f, s.said);
+        s.put_off == 0
+            && self.wanted.again.iter().all(|&f| holds(f))
+            && self.wanted.unless.iter().all(|&(a, b)| !holds(a) || b.is_some_and(holds))
+    }
+
+    /// The states up to the nearest one that a behavior may stay in for ever, if they are fewer than `fewer`.
+    fn still(&mut self, roots: &[u32], fewer: usize) -> Out<Option<Vec<u32>>> {
+        // How each place was first reached. A step that stays in a state shows none, so what it leads to comes first.
+        let mut before: HashMap<u32, u32> = HashMap::new();
+        let mut todo: VecDeque<(u32, u32, usize)> = roots.iter().map(|&p| (p, NONE, 1)).collect();
+        let mut steps = Vec::new();
+        while let Some((p, from, shown)) = todo.pop_front() {
+            if shown >= fewer {
+                break;
+            }
+            if before.contains_key(&p) {
+                continue;
+            }
+            before.insert(p, from);
+            self.steps(p, &[], &mut steps)?;
+            if steps.iter().any(|s| s.to == p && self.is_fair_alone(s)) {
+                let way = std::iter::successors(Some(p), |p| before.get(p).copied().filter(|&b| b != NONE));
+                let mut states: Vec<u32> = way.map(|p| self.places[p as usize].0).collect();
+                states.reverse();
+                states.dedup();
+                return Ok(Some(states));
+            }
+            for s in &steps {
+                if self.places[s.to as usize].0 == self.places[p as usize].0 {
+                    todo.push_front((s.to, p, shown));
+                } else {
+                    todo.push_back((s.to, p, shown + 1));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The behavior to show: the one into the nearest loop, or one that ends in staying in a state if fewer lines show it.
+    fn shortest(&mut self, roots: &[u32], (part, never): &Loop) -> Out<(Vec<u32>, Lasso)> {
+        let (states, lasso) = self.behavior(roots, part, never)?;
+        // That it stays is a line too.
+        let fewer = if matches!(lasso, Lasso::Stays) { states.len() } else { states.len() - 1 };
+        // Putting steps in order takes long, so first without it: only as far as such a state is there an order to keep.
+        self.in_order = false;
+        let near = self.still(roots, fewer)?;
+        self.in_order = true;
+        let Some(near) = near else { return Ok((states, lasso)) };
+        Ok(self.still(roots, near.len() + 1)?.map_or((states, lasso), |still| (still, Lasso::Stays)))
+    }
+
     /// The states of a behavior that goes from an initial state into the loop, and where the loop starts.
     fn behavior(&mut self, initial: &[u32], part: &[u32], never: &[u32]) -> Out<(Vec<u32>, Lasso)> {
         let inside: HashMap<u32, u32> = part.iter().map(|&p| (p, 0)).collect();
@@ -966,34 +1061,30 @@ impl Search<'_> {
         let start = way.len() - 1;
         let first = way[start];
         let wanted = self.wanted;
-        let mut goals: Vec<Goal<Self>> = Vec::new();
-        for &f in wanted.again.iter().chain(wanted.unless.iter().filter_map(|(_, b)| b.as_ref())) {
-            goals.push(Box::new(move |s: &Self, step: &Step| s.holds(f, step.said)));
-        }
-        for bit in 0..self.eventual.len() {
-            goals.push(Box::new(move |_: &Self, step: &Step| step.put_off >> bit & 1 == 0));
-        }
-        // The nearest step that a goal still asks for, again and again: a step on the way to one may be what
-        // others ask for. One that no step of the loop meets is the second of an `unless` that wasn't needed.
-        let mut met = vec![false; goals.len()];
-        while met.contains(&false) {
-            let from = way[way.len() - 1];
-            let asked = |s: &Self, step: &Step| goals.iter().zip(&met).any(|(goal, met)| !met && goal(s, step));
-            let Some((_, more)) = self.way_of_steps(&[from], never, Some(&inside), &asked)? else { break };
-            for step in more {
-                for (goal, met) in goals.iter().zip(&mut met) {
-                    *met = *met || goal(self, &step);
+        // The second of an `unless` is needed only if the loop has a step for its first: asking for all makes most loops
+        // longer than they have to be, but a few shorter.
+        let Some(mut steps) = self.round(first, &inside, never, &vec![true; wanted.unless.len()])? else { return missing() };
+        let mut asked = vec![false; wanted.unless.len()];
+        loop {
+            let Some(fewer) = self.round(first, &inside, never, &asked)? else { return missing() };
+            let mut more = false;
+            for (&(a, b), asked) in wanted.unless.iter().zip(&mut asked) {
+                let has = |f: u32| fewer.iter().any(|s| self.holds(f, s.said));
+                if has(a) && !b.is_some_and(has) {
+                    if std::mem::replace(asked, true) {
+                        return missing();
+                    }
+                    more = true;
                 }
-                way.push(step.to);
+            }
+            if !more {
+                if self.moves(first, &fewer) < self.moves(first, &steps) {
+                    steps = fewer;
+                }
+                break;
             }
         }
-        let from = way[way.len() - 1];
-        if from != first || way.len() == start + 1 {
-            match self.way(&[from], never, Some(&inside), &|_, s| s.to == first)? {
-                Some(more) => way.extend(&more[1..]),
-                None => return missing(),
-            }
-        }
+        way.extend(steps.iter().map(|s| s.to));
         let mut states: Vec<u32> = way.into_iter().map(|p| self.places[p as usize].0).collect();
         // The last is the first of the loop again.
         let mut lasso = Lasso::Back(start);
@@ -1174,8 +1265,8 @@ pub(crate) fn check(
             Ok(false)
         })?;
         s.in_order = true;
-        if let Some((part, never)) = s.nearest(&roots, found)? {
-            let (states, lasso) = s.behavior(&roots, &part, &never)?;
+        if let Some(nearest) = s.nearest(&roots, found)? {
+            let (states, lasso) = s.shortest(&roots, &nearest)?;
             return Ok(Some(((*name).clone(), states, lasso)));
         }
     }

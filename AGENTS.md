@@ -67,6 +67,10 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/check.rs`, `src/states.rs`: the search, breadth first on all threads, and the states found. A spec that sets a register, changes files or asks
   how much is done (`recall::is_in_order`) is searched on one, in TLC's order. A state is kept
   whole, in rows it shares with others, never as a fingerprint.
+- `src/disk.rs`: the files of `--metadir`: rows by number, which only get longer, and the sorted keys of the states that aren't in the table. `src/checkpoint.rs`:
+  `--checkpoint` and `--recover`. Values are read back with the numbers that they had, so compiling a spec must make the same ones in the same order each time.
+  The threads stop between two batches for either (`Search::pause`): nothing else writes these files. What a search keeps from one level to the next must be in `Saved`: a test in
+  `src/check.rs` stops each small spec at every checkpoint. `tests/disk.rs` kills a check.
 - `src/simulate.rs`: `check --simulate`, random behaviors. It draws the numbers that TLC draws, for the same choices: `Program::choices` is
   how TLC takes `Next` apart, and `nest_steps` the order of a step's choices. After a change to either, or to how `Next` is compiled, `tests/checks/simulate.tsv`
   must still hold; a new row there is a config and its first five columns.
@@ -81,7 +85,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   finds steps with; its unit test holds that to all the steps there are, on the target and the small specs. `src/json.rs` reads the states.
 - `crates/tlala-trace`: the crate that a program writes its states with, in the same workspace but not released yet. It has no dependencies, and what it writes is what `src/json.rs` reads.
 - `src/live.rs`: temporal properties, on the graph of the states found. Its counterexample is the fair loop nearest to an
-  initial state.
+  initial state, or staying in a state for ever if that is shorter.
 - `tests/cli.rs`: runs the built binary. `tests/check.rs`: `tlala check` against TLC's answers, which
   `compare/small.py` writes to `tests/checks/` and `tests/specs/expected.tsv`. A new operator or a fixed
   difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there; what only a newer TLC
@@ -124,7 +128,7 @@ In this order. Each step ends with a number measured against TLC on the same spe
    `ReceiptProtocol.tla`, tot's `ModelSwap.tla`.
 2. **Check.** Done: TLC's config, its standard modules, breadth-first search in parallel, symmetry, temporal
    properties, and `cargo t` holding the target specs to TLC's answers. What is left:
-   `VIEW` with symmetry, and `\AA`/`\EE` in properties (#144; `\EE` in the specification is checked).
+   `\AA`/`\EE` in properties (#144; `\EE` in the specification is checked).
 3. **Trace validation**: `tlala trace <spec.tla> <run.ndjson>` checks that each pair of states is a
    `Next` step, and names the first that isn't: done, with the crate `tlala-trace` that writes
    the states and its first user, mek's provenance log, held to `Provenance.tla` in mek's CI. The crate isn't on crates.io.

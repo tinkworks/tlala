@@ -4,9 +4,11 @@
 mod ast;
 mod cbor;
 mod check;
+mod checkpoint;
 mod compile;
 mod config;
 mod coverage;
+mod disk;
 mod drawn;
 mod dump;
 mod eval;
@@ -59,6 +61,8 @@ const STRAYS: u8 = 15;
 const EMPTY: u8 = 16;
 /// For `translate`: a module without a `PlusCal` algorithm.
 const NO_ALGORITHM: u8 = 17;
+/// For `check --recover`: the checkpoint is of another check.
+const OTHER_CHECK: u8 = 18;
 
 #[derive(Parser)]
 #[command(name = "tlala", version, about)]
@@ -116,6 +120,8 @@ enum Cmd {
         allow_exec: bool,
         #[command(flatten)]
         reports: Reports,
+        #[command(flatten)]
+        storage: Storage,
     },
     /// Check that runs of a program keep to a spec: the first state is one that `Init` allows, and each next one a step of `Next`.
     Trace {
@@ -163,6 +169,101 @@ struct Reports {
     dot: Option<PathBuf>,
 }
 
+/// Where the states of a check go besides memory. The names are those of TLC's options, but for `--memory`.
+#[derive(clap::Args)]
+struct Storage {
+    /// About how many megabytes the states may take in memory: what is more goes to files in the `--metadir`. 0 keeps as few there
+    /// as it can. The values that states are made of, and the steps between them if a temporal property needs them, stay in memory.
+    #[arg(long, value_name = "MB", requires = "folder", conflicts_with = "simulate")]
+    memory: Option<u64>,
+    /// Write what the search has found to the `--metadir` every so many minutes, or with 0 after each level of the search, so that
+    /// `--recover` can go on from there.
+    #[arg(long, value_name = "MINUTES", requires = "folder", conflicts_with_all = Self::IN_ORDER)]
+    checkpoint: Option<u64>,
+    /// The folder for `--memory` and `--checkpoint`, for this check alone. Its files are removed when the check is done.
+    #[arg(long, value_name = "DIR", group = "folder", conflicts_with = "simulate")]
+    metadir: Option<PathBuf>,
+    /// Go on from the last checkpoint in this folder, which was the `--metadir` of a check of the same spec and config that didn't
+    /// come to its end.
+    #[arg(long, value_name = "DIR", group = "folder", conflicts_with_all = Self::IN_ORDER)]
+    recover: Option<PathBuf>,
+}
+
+impl Storage {
+    /// The options that a checkpoint doesn't go with: what they say is of the whole search.
+    const IN_ORDER: [&str; 5] = ["simulate", "coverage", "goes_on", "dump", "dot"];
+
+    /// Opens the folder that is asked for, or says why not and gives the exit code.
+    fn open(&self, loaded: &Loaded, deadlock: bool) -> Result<Option<check::Store>, u8> {
+        let Some(path) = self.metadir.as_ref().or(self.recover.as_ref()) else { return Ok(None) };
+        let shown = path.display();
+        if self.recover.is_none() && self.memory.is_none() && self.checkpoint.is_none() {
+            eprintln!("--metadir is only used with --memory or --checkpoint");
+            return Err(USAGE);
+        }
+        let failed = |(path, e): disk::Failure| {
+            eprintln!("{}: {e}", path.display());
+            UNREADABLE
+        };
+        let saves = self.checkpoint.is_some() || self.recover.is_some();
+        let reads_environment = loaded.sources.iter().any(|s| s.tree.source().contains("IOEnv"));
+        if saves && let Some(why) = checkpoint::refused(&loaded.p, reads_environment) {
+            eprintln!("{}: it can't be checked with checkpoints: {why}", loaded.spec.display());
+            return Err(EVALUATION);
+        }
+        let folder = disk::Folder::open(path, self.recover.is_some()).map_err(|why| match why {
+            disk::Refused::Failed(e) => failed(e),
+            disk::Refused::InUse => {
+                eprintln!("{shown}: another check is using it");
+                USAGE
+            }
+            disk::Refused::Strays(file) => {
+                eprintln!("{}: it isn't a check's, and would be written over: name another folder", file.display());
+                USAGE
+            }
+            disk::Refused::Holds => {
+                eprintln!(
+                    "{shown}: it has the checkpoint of a check that didn't end: go on from it with --recover, or name another folder"
+                );
+                USAGE
+            }
+            disk::Refused::Without => {
+                eprintln!("{shown}: there is no checkpoint in it");
+                UNREADABLE
+            }
+        })?;
+        let mut store = check::Store { folder, memory: self.memory.map(|mb| mb.saturating_mul(1 << 20)), checkpoints: None, saved: None };
+        let folder = &store.folder.path;
+        let mut log = None;
+        let inputs = if saves { loaded.inputs(deadlock) } else { String::new() };
+        if self.recover.is_some() {
+            let (files, found, steps) = checkpoint::Log::recover(folder, &inputs, &loaded.p.values).map_err(|e| match e {
+                checkpoint::Unfit::Failed(e) => failed(e),
+                checkpoint::Unfit::Other(why) => {
+                    eprintln!("{shown}: the checkpoint isn't of this check: {why}");
+                    OTHER_CHECK
+                }
+            })?;
+            let [_, states, holes] = found.sizes;
+            println!("Going on from the checkpoint, with {} distinct states.", check::grouped((states - holes).into()));
+            log = Some(files);
+            store.saved = Some((found, steps));
+        }
+        if let Some(minutes) = self.checkpoint {
+            let log = log.map_or_else(|| checkpoint::Log::new(folder), Ok).map_err(failed)?;
+            store.checkpoints = Some(check::Checkpoints {
+                every: std::time::Duration::from_secs(minutes.saturating_mul(60)),
+                log,
+                inputs,
+                last: std::time::Instant::now(),
+                #[cfg(test)]
+                until: None,
+            });
+        }
+        Ok(Some(store))
+    }
+}
+
 impl Reports {
     /// Makes the files that are asked for, or says why not and gives the exit code. None may be a file that the check reads.
     fn files(&self, loaded: &Loaded, config: &Path) -> Result<dump::Dump, u8> {
@@ -199,7 +300,7 @@ fn main() -> ExitCode {
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
         Cmd::Translate { spec } => translate_one(&spec),
-        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec, reports } => {
+        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec, reports, storage } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             if let Some(behaviors) = simulate {
                 let seed = seed.unwrap_or_else(any_seed);
@@ -213,7 +314,7 @@ fn main() -> ExitCode {
                 };
                 return ExitCode::from(simulate_one(&spec, &config, options, &library, allow_exec, reports.difftrace));
             }
-            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec, &reports)
+            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec, (&reports, &storage))
         }
         Cmd::Trace { spec, runs, config, library } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
@@ -379,6 +480,8 @@ struct Loaded {
     spec: PathBuf,
     sources: Vec<modules::Source>,
     config: config::Config,
+    /// The config as it was read.
+    config_text: String,
     p: program::Program,
 }
 
@@ -438,7 +541,17 @@ impl Loaded {
         for (name, line) in &p.unused {
             eprintln!("{}:{line}: warning: the spec has no `{name}`", config_file.display());
         }
-        Ok(Self { spec: spec.to_owned(), sources, config, p })
+        Ok(Self { spec: spec.to_owned(), sources, config, config_text: text, p })
+    }
+
+    /// All that the states of a check follow from, for a checkpoint: a search goes on only if it is the same.
+    fn inputs(&self, deadlock: bool) -> String {
+        let mut all = format!("{} {} {deadlock}\n{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), self.config_text);
+        for s in &self.sources {
+            all.push('\0');
+            all.push_str(s.tree.source());
+        }
+        all
     }
 
     fn show(&self, e: &value::Fault) -> String {
@@ -542,7 +655,7 @@ fn check_one(
     no_deadlock: bool,
     library: &[PathBuf],
     allow_exec: bool,
-    reports: &Reports,
+    (reports, storage): (&Reports, &Storage),
 ) -> u8 {
     let started = std::time::Instant::now();
     let mut deadlock = true;
@@ -567,12 +680,23 @@ fn check_one(
         eprintln!("{}: it names no behavior, so there is no state or action to report on", config.display());
         return EVALUATION;
     }
+    let store = match storage.open(&loaded, deadlock) {
+        Ok(store) => store,
+        Err(code) => return code,
+    };
     let dump = match reports.files(&loaded, config) {
         Ok(dump) => dump,
         Err(code) => return code,
     };
-    let options = check::Options { workers, deadlock, coverage: reports.coverage, goes_on: reports.goes_on, dump: dump.into() };
-    let report = check::check(p, &options, &mut |wrong, trace| {
+    let options = check::Options {
+        workers,
+        deadlock,
+        coverage: reports.coverage,
+        goes_on: reports.goes_on,
+        dump: dump.into(),
+        numbers: states::NUMBERS,
+    };
+    let report = check::check(p, &options, store, &mut |wrong, trace| {
         answer(Some(wrong));
         print_trace(trace, None, reports.difftrace);
     });
