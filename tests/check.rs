@@ -2661,3 +2661,49 @@ fn what_an_unnamed_instance_shares_is_read_as_tlc_reads_it() {
     let t = spec("A0", units, "<<Z!U, Z!D, x>>");
     run("shared-dynamic", "CONSTANT c = 1\nCONSTANT e = 4", t, &more, "<<<<<<0, 29, 29>>, 29>>, 29, 2>>");
 }
+
+/// What TLC 1.7.4 prints for each of these: a constant or a variable that a module in between declares under the instanced
+/// module's name is another one, which a shared definition doesn't read (the review of #277, #282).
+#[test]
+fn another_constant_of_the_same_name_is_not_the_one_a_shared_definition_reads() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let spec = |units: &str, show: &str| {
+        module("T", &format!("EXTENDS TLC, A\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"))
+    };
+    let run = |test: &str, cfg: &str, t: String, more: &[(&str, &str)], want: &str| {
+        let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
+        let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &t, &cfg, &more);
+        let said = text(&out);
+        assert!(out.status.success() && said.lines().any(|l| l == want), "{test}: {said}");
+    };
+    let instanced = format!("CONSTANT c\n{}INSTANCE N", module("N", "P == c\nQ == <<c, P>>"));
+    let one = "CONSTANT c\nINSTANCE A WITH c <- 1";
+    let five = "CONSTANT c\nINSTANCE A WITH c <- 5";
+    let named = "Z == INSTANCE B WITH c <- 7";
+    let cfg_c = "CONSTANT c = 1";
+    run("own-constant", cfg_c, spec(named, "<<Z!P, x>>"), &[("A", &instanced), ("B", one)], "<<1, 2>>");
+    run("own-constant-read", cfg_c, spec(named, "<<Z!Q, x>>"), &[("A", &instanced), ("B", five)], "<<<<1, 1>>, 2>>");
+    let units = "R0 == LET L == INSTANCE B WITH c <- 7 IN <<L!P, L!Q>>";
+    run("own-constant-let", cfg_c, spec(units, "<<R0, x>>"), &[("A", &instanced), ("B", five)], "<<<<1, <<1, 1>>>>, 2>>");
+    let units = "Z(p) == INSTANCE B WITH c <- p";
+    run("own-constant-argument", cfg_c, spec(units, "<<Z(7)!P, Z(8)!Q, x>>"), &[("A", &instanced), ("B", five)], "<<1, <<1, 1>>, 2>>");
+    let between = "VARIABLE c\nINSTANCE A WITH c <- 5";
+    run("own-variable", cfg_c, spec(named, "<<Z!P, Z!Q, x>>"), &[("A", &instanced), ("B", between)], "<<1, <<1, 1>>, 2>>");
+    let between = "CONSTANT c\nE0 == INSTANCE E WITH d <- c\nINSTANCE A WITH c <- 5";
+    let more = [("A", instanced.as_str()), ("B", between), ("E", "CONSTANT d")];
+    run("own-constant-beside", cfg_c, spec(named, "<<Z!P, Z!Q, x>>"), &more, "<<1, <<1, 1>>, 2>>");
+
+    // An operator constant of its own.
+    let instanced = format!("CONSTANTS c, H(_)\n{}INSTANCE N", module("N", "P == H(c)\nR(a) == H(a)"));
+    let between = "CONSTANTS d, H(_)\nINSTANCE A WITH c <- d, H <- H";
+    let units = "K(a) == <<\"K\", a>>\nTH(a) == <<a>>\nZ == INSTANCE B WITH d <- 29, H <- K";
+    let main = spec(units, "<<Z!P, Z!R(2), x>>");
+    run("own-operator", "CONSTANT c = 1\nCONSTANT H <- TH", main, &[("A", &instanced), ("B", between)], "<<<<1>>, <<2>>, 2>>");
+    // The same name as a constant that the spec gives a value.
+    let instanced = format!("CONSTANT k\n{}INSTANCE N", module("N", "P == k"));
+    let between = "CONSTANT k\nINSTANCE A WITH k <- 5";
+    let main = spec("Z == INSTANCE B WITH k <- 7", "<<Z!P, x>>");
+    run("own-constant-282", "CONSTANT k = 1", main, &[("A", &instanced), ("B", between)], "<<1, 2>>");
+}

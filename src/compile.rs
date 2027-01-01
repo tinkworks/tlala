@@ -1661,7 +1661,7 @@ impl<'t> Compiler<'t> {
                         let bind = if let Some(w) = with {
                             let bind = match self.stays(w, (tree, place_of(d)), name)? {
                                 Some(bind) => bind,
-                                None => self.instanced(w, name, d.arity)?,
+                                None => self.instanced(w, name, (tree, place_of(d)), d.arity)?,
                             };
                             self.moves(w, (tree, module), name, &bind);
                             bind
@@ -1731,7 +1731,7 @@ impl<'t> Compiler<'t> {
             self.moves(w, (tree, module), name, &bind);
             bind
         } else if let Some(w) = with {
-            let bind = self.instanced(w, name, 0)?;
+            let bind = self.instanced(w, name, (tree, v.from), 0)?;
             self.moves(w, (tree, module), name, &bind);
             // Two that stand for one variable still have a next value each.
             let taken = |v| w.taken.borrow().iter().any(|&(n, u)| n != name && u == v);
@@ -2860,10 +2860,10 @@ impl<'t> Compiler<'t> {
         Ok(ctx)
     }
 
-    /// What an instanced module's constant or variable stands for, which takes `arity` arguments.
-    fn instanced(&mut self, w: &Instanced<'t>, name: &'t str, arity: u32) -> Out<Bind<'t>> {
+    /// What an instanced module's constant or variable stands for, which is declared at `site` and takes `arity` arguments.
+    fn instanced(&mut self, w: &Instanced<'t>, name: &'t str, site: (usize, u32), arity: u32) -> Out<Bind<'t>> {
         if w.bare
-            && let Some(bind) = self.around_it(name, w.scope.ctx)
+            && let Some(bind) = self.around_it(name, site, w.scope.ctx)
         {
             return Ok(bind);
         }
@@ -2893,10 +2893,10 @@ impl<'t> Compiler<'t> {
         }
     }
 
-    /// The constant or variable `name` of `ctx`, or of the nearest place around the instance that it is of that has one,
-    /// or of the spec's module.
-    fn around_it(&self, name: &str, mut ctx: usize) -> Option<Bind<'t>> {
-        let declared = |ctx: usize| self.ctxs[ctx].get(name).filter(|e| e.site.is_some()).map(|e| e.bind.clone());
+    /// What `ctx` has for the constant or variable `name` that is declared at `site`, or the nearest place around the
+    /// instance that it is of that has it, or the spec's module. Another of the same name is another one, as in TLC.
+    fn around_it(&self, name: &str, site: (usize, u32), mut ctx: usize) -> Option<Bind<'t>> {
+        let declared = |ctx: usize| self.ctxs[ctx].get(name).filter(|e| e.site == Some(site)).map(|e| e.bind.clone());
         loop {
             if let Some(bind) = declared(ctx) {
                 return Some(bind);
