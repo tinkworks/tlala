@@ -213,6 +213,8 @@ struct Part<'t> {
     local: bool,
     /// The unnamed instance that it last came through, if any: what that one has is a copy.
     came: Option<Came>,
+    /// Whether it is of the module around.
+    around: bool,
 }
 
 /// An `INSTANCE` statement, by its tree and number.
@@ -220,7 +222,7 @@ type Came = (usize, InstanceId);
 
 impl<'t> Bind<'t> {
     fn instance(of: Closure<'t>, local: bool) -> Self {
-        Bind::Instance(Rc::new([Part { of: Rc::new(of), names: None, unnamed: false, local, came: None }]))
+        Bind::Instance(Rc::new([Part { of: Rc::new(of), names: None, unnamed: false, local, came: None, around: false }]))
     }
 }
 
@@ -1364,9 +1366,13 @@ impl<'t> Compiler<'t> {
         let unnamed = |parts: &[Part<'t>]| parts.iter().all(|p| p.unnamed);
         if let Some(old) = self.ctxs[ctx].get(name) {
             match (&old.own, &entry.own) {
-                // One that a nested module names itself takes the place of one around it.
-                (Bind::Instance(a), Bind::Instance(b)) if !old.of.is_around() || unnamed(a) || unnamed(b) => {
-                    entry = Entry::instances(self.merged(a, b));
+                (Bind::Instance(a), Bind::Instance(b)) if unnamed(a) || unnamed(b) => entry = Entry::instances(self.merged(a, b)),
+                // What a nested module names or extends counts before what is around it, which gives the names that
+                // those lack.
+                (Bind::Instance(a), Bind::Instance(b)) => {
+                    let (around, own): (Vec<_>, Vec<_>) = a.iter().cloned().partition(|p| p.around);
+                    let own = self.merged(&own.into(), b);
+                    entry = Entry::instances(self.merged(&own, &around));
                 }
                 (Bind::Instance(a), _) if unnamed(a) => entry.under = Some(a.clone()),
                 (_, Bind::Instance(b)) if unnamed(b) => {
@@ -5605,7 +5611,7 @@ impl<'t> Entry<'t> {
     fn around(&self) -> Self {
         let mut all = Entry { of: Of::Around, under: None, ..self.clone() };
         if let Bind::Instance(parts) = &self.own {
-            let parts = Bind::Instance(parts.iter().map(|p| Part { local: true, ..p.clone() }).collect());
+            let parts = Bind::Instance(parts.iter().map(|p| Part { local: true, around: true, ..p.clone() }).collect());
             (all.bind, all.plain, all.own) = (parts.clone(), parts.clone(), parts);
         }
         all
