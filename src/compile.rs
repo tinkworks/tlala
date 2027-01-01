@@ -12,7 +12,7 @@ use crate::ast::{
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::{Span, Tok, small};
-use crate::modules::{Builtin, Source, coded, find, in_code, in_order, names_changers, standard};
+use crate::modules::{Builtin, Source, coded, find, in_code, in_order, inside, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -1725,7 +1725,7 @@ impl<'t> Compiler<'t> {
                         let bind = if let Some(w) = with {
                             let bind = match self.stays(w, (tree, place_of(d)), name)? {
                                 Some(bind) => bind,
-                                None => self.instanced(w, name, (tree, place_of(d)), d.arity, false)?,
+                                None => self.instanced(w, name, (tree, place_of(d)), d.arity)?,
                             };
                             self.moves(w, (tree, module), name, &bind);
                             bind
@@ -1795,7 +1795,7 @@ impl<'t> Compiler<'t> {
             self.moves(w, (tree, module), name, &bind);
             bind
         } else if let Some(w) = with {
-            let bind = self.instanced(w, name, (tree, v.from), 0, true)?;
+            let bind = self.instanced(w, name, (tree, v.from), 0)?;
             self.moves(w, (tree, module), name, &bind);
             // Two that stand for one variable still have a next value each.
             let taken = |v| w.taken.borrow().iter().any(|&(n, u)| n != name && u == v);
@@ -2311,8 +2311,7 @@ impl<'t> Compiler<'t> {
         if module != self.tree(reader).main_module().number().get() {
             return false;
         }
-        let main = (reader, self.tree(reader).main_module().number().get());
-        if by_instance && (self.is_given(reader, (tree, at)) || self.goes_through(reader) && self.has_unnamed(main, (tree, at))) {
+        if by_instance && self.is_given(reader, (tree, at)) {
             return false;
         }
         let before: Vec<_> = if reader == 0 { (1..self.sources.len()).collect() } else { self.extended_files(reader) };
@@ -2345,7 +2344,12 @@ impl<'t> Compiler<'t> {
     }
 
     /// The files that the module of the file extends, and those that they do.
-    fn extended_files(&self, file: usize) -> Vec<usize> {
+    fn extended_files(&self, reader: usize) -> Vec<usize> {
+        self.extended_modules(reader).into_iter().map(|(tree, _)| tree).collect()
+    }
+
+    /// The modules that the module of the file extends, and those that they do.
+    fn extended_modules(&self, file: usize) -> Vec<ModuleAt> {
         let (mut all, mut todo) = (Vec::new(), vec![(file, self.tree(file).main_module())]);
         let mut seen = HashSet::new();
         while let Some((tree, module)) = todo.pop() {
@@ -2353,7 +2357,7 @@ impl<'t> Compiler<'t> {
                 if let Some((tree, module)) = self.module(e, tree)
                     && seen.insert((tree, module.number().get()))
                 {
-                    all.push(tree);
+                    all.push((tree, module.number().get()));
                     todo.push((tree, module));
                 }
             }
@@ -3174,9 +3178,9 @@ impl<'t> Compiler<'t> {
     }
 
     /// What an instanced module's constant or variable stands for, which is declared at `site` and takes `arity` arguments.
-    fn instanced(&mut self, w: &Instanced<'t>, name: &'t str, site: (usize, u32), arity: u32, variable: bool) -> Out<Bind<'t>> {
+    fn instanced(&mut self, w: &Instanced<'t>, name: &'t str, site: (usize, u32), arity: u32) -> Out<Bind<'t>> {
         if w.bare {
-            return Ok(self.around_it(name, site, w.scope.ctx).unwrap_or_else(|| self.of_the_spec(name, site, variable)));
+            return Ok(self.around_it(name, site, w.scope.ctx).unwrap_or_else(|| self.of_the_spec(name, site)));
         }
         if let Some(&(_, e)) = w.with.iter().find(|(n, _)| *n == name) {
             // A value is read where it is used, but what takes arguments must be an operator.
@@ -3217,21 +3221,20 @@ impl<'t> Compiler<'t> {
     }
 
     /// What TLC reads where no instance on the way binds one: the spec's, if the spec's module extends the one that
-    /// declares it, and a variable by its name. The spec's module may not have come to it yet.
-    fn of_the_spec(&self, name: &'t str, site: (usize, u32), variable: bool) -> Bind<'t> {
-        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
-        let mut files = self.extended_files(0);
-        files.push(0);
-        let declares = |file: usize| {
-            let t = self.tree(file);
-            let units = &t[t.main_module()].units;
-            units.iter().any(|u| matches!(u, Unit::Variables(all) if all.iter().any(|&v| t.text(v) == name)))
+    /// declares it, or else the spec's variable of that name. The spec's module may not have come to it yet.
+    fn of_the_spec(&self, name: &'t str, site: (usize, u32)) -> Bind<'t> {
+        let main = self.tree(0).main_module().number().get();
+        let root = self.modules[&(0, main)];
+        let mut modules = self.extended_modules(0);
+        modules.push((0, main));
+        let declares = |&(tree, at): &ModuleAt| {
+            let t = self.tree(tree);
+            let module = t.module_ids().find(|m| m.number().get() == at);
+            module.is_some_and(|m| t[m].units.iter().any(|u| matches!(u, Unit::Variables(all) if all.iter().any(|&v| t.text(v) == name))))
         };
-        if files.contains(&site.0) || (variable && files.into_iter().any(declares)) {
-            Bind::Later(name, root, 0)
-        } else {
-            Bind::Unbound(name)
-        }
+        // A module nested in a file that the spec extends is not one that it extends for that.
+        let extends = inside(self.tree(site.0), site.1).is_some_and(|m| modules.contains(&(site.0, m.number().get())));
+        if extends || modules.iter().any(declares) { Bind::Later(name, root, 0) } else { Bind::Unbound(name) }
     }
 
     // Names.
@@ -4363,11 +4366,10 @@ impl<'t> Compiler<'t> {
                     None => return fault(format!("`{name}`, which the config gives, isn't defined")),
                 }
             }
-            Bind::Unbound(name) => {
-                return fault(format!(
-                    "`{name}`, which a definition of a nested module reads, is of a module that the spec doesn't extend, and no instance on the way to it gives it a value: TLC fails there"
-                ));
-            }
+            // TLC fails only where it evaluates that.
+            Bind::Unbound(name) => self.failing(format!(
+                "`{name}`, which a definition of a nested module reads, is of a module that the spec doesn't extend, and no instance on the way to it gives it a value: TLC fails there"
+            )),
             Bind::Unread => return fault("a name is used in its LET before it is defined there: that can't be checked yet"),
         })
     }

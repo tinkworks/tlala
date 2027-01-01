@@ -2953,12 +2953,6 @@ fn what_a_shared_nested_definition_reads_is_what_tlc_reads_there() {
     run("member-extended", cfg, spec("B", "", "<<U, x>>"), &more, Ok("<<<<27, <<27, 1>>>>, 2>>"));
     let t = spec("A", "Z == INSTANCE B", "<<Z!U, Z!I!P, P, x>>");
     run("member-instanced", cfg, t, &more, Ok("<<<<27, <<27, 1>>>>, 27, 1, 2>>"));
-
-    // A module that TLC goes through has the nested one by its own unnamed instance: it has the spec's value by then.
-    let a = format!("CONSTANT c\n{}INSTANCE N\nD == P", module("N", "P == c"));
-    let b = "EXTENDS A\nCONSTANT d0\nM0 == INSTANCE A WITH c <- c\nU0 == <<M0!D>>";
-    let more = [("A", a), ("B", b.to_owned()), ("C", "CONSTANT d1\nINSTANCE B WITH c <- d1, d0 <- 6".to_owned())];
-    run("given-by-own-instance", "CONSTANT c = 1\nCONSTANT d1 = 4", spec("A, C", "", "<<U0, D, x>>"), &more, Ok("<<<<1>>, 1, 2>>"));
 }
 
 /// TLC has the spec's value for `P` in each of these, which isn't what the instance says (#280, #281).
@@ -2980,4 +2974,61 @@ fn what_tlc_works_out_before_a_shared_definition_is_read_is_refused() {
     let more = [("C0", "CONSTANT c".to_owned()), ("Plain", plain)];
     let cfg = "CONSTANT c = 1\nCONSTANT w = 3";
     run("read-beside", cfg, spec("Naturals, C0, Plain", &units, "<<J!G, x>>"), &more, Err(waits));
+}
+
+/// TLC fails at a name that nothing binds only where it evaluates that, and reads the spec's variable of that name where
+/// there is one, whatever the nested module has it as (the review of #297).
+#[test]
+fn a_name_that_nothing_binds_for_a_shared_definition_fails_where_it_is_read() {
+    use nests::{module, run, spec};
+
+    let unread = [
+        "IF FALSE THEN c ELSE 1",
+        "CASE FALSE -> c [] OTHER -> 1",
+        "IF FALSE /\\ c = 1 THEN 2 ELSE 1",
+        "IF \\A y \\in {} : c = y THEN 1 ELSE 2",
+        "IF {c : y \\in {}} = {} THEN 1 ELSE 2",
+        "LET z == c IN 1",
+        "F(FALSE)",
+        "H(c)",
+    ];
+    let cfg = "CONSTANT d = 4";
+    let units = "CONSTANT d\nZ == INSTANCE B WITH d <- 29";
+    for (at, body) in unread.iter().enumerate() {
+        let inner = format!("F(a) == IF a THEN c ELSE 1\nH(a) == 1\nR == {body}");
+        let a = format!("CONSTANT c\n{}INSTANCE N", module("N", &inner));
+        let more = [("A", a), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
+        run(&format!("unbound-unread-{at}"), cfg, spec("Naturals", units, "<<Z!R, x>>"), &more, Ok("<<1, 2>>"));
+    }
+
+    // The spec's variable `c` is what is read for the constant `c`.
+    let a = format!("CONSTANT c\n{}INSTANCE N", module("N", "P == c\nQ == <<c, P>>"));
+    let more = [("A", a), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
+    let t = module(
+        "T",
+        "EXTENDS TLC, Naturals\nVARIABLE c\nZ == INSTANCE B WITH d <- 25\nVARIABLE x\nInit == x = 2 /\\ c = 57\n\
+         Next == UNCHANGED <<x, c>>\nShow == PrintT(<<Z!Q, x>>)",
+    );
+    run("unbound-spec-variable", "", t, &more, Ok("<<<<57, 57>>, 2>>"));
+
+    // A module nested in a file that the spec extends isn't one that the spec extends.
+    let a = format!("CONSTANT c\n{}INSTANCE N", module("N", "R == IF FALSE THEN c ELSE 1\nP == c"));
+    let b = "CONSTANT d\nINSTANCE A WITH c <- d".to_owned();
+    let e = format!("{}{}W == INSTANCE B WITH d <- 29", module("A", &a), module("B", &b));
+    let more = [("E", e)];
+    run("unbound-in-nested-file", "", spec("Naturals, E", "", "<<W!R, x>>"), &more, Ok("<<1, 2>>"));
+    run("unbound-in-nested-file-read", "", spec("Naturals, E", "", "<<W!P, x>>"), &more, Err("TLC fails there"));
+}
+
+/// `R` is read before TLC has worked `P` out: a nested module's unnamed instance gives the module around it both.
+#[test]
+fn what_is_read_through_a_nested_modules_instance_has_what_the_instance_says() {
+    use nests::{module, run, spec};
+
+    let a = format!("CONSTANT c\n{}INSTANCE N", module("N", "P == c\nR(a) == P"));
+    let b = "EXTENDS A\nCONSTANT d0\nM0 == INSTANCE A WITH c <- d0\nU0 == R(0)".to_owned();
+    let c = format!("CONSTANT d1\n{}INSTANCE W", module("W", "INSTANCE B WITH c <- d1, d0 <- d1"));
+    let more = [("A", a), ("B", b), ("C", c)];
+    let cfg = "CONSTANT c = 1\nCONSTANT d1 = 5\nCONSTANT d0 = 4";
+    run("read-through-nested", cfg, spec("Naturals, A, C", "", "<<U0, x>>"), &more, Ok("<<5, 2>>"));
 }
