@@ -73,7 +73,9 @@ class Spec:
         self.files["Vless"] = module("Vless", vless)
         self.files["Vover"] = module("Vover", ["EXTENDS Vless", "Vg == <<Vd, Vc>>"])
         # With a constant of its own, which the spec may extend beside instancing it, and modules nested in it.
-        plain = ["CONSTANT w", module("Within", ["P == w", "R == P", "A(a) == <<a, P>>"]).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
+        # `O` there reads a definition around it, and `B(a)` reads that.
+        within = ["P == w", "R == P", "A(a) == <<a, P>>", "O == Around", "B(a) == <<a, O>>"]
+        plain = ["CONSTANT w", "Around == w", module("Within", within).rstrip(), "Wi == INSTANCE Within", "Wd == Wi!R", "Seven == 7"]
         self.files["Plain"] = module("Plain", plain)
         # Extends it: the spec may extend it through this, which TLC works out first.
         self.files["Above"] = module("Above", ["EXTENDS Plain"])
@@ -109,8 +111,8 @@ class Spec:
             shape = shape if of == "Lib" else "named"
         inside = {
             "Lib": ["Top", "Arg(8)", "Via(8)", "Fun[1]", "InLet", "Ap(LAMBDA z : c + z)", "Ip(1)!R(2)", "Dp!P", "Dp!R", "Dp!A(1)"],
-            "Plain": ["Wi!P", "Wi!R", "Wi!A(1)", "Wd", "Seven"],
-            "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wd"],
+            "Plain": ["Wi!P", "Wi!R", "Wi!A(1)", "Wi!O", "Wi!B(1)", "Wd", "Seven"],
+            "Idle": ["Own", "Ig", "Iu", "Wi!R", "Wi!O", "Wi!B(1)", "Wd"],
             "More": ["Top", "Further", "Via(8)"],
             "Un": ["Zm", "Un1", "Un2(8)", "Top", "Via(8)"],
             "Named": ["Deep", "Deeper(8)", "N!Top", "N!Fun[1]"],
@@ -172,7 +174,7 @@ class Spec:
         extended = r.choice([None, None, None, "Plain", "Above", "Idle"])
         if extended:
             top[0] += ", " + extended
-            known += {"Plain": ["w", "Wi!R", "Wd", "Seven"], "Above": ["w", "Wi!P", "Wi!R", "Wd"], "Idle": ["w", "Own", "Ig", "Iu", "Wd"]}[extended]
+            known += {"Plain": ["w", "Wi!R", "Wi!B(2)", "Wd", "Seven"], "Above": ["w", "Wi!P", "Wi!R", "Wd"], "Idle": ["w", "Own", "Ig", "Iu", "Wd"]}[extended]
         if shared:
             known += ["Mine", "Mine2(1)", "S0!Top", "S0!Via(1)", "S0!Fun[1]"]
         taken = False

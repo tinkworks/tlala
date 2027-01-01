@@ -2460,6 +2460,45 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     run("variable-put", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- x", "Z!J!Q"), &more, Err(waits));
     run("value-put", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- 5", "Z!J!Q"), &more, Ok("<<5, 5>>"));
 
+    // A nested definition that reads one around it: TLC has the spec's `k` where `F` is read (#245).
+    for around in ["A1[i \\in {1, 2}] == k", "A1 == k", "A1[i \\in {k}] == 3", "A1[i \\in {0, 1}] == IF i = 0 THEN k ELSE A1[0]"] {
+        let a = format!("CONSTANT k\n{around}\n{}P(b) == INSTANCE N\nI == INSTANCE N", nested("N", "D == A1\nF(a) == D"));
+        let more = [("A", a)];
+        let refused = "`D`, of a nested module, is read by what has arguments or reads a variable";
+        for show in ["<<Z!P(2)!F(2), x>>", "<<Z!I!F(2), x>>"] {
+            let t = spec("A, Integers", "Z == INSTANCE A WITH k <- 5", show);
+            run("around-read", "CONSTANT k = 1", t, &more, Err(refused));
+        }
+    }
+    // It has the instance's in the copy, and in what it works out before the first state.
+    let a = format!("CONSTANT k\nA1[i \\in {{1, 2}}] == k\n{}I == INSTANCE N", nested("N", "D == A1\nF(a) == D"));
+    let more = [("A", a)];
+    let t = |show: &str| spec("A, Integers", "Z == INSTANCE A WITH k <- 5", show);
+    run("around-copy", "CONSTANT k = 1", t("<<Z!I!D, x>>"), &more, Ok("<<<<5, 5>>, 2>>"));
+    run("around-early", "CONSTANT k = 1", t("Z!I!F(2)"), &more, Ok("<<5, 5>>"));
+
+    // The other shapes of #245.
+    let n4 = nested("N4", "EXTENDS Naturals\nD5 == D2");
+    let a = format!(
+        "CONSTANT c\nVARIABLE x\nCONSTANT O(_)\n{}INSTANCE N1\nP(b) == INSTANCE N1",
+        nested("N1", &format!("D2 == c\n{n4}INSTANCE N4"))
+    );
+    let t =
+        "EXTENDS TLC, A\nI == INSTANCE A WITH c <- 5\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT(<<x, I!P(2)!D5>>)\nCfgO(z) == z";
+    run("nested-in-unnamed", "CONSTANT c = 1\nCONSTANT O <- CfgO", module("T", t), &[("A", a)], Ok("<<2, 1>>"));
+    let n1 = nested("N1", "CONSTANT c2\nVARIABLE v3\nD9 == O(k)");
+    let a = format!("CONSTANT k\nCONSTANT O(_)\n{n1}P(b) == INSTANCE N1 WITH c2 <- 5, v3 <- 5");
+    let t = spec("A", "I == INSTANCE A WITH k <- 5, O <- LAMBDA z : <<z, k>>\nCfgO(z) == z", "<<x, I!P(2)!D9>>");
+    run("lambda-put", "CONSTANT k = 1\nCONSTANT O <- CfgO", t, &[("A", a)], Ok("<<2, <<5, 5>>>>"));
+    let n9 = nested("N9", "CONSTANT c10\nD17 == c\nD19 == A7");
+    let a = format!(
+        "EXTENDS Naturals\nCONSTANT c\nCONSTANT O(_)\nD1 == O(c)\nD3 == D1\nA7[i \\in {{1, 2}}] == 1\n{n9}I28 == INSTANCE N9 WITH c10 <- c"
+    );
+    let c = "EXTENDS A\nD54 == LET Z == INSTANCE A WITH c <- I28!D19 IN <<Z!I28!D17, Z!D3>>";
+    let more = [("A", a), ("B", "EXTENDS A\nF33(a) == c".to_owned()), ("C", c.to_owned())];
+    let t = spec("B", "INSTANCE C WITH O <- F33\nCfgO(z) == z", "<<x, D54>>");
+    run("operator-in-let", "CONSTANT c = 1\nCONSTANT O <- CfgO", t, &more, Ok("<<2, <<<<1, 1>>, <<1, 1>>>>>>"));
+
     // A nested definition that an unnamed instance gives its module.
     let a = format!("CONSTANT c\n{}INSTANCE N\nD == P\nF(a) == P", nested("N", "P == c"));
     let more = [("A", a)];
