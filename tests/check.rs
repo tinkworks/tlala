@@ -66,7 +66,7 @@ fn a_nested_module_has_no_definition_of_what_is_around_it() {
     let inner = ("Inner", "---- MODULE Inner ----\nTwo == 2\n====\n");
     let out = check_texts("around", spec, "INIT Init\nNEXT Next\n", &[inner]);
     let said = text(&out);
-    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("the module of `N` has no `Two`"), "{said}");
 }
 
