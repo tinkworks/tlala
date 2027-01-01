@@ -2884,3 +2884,63 @@ fn a_variable_that_a_shared_definition_reads_is_the_specs_of_that_name() {
     let units = format!("{own}R0 == LET L == INSTANCE C WITH d <- d IN <<L!Q, L!P>>");
     read("variable-in-let", "Naturals", &units, "<<R0, x>>", "<<<<<<57, 57>>, 57>>, 2>>");
 }
+
+/// A definition of a nested module that an unnamed instance shares, with what TLC 1.7.4 prints, or a refusal where it fails
+/// or has what isn't what the spec says.
+#[test]
+fn what_a_shared_nested_definition_reads_is_what_tlc_reads_there() {
+    use nests::{module, run, spec};
+
+    let shared = format!("CONSTANT c\n{}INSTANCE N", module("N", "P == c\nQ == <<c, P>>"));
+    let cfg = "CONSTANT c = 1";
+
+    // Nothing gives `c` a value on the way, and the spec doesn't extend `A`: TLC fails (#279).
+    let more = [("A", shared.clone()), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
+    let units = "CONSTANT d\nZ == INSTANCE B WITH d <- 29";
+    let cfg_both = "CONSTANT c = 1\nCONSTANT d = 4";
+    run("unbound-shared", cfg_both, spec("Naturals", units, "<<Z!P, x>>"), &more, Err("TLC fails there"));
+
+    // The spec's own variable of that name is the one, though it isn't the one that `A` declares (#284).
+    let lib = format!("VARIABLE v\n{}INSTANCE N", module("N", "P == v\nQ == <<v, P>>"));
+    let more = [("A", lib), ("B", "VARIABLE d\nINSTANCE A WITH v <- d".to_owned())];
+    let t = module(
+        "T",
+        "EXTENDS TLC, B\nVARIABLE v\nVARIABLE x\nInit == x = 2 /\\ v = 57 /\\ d = 54\nNext == UNCHANGED <<x, v, d>>\n\
+         Show == PrintT(<<Q, P, x>>)",
+    );
+    run("shared-own-variable", "", t, &more, Ok("<<<<57, 57>>, 57, 2>>"));
+
+    // `I!P` is the instance's copy, with its `WITH`, also in a module that has the nested one by `EXTENDS`.
+    let both = "EXTENDS A\nI == INSTANCE A WITH c <- 27\nU == <<I!P, I!Q>>".to_owned();
+    let more = [("A", shared), ("B", both)];
+    run("member-extended", cfg, spec("B", "", "<<U, x>>"), &more, Ok("<<<<27, <<27, 1>>>>, 2>>"));
+    let t = spec("A", "Z == INSTANCE B", "<<Z!U, Z!I!P, P, x>>");
+    run("member-instanced", cfg, t, &more, Ok("<<<<27, <<27, 1>>>>, 27, 1, 2>>"));
+
+    // A module that TLC goes through has the nested one by its own unnamed instance: it has the spec's value by then.
+    let a = format!("CONSTANT c\n{}INSTANCE N\nD == P", module("N", "P == c"));
+    let b = "EXTENDS A\nCONSTANT d0\nM0 == INSTANCE A WITH c <- c\nU0 == <<M0!D>>";
+    let more = [("A", a), ("B", b.to_owned()), ("C", "CONSTANT d1\nINSTANCE B WITH c <- d1, d0 <- 6".to_owned())];
+    run("given-by-own-instance", "CONSTANT c = 1\nCONSTANT d1 = 4", spec("A, C", "", "<<U0, D, x>>"), &more, Ok("<<<<1>>, 1, 2>>"));
+}
+
+/// TLC has the spec's value for `P` in each of these, which isn't what the instance says (#280, #281).
+#[test]
+fn what_tlc_works_out_before_a_shared_definition_is_read_is_refused() {
+    use nests::{module, run, spec};
+    let waits = "of a nested module, is read by what has arguments or reads a variable";
+
+    let a = format!("CONSTANT c\n{}INSTANCE N", module("N", "P == c\nQ == <<c, P>>"));
+    let b = "CONSTANT d0\nM0 == INSTANCE A WITH c <- 5\nV == <<M0!P, M0!Q>>".to_owned();
+    let more = [("A", a), ("B", b), ("E", "EXTENDS B".to_owned())];
+    let units = "CONSTANT d0\nZ1 == INSTANCE E WITH d0 <- x";
+    run("extended-reader", "CONSTANT c = 1\nCONSTANT d0 = 4", spec("Naturals, A", units, "<<Z1!V, x>>"), &more, Err(waits));
+
+    let beside = module("In", "EXTENDS C0, Naturals\nD == Im!Wi!R");
+    let within = format!("EXTENDS Naturals\nIm == INSTANCE Plain WITH w <- c + 1\n{beside}K == INSTANCE In WITH c <- 9\nG == <<x, K!D>>");
+    let units = format!("{}J == INSTANCE M", module("M", &within));
+    let plain = format!("CONSTANT w\n{}Wi == INSTANCE Within", module("Within", "P == w\nR == P"));
+    let more = [("C0", "CONSTANT c".to_owned()), ("Plain", plain)];
+    let cfg = "CONSTANT c = 1\nCONSTANT w = 3";
+    run("read-beside", cfg, spec("Naturals, C0, Plain", &units, "<<J!G, x>>"), &more, Err(waits));
+}
