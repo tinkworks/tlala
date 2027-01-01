@@ -1,11 +1,16 @@
 //! What to do about an error, for who is new to TLA+, TLC's configs or tlala: a few words with
 //! the error or after it. None of it changes an answer or an exit code.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::error::{Error, ErrorKind};
+
+use crate::ast::{Decl, Def, Tree, Unit};
+use crate::config::Config;
+use crate::modules::Source;
 
 /// The one of `names` that `name` is sure enough to be meant for: with a letter or two to change, and less than any other.
 pub(crate) fn nearest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
@@ -21,6 +26,12 @@ pub(crate) fn nearest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) 
         [(n, one), (next, _), ..] if n < next => Some(one),
         _ => None,
     }
+}
+
+/// The same for names that are someone's own, where a number tells one from another: `Safe1` is no `Safe2` misspelled.
+fn nearest_name<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let digits = |s: &str| s.chars().filter(|c| c.is_numeric()).collect::<String>();
+    nearest(name, names).filter(|near| digits(near) == digits(name))
 }
 
 /// How many letters have to be put in, left out, replaced or swapped with the next to make `b` of `a`.
@@ -40,6 +51,187 @@ fn changes(a: &str, b: &str) -> usize {
         older = std::mem::replace(&mut old, new);
     }
     old[b.len()]
+}
+
+/// Each in backquotes, up to eight of them.
+fn listed(names: &[&str]) -> String {
+    let mut out = names.iter().take(8).map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    if names.len() > 8 {
+        let _ = write!(out, " and {} more", names.len() - 8);
+    }
+    out
+}
+
+/// The files in the folder of `path` with this ending, but for itself and those whose names a terminal wouldn't show.
+fn beside(path: &Path, ending: &str) -> Vec<String> {
+    let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let names = std::fs::read_dir(folder).into_iter().flatten().filter_map(|f| f.ok()?.file_name().into_string().ok());
+    let mut names: Vec<String> = names
+        .filter(|n| n.ends_with(ending) && !n.contains(char::is_control) && path.file_name().is_none_or(|own| own != n.as_str()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// For a spec that isn't there.
+pub(crate) fn no_spec(spec: &Path) -> Option<String> {
+    let mut whole = spec.as_os_str().to_owned();
+    whole.push(".tla");
+    let whole = PathBuf::from(whole);
+    if whole.is_file() {
+        return Some(format!("did you mean `{}`?", whole.display()));
+    }
+    let name = spec.file_name()?.to_str()?;
+    let there = beside(spec, ".tla");
+    let near = nearest_name(name, there.iter().map(String::as_str))?;
+    Some(format!("did you mean `{}`?", spec.with_file_name(near).display()))
+}
+
+/// For a config that isn't there: those beside it that may have been meant, and aren't another spec's.
+pub(crate) fn no_config(spec: &Path, config: &Path) -> Option<String> {
+    let stem = spec.file_stem()?.to_str()?;
+    let others = |name: &str| {
+        let ends = name.match_indices('.').map(|(at, _)| &name[..at]);
+        ends.filter(|s| *s != stem).any(|s| [config, spec].iter().any(|p| p.with_file_name(format!("{s}.tla")).exists()))
+    };
+    let mut there = beside(config, ".cfg");
+    there.retain(|n| !others(n));
+    let of_spec: Vec<&str> =
+        there.iter().map(String::as_str).filter(|n| n.strip_prefix(stem).is_some_and(|rest| rest.starts_with(['.', '_', '-']))).collect();
+    if config == spec.with_extension("cfg") && !of_spec.is_empty() {
+        return Some(format!("there is {}, which `--config` takes", listed(&of_spec)));
+    }
+    let near = nearest_name(config.file_name()?.to_str()?, there.iter().map(String::as_str))?;
+    Some(format!("did you mean `{}`?", config.with_file_name(near).display()))
+}
+
+/// The modules whose names and constants a spec has as its own: itself and those that it extends, but for tlala's own. Nothing if
+/// it may have names from elsewhere too, which aren't looked for here.
+fn extended<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Option<Vec<&'a Tree>> {
+    let mut all = vec![0];
+    let mut i = 0;
+    while i < all.len() {
+        let tree = &sources[all[i]].tree;
+        if tree.module().units.iter().any(|u| matches!(u, Unit::Instance { .. })) {
+            return None;
+        }
+        for name in tree.module().extends.iter().map(|&m| tree.text(m)).filter(|m| !OWN.contains(m)) {
+            let &at = by_name.get(name)?;
+            if !all.contains(&at) {
+                all.push(at);
+            }
+        }
+        i += 1;
+    }
+    Some(all.into_iter().map(|at| &sources[at].tree).collect())
+}
+
+/// For a spec that can't be checked as its config asks, `msg` being why: what the config names and the spec doesn't have, or the
+/// other way round.
+pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source], by_name: &HashMap<String, usize>) -> Option<String> {
+    let trees = extended(sources, by_name)?;
+    let constants: Vec<(&str, &Decl)> = trees.iter().flat_map(|t| t.constants().map(|c| (t.name(c.name), c))).collect();
+    let defs: Vec<(&str, &Def)> = trees.iter().flat_map(|t| t.defs().map(|d| (t.name(d.name), d))).collect();
+
+    let missing: Vec<(&str, &Decl)> = constants.iter().copied().filter(|c| !config.constants.iter().any(|g| g.0 == c.0)).collect();
+    if let Some(&(name, constant)) = missing.iter().find(|c| msg == format!("the config gives the constant `{}` no value", c.0)) {
+        let is_there = |name: &str| constants.iter().any(|c| c.0 == name) || defs.iter().any(|d| d.0 == name);
+        let strange = config.constants.iter().filter(|c| !is_there(&c.0));
+        let mut like = strange.filter(|c| nearest_name(&c.0, missing.iter().map(|m| m.0)) == Some(name));
+        if let (Some((other, _, line)), None) = (like.next(), like.next()) {
+            return Some(format!("line {line} of {} has `{other}`: did you mean `{name}`?", file.display()));
+        }
+        let names: Vec<&str> = missing.iter().map(|c| c.0).collect();
+        let how = if constant.arity > 0 {
+            format!("`CONSTANT {name} <- Def`, where `Def` is a definition of the spec with as many arguments")
+        } else {
+            format!("`CONSTANT {name} = 3`, or `{name} = {{a, b}}` for a set of names, or `{name} = {name}` for a name that is only itself")
+        };
+        return Some(format!("{} has to give a value to {}, such as {how}", file.display(), listed(&names)));
+    }
+
+    let one = [&config.specification, &config.init, &config.next, &config.symmetry, &config.view, &config.alias];
+    let many = [&config.invariants, &config.properties, &config.constraints, &config.action_constraints, &config.postconditions];
+    let asked: Vec<&(String, usize)> = one.into_iter().flatten().chain(many.into_iter().flatten()).collect();
+    let (name, _) = asked.iter().find(|a| msg == format!("the config's line {} names `{}`, which the spec doesn't define", a.1, a.0))?;
+    let mut all: Vec<&str> = defs.iter().filter(|(_, d)| d.params.is_empty() && d.fn_bounds.is_empty() && !d.local).map(|d| d.0).collect();
+    let mut seen = HashSet::new();
+    all.retain(|n| seen.insert(*n));
+    match nearest_name(name, all.iter().copied()) {
+        // One that the config names already isn't this one misspelled: that would leave out what this one is for.
+        Some(near) if !asked.iter().any(|a| a.0 == near) => {
+            Some(format!("did you mean `{near}`? If not, don't name that: something else would be checked than you want"))
+        }
+        _ => (!all.is_empty()).then(|| format!("the spec defines {}", listed(&all))),
+    }
+}
+
+/// The modules of TLA+'s `CommunityModules`.
+const COMMUNITY: &[&str] = &[
+    "BagsExt",
+    "Bitwise",
+    "CBOR",
+    "CSV",
+    "Combinatorics",
+    "DifferentialEquations",
+    "DyadicRationals",
+    "FiniteSetsExt",
+    "FiniteSetsExtTheorems",
+    "Folds",
+    "FoldsTheorems",
+    "FunctionTheorems",
+    "Functions",
+    "GraphTheorems",
+    "GraphViz",
+    "Graphs",
+    "HTML",
+    "IOUtils",
+    "Json",
+    "Quorum",
+    "QuorumTheorems",
+    "Relation",
+    "SVG",
+    "SequencesExt",
+    "SequencesExtTheorems",
+    "ShiViz",
+    "Statistics",
+    "UndirectedGraphs",
+    "VectorClocks",
+];
+
+/// The modules that tlala has itself.
+const OWN: &[&str] = &[
+    "Bags",
+    "FiniteSetTheorems",
+    "FiniteSets",
+    "Integers",
+    "Naturals",
+    "NaturalsInduction",
+    "Randomization",
+    "Reals",
+    "SequenceTheorems",
+    "Sequences",
+    "TLAPS",
+    "TLC",
+    "WellFoundedInduction",
+];
+
+/// For a module that isn't there, which the one in `asks` names.
+pub(crate) fn no_module(name: &str, asks: &Path, library: &[PathBuf]) -> Option<String> {
+    let get =
+        "one of TLA+'s CommunityModules: get https://github.com/tlaplus/CommunityModules, and give its folder `modules` with `--library`";
+    if COMMUNITY.contains(&name) {
+        return Some(format!("`{name}` is {get}"));
+    }
+    let mut files = beside(asks, ".tla");
+    files.extend(library.iter().flat_map(|dir| beside(&dir.join("-"), ".tla")));
+    let files: Vec<&str> = files.iter().filter_map(|f| f.strip_suffix(".tla")).collect();
+    let near = nearest_name(name, files.iter().chain(OWN).chain(COMMUNITY).copied())?;
+    Some(if files.contains(&near) || OWN.contains(&near) {
+        format!("did you mean `{near}`?")
+    } else {
+        format!("did you mean `{near}`? It is {get}")
+    })
 }
 
 /// What a state without a next one is, if it isn't a mistake.
@@ -104,7 +296,8 @@ fn tlcs(args: &[&str], all: &[&str]) -> Option<(usize, Here)> {
         (option @ ("-continue" | "-difftrace"), _) => (1, Here::Is(vec![format!("-{option}")])),
         // TLC adds the ending where there is none.
         ("-config", Some(file)) if ends(file, "cfg") => (2, with("--config", file)),
-        ("-config", Some(file)) => (2, with("--config", &format!("{file}.cfg"))),
+        ("-config", Some(file)) if Path::new(&format!("{file}.cfg")).is_file() => (2, with("--config", &format!("{file}.cfg"))),
+        ("-config", Some(_)) => (2, Here::Says("`--config FILE`")),
         ("-config", None) => (1, Here::Says("`--config FILE`")),
         // TLC takes its number of minutes for how often to say it.
         ("-coverage", _) => (taken, Here::Is(vec!["--coverage".to_owned()])),
@@ -195,16 +388,16 @@ fn from_tlc(args: &[&str]) -> Option<String> {
         return None;
     }
     let parsed = <crate::Cli as clap::Parser>::try_parse_from(&line);
-    // TLC takes a spec without its `.tla`.
+    // TLC takes a spec without its `.tla`. What else it may be, as the config in its place, isn't known.
     if let Ok(crate::Cli { cmd: crate::Cmd::Check { spec, .. } }) = &parsed
         && !spec.as_os_str().to_string_lossy().ends_with(".tla")
     {
         let mut named = line.iter_mut().filter(|a| spec.as_os_str() == a.as_str());
         match (named.next(), named.next()) {
-            (Some(one), None) => one.push_str(".tla"),
+            (Some(one), None) if Path::new(&format!("{one}.tla")).is_file() => one.push_str(".tla"),
             _ => whole = false,
         }
-        // `-` is a spec, and `-.tla` is none.
+        // `-` is a spec, and `-.tla` is an option that there isn't.
         whole &= <crate::Cli as clap::Parser>::try_parse_from(&line).is_ok();
     }
     match parsed {
@@ -287,6 +480,35 @@ mod tests {
     mod props {
         use super::super::*;
         use tear_pbt::prelude::*;
+
+        /// A name that is misspelled, with any symbol in it, has one answer: the only one that is as near, or none.
+        #[test]
+        fn any_misspelled_name_has_one_answer_or_none() {
+            let letter = || gens::constant_from(vec!["a", "b", "A", "É", "é", "ß", "İ", "–", "≤", "1", "2", "\u{301}", "\u{1f980}", "_"]);
+            let name = gens::vec(letter(), 0..=9).map(|l| l.concat());
+            let case = gens::tuple((gens::vec(name, 1..=5), gens::vec(gens::tuple((gens::usize_range(0..=9), letter())), 0..=3)));
+            property(case, |cx, (names, slips): (Vec<String>, Vec<(usize, &str)>)| {
+                let mut given: Vec<char> = names[0].chars().collect();
+                for (at, l) in slips {
+                    let at = at.min(given.len());
+                    given.splice(at..given.len().min(at + 1), l.chars());
+                }
+                let given: String = given.into_iter().collect();
+                let near = nearest(&given, names.iter().map(String::as_str));
+                cx.collect(if near.is_some() { "one" } else { "none" });
+                if let Some(near) = near {
+                    let far = |other: &str| changes(&given.to_lowercase(), &other.to_lowercase());
+                    prop_assert!(near != given && far(near) <= 2, "{given}: {near}");
+                    prop_assert!(names.iter().all(|n| n == near || *n == given || far(n) > far(near)), "{given}: {near}");
+                }
+            })
+            .cover("one", 5.0)
+            .cover("none", 10.0)
+            .runs(2_000)
+            .seed(168)
+            .failure_dir("none")
+            .check();
+        }
 
         /// No command line makes what is said of it panic, and a line that is named is one that is taken.
         #[test]
