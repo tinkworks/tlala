@@ -1373,7 +1373,7 @@ fn what_reads_a_nested_definition_that_tlc_has_worked_out_is_refused() {
     for (units, inv, code) in [
         (z.to_string(), "<<Z!I!R(0), x>> = <<5, 2>>", 5),
         (z.to_string(), "Z!I!V = <<5, 2>>", 5),
-        (z.to_string(), "<<Z!D, x>> = <<5, 2>>", 5),
+        (z.to_string(), "<<Z!D, x>> = <<5, 2>>", 0),
         (format!("{z}\nF(a) == Z!I!R(a)"), "<<F(0), x>> = <<5, 2>>", 5),
         (format!("{z}\nG == <<Z!I!R(0), x>>"), "G = <<5, 2>>", 5),
         ("Y(p) == INSTANCE A WITH c <- p".to_string(), "<<Y(5)!I!Q, x>> = <<5, 2>>", 5),
@@ -2603,4 +2603,154 @@ fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
     let units = "TOp(a) == 1\nZ == INSTANCE B WITH c <- 5";
     let cfg = "CONSTANT c = 7\nCONSTANT H <- W";
     run("operator-config", cfg, spec("B", units, "<<Z!D, D>>"), &more, Ok("<<5, 7>>"));
+}
+
+/// An unnamed instance doesn't put its constants in what SANY has of a module without any, and a named one does, as TLC
+/// 1.7.4 has it (#276).
+#[test]
+fn what_an_unnamed_instance_puts_is_refused_where_tlc_does_not_have_it() {
+    use nests::{module, run, spec};
+    let waits = "of a nested module, is read by what has arguments or reads a variable";
+
+    // `P` is read as TLC reads it, but what reads that isn't: TLC has `<<<<<<7, <<7>>>>>>, 2>>`.
+    let nested = module("N", "P == <<c>>\nQ == <<c, P>>");
+    let more = [
+        ("A", format!("CONSTANT c\n{nested}INSTANCE N")),
+        ("B", format!("CONSTANT k\n{}INSTANCE M\nD == <<Q>>", module("M", "INSTANCE A WITH c <- 25"))),
+    ];
+    let units = format!("{}J == INSTANCE O", module("O", "I == INSTANCE B WITH k <- 27"));
+    run("read-by-the-reader", "CONSTANT c = 7", spec("A", &units, "<<J!I!D, x>>"), &more, Err(waits));
+
+    // `I!F` is of `M`, which has no constants, so the 27 of the unnamed instance of `B` doesn't reach it: TLC has `<<<<7>>, 2>>`.
+    let inner = module("M", &format!("{}I == INSTANCE N", module("N", "F[i \\in {1}] == P")));
+    let more = [
+        ("A", "CONSTANT c\nP == <<c>>".to_owned()),
+        ("B", format!("EXTENDS A\n{inner}INSTANCE M")),
+        ("C", format!("{}J == INSTANCE O", module("O", "INSTANCE B WITH c <- 27"))),
+    ];
+    let units = "INSTANCE C\nINSTANCE A WITH c <- x";
+    run("passed-by-unnamed", "CONSTANT c = 7", spec("B", units, "<<J!I!F[1], x>>"), &more, Err(waits));
+
+    // What a named instance puts there does reach it, whatever is around.
+    let inner = module("M", &format!("{}I == INSTANCE N\nD(a) == <<a, I!J!P>>", module("N", "J == INSTANCE A WITH c <- 27")));
+    let more = [
+        ("A", "CONSTANT c\nP == <<c>>".to_owned()),
+        ("B", "EXTENDS A\nCONSTANT k".to_owned()),
+        ("C", format!("EXTENDS B\n{inner}K(p) == INSTANCE M")),
+    ];
+    let units = "Z == INSTANCE C WITH c <- 27, k <- 27";
+    run("put-by-named", "CONSTANT c = 7\nCONSTANT k = 8", spec("C", units, "<<Z!K(4)!D(3), x>>"), &more, Ok("<<<<3, <<27>>>>, 2>>"));
+}
+
+/// What TLC 1.7.4 prints for each of these, which were refused (#251), and a refusal for what is like them where TLC has
+/// the spec's value.
+#[test]
+fn what_tlc_has_from_the_instance_is_not_refused() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let spec = |head: &str, units: &str, show: &str| {
+        module("T", &format!("EXTENDS TLC, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"))
+    };
+    let run = |test: &str, cfg: &str, t: String, more: &[(&str, String)], want: Result<&str, &str>| {
+        let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
+        let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &t, &cfg, &more);
+        let said = text(&out);
+        match want {
+            Ok(value) => assert!(out.status.success() && said.lines().any(|l| l == value), "{test}: {said}"),
+            Err(why) => assert!(out.status.code() == Some(5) && said.contains(why), "{test}: {said}"),
+        }
+    };
+    let waits = "of a nested module, is read by what has arguments or reads a variable";
+    let kept = "`D` reads a constant that this instance has something else for";
+
+    // An unnamed instance of `A` copies what `A` has of instances of its nested modules.
+    let lib = format!("CONSTANT c\n{}J(p) == INSTANCE N\nI == INSTANCE N", module("N", "P == <<c>>"));
+    let reader = "VARIABLE v\nINSTANCE A WITH c <- 22\nF[i \\in {1}] == <<J(v)!P, I!P>>\nD == F[1]";
+    let top =
+        "---- MODULE T ----\nEXTENDS TLC, C\nVARIABLE x\nInit == v = 1 /\\ x = 2\nNext == UNCHANGED <<v, x>>\nShow == PrintT(D)\n====\n";
+    let more = [("A", lib), ("B", reader.to_owned()), ("C", "EXTENDS A, B".to_owned())];
+    run("copied-by-unnamed", "CONSTANT c = 7", top.to_owned(), &more, Ok("<<<<22>>, <<22>>>>"));
+
+    // But one of a module without constants gives `I!P` itself, which the spec has too: TLC has 7 (#264).
+    let mid = module("M", &format!("{}I == INSTANCE N", module("N", "P == c")));
+    let more = [("A", format!("CONSTANT c\n{mid}INSTANCE M\nF[i \\in {{1}}] == I!P"))];
+    run("shared-by-unnamed", "CONSTANT c = 7", spec("A", "Z(p) == INSTANCE A WITH c <- p", "Z(x)!F[1]"), &more, Err(waits));
+
+    // `I!Q` is of the module with the `INSTANCE`, though the one that it is of is instanced, or has `Q` from another.
+    let nested = module("N", "P == <<c>>");
+    let more = [
+        ("A", format!("CONSTANT c\n{nested}")),
+        ("C", format!("{}I == INSTANCE M WITH c <- 25", module("M", "EXTENDS A\nJ == INSTANCE N\nQ == <<J!P>>"))),
+    ];
+    run("of-the-reader", "CONSTANT c = 1", spec("A, C", "", "<<I!Q, x>>"), &more, Ok("<<<<<<25>>>>, 2>>"));
+    let nested = module("N", "P == <<c>>\nQ == <<P>>");
+    let more =
+        [("A", format!("CONSTANT c\n{nested}INSTANCE N")), ("B", "I == INSTANCE A WITH c <- 27".to_owned()), ("C", "EXTENDS B".to_owned())];
+    run("through-a-file", "CONSTANT c = 1", spec("A, C", "", "<<I!Q, x>>"), &more, Ok("<<<<<<27>>>>, 2>>"));
+
+    // TLC comes to the nested `O` from `C` before `T`, as a module nested there extends `A`: it has `<<<<7, 9>>, 2>>`.
+    let inner = module("N", &format!("{}INSTANCE O\nQ == <<P, c>>", module("O", "P == c")));
+    let more = [
+        ("A", format!("CONSTANT c\n{inner}I == INSTANCE N\nD == I!Q")),
+        ("C", module("M", "EXTENDS A\nZ(p) == INSTANCE A WITH c <- p\nE == Z(9)!D")),
+    ];
+    run("come-to-before", "CONSTANT c = 7", spec("A, C", "K == INSTANCE M", "<<K!E, x>>"), &more, Err(waits));
+
+    // `I!P` of an unnamed instance is of the module `N`, which has no constants: TLC has `<<<<5, <<7>>>>, 2>>`.
+    let inner = module("N", &format!("{}I == INSTANCE O", module("O", "P == <<c>>")));
+    let more = [("A", format!("CONSTANT c\n{inner}INSTANCE N\nD == <<c, I!P>>"))];
+    let units = format!("{}INSTANCE M", module("M", "Z == INSTANCE A WITH c <- 5"));
+    run("given-before", "CONSTANT c = 7", spec("A", &units, "<<Z!D, x>>"), &more, Err(waits));
+
+    // So it is through an unnamed instance that puts something else, as `I` is of `M`, which has no constants: TLC has 7.
+    let mid = module("M", &format!("{}I == INSTANCE N", module("N", "P == c")));
+    let more = [("A", format!("CONSTANT c\n{mid}INSTANCE M")), ("C", "VARIABLE v\nINSTANCE A WITH c <- 27\nD == <<I!P>>".to_owned())];
+    run("shared-by-copying", "CONSTANT c = 7", spec("A", "Z == INSTANCE C WITH v <- x", "<<Z!D, x>>"), &more, Err(waits));
+
+    // What `D` reads of `A` is worked out with that, which the spec extends: no instance's constant is there.
+    let more = [("A", format!("CONSTANT c\n{}I == INSTANCE N\nD == I!Q", module("N", "P == c\nQ == P"))), ("B", "EXTENDS A".to_owned())];
+    run("of-the-spec", "CONSTANT c = 3", spec("A", "Z == INSTANCE B WITH c <- 5", "<<Z!D, x>>"), &more, Ok("<<3, 2>>"));
+
+    // Of an instance in a `LET`, only what is read of it counts.
+    let lib = ("A", "CONSTANT c\nE == <<>>\nU == c".to_owned());
+    for (test, body, want) in [
+        ("let-unread", "LET L == INSTANCE A WITH c <- 25 IN <<L!E>>", Ok("<<<<>>>>")),
+        ("let-unread-put", "LET L == INSTANCE A WITH c <- k IN <<L!E>>", Ok("<<<<>>>>")),
+        ("let-own-value", "LET L == INSTANCE A WITH c <- 25 IN <<L!U>>", Ok("<<25>>")),
+        ("let-read", "LET L == INSTANCE A WITH c <- k IN <<L!U>>", Err(kept)),
+        ("let-read-by-name", "LET y == k L == INSTANCE A WITH c <- y IN <<L!U>>", Err(kept)),
+        ("let-read-unsaid", "LET c == k L == INSTANCE A IN <<L!U>>", Err(kept)),
+        ("let-read-given", "LET L(p) == INSTANCE A WITH c <- p IN <<L(k)!U>>", Err(kept)),
+        ("let-read-extended", "LET L == INSTANCE O WITH c <- k IN <<L!U>>", Err(kept)),
+    ] {
+        let more =
+            [lib.clone(), ("O", "EXTENDS A".to_owned()), ("B", format!("CONSTANT k\nD == {body}\nG == D")), ("C", "EXTENDS B".to_owned())];
+        run(test, "CONSTANT k = 1", spec("B", "I == INSTANCE C WITH k <- 5", "I!G"), &more, want);
+    }
+
+    let nested = module("N", "P == x");
+    let units =
+        format!("VARIABLE z\n{nested}D(a) == LET c == a L == INSTANCE A IN <<L!U>>\nE == {{LET L == INSTANCE A IN L!U : c \\in {{3}}}}");
+    let top = module(
+        "T",
+        &format!("EXTENDS TLC\nVARIABLE x\n{units}\nInit == x = 2 /\\ z = 1\nNext == UNCHANGED <<x, z>>\nShow == PrintT(<<D(x), E>>)"),
+    );
+    run("let-unsaid", "", top, &[lib], Ok("<<<<2>>, {3}>>"));
+
+    // TLC doesn't come to the modules nested in files that are only instanced, so none of them is looked for.
+    let chain = (0..12).map(|i| {
+        let mut units = format!("CONSTANT c\n{}I{i} == INSTANCE N{i}\n", module(&format!("N{i}"), &format!("P{i} == c\nQ{i} == P{i}")));
+        units += &if i == 0 {
+            "D0 == <<I0!Q0>>".to_owned()
+        } else {
+            let j = i - 1;
+            let below = format!("INSTANCE M{j} WITH c <- p");
+            format!("A{i}(p) == {below}\nB{i}(p) == {below}\nD{i} == <<I{i}!Q{i}, A{i}(1)!D{j}[1], B{i}(2)!D{j}[1]>>")
+        };
+        (format!("M{i}"), units)
+    });
+    let chain: Vec<_> = chain.collect();
+    let more: Vec<_> = chain.iter().map(|(name, units)| (name.as_str(), units.clone())).collect();
+    run("chain", "", spec("Naturals", "Z == INSTANCE M11 WITH c <- 5", "<<Z!D11, x>>"), &more, Ok("<<<<5, 1, 2>>, 2>>"));
 }
