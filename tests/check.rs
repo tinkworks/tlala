@@ -1295,6 +1295,54 @@ fn modules_that_need_each_other_in_a_circle_are_refused() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// A spec with the name of a standard module that it uses, itself or by way of others, needs itself. The codes are TLC
+/// 1.7.4's answers: it refuses the first group with 150, as a circular dependency, and takes the second.
+#[test]
+fn a_spec_named_like_a_standard_module_that_it_uses_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-like-standard");
+    let init = "VARIABLE x\nInit == x = 0\nNext == x' = x";
+    let nested = "---- MODULE Naturals ----\nQ == 1\n====";
+    for (name, extends, units, other, used) in [
+        ("Naturals", "EXTENDS Naturals", "", "", Some("Naturals")),
+        ("Naturals", "EXTENDS Integers", "", "", Some("Integers")),
+        ("Naturals", "EXTENDS Bags", "", "", Some("Bags")),
+        ("Naturals", "", "I == INSTANCE Sequences", "", Some("Sequences")),
+        ("Naturals", "", "F == LET I == INSTANCE Naturals IN 1", "", Some("Naturals")),
+        ("Naturals", "", "---- MODULE N ----\nEXTENDS Integers\n====", "", Some("Integers")),
+        ("Naturals", "EXTENDS Helper", "", "EXTENDS Integers", Some("Helper")),
+        ("Naturals", "EXTENDS Naturals, Helper", "", nested, Some("Naturals")),
+        ("Integers", "", "I == INSTANCE Reals", "", Some("Reals")),
+        ("FiniteSets", "EXTENDS Naturals, Randomization", "", "", Some("Randomization")),
+        ("TLC", "EXTENDS Bags", "", "", Some("Bags")),
+        ("Naturals", "", "", "", None),
+        ("Integers", "EXTENDS Naturals, TLC", "", "", None),
+        ("FiniteSets", "EXTENDS Integers, Sequences", "I == INSTANCE Reals", "", None),
+        ("TLC", "EXTENDS Randomization", "", "", None),
+        // These are the nested one.
+        ("Naturals", "EXTENDS Helper, Naturals", "I == INSTANCE Naturals", nested, None),
+        ("Naturals", "", "---- MODULE Integers ----\nQ == 1\n====\nI == INSTANCE Integers", "", None),
+    ] {
+        // One that is left from another case would be found.
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("make the test directory");
+        let module = |name: &str, units: &str| {
+            std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+        };
+        module(name, &format!("{extends}\n{init}\n{units}"));
+        module("Helper", other);
+        let config = dir.join("T.cfg");
+        std::fs::write(&config, "INIT Init\nNEXT Next\n").expect("write the config");
+        let out = check(&dir.join(format!("{name}.tla")), &config, &[]);
+        let case = format!("{name}, {extends}, {units}, {other}: {}", text(&out));
+        assert_eq!(out.status.code(), Some(i32::from(used.is_some())), "{case}");
+        if let Some(used) = used {
+            assert!(text(&out).contains(&format!("`{used}` and this module extend or instantiate each other in a circle")), "{case}");
+            assert!(text(&out).contains(&format!("named like the standard module `{name}`")), "{case}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 /// A nested module has a name of its own, also beside those that come with an `EXTENDS`, and is in scope only where that
 /// is. TLC 1.7.4 refuses all but the last two with 150: "Multiply-defined module" for the first seven, and "Cannot find
 /// source file" for the two after them. It takes a nested module for a file's only when it is done with that first, and is
