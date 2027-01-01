@@ -109,7 +109,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
 - `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
   tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`
   it must reach.
-- `props` modules in `src/lexer.rs`, `src/parser.rs` and `src/print.rs`: property tests with
+- `props` modules in `src/advice.rs`, `src/config.rs`, `src/lexer.rs`, `src/parser.rs` and `src/print.rs`: property tests with
   [tear](https://github.com/anomalyco/tear), at a fixed seed in `cargo t`. A longer search:
   `PBT_SEED=7 PBT_MAX_RUNS=100000 cargo test --bin tlala props`. A bug they find gets a named regression test.
 - `tests/specs/`: copies of the target specs, with where each came from.

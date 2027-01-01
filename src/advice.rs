@@ -94,14 +94,17 @@ fn tlcs(args: &[&str], all: &[&str]) -> Option<(usize, Here)> {
     let needs_folder = given("-checkpoint").is_some_and(|minutes| minutes.parse::<u64>().is_ok_and(|n| n > 0))
         || all.iter().any(|a| a.starts_with("--checkpoint") || a.starts_with("--memory"));
     // The spec isn't one, if the value was forgotten.
-    let value = args.get(1).copied().filter(|v| !v.starts_with('-') && !ends(v, "tla"));
+    let below = |v: &str| args[0] == "-seed" && v.parse::<i64>().is_ok();
+    let value = args.get(1).copied().filter(|v| (!v.starts_with('-') || below(v)) && !ends(v, "tla"));
     let number = value.filter(|v| v.parse::<u64>().is_ok_and(|n| n > 0));
     let with = |option: &str, value: &str| Here::Is(vec![option.to_owned(), value.to_owned()]);
     let taken = 1 + usize::from(value.is_some());
     Some(match (*args.first()?, value) {
         ("-deadlock", _) => (1, Here::Is(vec!["--no-deadlock".to_owned()])),
         (option @ ("-continue" | "-difftrace"), _) => (1, Here::Is(vec![format!("-{option}")])),
-        ("-config", Some(file)) => (2, with("--config", file)),
+        // TLC adds the ending where there is none.
+        ("-config", Some(file)) if ends(file, "cfg") => (2, with("--config", file)),
+        ("-config", Some(file)) => (2, with("--config", &format!("{file}.cfg"))),
         ("-config", None) => (1, Here::Says("`--config FILE`")),
         // TLC takes its number of minutes for how often to say it.
         ("-coverage", _) => (taken, Here::Is(vec!["--coverage".to_owned()])),
@@ -191,7 +194,20 @@ fn from_tlc(args: &[&str]) -> Option<String> {
     if out.is_empty() {
         return None;
     }
-    match <crate::Cli as clap::Parser>::try_parse_from(&line) {
+    let parsed = <crate::Cli as clap::Parser>::try_parse_from(&line);
+    // TLC takes a spec without its `.tla`.
+    if let Ok(crate::Cli { cmd: crate::Cmd::Check { spec, .. } }) = &parsed
+        && !spec.as_os_str().to_string_lossy().ends_with(".tla")
+    {
+        let mut named = line.iter_mut().filter(|a| spec.as_os_str() == a.as_str());
+        match (named.next(), named.next()) {
+            (Some(one), None) => one.push_str(".tla"),
+            _ => whole = false,
+        }
+        // `-` is a spec, and `-.tla` is none.
+        whole &= <crate::Cli as clap::Parser>::try_parse_from(&line).is_ok();
+    }
+    match parsed {
         Ok(_) if whole && line.iter().all(|a| a.chars().all(|c| c.is_alphanumeric() || "-_./=,+:@".contains(c))) => {
             let _ = writeln!(out, "help: that is `{}`", line.join(" "));
         }
@@ -208,7 +224,8 @@ fn from_tlc(args: &[&str]) -> Option<String> {
 /// What is said of a wrong command line in place of clap's words, or after them: most often it is TLC's. Nothing if clap's are all.
 pub(crate) fn usage(args: &[OsString], e: &Error) -> String {
     let said = e.to_string();
-    let args: Vec<&str> = args.iter().skip(1).filter_map(|a| a.to_str()).collect();
+    // Without one that isn't text, a line would be another.
+    let Some(args) = args.iter().skip(1).map(|a| a.to_str()).collect::<Option<Vec<&str>>>() else { return String::new() };
     let helped = |help: String| format!("{said}\nhelp: {help}\n");
     match (e.kind(), args.as_slice()) {
         (ErrorKind::InvalidSubcommand, [file]) if ends(file, "tla") => helped(format!("to check a spec: `tlala check {file}`")),
@@ -264,6 +281,42 @@ mod tests {
         // Without these something else is checked or kept: nothing is said that could be wrong.
         for option in ["-aril", "-maxSetSize", "-messagesAsErrors", "-userFile", "-nonsense"] {
             assert!(tlcs(&[option, "1"], &[option, "1"]).is_none(), "{option}");
+        }
+    }
+
+    mod props {
+        use super::super::*;
+        use tear_pbt::prelude::*;
+
+        /// No command line makes what is said of it panic, and a line that is named is one that is taken.
+        #[test]
+        fn any_command_line_has_an_answer() {
+            let symbols =
+                ["-", "=", ",", ".", "0", "dot", "num=3", "auto", "a.tla", "b.cfg", "--", "é", "–", "”", "≤", "\u{1f980}", "\u{a0}"];
+            let options =
+                NEEDLESS.iter().map(|n| n.0).chain(["-config", "-deadlock", "-workers", "-dump", "-seed", "-simulate", "-checkpoint"]);
+            let pieces: Vec<&str> = symbols.into_iter().chain(options).collect();
+            let arg = gens::frequency([
+                (2, gens::vec(gens::constant_from(pieces.clone()), 1..=3).map(|p| p.concat())),
+                (3, gens::constant_from(pieces).map(str::to_owned)),
+                (3, gens::constant_from(vec!["Up.tla", "-deadlock", "-nowarning"]).map(str::to_owned)),
+            ]);
+            property(gens::vec(arg, 0..=7), |cx, args: Vec<String>| {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let _ = nearest(args.first().unwrap_or(&""), ["a–", "b”"]);
+                let said = from_tlc(&args).unwrap_or_default();
+                if let Some(line) = said.lines().find_map(|l| l.strip_prefix("help: that is `")) {
+                    let line = line.trim_end_matches('`').split(' ');
+                    prop_assert!(<crate::Cli as clap::Parser>::try_parse_from(line).is_ok(), "{said}");
+                }
+                cx.collect(if said.contains("help: ") { "a whole line" } else { "none" });
+            })
+            .cover("a whole line", 1.0)
+            .cover("none", 10.0)
+            .runs(2_000)
+            .seed(299)
+            .failure_dir("none")
+            .check();
         }
     }
 }

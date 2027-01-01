@@ -96,8 +96,12 @@ const MANY: u32 = 1 << 15;
 
 /// An open table of buckets. A state is in the bucket that its hash says or, where that is full, in the first after it that
 /// isn't. Places are taken from the first on and are never freed, so what isn't before a free place isn't there.
+///
+/// It is in chunks, which stay when it grows. In one piece, each size it outgrew would be freed, and macOS's allocator keeps
+/// such pieces: together as much memory again as the table.
 pub(crate) struct Keys {
-    all: Vec<Bucket>,
+    /// A power of two of them.
+    chunks: Vec<Box<[Bucket; CHUNK]>>,
 }
 
 /// A few bits of the hash of each state, by which most others are passed over, and the numbers of the states, plus one.
@@ -154,8 +158,8 @@ pub(crate) struct Lately {
 }
 
 const NEAR: usize = 1 << 16;
-/// The buckets of a table that nothing is in yet.
-const LEAST: usize = 1 << 8;
+/// The buckets in a chunk of a table, which has one at first. Few in a test, so that small tables grow.
+const CHUNK: usize = if cfg!(test) { 1 << 8 } else { 1 << 12 };
 
 impl Lately {
     pub(crate) fn new() -> Self {
@@ -165,30 +169,51 @@ impl Lately {
 }
 
 impl Keys {
-    fn new(size: usize) -> Self {
-        Self { all: (0..size).map(|_| Bucket::default()).collect() }
+    /// An empty table of so many chunks, a power of two.
+    fn new(chunks: usize) -> Self {
+        let mut keys = Self { chunks: Vec::new() };
+        keys.clear_for(chunks);
+        keys
+    }
+
+    /// Empties the table and has it be of so many chunks, no fewer than there are.
+    fn clear_for(&mut self, chunks: usize) {
+        for chunk in &mut self.chunks {
+            chunk.fill_with(Bucket::default);
+        }
+        let empty = || Box::new(std::array::from_fn(|_| Bucket::default()));
+        self.chunks.resize_with(chunks, empty);
+    }
+
+    fn at(&self, bucket: usize) -> &Bucket {
+        &self.chunks[bucket / CHUNK][bucket % CHUNK]
+    }
+
+    /// How many buckets there are.
+    fn size(&self) -> usize {
+        self.chunks.len() * CHUNK
     }
 
     /// The bucket that a state with this hash goes to first.
     fn bucket(&self, hash: u64) -> usize {
-        (hash >> 32) as usize & (self.all.len() - 1)
+        (hash >> 32) as usize & (self.size() - 1)
     }
 
     /// Whether so many states leave enough places free.
     fn has_room(&self, need: u64) -> bool {
-        need <= self.all.len() as u64 * TAKEN
+        need <= self.size() as u64 * TAKEN
     }
 
     /// Reads something of the bucket that a state with this hash goes to first.
     fn first(&self, hash: u64) -> u64 {
-        self.all[self.bucket(hash)].tags[0].load(Ordering::Relaxed)
+        self.at(self.bucket(hash)).tags[0].load(Ordering::Relaxed)
     }
 
     /// Puts a state that isn't there in its place.
     fn put(&self, n: u32, hash: u64) {
         let mut at = self.bucket(hash);
         loop {
-            let bucket = &self.all[at];
+            let bucket = self.at(at);
             for (word, numbers) in bucket.tags.iter().zip(bucket.numbers.as_chunks::<LANES>().0) {
                 let mut is = word.load(Ordering::Relaxed);
                 while let Some(free) = lanes(is, 0).next() {
@@ -198,7 +223,7 @@ impl Keys {
                     }
                 }
             }
-            at = (at + 1) & (self.all.len() - 1);
+            at = (at + 1) & (self.size() - 1);
         }
     }
 }
@@ -256,7 +281,7 @@ impl States {
             rows_at: Index::new(),
             all: Rows::of(NONE),
             views: view.then(Rows::new),
-            keys: RwLock::new(Keys::new(LEAST)),
+            keys: RwLock::new(Keys::new(1)),
             taken: AtomicU64::new(0),
             one_by_one: Mutex::new(()),
             holes: AtomicU32::new(0),
@@ -342,7 +367,7 @@ impl States {
         if new == 0 || new < keys.as_ref().map_or(0, |k| k.len) / 64 {
             return false;
         }
-        let table = self.keys.read().unwrap_or_else(PoisonError::into_inner).all.len() as u64;
+        let table = self.keys.read().unwrap_or_else(PoisonError::into_inner).size() as u64;
         // It is about to take twice as much.
         let table = if new * 8 > table * TAKEN * 7 { table * 2 } else { table } * size_of::<Bucket>() as u64;
         // A number of a row takes 13 to 26 bytes in the index.
@@ -383,8 +408,8 @@ impl States {
         }
         let keys = self.keys.get_mut().unwrap_or_else(PoisonError::into_inner);
         // The table goes first: what is sorted here takes about as much.
-        let size = keys.all.len();
-        keys.all = Vec::new();
+        let chunks = keys.chunks.len();
+        keys.chunks = Vec::new();
         // The table has only a few bits of each hash, so they are worked out again: each with its state's number.
         let mut new = Vec::with_capacity(usize::try_from(*self.taken.get_mut()).unwrap_or(0));
         for n in (self.spilled..end).filter(|&n| !self.hole(n)) {
@@ -401,8 +426,8 @@ impl States {
             disk.keys = Some(merged);
         }
         drop(new);
-        // As large as before: each time it grew again, the threads would leave behind tables that the allocator keeps.
-        *self.keys.get_mut().unwrap_or_else(PoisonError::into_inner) = Keys::new(size);
+        // As large as before: it would grow to that again, and put its states back each time.
+        *self.keys.get_mut().unwrap_or_else(PoisonError::into_inner) = Keys::new(chunks);
         *self.taken.get_mut() = 0;
         self.spilled = end;
         // Those in the table from now on are new, and in memory.
@@ -590,13 +615,11 @@ impl States {
 
     /// Makes the table large enough, and puts the states in it again: those before the number `end` that aren't on disk.
     fn enlarge(&self, keys: &mut Keys, need: u64, end: u32) {
-        let mut size = keys.all.len();
-        while size as u64 * TAKEN < need {
-            size *= 2;
+        let mut chunks = keys.chunks.len();
+        while (chunks * CHUNK) as u64 * TAKEN < need {
+            chunks *= 2;
         }
-        // The old one goes first: the two would take half as much memory again.
-        keys.all = Vec::new();
-        *keys = Keys::new(size);
+        keys.clear_for(chunks);
         // No thread adds states meanwhile: each number has its state or is a hole.
         let (from, len, keys) = (self.spilled, end - self.spilled, &*keys);
         let threads = small(self.threads).min(len / MANY).max(1);
@@ -642,7 +665,7 @@ impl States {
             seen ^= keys.first(hash);
         }
         for &hash in &*hashes {
-            let bucket = &keys.all[keys.bucket(hash)];
+            let bucket = keys.at(keys.bucket(hash));
             for (word, numbers) in bucket.tags.iter().zip(bucket.numbers.as_chunks::<LANES>().0) {
                 if let Some(lane) = lanes(word.load(Ordering::Relaxed), tag(hash)).next() {
                     let number = numbers[lane].load(Ordering::Acquire);
@@ -675,7 +698,7 @@ impl States {
         let mut at = keys.bucket(hash);
         let mut on_disk = self.disk.as_ref().and_then(|d| d.keys.as_ref());
         loop {
-            let bucket = &keys.all[at];
+            let bucket = keys.at(at);
             for (word, numbers) in bucket.tags.iter().zip(bucket.numbers.as_chunks::<LANES>().0) {
                 let mut is = word.load(Ordering::Acquire);
                 loop {
@@ -711,7 +734,7 @@ impl States {
                     }
                 }
             }
-            at = (at + 1) & (keys.all.len() - 1);
+            at = (at + 1) & (keys.size() - 1);
         }
     }
 
@@ -982,7 +1005,8 @@ mod tests {
                     s.done(1);
                 }
                 let keys = s.keys.read().expect("no thread failed");
-                let there = keys.all.iter().flat_map(|b| &b.numbers).filter(|n| n.load(Ordering::Relaxed) != 0).count();
+                let there =
+                    keys.chunks.iter().flat_map(|c| &**c).flat_map(|b| &b.numbers).filter(|n| n.load(Ordering::Relaxed) != 0).count();
                 assert_eq!(there, count as usize);
             }
         }
@@ -1041,14 +1065,14 @@ mod tests {
     fn a_full_bucket_is_passed_on_from() {
         let s = States::new(&[0], false, 1);
         let keys = s.room(1);
-        let hash = |n: u32| (keys.all.len() as u64 - 1) << 32 | u64::from(n % 3);
+        let hash = |n: u32| (keys.size() as u64 - 1) << 32 | u64::from(n % 3);
         for new in [true, false] {
             for n in 0..small(PLACES) * 3 {
                 assert_eq!(s.add_hashed(&keys, ([n, 0, 0, 0], hash(n)), NONE, None, None), (n, new));
             }
         }
-        let first = |at: usize| keys.all[at].numbers.each_ref().map(|n| n.load(Ordering::Relaxed));
-        assert_eq!((first(keys.all.len() - 1)[0], first(0)[0]), (1, small(PLACES) + 1));
+        let first = |at: usize| keys.at(at).numbers.each_ref().map(|n| n.load(Ordering::Relaxed));
+        assert_eq!((first(keys.size() - 1)[0], first(0)[0]), (1, small(PLACES) + 1));
     }
 
     /// Threads that add the same states at once, while the table grows under them, agree on the numbers,

@@ -150,6 +150,28 @@ fn parse_of_a_missing_file_is_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(3));
 }
 
+/// The spec is named when it is the one that is missing, not the config that would be beside it.
+#[test]
+fn a_missing_spec_or_config_is_named_with_what_to_do() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("missing-files");
+    std::fs::create_dir_all(dir.join("Folder.tla")).expect("make the test directory");
+    std::fs::write(dir.join("Alone.tla"), "---- MODULE Alone ----\nVARIABLE x\n====\n").expect("write a file");
+    for (args, says) in [
+        (&["check", "Nope.tla"][..], "Nope.tla: there is no such file\n"),
+        (&["trace", "Nope.tla", "run.jsonl"], "Nope.tla: there is no such file\n"),
+        (&["check", "Alone.tla", "--config", "other.cfg"], "other.cfg: there is no such file\n"),
+        (
+            &["check", "Alone.tla"],
+            "Alone.cfg: there is no such file. A config says what to check, with the spec's own names: `SPECIFICATION Spec`, or",
+        ),
+        (&["check", "Folder.tla"], "Folder.tla: this is a folder, not a spec\n"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).current_dir(&dir).output().expect("run tlala");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(3) && err.starts_with(says), "{args:?}: {err}");
+    }
+}
+
 /// Past the parser's 4,000 levels, nesting is a syntax error at the token that passes them, and
 /// nothing is printed as parsed (#36).
 #[test]
@@ -545,6 +567,10 @@ fn the_command_line_that_is_suggested_is_right() {
         ("check -dump dot,colorize states.dot Up.tla", 11),
         ("check -simulate num=5 -depth 9 -seed 3 -workers auto Up.tla", 11),
         ("check --simulate 5 -workers auto -deadlock Up.tla", 0),
+        ("check -simulate num=5 -seed -4 Up.tla", 11),
+        // TLC adds what these files end with.
+        ("check -deadlock Up", 0),
+        ("check -config Up -deadlock Up", 0),
     ] {
         let args: Vec<&str> = args.split(' ').collect();
         let (exit, said) = newcomer("right-wrong", UP, Some(&config), &args);
@@ -669,6 +695,20 @@ fn an_algorithm_beside_a_spec_by_hand_is_not_to_be_translated() {
     assert!(exit == Some(0) && said.contains("Up.tla:3: warning: the PlusCal algorithm isn't translated"), "{said}");
     assert!(said.contains("only what is written outside it is checked") && !said.contains("tlala translate"), "{said}");
 
+    // A name of its own may be bound after the translation, in which it is declared, and then it wouldn't be read.
+    for (after, advised) in
+        [("F(x) == x", false), ("F == \\E x \\in {1} : TRUE", false), ("F == LET x == 1 IN x", false), ("F(y) == y", true)]
+    {
+        let spec = format!("{algorithm}{after}\n====\n");
+        let (_, said) = newcomer("bound", &spec, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+        assert_eq!(said.contains("`tlala translate Up.tla` first"), advised, "{after}: {said}");
+        let (_, said) = newcomer("bound", &spec, None, &["translate", "Up.tla"]);
+        assert!(said.contains("translated"), "{after}: {said}");
+    }
+    let spec = algorithm.replace("(* --alg", "F(x) == x\n(* --alg") + "====\n";
+    let (_, said) = newcomer("bound", &spec, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
+    assert!(said.contains("`tlala translate Up.tla` first"), "{said}");
+
     // Where it is given, it is done here, and what was missing is there.
     for lines in ["", "\\* BEGIN TRANSLATION\n\\* END TRANSLATION\n"] {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-translated");
@@ -684,5 +724,51 @@ fn an_algorithm_beside_a_spec_by_hand_is_not_to_be_translated() {
         assert_eq!(run("translate").0, Some(0));
         assert_eq!(run("check"), (Some(0), String::new()));
         std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    }
+}
+
+/// No thread is no way to check, as in TLC (#290).
+#[test]
+fn zero_workers_are_a_wrong_command_line() {
+    for args in [&["check", "Any.tla"][..], &["check", "Any.tla", "--simulate", "1"], &["check-all", "any.tsv"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(args).args(["--workers", "0"]).output().expect("run tlala");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("invalid value '0'") && err.contains("without `--workers` there is one for each core"), "{args:?}: {err}");
+    }
+}
+
+/// What isn't ASCII, as from a document that it is pasted from, is an error as any other (#299).
+#[test]
+fn symbols_that_are_not_ascii_are_errors_and_no_panic() {
+    for c in ['–', '”', '≤'] {
+        for (config, line) in [
+            (format!("SPECIFICATION Spec\n{GIVEN}{c}\n"), 3),
+            (format!("SPECIFICATION Spec {c}\n{GIVEN}"), 1),
+            (format!("SPECIFICATION Spec\nCONSTANT Max = 3 {c} three\n"), 2),
+            (format!("SPECIFICATION Spec\nCONSTANT Max {c} 3\n"), 2),
+            (format!("{c}SPECIFICATION Spec\n"), 1),
+        ] {
+            let (exit, said) = newcomer("symbol", UP, Some(&config), &["check", "Up.tla"]);
+            assert_eq!((exit, said), (Some(1), format!("Up.cfg:{line}: unexpected `{c}`\n")), "{config}");
+        }
+        let (one, glued) = (c.to_string(), format!("{c}deadlock"));
+        let (setting, file) = (format!("-config={c}"), format!("{c}.cfg"));
+        for args in [
+            vec!["check", &one, "Up.tla"],
+            vec!["check", &glued, "Up.tla"],
+            vec!["check", "-deadlock", &glued, "Up.tla"],
+            vec!["check", "-deadlock", &one],
+            vec!["check", "-config", &one, "Up.tla"],
+            vec!["check", &setting, "Up.tla"],
+            vec!["check", "Up.tla", &file],
+            vec!["check", "-workers", &one, "Up.tla"],
+            vec!["check", "-dump", &one, &one, "Up.tla"],
+            vec!["check", "Up.tla", "--workers", &one],
+            vec![&one],
+        ] {
+            let (exit, said) = newcomer("symbol", UP, None, &args);
+            assert!(exit == Some(2) && said.contains("error: "), "{args:?}: {exit:?} {said}");
+        }
     }
 }

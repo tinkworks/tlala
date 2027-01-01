@@ -101,7 +101,7 @@ enum Cmd {
         #[arg(long)]
         config: Option<PathBuf>,
         /// How many threads to use; without it, one for each core, or one with `--simulate`.
-        #[arg(long)]
+        #[arg(long, value_parser = threads)]
         workers: Option<usize>,
         /// Look at so many random behaviors for each worker, and not at every state: for a spec with too many. What is
         /// wrong may not be found.
@@ -133,7 +133,7 @@ enum Cmd {
         /// The list: on each line a spec, a config and its result, with a tab between them. The files are found from the list's folder.
         list: PathBuf,
         /// How many threads to use, as for `check`.
-        #[arg(long)]
+        #[arg(long, value_parser = threads)]
         workers: Option<usize>,
         /// Don't mind a state without a next one, as for `check`, in all of them.
         #[arg(long)]
@@ -368,6 +368,15 @@ fn main() -> ExitCode {
     })
 }
 
+/// What `--workers` is given. TLC refuses 0 too.
+fn threads(given: &str) -> Result<usize, String> {
+    match given.parse() {
+        Ok(0) => Err("at least one is needed; without `--workers` there is one for each core, or one with `--simulate`".to_owned()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Writes a module's translation into it; returns the exit code.
 fn translate_one(spec: &Path) -> u8 {
     let shown = spec.display();
@@ -541,8 +550,30 @@ impl Loaded {
             eprintln!("{}: `--library` takes a folder", dir.display());
             return Err(UNREADABLE);
         }
+        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        // Before the config, whose name comes from the spec's: a misspelled spec has none either.
+        let wrong = match std::fs::metadata(spec) {
+            Ok(found) => found.is_dir().then(|| "this is a folder, not a spec".to_owned()),
+            Err(e) if missing(&e) => Some("there is no such file".to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(wrong) = wrong {
+            eprintln!("{}: {wrong}", spec.display());
+            return Err(UNREADABLE);
+        }
         let text = std::fs::read_to_string(config_file).map_err(|e| {
-            eprintln!("{}: {e}", config_file.display());
+            if !missing(&e) {
+                eprintln!("{}: {e}", config_file.display());
+            } else if config_file == spec.with_extension("cfg") {
+                eprintln!(
+                    "{}: there is no such file. A config says what to check, with the spec's own names: `SPECIFICATION Spec`, or \
+                     `INIT Init` and `NEXT Next`, and for example `INVARIANT TypeOK`. `tlala check` takes one with another name as \
+                     `--config FILE`",
+                    config_file.display()
+                );
+            } else {
+                eprintln!("{}: there is no such file", config_file.display());
+            }
             UNREADABLE
         })?;
         let mut config = config::parse(&text).map_err(|e| {

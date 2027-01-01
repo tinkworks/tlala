@@ -144,10 +144,10 @@ fn instead_of(before: &[(Tok, usize)], line: usize, rest: &str) -> String {
     let key = before.iter().rev().find_map(|(t, _)| if let Tok::Word(w) = t { KEYS.iter().find(|k| *k == w) } else { None });
     let constants = matches!(key, Some(&("CONSTANT" | "CONSTANTS")));
     let last = before.last().filter(|t| t.1 == line).map(|t| &t.0);
-    let after = rest[1..].lines().next().unwrap_or_default().trim();
+    let ends = || rest.lines().next().is_some_and(|l| l.trim_end() == ";");
     match last {
         None if rest.starts_with('#') || rest.starts_with("//") => ": a comment starts with `\\*`".to_owned(),
-        Some(_) if rest.starts_with(';') && after.is_empty() => ": nothing ends a line of a config: leave it out".to_owned(),
+        Some(_) if ends() => ": nothing ends a line of a config: leave it out".to_owned(),
         Some(Tok::Word(w)) if rest.starts_with(':') && KEYS.contains(&w.as_str()) => {
             format!(": there is only a space after `{w}`: leave it out")
         }
@@ -433,6 +433,78 @@ mod tests {
         ] {
             let Err(e) = parse(src) else { panic!("{src:?} is read") };
             assert!(e.line == line && e.msg.contains(msg), "{src:?}: {e:?}");
+        }
+    }
+
+    mod props {
+        use super::super::*;
+        use tear_pbt::prelude::*;
+
+        /// Any text is a config or has an error on one of its lines, wherever a character of more than a byte is in it (#299).
+        #[test]
+        fn any_text_has_an_answer() {
+            let pieces = [
+                " ",
+                "\n",
+                "\r\n",
+                "\\*",
+                "(*",
+                "*)",
+                "\"",
+                "<-",
+                "=",
+                "{",
+                "}",
+                ",",
+                ":",
+                ";",
+                "#",
+                "//",
+                "-",
+                "+",
+                "..",
+                "<",
+                "/\\",
+                "[",
+                "]",
+                "1",
+                "99999999999",
+                "x",
+                "_",
+                "é",
+                "–",
+                "“",
+                "”",
+                "≤",
+                "∈",
+                "\u{a0}",
+                "\u{2028}",
+                "\u{feff}",
+                "\u{301}",
+                "٣",
+                "\u{1f980}",
+                "INVARAINT",
+            ];
+            let piece = gens::constant_from(pieces.into_iter().chain(KEYS.iter().copied()).collect::<Vec<&str>>());
+            property(gens::vec(piece, 0..=30), |cx, pieces: Vec<&str>| {
+                let text = pieces.concat();
+                let read = parse(&text);
+                cx.collect(match &read {
+                    Err(e) if e.msg.starts_with("unexpected `") && !e.msg.is_ascii() => "a symbol that isn't ASCII",
+                    Err(_) => "another error",
+                    Ok(_) => "a config",
+                });
+                if let Err(e) = read {
+                    prop_assert!((1..=text.matches('\n').count() + 1).contains(&e.line), "{e:?}");
+                }
+            })
+            .cover("a symbol that isn't ASCII", 10.0)
+            .cover("another error", 10.0)
+            .cover("a config", 1.0)
+            .runs(2_000)
+            .seed(299)
+            .failure_dir("none")
+            .check();
         }
     }
 }
