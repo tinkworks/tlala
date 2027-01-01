@@ -377,7 +377,9 @@ impl States {
         let table = if new * 8 > table * TAKEN * 7 { table * 2 } else { table } * size_of::<Bucket>() as u64;
         // A number of a row takes 13 to 26 bytes in the index.
         let rows = self.rows.bytes() + u64::from(self.rows.len()) * 20;
-        table + rows + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
+        // To go to disk the states are sorted, in a list that is made then.
+        let sorted = new * size_of::<u64>() as u64;
+        table + rows + sorted + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
     }
 
     /// Whether so many states or rows are numbered that the search must stop.
