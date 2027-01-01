@@ -140,14 +140,14 @@ impl Log {
         let write = || {
             let mut file = File::create(&new)?;
             file.write_all(&to.0)?;
-            file.sync_all()
+            disk::sync(&file, File::sync_all)
         };
         at(&new, write())?;
         let name = folder.join(CHECKPOINT);
         at(&name, std::fs::rename(&new, &name))?;
         // The new name is on disk once the folder is.
         #[cfg(unix)]
-        at(folder, File::open(folder).and_then(|f| f.sync_all()))?;
+        at(folder, File::open(folder).and_then(|f| disk::sync(&f, File::sync_all)))?;
         Ok(())
     }
 
@@ -217,7 +217,7 @@ fn append(mut file: &File, new: impl Iterator<Item = Bytes>) -> std::io::Result<
     }
     to.flush()?;
     drop(to);
-    file.sync_data()?;
+    disk::sync(file, File::sync_data)?;
     file.stream_position()
 }
 
