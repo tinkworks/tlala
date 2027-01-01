@@ -13,7 +13,7 @@ use crate::ast::{
     StepBody, Stmt, Tree, Unit, Use,
 };
 use crate::lexer::{Span, Tok};
-use crate::modules::{Source, standard};
+use crate::modules::{Source, find, standard};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -296,11 +296,8 @@ impl<'t> Checker<'t> {
             return Ok(lists.iter().copied().flatten().map(|&(n, _)| n).chain(any).map(|n| (n, Kind::Other)).collect());
         }
         let sources: &'t [Source] = self.sources;
-        let own = &sources[source].tree;
-        let nested = own.module_ids().find(|&m| m != own.main_module() && own.text(own[m].name) == name);
-        let file = || self.by_name.get(name).map(|&i| (i, sources[i].tree.main_module()));
         let user = source;
-        let Some((source, module)) = nested.map(|m| (source, m)).or_else(file) else { return Ok(Vec::new()) };
+        let Some((source, module)) = find(sources, self.by_name, source, name, at) else { return Ok(Vec::new()) };
         let key = (source, module.number().get());
         if let Some(known) = self.given.get(&key) {
             return Ok(known.clone());

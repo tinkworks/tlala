@@ -1,5 +1,5 @@
-//! Where a module that is written inside another can be used. Everything else finds one by its name alone, as a file has no
-//! two of one name: [`check`] refuses each use of one where SANY doesn't see it, so what they find is what SANY finds.
+//! Where a module that is written inside another can be used in its file. Everything else finds one there by its name alone, as
+//! a file has no two of one name (one that comes from an extended file is found before, as that is loaded): [`check`] refuses each use of one where SANY doesn't see it, so what they find is what SANY finds.
 //!
 //! SANY looks twice, and both must find it: when it decides which files to read, and when it goes through the modules. A file
 //! with the name of a nested module is no way out: it reads that, and then refuses the nested one as defined twice.
@@ -14,8 +14,6 @@ pub(crate) struct Hidden {
     pub(crate) source: usize,
     pub(crate) at: u32,
     pub(crate) msg: String,
-    /// SANY may find one of that name in an extended file, where tlala doesn't look.
-    pub(crate) elsewhere: bool,
 }
 
 type Set = HashSet<ModuleId>;
@@ -32,13 +30,14 @@ struct Seen {
 struct Scopes<'t> {
     t: &'t Tree,
     source: usize,
+    sources: &'t [Source],
     nested: HashMap<&'t str, ModuleId>,
     /// The modules directly in each of those gone through so far, and all that one gives to those that extend it.
     inner: HashMap<ModuleId, Vec<ModuleId>>,
     given: HashMap<ModuleId, Rc<Set>>,
 }
 
-pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Result<(), Hidden> {
+pub(crate) fn check(sources: &[Source]) -> Result<(), Hidden> {
     for (source, s) in sources.iter().enumerate() {
         let t = &s.tree;
         let main = t.main_module();
@@ -46,34 +45,17 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Res
         if nested.is_empty() {
             continue;
         }
-        let mut all = Scopes { t, source, nested, inner: HashMap::new(), given: HashMap::new() };
-        all.module(main, Seen::default()).map_err(|mut hidden| {
-            hidden.elsewhere = in_extended(sources, by_name, source, all.name_at(hidden.at));
-            hidden
-        })?;
+        let mut all = Scopes { t, source, sources, nested, inner: HashMap::new(), given: HashMap::new() };
+        all.module(main, Seen::default())?;
     }
     Ok(())
 }
 
-/// Whether a file that the one of `source` extends, in any of its modules, has a module `name` directly in it.
-fn in_extended(sources: &[Source], by_name: &HashMap<String, usize>, source: usize, name: &str) -> bool {
-    let (mut seen, mut todo) = (HashSet::from([source]), vec![source]);
-    while let Some(at) = todo.pop() {
-        let t = &sources[at].tree;
-        if at != source && t.module().units.iter().any(|u| matches!(u, Unit::Module(m) if t.text(t[*m].name) == name)) {
-            return true;
-        }
-        let extended = t.modules().iter().flat_map(|m| &m.extends).filter_map(|&e| by_name.get(t.text(e)));
-        todo.extend(extended.copied().filter(|&i| seen.insert(i)));
-    }
-    false
-}
-
-impl<'t> Scopes<'t> {
-    /// The name of the module that is used at `at`.
-    fn name_at(&self, at: u32) -> &'t str {
-        let uses = self.t.modules().iter().flat_map(|m| &m.extends).chain(self.t.instances().iter().map(|i| &i.module));
-        uses.copied().find(|u| u.from == at).map_or("", |u| self.t.text(u))
+impl Scopes<'_> {
+    /// The module of this file that is used at `at`, unless that is one of another file with its name.
+    fn own(&self, at: Span) -> Option<&ModuleId> {
+        let other = self.sources[self.source].inherited(at.from).is_some_and(|(source, _)| source != self.source);
+        self.nested.get(self.t.text(at)).filter(|_| !other)
     }
 
     fn module(&mut self, id: ModuleId, mut seen: Seen) -> Result<(), Hidden> {
@@ -82,7 +64,7 @@ impl<'t> Scopes<'t> {
         self.read_extended(m, &mut seen.reading, &mut HashMap::new());
         let mut given = Set::new();
         for &e in &m.extends {
-            let Some(&extended) = self.nested.get(t.text(e)) else { continue };
+            let Some(&extended) = self.own(e) else { continue };
             if !(seen.reading.contains(&extended) && seen.going.contains(&extended)) {
                 return Err(self.hidden(e, extended, false));
             }
@@ -96,7 +78,7 @@ impl<'t> Scopes<'t> {
         // The instances, wherever they are in the units, but for those of the modules inside this one.
         let within = |at: u32| m.name.from < at && at < m.end;
         let mut uses: Vec<Span> = t.instances().iter().map(|i| i.module).filter(|s| within(s.from)).collect();
-        uses.retain(|s| self.nested.contains_key(t.text(*s)));
+        uses.retain(|&s| self.own(s).is_some());
         uses.sort_unstable_by_key(|s| s.from);
         let mut uses = uses.into_iter().peekable();
 
@@ -123,7 +105,7 @@ impl<'t> Scopes<'t> {
 
     /// Whether the module that an instance in `m` names can be seen there, `own` being those in `m` before it.
     fn instance(&self, m: &Module, at: Span, start: &Seen, own: &[ModuleId]) -> Result<(), Hidden> {
-        let Some(&used) = self.nested.get(self.t.text(at)) else { return Ok(()) };
+        let Some(&used) = self.own(at) else { return Ok(()) };
         let here = own.contains(&used);
         let read = start.reading.contains(&used) || self.is_own(m, used);
         if read && (here || start.going.contains(&used)) { Ok(()) } else { Err(self.hidden(at, used, here)) }
@@ -147,7 +129,7 @@ impl<'t> Scopes<'t> {
                 },
                 _ => continue,
             };
-            if self.nested.get(t.text(t[instance].module)) == Some(&used) {
+            if self.own(t[instance].module) == Some(&used) {
                 return inside;
             }
         }
@@ -158,7 +140,7 @@ impl<'t> Scopes<'t> {
     /// one extends only if that has a module in it. `done` has those that added nothing, by how much was seen then.
     fn read_extended(&self, m: &Module, seen: &mut Set, done: &mut HashMap<ModuleId, usize>) {
         for &e in &m.extends {
-            let extended = self.nested.get(self.t.text(e)).filter(|x| seen.contains(x));
+            let extended = self.own(e).filter(|x| seen.contains(x));
             let Some((&extended, inner)) = extended.and_then(|x| self.inner.get_key_value(x)) else { continue };
             for &i in inner {
                 seen.insert(i);
@@ -187,6 +169,6 @@ impl<'t> Scopes<'t> {
                 "the module `{name}` of line {line} can't be seen here: it is neither before this, in a module around it, nor in one that is extended before this"
             )
         };
-        Hidden { source: self.source, at: at.from, msg, elsewhere: false }
+        Hidden { source: self.source, at: at.from, msg }
     }
 }

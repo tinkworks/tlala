@@ -11,8 +11,8 @@ use crate::ast::{
 };
 use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
-use crate::lexer::{Tok, small};
-use crate::modules::{Builtin, Source, coded, in_code, in_order, names_changers, standard};
+use crate::lexer::{Span, Tok, small};
+use crate::modules::{Builtin, Source, coded, find, in_code, in_order, inside, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
@@ -425,8 +425,8 @@ struct Compiler<'t> {
     root: HashSet<(usize, u32)>,
     /// The contexts of tlala's own modules ([`Source::own`]).
     ours: HashSet<usize>,
-    /// The files whose module an `INSTANCE` names.
-    instanced: HashSet<usize>,
+    /// The modules that an `INSTANCE` names, by tree and number.
+    instanced: HashSet<(usize, u32)>,
     /// [`Instanced::moved`] of an instance and those around it, by its context.
     moved: HashMap<usize, HashSet<&'t str>>,
     /// The definitions, by tree and number, that TLC gives the value they have in the spec's module where another
@@ -673,8 +673,8 @@ impl<'t> Compiler<'t> {
         self.extended(0, main.main_module());
         for tree in 0..self.sources.len() {
             let t = self.tree(tree);
-            let all: Vec<_> = t.instances().iter().filter_map(|i| self.module(t.text(i.module), tree)).collect();
-            self.instanced.extend(all.into_iter().map(|m| m.0));
+            let all: Vec<_> = t.instances().iter().filter_map(|i| self.module(i.module, tree)).collect();
+            self.instanced.extend(all.into_iter().map(|(of, m)| (of, m.number().get())));
         }
         self.replace()?;
         let root = self.module_ctx(0, main.main_module())?;
@@ -954,14 +954,9 @@ impl<'t> Compiler<'t> {
         Ok(ctx)
     }
 
-    /// Finds module `name` as module `tree` sees it: a nested one, or a file's.
-    fn module(&self, name: &str, tree: usize) -> Option<(usize, ModuleId)> {
-        let own = self.tree(tree);
-        if let Some(m) = own.module_ids().find(|&m| own.text(own[m].name) == name) {
-            return Some((tree, m));
-        }
-        let &other = self.by_name.get(name)?;
-        Some((other, self.tree(other).main_module()))
+    /// Finds the module that `tree` names at `name`: a nested one, or a file's.
+    fn module(&self, name: Span, tree: usize) -> Option<(usize, ModuleId)> {
+        find(self.sources, self.by_name, tree, self.tree(tree).text(name), name.from)
     }
 
     /// The definitions that module `module` of `tree` sees, and which of them are the same, as SANY has it: a
@@ -978,7 +973,7 @@ impl<'t> Compiler<'t> {
         let free = !self.declares(tree, module, &mut HashSet::new());
         let mut all: HashMap<&'t str, Known<'t>> = HashMap::new();
         for &extended in &m.extends {
-            for (&name, k) in self.known_in(t.text(extended), tree).0.iter().filter(|(_, k)| !k.local) {
+            for (&name, k) in self.known_in(extended, tree).0.iter().filter(|(_, k)| !k.local) {
                 all.entry(name).or_insert_with(|| k.clone());
             }
         }
@@ -989,7 +984,7 @@ impl<'t> Compiler<'t> {
                     all.entry(t.name(t[*d].name)).or_insert_with(|| Known { id, says: vec![id], local: t[*d].local, free });
                 }
                 Unit::Instance { instance, local } => {
-                    let (of, of_free) = self.known_in(t.text(t[*instance].module), tree);
+                    let (of, of_free) = self.known_in(t[*instance].module, tree);
                     for (&name, k) in of.iter().filter(|(_, k)| !k.local) {
                         let id = Which::Copy(at.0, at.1, name);
                         all.entry(name).or_insert_with(|| match (of_free || k.free, *local) {
@@ -1008,14 +1003,19 @@ impl<'t> Compiler<'t> {
         all
     }
 
-    /// [`Compiler::known`] of the module `name`, as `tree` sees it, and whether it has no constant or variable.
-    fn known_in(&mut self, name: &str, tree: usize) -> (Rc<HashMap<&'t str, Known<'t>>>, bool) {
-        if let Some(lists) = standard(name) {
-            let all = lists.iter().copied().flatten().map(|&(op, _)| {
-                let id = Which::Standard(op);
-                (op, Known { id, says: vec![id], local: false, free: true })
-            });
-            return (Rc::new(all.collect()), true);
+    /// [`Compiler::known`] of a standard module.
+    fn known_standard(name: &str) -> Option<Rc<HashMap<&'t str, Known<'t>>>> {
+        let all = standard(name)?.iter().copied().flatten().map(|&(op, _)| {
+            let id = Which::Standard(op);
+            (op, Known { id, says: vec![id], local: false, free: true })
+        });
+        Some(Rc::new(all.collect()))
+    }
+
+    /// [`Compiler::known`] of the module that `tree` names at `name`, and whether it has no constant or variable.
+    fn known_in(&mut self, name: Span, tree: usize) -> (Rc<HashMap<&'t str, Known<'t>>>, bool) {
+        if let Some(known) = Self::known_standard(self.tree(tree).text(name)) {
+            return (known, true);
         }
         let Some((tree, module)) = self.module(name, tree) else { return (Rc::default(), true) };
         (self.known(tree, module), !self.declares(tree, module, &mut HashSet::new()))
@@ -1029,7 +1029,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let m = &t[module];
         m.units.iter().any(|u| matches!(u, Unit::Constants(_) | Unit::Variables(_)))
-            || m.extends.iter().any(|&e| self.module(t.text(e), tree).is_some_and(|(tree, m)| self.declares(tree, m, seen)))
+            || m.extends.iter().any(|&e| self.module(e, tree).is_some_and(|(tree, m)| self.declares(tree, m, seen)))
     }
 
     /// What the config has in place of the constants, which TLC works out before the first state.
@@ -1139,7 +1139,7 @@ impl<'t> Compiler<'t> {
     fn extended(&mut self, tree: usize, module: ModuleId) {
         if self.root.insert((tree, module.number().get())) {
             let t = self.tree(tree);
-            let all: Vec<_> = t[module].extends.iter().filter_map(|&e| self.module(t.text(e), tree)).collect();
+            let all: Vec<_> = t[module].extends.iter().filter_map(|&e| self.module(e, tree)).collect();
             for (tree, m) in all {
                 self.extended(tree, m);
             }
@@ -1217,14 +1217,19 @@ impl<'t> Compiler<'t> {
     /// of a module that the spec extends once, with the spec's own.
     fn note_moved(&mut self, ctx: usize, w: &Instanced<'t>) {
         let mut moved = w.moved.take();
+        if let Some(around) = self.moved.get(&self.instance_of(w.scope.ctx)) {
+            moved.extend(around);
+        }
         if !moved.is_empty() {
             let ctxs: Vec<usize> = w.made.borrow().values().copied().chain([ctx]).collect();
             let mut stale = HashSet::new();
             for named in ctxs.iter().flat_map(|&c| self.ctxs[c].values()) {
                 let Bind::Def(g) = &named.own else { continue };
                 let t = self.tree(g.tree);
+                // An `INSTANCE` of a module says nothing of one that is around it or beside it in the file.
+                let within = inside(t, t[g.def].at);
                 if !t[g.def].params.is_empty()
-                    || self.instanced.contains(&g.tree)
+                    || within.is_some_and(|m| self.instanced.contains(&(g.tree, m.number().get())))
                     || !self.root.contains(&(g.tree, t.main_module().number().get()))
                 {
                     continue;
@@ -1240,9 +1245,6 @@ impl<'t> Compiler<'t> {
                 }
             }
             self.stale.insert(ctx, stale);
-        }
-        if let Some(around) = self.moved.get(&self.instance_of(w.scope.ctx)) {
-            moved.extend(around);
         }
         if !moved.is_empty() {
             self.moved.insert(ctx, moved);
@@ -1280,9 +1282,12 @@ impl<'t> Compiler<'t> {
         let known = match module {
             None => self.known(0, self.tree(0).main_module()),
             Some(m) if standard(m).is_some() && !crate::modules::uses(self.sources, m) => return None,
-            // One that is nested is no module to a config.
-            Some(m) if self.module(m, 0).is_some_and(|(tree, m)| m != self.tree(tree).main_module()) => return None,
-            Some(m) => self.known_in(m, 0).0,
+            Some(m) => match (Self::known_standard(m), self.by_name.get(m)) {
+                (Some(known), _) => known,
+                // One that is nested is no module to a config.
+                (None, Some(&tree)) => self.known(tree, self.tree(tree).main_module()),
+                (None, None) => return None,
+            },
         };
         known.get(name).map(|k| (k.id, k.says[0]))
     }
@@ -1409,13 +1414,13 @@ impl<'t> Compiler<'t> {
         let Body::Instance(i) = of.body else { return HashSet::new() };
         let t = self.tree(of.scope.tree);
         let mut all = HashMap::new();
-        self.module_names(t.text(t[i].module), of.scope.tree, &mut all);
+        self.module_names(t[i].module, of.scope.tree, &mut all);
         all.into_iter().filter(|&(_, given)| given).map(|(n, _)| n).collect()
     }
 
-    /// Adds the names that the module `name` has, as `tree` sees it, and whether others have them of it.
-    fn module_names(&self, name: &str, tree: usize, all: &mut HashMap<&'t str, bool>) {
-        if let Some(lists) = standard(name) {
+    /// Adds the names that the module has that `tree` names at `name`, and whether others have them of it.
+    fn module_names(&self, name: Span, tree: usize, all: &mut HashMap<&'t str, bool>) {
+        if let Some(lists) = standard(self.tree(tree).text(name)) {
             lists.iter().copied().flatten().for_each(|&(op, _)| _ = all.entry(op).or_insert(true));
             return;
         }
@@ -1423,7 +1428,7 @@ impl<'t> Compiler<'t> {
         let t = self.tree(tree);
         let mut own = HashMap::new();
         for &e in &t[module].extends {
-            self.module_names(t.text(e), tree, &mut own);
+            self.module_names(e, tree, &mut own);
         }
         for unit in &t[module].units {
             match unit {
@@ -1434,7 +1439,7 @@ impl<'t> Compiler<'t> {
                 Unit::Theorem(th) => _ = th.name.map(|n| own.entry(t.text(n)).or_insert(true)),
                 Unit::Instance { instance, local } => {
                     let mut of = HashMap::new();
-                    self.module_names(t.text(t[*instance].module), tree, &mut of);
+                    self.module_names(t[*instance].module, tree, &mut of);
                     of.into_iter().filter(|n| n.1).for_each(|(n, _)| _ = own.entry(n).or_insert(!local));
                 }
                 _ => {}
@@ -1534,7 +1539,7 @@ impl<'t> Compiler<'t> {
         }
         for &extended in &m.extends {
             self.at = (crate::lexer::small(tree), extended.from);
-            self.extend(ctx, tree, t.text(extended), with)?;
+            self.extend(ctx, tree, extended, with)?;
         }
         for unit in &m.units {
             match unit {
@@ -1633,14 +1638,17 @@ impl<'t> Compiler<'t> {
         // In an instance it is the context that the one with the instance has for that module.
         let at = (tree, around.number().get());
         let seen = with.and_then(|w| self.sees.get(&w.scope.ctx)?.iter().find(|s| s.module == at));
-        let outer = match seen {
-            Some(seen) => seen.ctx,
-            None => self.module_ctx(tree, around)?,
+        // The instanced module may extend that one and this one: then it is the context that the instance has of it.
+        let part = with.and_then(|w| w.made.borrow().get(&at).copied());
+        let outer = match (part, seen) {
+            (Some(part), _) => part,
+            (None, Some(seen)) => seen.ctx,
+            (None, None) => self.module_ctx(tree, around)?,
         };
         self.see_also(ctx, outer, true);
         // What the one with the instance has of that module's own is that one's here: it may extend the module that
         // declares a name, or one that reads it, and have other values for them.
-        let holder = with.map(|w| &self.ctxs[w.scope.ctx]);
+        let holder = with.filter(|_| part.is_none()).map(|w| &self.ctxs[w.scope.ctx]);
         let before = self.before.get(&(tree, module.number().get()));
         let around = self.ctxs[outer].iter().map(|(&n, b)| {
             let b = holder.and_then(|h| h.get(n)).filter(|had| had.is_same(b)).unwrap_or(b);
@@ -1684,11 +1692,12 @@ impl<'t> Compiler<'t> {
 
     /// Gives `ctx` the names of a module that its own extends. In an instance that module has a context of its own too,
     /// one however often it is extended.
-    fn extend(&mut self, ctx: usize, tree: usize, name: &'t str, with: Option<&Instanced<'t>>) -> Out<()> {
+    fn extend(&mut self, ctx: usize, tree: usize, module: Span, with: Option<&Instanced<'t>>) -> Out<()> {
+        let name = self.tree(tree).text(module);
         let from = if let Some(from) = self.standard_ctx(name) {
             from
         } else {
-            let Some((other, module)) = self.module(name, tree) else { return fault(format!("no module `{name}`")) };
+            let Some((other, module)) = self.module(module, tree) else { return fault(format!("no module `{name}`")) };
             if let Some(w) = with { self.part_ctx(ctx, other, module, w)? } else { self.module_ctx(other, module)? }
         };
         self.see_also(ctx, from, false);
@@ -1771,8 +1780,9 @@ impl<'t> Compiler<'t> {
             taken: RefCell::default(),
             moved: RefCell::default(),
         };
-        let Some((tree, module)) = self.module(name, scope.tree) else { return fault(format!("no module `{name}`")) };
-        if module != self.tree(tree).main_module() && !self.outside.contains(&(scope.tree, i.number().get())) {
+        let Some((tree, module)) = self.module(instance.module, scope.tree) else { return fault(format!("no module `{name}`")) };
+        let within = tree == scope.tree && module != self.tree(tree).main_module();
+        if within && !self.outside.contains(&(scope.tree, i.number().get())) {
             return fault("an instance in a LET of a module within this one can't be checked yet");
         }
         self.in_instance.insert(ctx);
