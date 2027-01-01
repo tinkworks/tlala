@@ -238,6 +238,36 @@ fn many_initial_states_are_checked_with_little_memory() {
     }
 }
 
+/// With little memory `Init` is worked out twice, which isn't to be seen: what it prints is printed once, and the states that
+/// are checked are those that were counted, also when it draws them.
+#[test]
+fn an_init_that_prints_or_draws_says_the_same_with_little_memory() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLES x, y\n\
+        Prints == x \\in 1..3 /\\ PrintT(<<\"found\", x>>) /\\ y = Print(\"again\", x)\n\
+        Upto(n) == x \\in 1..n /\\ y = 0\n\
+        Draws == Upto(RandomElement(1..1000))\n\
+        Keeps == LET n == RandomElement(1..1000) IN Upto(n)\n\
+        Both == x \\in 1..40 /\\ y = RandomElement(1..1000) /\\ PrintT(y)\n\
+        Next == UNCHANGED <<x, y>>\nSmall == y < 500 /\\ (x = 1 => PrintT(\"checked\"))\nAll == TRUE\n====\n";
+    let dir = Dir::new("twice", spec, "");
+    for (init, invariant, exit) in
+        [("Prints", "Small", 0), ("Draws", "All", 0), ("Keeps", "All", 0), ("Both", "All", 0), ("Both", "Small", 12)]
+    {
+        dir.write("T.cfg", &format!("INIT {init}\nNEXT Next\nINVARIANT {invariant}\n"));
+        let said = |more: &[&str]| {
+            let (code, text) = dir.check(more);
+            (code, text.lines().filter(|l| !l.starts_with("Finished in")).map(str::to_owned).collect::<Vec<_>>())
+        };
+        let whole = said(&[]);
+        assert_eq!(whole.0, Some(exit), "{init} {invariant}: {whole:?}");
+        if init == "Prints" {
+            let times = |what: &str| whole.1.iter().filter(|l| l.contains(what)).count();
+            assert_eq!((times("\"found\""), times("\"again\""), times("checked")), (3, 3, 1), "{whole:?}");
+        }
+        assert_eq!(said(&["--metadir", "states", "--memory", "0"]), whole, "{init} {invariant}");
+    }
+}
+
 /// What a checkpoint would leave out, or would get wrong, is refused by name. The states may go to disk all the same.
 #[test]
 fn a_spec_that_cannot_have_a_checkpoint_is_refused_by_name() {
