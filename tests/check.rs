@@ -2857,3 +2857,30 @@ fn another_constant_of_the_same_name_is_not_the_one_a_shared_definition_reads() 
     let main = spec("Z == INSTANCE B WITH k <- 7", "<<Z!P, x>>");
     run("own-constant-282", "CONSTANT k = 1", main, &[("A", &instanced), ("B", between)], "<<1, 2>>");
 }
+
+/// What TLC 1.7.4 prints for each of these: a variable that no instance on the way puts anything for is the spec's
+/// variable of that name, wherever it is declared (the second review of #277).
+#[test]
+fn a_variable_that_a_shared_definition_reads_is_the_specs_of_that_name() {
+    use nests::{module, run, spec};
+    let more = [
+        ("A", format!("VARIABLE v\n{}INSTANCE N", module("N", "P == v\nQ == <<v, P>>"))),
+        ("B", "VARIABLE d\nINSTANCE A WITH v <- d".to_owned()),
+        ("C", "VARIABLE d\nINSTANCE B WITH d <- d".to_owned()),
+    ];
+    let read = |test: &str, head: &str, units: &str, show: &str, want: &str| {
+        let text = spec(head, units, show).replace("Init == x = 2", "Init == x = 2 /\\ v = 57 /\\ d = 54");
+        let text = text.replace("UNCHANGED x", "UNCHANGED <<x, v, d>>");
+        run(test, "", text, &more, Ok(want));
+    };
+    read("variable-through-a-chain", "B", "VARIABLE v\nIZ == INSTANCE C WITH d <- v", "<<IZ!Q, x>>", "<<<<57, 57>>, 2>>");
+    let own = "VARIABLE v, d\n";
+    let units = format!("{own}IZ == INSTANCE C WITH d <- v");
+    read("variable-of-the-spec", "Naturals", &units, "<<IZ!Q, IZ!P, x>>", "<<<<57, 57>>, 57, 2>>");
+    let units = format!("{own}Z == INSTANCE B WITH d <- d");
+    read("variable-beside", "Naturals", &units, "<<Z!Q, x>>", "<<<<57, 57>>, 2>>");
+    let units = "VARIABLE d\nZ == INSTANCE B WITH d <- d\nVARIABLE v";
+    read("variable-declared-after", "Naturals", units, "<<Z!Q, x>>", "<<<<57, 57>>, 2>>");
+    let units = format!("{own}R0 == LET L == INSTANCE C WITH d <- d IN <<L!Q, L!P>>");
+    read("variable-in-let", "Naturals", &units, "<<R0, x>>", "<<<<<<57, 57>>, 57>>, 2>>");
+}

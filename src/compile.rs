@@ -3203,7 +3203,8 @@ impl<'t> Compiler<'t> {
     }
 
     /// What `ctx` has for the constant or variable `name` that is declared at `site`, or the nearest place around the
-    /// instance that it is of that has it, or the spec's module. Another of the same name is another one, as in TLC.
+    /// instance that it is of that has it, or the spec's module. Another of the same name is another one, as in TLC. Where
+    /// none has it, TLC reads a variable by its name: it is the spec's. It fails for a constant.
     fn around_it(&self, name: &str, site: (usize, u32), mut ctx: usize) -> Option<Bind<'t>> {
         let declared = |ctx: usize| self.ctxs[ctx].get(name).filter(|e| e.site == Some(site)).map(|e| e.bind.clone());
         loop {
@@ -3213,7 +3214,8 @@ impl<'t> Compiler<'t> {
             let Some((_, around)) = self.origins.get(&self.made_of(self.instance_of(ctx))) else { break };
             ctx = around.ctx;
         }
-        declared(self.modules[&(0, self.tree(0).main_module().number().get())])
+        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
+        declared(root).or_else(|| self.ctxs[root].get(name).map(|e| e.bind.clone()).filter(|b| matches!(b, Bind::Var(_))))
     }
 
     // Names.
