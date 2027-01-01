@@ -2337,3 +2337,81 @@ fn an_invariant_with_the_level_is_asked_after_a_step_that_changes_nothing() {
     assert!(said.contains("Few is violated"), "{said}");
     assert_eq!(trace(&said), 4, "{said}");
 }
+
+/// What TLC 1.7.4 prints for each of these, or a refusal where tlala can't have that (#259, #262).
+#[test]
+fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let spec = |head: &str, units: &str, show: &str| {
+        module("T", &format!("EXTENDS TLC, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT({show})"))
+    };
+    let nested = module;
+    let run = |test: &str, cfg: &str, t: String, more: &[(&str, String)], want: Result<&str, &str>| {
+        let cfg = format!("{cfg}\nINIT Init\nNEXT Next\nINVARIANT Show\n");
+        let more: Vec<_> = more.iter().map(|(name, units)| (*name, module(name, units))).collect();
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &t, &cfg, &more);
+        let said = text(&out);
+        match want {
+            Ok(value) => assert!(out.status.success() && said.lines().any(|l| l == value), "{test}: {said}"),
+            Err(why) => assert!(out.status.code() == Some(5) && said.contains(why), "{test}: {said}"),
+        }
+    };
+    let waits = "`P`, of a nested module, is read by what has arguments or reads a variable";
+
+    // An unnamed instance around the one that is read.
+    let a = format!("CONSTANT c\n{}I == INSTANCE N", nested("N", "P == c\nR(a) == <<a, P, c>>"));
+    let t = spec("A", "Z == INSTANCE D", "<<Z!I!R(4), x>>");
+    let more = [("A", a), ("D", "INSTANCE A WITH c <- 27".to_owned())];
+    run("unnamed-around", "CONSTANT c = 7", t, &more, Err(waits));
+
+    // The same two deep: TLC has `<<<<1, 1>>, 2>>`, with the spec's `c` in `Q` too (#264).
+    let a = format!("CONSTANT c\n{}INSTANCE N", nested("N", "P == c\nQ == <<c, P>>"));
+    let more = [("A", a), ("B", "CONSTANT d\nINSTANCE A WITH c <- d".to_owned())];
+    let t = spec("A", "CONSTANT d\nZ == INSTANCE B WITH d <- 29", "<<Z!Q, x>>");
+    run("unnamed-two-deep", "CONSTANT c = 1\nCONSTANT d = 4", t, &more, Err(waits));
+
+    // Through `I!`, a nested definition is the instance's copy: TLC has `<<2, 2>>`.
+    let a = format!("CONSTANT c\n{}I == INSTANCE N\nD == I!P", nested("N", "P == c"));
+    run("through-name", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- x", "<<Z!D, x>>"), &[("A", a)], Ok("<<2, 2>>"));
+
+    // A variable put for the constant that a nested definition reads.
+    let a = format!("CONSTANT c\n{}J == INSTANCE O", nested("O", "P == c\nQ == <<c, P>>"));
+    let more = [("A", a)];
+    run("variable-put", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- x", "Z!J!Q"), &more, Err(waits));
+    run("value-put", "CONSTANT c = 1", spec("A", "Z == INSTANCE A WITH c <- 5", "Z!J!Q"), &more, Ok("<<5, 5>>"));
+
+    // A nested definition that an unnamed instance gives its module.
+    let a = format!("CONSTANT c\n{}INSTANCE N\nD == P\nF(a) == P", nested("N", "P == c"));
+    let more = [("A", a)];
+    let units = format!("{}Z == INSTANCE M", nested("M", "I == INSTANCE A WITH c <- 29"));
+    run("shared-nested", "CONSTANT c = 1", spec("A", &units, "Z!I!D"), &more, Ok("1"));
+    let units = "Y == INSTANCE A WITH c <- 29";
+    let t = spec("A", units, "<<Y!P, Y!D, Y!F(0), x>>");
+    run("shared-direct", "CONSTANT c = 1", t, &more, Ok("<<29, 1, 1, 2>>"));
+
+    // Another `INSTANCE` of the module in a `LET`.
+    let a = format!("CONSTANT c\nD2 == c\n{}I == INSTANCE N", nested("N", "D14 == D2\nD19 == D14"));
+    let lets = "L == INSTANCE B WITH c <- 3 O == INSTANCE A WITH c <- 7";
+    let c = format!("D48 == LET {lets} IN <<L!I!D19, L!I!D14, L!D2, L!D19, L!D14>>");
+    let more = [("A", a), ("B", "EXTENDS A\nINSTANCE N".to_owned()), ("C", c)];
+    run("second-in-let", "CONSTANT c = 100", spec("B", "V == INSTANCE C", "V!D48"), &more, Ok("<<100, 3, 3, 100, 3>>"));
+
+    // An operator put for a constant reads its constants where it is used.
+    let b = "CONSTANT c\nCONSTANT H(_)\nD == H(2)\nW(a) == <<a, c>>";
+    let more = [("B", b.to_owned()), ("C", "EXTENDS B\nCONSTANT d\nI == INSTANCE B WITH c <- d, H <- H".to_owned())];
+    let units = format!("TOp(a) == <<>>\n{}V == INSTANCE N", nested("N", "G == LET L == INSTANCE C WITH c <- c, H <- W, d <- 3 IN L!I!D"));
+    run("operator-twice", "CONSTANT c = 7\nCONSTANT d = 1\nCONSTANT H <- TOp", spec("C", &units, "V!G"), &more, Ok("<<2, 3>>"));
+    let a = "CONSTANT c\nW(a) == c";
+    let b = "EXTENDS A\nCONSTANT H(_)\nU == LET L(p) == INSTANCE A IN L(1)!W(4)\nD == H(2)";
+    let more = [("A", a.to_owned()), ("B", b.to_owned())];
+    let units = format!("TOp(a) == 1\nZ == INSTANCE B WITH c <- 5, H <- W\n{}V == INSTANCE N", nested("N", "S == Z!D"));
+    let cfg = "CONSTANT c = 7\nCONSTANT H <- TOp";
+    run("operator-nested", cfg, spec("B", &units, "V!S"), &more, Ok("5"));
+    let units = "TOp(a) == 1\nM(a) == <<a, c>>\nZ == INSTANCE B WITH c <- 5, H <- M\nY(p) == INSTANCE B WITH c <- p, H <- W\n\
+        Q == INSTANCE B WITH c <- x, H <- LAMBDA a : c";
+    run("operator-plain", cfg, spec("B", units, "<<Z!D, Y(9)!D, Q!D, x>>"), &more, Ok("<<<<2, 5>>, 9, 2, 2>>"));
+    let units = "TOp(a) == 1\nZ == INSTANCE B WITH c <- 5";
+    let cfg = "CONSTANT c = 7\nCONSTANT H <- W";
+    run("operator-config", cfg, spec("B", units, "<<Z!D, D>>"), &more, Ok("<<5, 7>>"));
+}
