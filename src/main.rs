@@ -468,7 +468,7 @@ fn prove_all(files: &[PathBuf], allowed: &[String]) -> u8 {
 /// Checks one file of proofs and prints the answer; returns its exit code, and adds the axioms it rests on to `used`.
 fn prove_one(file: &Path, allowed: &[String], used: &mut std::collections::BTreeSet<String>) -> u8 {
     let shown = file.display();
-    match prove::prove(file, allowed) {
+    match prove::prove(file, allowed, &|doing| eprintln!("{shown}: {doing}")) {
         Ok(p) => {
             let axioms: Vec<&str> = p.axioms.iter().map(String::as_str).collect();
             let axioms = if axioms.is_empty() { "no axiom".to_owned() } else { axioms.join(", ") };

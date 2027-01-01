@@ -498,7 +498,8 @@ tlala prove proofs/Main.lean --allow-axiom Mine.assumed    # an axiom you mean t
 
 It runs Lean 4 at the version the project's `lean-toolchain` names: no JVM here either. If that version isn't installed, elan
 gets it. In a Lake project it has Lake build what the file imports first, which writes to `.lake/`. With Mathlib, run
-`lake exe cache get` before, or Lake builds that too.
+`lake exe cache get` before, or Lake builds that too. While Lake gets packages or builds, the error output says so, with a
+module it built every ten seconds or more, and names that command if what it builds comes with Mathlib.
 
 Lean's own exit code is 0 for a file whose proofs are unfinished or assumed. `tlala prove` exits 0 only if
 
