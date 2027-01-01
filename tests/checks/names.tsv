@@ -265,3 +265,31 @@ NamesNested, Naturals	Nat == V	ok
 Naturals, NamesNested	A == 1	refused
 NamesOther	J == INSTANCE NamesNested ;; K == INSTANCE Naturals ;; A == K!Nat	ok
 NamesOther	J == INSTANCE NamesNested ;; K == INSTANCE Naturals ;; A == K!V	refused
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesAround, NamesInside ;; ====	ok
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesInside, NamesAround ;; ====	refused
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond, NamesInside ;; ====	refused
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond ;; ====	ok
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond, NamesAround, NamesInside ;; ====	ok
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond, NamesInside, NamesAround ;; ====	refused
+Naturals	---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond ;; J == INSTANCE NamesInside ;; ====	ok
+Naturals	---- MODULE NamesInside ---- ;; ---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesInside ;; ==== ;; ====	refused
+Naturals	---- MODULE B ---- ;; ---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond, NamesInside ;; ==== ;; ====	refused
+Naturals	---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesInside ;; ====	refused
+Naturals, NamesBeyond, NamesInside	A == 1	refused
+Naturals, NamesAround, NamesInside	A == 1	ok
+Naturals, NamesBeyond	---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesInside ;; ====	ok
+Naturals	---- MODULE C ---- ;; EXTENDS NamesBeyond ;; ==== ;; ---- MODULE B ---- ;; EXTENDS C, NamesInside ;; ====	ok
+Naturals	---- MODULE C ---- ;; EXTENDS NamesBeyond ;; ==== ;; ---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesInside ;; ====	refused
+Naturals	---- MODULE NamesInside ---- ;; V == 5 ;; ==== ;; ---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesInside ;; ====	ok
+Naturals	---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesInside ;; ==== ;; ---- MODULE NamesInside ---- ;; V == 5 ;; ====	refused
+Naturals	---- MODULE NamesTwo ---- ;; EXTENDS NamesAround, NamesTwo ;; ====	ok
+Naturals	---- MODULE NamesTwo ---- ;; EXTENDS NamesBeyond, NamesTwo ;; ====	refused
+Naturals	---- MODULE B ---- ;; EXTENDS NamesBeyond, NamesTwo ;; ====	ok
+Naturals, NamesWithin	---- MODULE NamesInside ---- ;; EXTENDS Between, NamesInside ;; ====	ok
+Naturals, NamesWithin	---- MODULE B ---- ;; EXTENDS Between, NamesInside ;; ====	ok
+Naturals	---- MODULE C ---- ;; EXTENDS NamesWithin ;; ==== ;; ---- MODULE B ---- ;; EXTENDS C, Between, NamesInside ;; ====	ok
+NamesOther	---- MODULE Naturals ---- ;; EXTENDS NamesNested, Naturals ;; ====	ok
+NamesOther	---- MODULE Naturals ---- ;; EXTENDS NamesFar, Naturals ;; ====	refused
+NamesOther	---- MODULE B ---- ;; EXTENDS NamesFar, Naturals ;; A == V ;; ====	ok
+NamesOther	---- MODULE B ---- ;; EXTENDS NamesFar, Naturals ;; A == Nat ;; ====	refused
+Naturals	---- MODULE NamesTwo ---- ;; EXTENDS NamesAround ;; ==== ;; ---- MODULE NamesInside ---- ;; EXTENDS NamesBeyond, NamesTwo, NamesInside ;; ====	ok
