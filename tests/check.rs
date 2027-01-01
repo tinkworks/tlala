@@ -1339,6 +1339,92 @@ fn a_constant_that_tlc_keeps_through_a_nested_module_is_refused() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// TLC has `<<1, 7>>` for `E` here: the module that declares `c` is one that the spec extends, and no instance's.
+#[test]
+fn a_constant_that_tlc_keeps_is_refused_through_an_instance_with_arguments_too() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-kept-arguments");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let module = |name: &str, units: &str| {
+        std::fs::write(dir.join(format!("{name}.tla")), format!("---- MODULE {name} ----\n{units}\n====\n")).expect("write a module");
+    };
+    module("A", "CONSTANT c\nD == c");
+    module("B", "EXTENDS A\nE == <<D, c>>");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 1\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    for (instance, used) in [("P(z) == INSTANCE B WITH c <- z", "P(7)!E"), ("P == INSTANCE B WITH c <- 7", "P!E")] {
+        let spec = format!("EXTENDS A\nVARIABLE x\n{instance}\nInit == x = 2\nNext == UNCHANGED x\nInv == {used} = <<7, 7>>");
+        module("T", &spec);
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(5), "{instance}: {}", text(&out));
+        assert!(text(&out).contains("`D` reads a constant that this instance has something else for"), "{}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// TLC has 1, the spec's value, for what has arguments or reads a variable here, though the instance says 5: it has
+/// worked `P` out before the first state. What is worked out then itself has 5, as tlala has.
+#[test]
+fn what_reads_a_nested_definition_that_tlc_has_worked_out_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-nested-arguments");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let lib = "---- MODULE A ----\nCONSTANT c\nVARIABLE x\n---- MODULE N ----\nP == c\nQ == P\nR(a) == P\nV == <<P, x>>\n====\nI == INSTANCE N\nD == I!Q\n====\n";
+    std::fs::write(dir.join("A.tla"), lib).expect("write a module");
+    std::fs::write(dir.join("T.cfg"), "CONSTANT c = 1\nINIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    let z = "Z == INSTANCE A WITH c <- 5";
+    for (units, inv, code) in [
+        (z.to_string(), "<<Z!I!R(0), x>> = <<5, 2>>", 5),
+        (z.to_string(), "Z!I!V = <<5, 2>>", 5),
+        (z.to_string(), "<<Z!D, x>> = <<5, 2>>", 5),
+        (format!("{z}\nF(a) == Z!I!R(a)"), "<<F(0), x>> = <<5, 2>>", 5),
+        (format!("{z}\nG == <<Z!I!R(0), x>>"), "G = <<5, 2>>", 5),
+        ("Y(p) == INSTANCE A WITH c <- p".to_string(), "<<Y(5)!I!Q, x>> = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 IN <<L!I!R(0), x>>".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 IN <<L!D, x>>".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET k == 5 L == INSTANCE A WITH c <- k IN <<L!I!R(0), x>>".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET L(p) == INSTANCE A WITH c <- p IN <<L(5)!I!R(0), x>>".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 G == <<L!I!R(0), x>> IN G".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 W(a) == L!I!R(a) IN <<W(0), x>>".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 a ++ b == L!I!R(a) IN <<0 ++ 1, x>>".to_string(), "H = <<5, 2>>", 5),
+        ("H == LET L == INSTANCE A WITH c <- 5 X == L!I!R(0) IN x".to_string(), "H = 2", 0),
+        (z.to_string(), "<<Z!I!Q, x>> = <<5, 2>>", 0),
+        (z.to_string(), "Z!I!R(0) = 5", 0),
+        (z.to_string(), "<<I!R(0), x>> = <<1, 2>>", 0),
+    ] {
+        let spec = format!("---- MODULE T ----\nEXTENDS A\n{units}\nInit == x = 2\nNext == UNCHANGED x\nInv == {inv}\n====\n");
+        std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(code), "{units} {inv}: {}", text(&out));
+        assert_eq!(text(&out).contains("of a nested module, is read by"), code == 5, "{units} {inv}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
+/// The walk that refuses follows only what is read of an instance in a `LET`: it ends where that leads to an instance
+/// with arguments, and doesn't mind what an unused definition of the instanced module says.
+#[test]
+fn only_what_is_read_of_an_instance_in_a_let_is_followed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-let-walk");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    let module = |name: &str, units: &str| {
+        let text = format!("---- MODULE {name} ----\n{units}\n====\n");
+        std::fs::write(dir.join(format!("{name}.tla")), text).expect("write a module");
+    };
+    module("A", "VARIABLE v\n---- MODULE N ----\nR(a) == <<a, v>>\n====\nI(p) == INSTANCE N");
+    module("Lib", "VARIABLE v\n---- MODULE N ----\nR(a) == <<a, v>>\n====\nI(p) == INSTANCE N\nG == <<v>>");
+    module("B", "VARIABLE v\n---- MODULE N ----\nP == v\n====\nJ == INSTANCE N\nUnused == LET L == INSTANCE N IN L!P\nG == <<v>>");
+    std::fs::write(dir.join("T.cfg"), "INIT Init\nNEXT Next\nINVARIANT Inv\n").expect("write the config");
+    for (head, init, next, says) in [
+        ("EXTENDS A, TLC\nD == LET L == INSTANCE N IN L!R(4)", "v = 1", "v", "<<4, 1>>"),
+        ("EXTENDS TLC\nVARIABLES x, v\nD == LET L == INSTANCE Lib WITH v <- x IN L!G", "x = 1 /\\ v = 2", "<<x, v>>", "<<1>>"),
+        ("EXTENDS TLC\nVARIABLES x, v\nD == LET K == INSTANCE B WITH v <- x IN K!G", "x = 2 /\\ v = 1", "<<x, v>>", "<<2>>"),
+    ] {
+        module("T", &format!("{head}\nInit == {init}\nNext == UNCHANGED {next}\nInv == PrintT(<<\"V\", D>>)"));
+        let out = check(&dir.join("T.tla"), &dir.join("T.cfg"), &[]);
+        assert_eq!(out.status.code(), Some(0), "{head}: {}", text(&out));
+        assert!(text(&out).contains(&format!("<<\"V\", {says}>>")), "{head}: {}", text(&out));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 const HEAD: &str = "---- MODULE T ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n";
 
 /// TLC goes through all subsets, so it doesn't finish this one.

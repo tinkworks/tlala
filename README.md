@@ -161,6 +161,9 @@ Refused by name, as TLC's answer there isn't what the spec says:
 
 - `INSTANCE M WITH N <- 9` where the spec also extends the module that declares `N`: TLC gives `C == N` of that module
   the value it has in the spec. Only using such a `C` is refused.
+- A module nested in one with constants, without any of its own: `P` there reads one of those, and `R(a)` or a definition
+  that reads a variable reads `P`, in an instance with something else for the constant (or the same value written another
+  way). TLC has the spec's value for `P` there, as it has worked `P` out before the first state.
 - A definition that the config puts in place of another, used in an instance that has something else for what it reads.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
@@ -176,8 +179,9 @@ goes through last: one that extends or instances the other, or else the later in
 Also refused, though TLC takes it: `I!K!Op` where there are two of `I`, from two unnamed instances or one in a nested module
 and one around it, each with an instance `K` in it, and only the second `K` has `Op`.
 
-Also refused, though TLC takes it: where a nested module has something else for a constant than the module around it, a
-definition there without arguments that reads an instance of a module with variables.
+Also refused, though TLC takes it: a definition without arguments that may or may not take a constant which the config gives no value, as in
+`IF FALSE THEN k ELSE c`, in an instance that has something else for a constant that it reads. TLC has the spec's value where it works the
+definition out before the first state, which it can only if it gets by without the former.
 
 Also refused, though SANY only warns of it: `I == INSTANCE M` twice in a module, in one that it extends and again in it, or again in a `LET` or a
 proof. TLC takes the first. Where a module around a nested one has the first, it is checked as in TLC: the one around counts, and the nested

@@ -1,0 +1,3 @@
+---- MODULE ScopeOrderAbove ----
+EXTENDS ScopePlainLib
+====

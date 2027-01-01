@@ -60,6 +60,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   `src/inputs.rs` finds what each part reads, so that `src/eval.rs` works a part out once for the same inputs,
   and parts that are the same but for the numbers of their slots together.
   Operators are written out for those they are given; one that gives itself another is a function that is given it at run time (`Op::Pass`).
+  How a definition reads constants and variables through instances and nested modules is TLC's rule, written at
+  `Compiler::under`. A change there needs that rule, not a case for one shape, and `compare/random_scopes.py` with new seeds.
 - `src/vars.rs`: sets of variables, however many.
 - `src/json.rs`: files of JSON as values and values as JSON, for the CommunityModules' `Json`; `src/cbor.rs`: the same for `CBOR`.
 - `src/files.rs`: what the CommunityModules do with files and programs. What writes, runs, or reads what may have changed (`Lib::is_outside`)
@@ -95,6 +97,8 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   difference gets a line in `tests/checks/values.tsv`, `names.tsv` or `levels.tsv`, or a config there; what only a newer TLC
   can check, a config in `tests/checks/newer/`. What the CommunityModules have in Java gets a line in `values.tsv` there, and what a check
   writes, a config in `writes/`: `compare/small.py --newer` records both.
+- `compare/random_scopes.py`: random nests of modules and instances on TLC and tlala, with another build too. By hand, after a
+  change to how a name is resolved in `compile.rs`.
 - `compare/random_specs.py`: random expressions (`values`), each kind of value with each other (`pairs`) and state machines
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/hidden.py`: random specs with `\EE` in the specification on tlala and Spot, and writes `tests/checks/hidden/`. By hand, with new
