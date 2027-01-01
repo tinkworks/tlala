@@ -940,6 +940,11 @@ fn what_is_suggested_fits_the_key() {
         let (_, said) = run(key, right);
         assert!(!said.contains("doesn't define") && !said.contains("help: ") && !said.contains("whatever the state"), "{key}: {said}");
     }
+    // An unnamed instance, as the CommunityModules' `SequencesExt` has, hides none of it.
+    let instance = UP.replace("Id(a)", "LOCAL INSTANCE FiniteSets\nId(a)");
+    let config = format!("SPECIFICATION Spec\n{GIVEN}INVARIANT TyypeOK\n");
+    let (exit, said) = newcomer("fits-instance", &instance, Some(&config), &["check", "Up.tla"]);
+    assert!(exit == Some(5) && said.contains("help: did you mean `TypeOK`?"), "{said}");
     // Those that aren't: another level, no TRUE or FALSE, an instance, and names that aren't this one misspelled.
     let invariants = "help: the config must name a definition of the spec: `Init`, `TypeOK`, `InvB`, `Safe`, `Deadlock`, `Bounded`\n";
     for name in ["Forwadr", "Boundss", "Livenses", "Bsae", "Conut", "Fixde", "InvA", "Unsafe", "NoDeadlock", "Spce", "Other"] {
