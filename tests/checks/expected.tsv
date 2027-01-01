@@ -14,6 +14,7 @@ AroundBoth.cfg	0	pass	1	0
 AroundCopied.cfg	0	pass	1	0
 AroundDeclared.cfg	0	pass	1	0
 AroundNested.cfg	0	pass	2	0
+AroundStandard.cfg	0	pass	2	0
 Asked.holds.cfg	0	pass	2	0
 Asked.joined.cfg	13	action property Joined		2
 Asked.not.cfg	13	action property HoldsNot		2

@@ -276,7 +276,6 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
         floor: None,
         kept: HashMap::new(),
         module_asks: Info::default(),
-        own: sources.len(),
         known: kept_parts,
         new: HashSet::new(),
         reachable: HashMap::new(),
@@ -326,8 +325,6 @@ struct Checker<'t> {
     kept: HashMap<Declaration, Rc<Op>>,
     /// What the instances in the module that is looked at ask.
     module_asks: Info,
-    /// How many of the trees are of the spec: the others are of the standard modules.
-    own: usize,
     /// What parts of definitions are, if the spec takes one.
     known: Option<Known>,
     /// What an `ASSUME NEW` declares.
@@ -483,7 +480,8 @@ impl<'t> Checker<'t> {
 
     /// The module `name` stands for in the tree that is looked at, where it is at `at`.
     fn named(&mut self, name: &str, at: u32) -> Out<Rc<Has>> {
-        if standard(name).is_some() {
+        // The trees after the spec's are of standard modules, which extend none.
+        if self.sources.get(self.tree).map_or_else(|| standard(name), |s| s.standard(name, at)).is_some() {
             return match self.standard.get(name) {
                 Some(&i) => {
                     let own = self.file(i, at)?;

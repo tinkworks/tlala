@@ -6,7 +6,7 @@
 //! two in one place of the table, from which was there first and how often the table has grown since.
 
 use crate::ast::{Expr, Id, ModuleId, Unit};
-use crate::modules::{Source, find, standard};
+use crate::modules::{Source, find};
 use crate::value::{Out, fault};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -169,7 +169,7 @@ impl Tables<'_> {
     /// Those of the module that `name` is at `place` in the tree `source`.
     fn named(&mut self, name: &str, source: usize, place: u32) -> Out<Rc<Vec<Symbol>>> {
         let def = |name: &str| Symbol { name: name.to_owned(), kind: Kind::Def, local: false };
-        if let Some(lists) = standard(name) {
+        if let Some(lists) = self.sources[source].standard(name, place) {
             if lists.is_empty() {
                 return fault(format!(
                     "a `VIEW` with a `SYMMETRY` can't be checked in a spec that uses `{name}`: what it hides depends on how many names that has"
