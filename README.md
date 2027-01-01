@@ -176,10 +176,12 @@ Refused by name, as TLC's answer there isn't what the spec says:
 Of lines `[M]` and `[N]` about one definition that both modules have, `<-` counts before `=`, and then the line for the module that TLC
 goes through last: one that extends or instances the other, or else the later in the order in which they are named.
 
-Also refused, though TLC takes it: `I!K!Op` where the modules of two unnamed instances each have an `I` with an
-instance `K` in it, and only the second `K` has `Op`.
+Also refused, though TLC takes it: `I!K!Op` where there are two of `I`, from two unnamed instances or one in a nested module
+and one around it, each with an instance `K` in it, and only the second `K` has `Op`.
 
-Also refused, though SANY only warns of it: `I == INSTANCE M` twice, or again in a `LET`. TLC takes the first.
+Also refused, though SANY only warns of it: `I == INSTANCE M` twice in a module, in one that it extends and again in it, or again in a `LET` or a
+proof. TLC takes the first. Where a module around a nested one has the first, it is checked as in TLC: the one around counts, and the nested
+one gives the names that it lacks.
 
 What is wrong in a proof is refused as SANY refuses it, though nothing there is checked further: a name that isn't known, a step named as
 a fact that says nothing, a level that doesn't fit. So is a part that there isn't, of a definition, a theorem or a step (`Op!3`, `Op!Label`), or one
@@ -190,8 +192,8 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 680 small
-configs in `tests/checks`, which of 224 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 676 expressions, 310 of them errors, 684 small
+configs in `tests/checks`, which of 233 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and
 makes each one they disagree about as small as it can. `compare/random_levels.py` does so for what is refused before a
@@ -217,7 +219,8 @@ JobLease.tla	JobLease.unfenced.cfg	invariant NoStaleWrite	what the fence is for
   violated (an assumption's number). Without a name any of that kind will do. An error that isn't an answer, as in a spec that doesn't parse, can't be expected.
 - The spec and the config are found from the list's folder; a file that a spec reads, and `--library`, from the folder that the command runs in.
   Empty lines and those that start with `#` are left out.
-- It prints a line for each config, and all that the check said where the result is another.
+- It prints a line for each config, and all that the check said where the result is another. The line of a pass ends with how much
+  was checked, as `Checked no invariant and no property.`, and says before that if `TLCSet("exit", TRUE)` stopped the search.
 - A `.cfg` beside one of the list's that the list doesn't have is named, as it may have been forgotten. That is no error.
 - `--workers`, `--no-deadlock`, `--library` and `--allow-exec` are for all of them, as for `check`.
 

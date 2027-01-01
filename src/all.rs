@@ -169,6 +169,15 @@ fn unlisted(folder: &Path, rows: &[Row]) -> BTreeSet<PathBuf> {
     files.filter(|file| file.extension().is_some_and(|e| e == "cfg") && !listed.contains(file)).collect()
 }
 
+/// What a check that passed says of how much it checked, and before that whether the search was stopped. What a spec prints
+/// itself comes before both, so only the last such line is the check's own, and only the line right before it.
+fn how_much(printed: &str) -> String {
+    let mut lines = printed.lines().rev().skip_while(|l| !l.starts_with("Checked "));
+    let checked = lines.next();
+    let stopped = lines.next().filter(|l| l.starts_with("Model checking stopped by "));
+    stopped.into_iter().chain(checked).flat_map(|l| [" ", l]).collect()
+}
+
 /// Checks one config and prints a line, and all that the check said if it isn't what was expected. Returns 0 if it is, the
 /// check's own exit code if it couldn't be done, and else [`UNEXPECTED`].
 fn check_row(tlala: &Path, folder: &Path, list: &Path, row: &Row, options: &[OsString]) -> u8 {
@@ -192,7 +201,8 @@ fn check_row(tlala: &Path, folder: &Path, list: &Path, row: &Row, options: &[OsS
     if let Some(found) = &found
         && expected.allows(found)
     {
-        println!("ok: {what}: {found}, {seconds:.2} s");
+        let more = if *found == Expected::Pass { format!(".{}", how_much(&printed)) } else { String::new() };
+        println!("ok: {what}: {found}, {seconds:.2} s{more}");
         return 0;
     }
     let found = found.map_or_else(|| format!("no answer ({})", out.status), |found| found.to_string());
@@ -235,6 +245,18 @@ mod tests {
         for code in [None, Some(5), Some(101)] {
             assert_eq!(Expected::found(code, "Error: Invariant Inv is violated.\n"), None, "{code:?}");
         }
+    }
+
+    /// A spec can print what looks like the check's own lines, but only before them.
+    #[test]
+    fn finds_how_much_a_check_says_it_checked() {
+        let stopped = "Model checking stopped by TLCSet(\"exit\", TRUE). No error has been found up to there: 1 of the states found was left on the queue.";
+        let spoofed = format!("{stopped}\nChecked 7 invariants.\n");
+        let ends = "9 states generated, 4 distinct states found.\nFinished in 0.01 s with 1 workers.\n";
+        let whole = format!("{spoofed}No error has been found.\nChecked no invariant and no property.\n{ends}");
+        assert_eq!(how_much(&whole), " Checked no invariant and no property.");
+        let partial = format!("{spoofed}{stopped}\nChecked 1 invariant.\n{ends}");
+        assert_eq!(how_much(&partial), format!(" {stopped} Checked 1 invariant."));
     }
 
     #[test]

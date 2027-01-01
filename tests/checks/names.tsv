@@ -224,3 +224,12 @@ Naturals	W == LET K == INSTANCE N IN K!V ;; ---- MODULE N ---- ;; V == 1 ;; ====
 Naturals	---- MODULE N ---- ;; V == 1 ;; ==== ;; THEOREM TRUE ;; <1> INSTANCE N ;; <1> QED	refused
 Naturals	---- MODULE A ---- ;; J == INSTANCE A ;; ====	refused
 Naturals	---- MODULE A ---- ;; ---- MODULE NamesTwo ---- ;; V == 1 ;; ==== ;; ==== ;; ---- MODULE B ---- ;; J == INSTANCE NamesTwo ;; ====	refused
+Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I == INSTANCE NamesToo ;; ====	ok
+Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; LOCAL I == INSTANCE NamesToo ;; ====	ok
+Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I == INSTANCE NamesOther ;; A == I!Two ;; ==== ;; J == INSTANCE N	ok
+Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I == INSTANCE NamesToo ;; ==== ;; J == INSTANCE N ;; A == J!I!Two	refused
+Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I(a) == INSTANCE NamesToo ;; ====	refused
+Naturals	I(a) == INSTANCE NamesInstance ;; ---- MODULE N ---- ;; I == INSTANCE NamesLen ;; ====	refused
+Naturals	I(a) == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I(b) == INSTANCE NamesToo ;; ====	ok
+Naturals	I == INSTANCE NamesTwo ;; ---- MODULE N ---- ;; I == 1 ;; ====	refused
+Naturals	I == 1 ;; ---- MODULE N ---- ;; I == INSTANCE NamesTwo ;; ====	refused

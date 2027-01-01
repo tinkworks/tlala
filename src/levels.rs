@@ -630,9 +630,10 @@ impl<'t> Checker<'t> {
         all
     }
 
-    /// What unnamed instances have under the name `name` of what the instance `own` has: that was first.
+    /// What unnamed instances, or the modules around this one, have under the name `name` of what the instance `own` has:
+    /// that was first.
     fn first(&self, own: &str, name: &str) -> Option<Sym> {
-        self.names.get(name).copied().filter(|s| name != own && self.unnamed.contains(s))
+        self.names.get(name).copied().filter(|s| name != own && (self.unnamed.contains(s) || self.around.get(name) == Some(s)))
     }
 
     fn unit(&mut self, unit: &'t Unit, given: &mut Has) -> Out<()> {
@@ -651,6 +652,16 @@ impl<'t> Checker<'t> {
                 let made = self.def(*d)?;
                 if let Expr::Instance(i) = t[def.body] {
                     self.agrees(&made, t[i].module.from)?;
+                    // One around a nested module may have its name, but not with another number of arguments.
+                    if let Some(&old) = self.around.get(name).filter(|&&s| !self.is_unnamed(s))
+                        && let Symbol::Instance { arity, .. } = self.symbols[old as usize]
+                        && arity as usize != def.params.len()
+                    {
+                        return self.wrong(
+                            t[i].module.from,
+                            format!("`{name}` takes {}, and here are {}", arguments(arity as usize), def.params.len()),
+                        );
+                    }
                 }
                 for (name, s) in made {
                     if let Symbol::Op(op) = &self.symbols[s as usize] {
