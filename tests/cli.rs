@@ -368,12 +368,15 @@ fn check_all(test: &str, list: &str, more: &[&str]) -> (Option<i32>, String, Str
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("all-{test}"));
     std::fs::create_dir_all(&dir).expect("make the test directory");
     let spec = "---- MODULE Up ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0 /\\ PrintT(\"Error: Invariant Said is violated.\")\n\
-        Next == x < 3 /\\ x' = x + 1\nLow == x < 2\nSmall == x < 9\nWrong == x = \"a\"\n====\n";
+        Next == x < 3 /\\ x' = x + 1\nLow == x < 2\nSmall == x < 9\nWrong == x = \"a\"\n\
+        Quit == x = 1 => TLCSet(\"exit\", TRUE)\n====\n";
     let write = |name: &str, holds: &str| std::fs::write(dir.join(name), holds).expect("write a file");
     write("Up.tla", spec);
     write("pass.cfg", "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n");
     write("low.cfg", "INIT Init\nNEXT Next\nINVARIANT Low\n");
     write("ends.cfg", "INIT Init\nNEXT Next\n");
+    write("none.cfg", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n");
+    write("quit.cfg", "INIT Init\nNEXT Next\nINVARIANTS Quit Small\n");
     write("fault.cfg", "INIT Init\nNEXT Next\nINVARIANT Wrong\n");
     write("list.tsv", list);
     // The files are found from the list's folder, not from this one.
@@ -398,7 +401,23 @@ fn check_all_holds_each_config_to_its_result() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(out.lines().filter(|l| l.starts_with("ok: ")).count(), 3, "{out}");
     assert!(out.contains("low.cfg: invariant Low, ") && out.contains("3 of 3 configs") && !out.contains("State 1"), "{out}");
-    assert!(err.lines().count() == 1 && err.contains("fault.cfg: note: "), "{err}");
+    assert_eq!(err.lines().count(), 3, "{err}");
+    assert!(["fault.cfg", "none.cfg", "quit.cfg"].iter().all(|c| err.contains(&format!("{c}: note: "))), "{err}");
+}
+
+/// A pass says how much was checked, and that the search was stopped: neither is an error, so nothing else would show it (#226).
+#[test]
+fn check_all_shows_a_pass_that_checked_nothing_or_was_stopped() {
+    let list = "Up.tla\tpass.cfg\tpass\nUp.tla\tnone.cfg\tpass\nUp.tla\tquit.cfg\tpass\nUp.tla\tlow.cfg\tinvariant\n";
+    let (code, out, err) = check_all("how-much", list, &[]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let line = |config: &str| out.lines().find(|l| l.starts_with("ok: ") && l.contains(config)).expect("a line for the config");
+    assert!(line("pass.cfg").ends_with(" s. Checked 1 invariant."), "{out}");
+    assert!(line("none.cfg").ends_with(" s. Checked no invariant and no property."), "{out}");
+    let quit = line("quit.cfg");
+    assert!(quit.contains(" s. Model checking stopped by TLCSet(\"exit\", TRUE). ") && quit.contains(" left on the queue. "), "{out}");
+    assert!(quit.ends_with(" Checked 2 invariants."), "{out}");
+    assert!(line("low.cfg").ends_with(" s"), "{out}");
 }
 
 #[test]
