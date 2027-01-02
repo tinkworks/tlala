@@ -36,6 +36,7 @@ public class Values {
           String why = String.valueOf(e.getMessage()).replaceAll("\\s+", " ");
           out.println("\n!!FAIL " + i + " " + why.substring(0, Math.min(300, why.length())));
         }
+        out.flush();
       }
     } catch (Throwable e) {
       out.println("\n!!BROKEN " + String.valueOf(e).replaceAll("\\s+", " "));

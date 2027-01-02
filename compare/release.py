@@ -441,14 +441,17 @@ class Expressions(random_specs.Run):
     def __init__(self, tlc, tlala):
         self.tlc, self.tlala = tlc, tlala
 
-    def module(self, exprs, first=0):
-        """The expressions from `first` on. Those before it are there too, so that their names are met in the same order."""
-        text = random_specs.module(exprs, HEAD.split("CONSTANTS")[0])
-        lines = text.split("\n")
-        start = next(i for i, ln in enumerate(lines) if ln.startswith("ASSUME"))
-        for i in range(first):
-            lines[start + i] = f'Had{i} == <<"@", {exprs[i]}>>'
+    def module(self, exprs, known=()):
+        """The expressions but those that are `known`. These are there too, so that their names are met in the same order."""
+        lines = random_specs.module(exprs, HEAD.split("CONSTANTS")[0]).split("\n")
+        for i in known:
+            # With an argument, as TLC works out a definition without one before anything else.
+            lines[self.line(0) - 1 + i] = f'Had{i}(had) == <<"@", {exprs[i]}>>'
         return "\n".join(lines)
+
+    def line(self, i):
+        """The line that has the expression `i`."""
+        return random_specs.module(["0"], HEAD.split("CONSTANTS")[0]).split("ASSUME")[0].count("\n") + 1 + i
 
     def halves(self, ask, exprs):
         """A mistake in one leaves the module without any value."""
@@ -459,7 +462,7 @@ class Expressions(random_specs.Run):
         while len(out) < len(exprs):
             first = len(out)
             with tempfile.TemporaryDirectory() as d:
-                write(d, {"T.tla": self.module(exprs, first), "T.cfg": random_specs.MODELS})
+                write(d, {"T.tla": self.module(exprs, range(first)), "T.cfg": random_specs.MODELS})
                 text, code = self.tlc.ask(["-values", d], 10)
             if "!!BROKEN" in text:
                 return [("syntax", text[text.index("!!BROKEN") :][:300])] if len(exprs) == 1 else self.halves(self.tlc_values, exprs)
@@ -473,19 +476,21 @@ class Expressions(random_specs.Run):
         return out
 
     def tlala_values(self, exprs):
-        out = []
+        out = {}
         while len(out) < len(exprs):
             with tempfile.TemporaryDirectory() as d:
-                write(d, {"T.tla": self.module(exprs, len(out)), "T.cfg": random_specs.MODELS})
+                write(d, {"T.tla": self.module(exprs, out), "T.cfg": random_specs.MODELS})
                 text, code = run([self.tlala, "check", "T.tla", "--workers", "1"], d)
             if code == 1 and len(exprs) > 1:
                 return self.halves(self.tlala_values, exprs)
-            got = random_specs.said(text)
-            while len(out) in got:
-                out.append((got[len(out)], ""))
-            if len(out) < len(exprs):
-                out.append(({None: "slow", 1: "syntax", 5: "error"}.get(code, f"exit {code}"), why(text)))
-        return out
+            out |= {i: (value, "") for i, value in random_specs.said(text).items()}
+            left = [i for i in range(len(exprs)) if i not in out]
+            if left:
+                # What can't be checked is refused before any of them is worked out, and the error says where.
+                where = [int(n) - self.line(0) for n in re.findall(r"^(?:Error: )?T\.tla:(\d+):", text, re.M)]
+                i = next((i for i in where if i in left), left[0])
+                out[i] = ({None: "slow", 1: "syntax", 5: "error"}.get(code, f"exit {code}"), why(text))
+        return [out[i] for i in range(len(exprs))]
 
 
 def values(area, ctx):
@@ -644,10 +649,11 @@ def bad(c):
         return None
     if c.how[0] in ("refuses", "crashes"):
         return "refused, and the last release had it right" if c.was == "right" else "crashes" if c.how[0] == "crashes" else None
-    if c.how[0] == "counts" and "\\cdot" in c.files["T.tla"] and int(c.said[0]["generated"]) < int(c.t["generated"]):
+    two_as_one = "\\cdot" in c.files.get("T.tla", "")
+    if c.how[0] == "counts" and two_as_one and int(c.said[0]["generated"]) < int(c.t["generated"]):
         # TLC counts a step of `A \\cdot B` once for each state in the middle.
         return None
-    if "\\cdot" in c.files["T.tla"] and (c.t["verdict"], c.said[0]["verdict"]) == ("invariant of a property", "deadlock"):
+    if two_as_one and (c.t["verdict"], c.said[0]["verdict"]) == ("invariant of a property", "deadlock"):
         # Both are so. Newer TLCs see at once that `~<>P` doesn't hold in a state, and TLC 1.7.4 once the search is done.
         return None
     if c.how[0] == "accepts":
