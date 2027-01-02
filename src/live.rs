@@ -10,14 +10,14 @@ use crate::check::{Lasso, STACK};
 use crate::eval::{Registers, Worker};
 use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
-use crate::recall::{self, Memory};
+use crate::recall::{self, Memory, Talk};
 use crate::states::{Path, States};
 use crate::table::Pairs;
 use crate::value::{Fault, Out, Val, fault};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// The steps found from some states: how many from each, and the states they lead to.
 #[derive(Default)]
@@ -58,9 +58,12 @@ impl Looked {
 }
 
 /// Every step between the states: those from state `n` are at `at[n]..at[n + 1]`.
+#[derive(Default)]
 struct Graph {
     at: Vec<usize>,
     to: Vec<u32>,
+    /// See [`Graph::reached`].
+    reached: OnceLock<Vec<u32>>,
 }
 
 impl Graph {
@@ -83,7 +86,24 @@ impl Graph {
                 taken += count;
             }
         }
-        Self { at, to }
+        Self { at, to, reached: OnceLock::new() }
+    }
+
+    /// The states that the first `initial` ones lead to, in order, if the steps of each were looked at.
+    fn reached(&self, initial: u32) -> &[u32] {
+        self.reached.get_or_init(|| {
+            let mut seen = vec![false; self.at.len() - 1];
+            seen[..initial as usize].fill(true);
+            let mut todo: Vec<u32> = (0..initial).collect();
+            while let Some(n) = todo.pop() {
+                for &to in &self.to[self.at[n as usize]..self.at[n as usize + 1]] {
+                    if !std::mem::replace(&mut seen[to as usize], true) {
+                        todo.push(to);
+                    }
+                }
+            }
+            (0..).zip(seen).filter(|(_, seen)| *seen).map(|(n, _)| n).collect()
+        })
     }
 }
 
@@ -760,23 +780,27 @@ fn ask(
         }
         told.parts.push(part);
     };
-    let work = |w: &mut Worker| {
+    let work = |w: &mut Worker, talk: Talk| {
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
         memory.set_literals(p, literals);
+        memory.listen(talk);
         let mut told = Told::new(words, sides.mixed());
         loop {
             let from = taken.fetch_add(BATCH, Ordering::Relaxed);
             if from >= states.len() {
                 break;
             }
+            // One that finds all that it asks would leave them lying for ever.
+            memory.hear();
             some(w, &mut memory, &mut told, from);
         }
         told.say(f, &sides);
         all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(told);
     };
+    let talks = Talk::among(workers.len());
     std::thread::scope(|s| {
-        for w in workers.iter_mut() {
-            if let Err(e) = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, || work(w)) {
+        for (w, talk) in workers.iter_mut().zip(talks) {
+            if let Err(e) = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, || work(w, talk)) {
                 panic!("start a thread to check on: {e}");
             }
         }
@@ -836,6 +860,8 @@ struct Search<'a> {
     places: Vec<(u32, u32)>,
     /// The number of a place, by set and state. Empty for a set that has none.
     numbers: Vec<Vec<u32>>,
+    /// The sets that have a place with each state that is reached.
+    everywhere: Vec<u32>,
     /// Whether the steps from a place are taken in the order of what their states say. The numbers of the
     /// states, which are quicker, depend on which thread came first, so a counterexample is looked for so.
     in_order: bool,
@@ -882,6 +908,7 @@ impl<'a> Search<'a> {
             bits,
             places: Vec::new(),
             numbers: Vec::new(),
+            everywhere: Vec::new(),
             in_order: false,
             written: HashMap::new(),
         }
@@ -1079,7 +1106,55 @@ impl<'a> Search<'a> {
     fn go(&mut self, next: u32, set: u32, row: Row) -> Out<()> {
         let (from, to) = self.ways(set, row)?;
         for way in from..to {
-            self.place(next, self.ways[way as usize].0);
+            let set = self.ways[way as usize].0;
+            if !self.everywhere.contains(&set) {
+                self.place(next, set);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether any step may leave the set as it is, as it only asks for what may always be put off. In `p ~> q` that is so until
+    /// the `p` that no `q` follows.
+    fn can_wait(&self, set: u32) -> bool {
+        let waits = |&f: &u32| matches!(self.f.all[f as usize], Formula::Eventually(inside) if !self.f.plain(inside));
+        let set = &self.sets[set as usize];
+        !set.is_empty() && set.iter().all(waits)
+    }
+
+    /// Notes the places of each set that can wait in every state, as all initial states come to it by staying as they are: it goes
+    /// with every state then, and no step has to be looked at to say so.
+    fn wait_everywhere(&mut self, set: u32, initial: u32) -> Out<()> {
+        if self.looked.until.is_some() {
+            return Ok(());
+        }
+        let graph = self.graph;
+        let (mut found, mut at) = (vec![set], 0);
+        while let Some(&set) = found.get(at) {
+            at += 1;
+            if self.can_wait(set) {
+                self.everywhere.push(set);
+                graph.reached(initial).iter().for_each(|&state| _ = self.place(state, set));
+            }
+            let mut all: Option<Vec<u32>> = None;
+            for state in 0..initial {
+                // As in `steps`: of two that stay only the first.
+                let steps = graph.at[state as usize]..graph.at[state as usize + 1];
+                let own = steps.into_iter().find(|&step| graph.to[step] == state).map(|step| self.said.steps[step]);
+                let row = (self.said.states[state as usize], own.unwrap_or(self.said.stays[state as usize]));
+                let (from, to) = self.ways(set, row)?;
+                let to = &self.ways[from as usize..to as usize];
+                let goes = |set: &u32| to.iter().any(|way| way.0 == *set);
+                match &mut all {
+                    Some(all) => all.retain(goes),
+                    None => all = Some(to.iter().map(|way| way.0).collect()),
+                }
+            }
+            for set in all.into_iter().flatten() {
+                if !found.contains(&set) {
+                    found.push(set);
+                }
+            }
         }
         Ok(())
     }
@@ -1090,6 +1165,9 @@ impl<'a> Search<'a> {
         for state in 0..initial {
             self.place(state, set);
         }
+        self.wait_everywhere(set, initial)?;
+        // If no formula that is followed asks anything of a step, all steps from a place lead to the same sets: most often to none.
+        let same = self.kinds[1].iter().all(|&kind| kind == 0);
         let mut at = 0;
         while let Some(&(state, set)) = self.places.get(at) {
             at += 1;
@@ -1098,6 +1176,17 @@ impl<'a> Search<'a> {
             }
             let steps = self.graph.at[state as usize]..self.graph.at[state as usize + 1];
             let (of, mut stayed) = (self.said.states[state as usize], false);
+            if same {
+                let (from, to) = self.ways(set, (of, self.said.stays[state as usize]))?;
+                for way in from..to {
+                    let set = self.ways[way as usize].0;
+                    if !self.everywhere.contains(&set) {
+                        steps.clone().for_each(|step| _ = self.place(self.graph.to[step], set));
+                        self.place(state, set);
+                    }
+                }
+                continue;
+            }
             for step in steps {
                 let next = self.graph.to[step];
                 // As in `steps`: of two that stay only the first.
@@ -1766,7 +1855,7 @@ mod tests {
         let (always, never) = (f.add(Formula::And(vec![])), f.add(Formula::Or(vec![])));
         assert!(!Sides::new(&f, &[state, step, fair, both, always, never]).mixed());
         assert!(Sides::new(&f, &[fair, deep]).mixed());
-        let graph = Graph { at: vec![0, 20, 40], to: vec![0; 40] };
+        let graph = Graph { at: vec![0, 20, 40], to: vec![0; 40], ..Graph::default() };
         for formulas in [vec![state, step, fair, both, always, never], vec![fair, deep, both]] {
             for seed in 0..50 {
                 said(&mut Draw(seed), &f, &Sides::new(&f, &formulas), &graph);
@@ -1781,11 +1870,11 @@ mod tests {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
         let p = crate::recall::tests::load(&dir.join("JobLease.tla"), &dir.join("JobLease.cfg"));
         let states = States::new(&[], false, 1);
-        let (mut with, mut without, mut dropped, mut many, mut mixed) = (0, 0, 0, 0, 0);
+        let (mut with, mut without, mut dropped, mut many, mut mixed, mut waits) = (0, 0, 0, 0, 0, 0);
         for seed in 0..40_000 {
             let draw = &mut Draw(seed);
             let count = 1 + draw.below(4);
-            let mut graph = Graph { at: vec![0], to: Vec::new() };
+            let mut graph = Graph { at: vec![0], ..Graph::default() };
             for _ in 0..count {
                 graph.to.extend((0..count).filter(|_| draw.below(3) == 0));
                 graph.at.push(graph.to.len());
@@ -1837,9 +1926,13 @@ mod tests {
             assert_eq!(found, expected, "seed {seed}");
             *(if found.is_empty() { &mut without } else { &mut with }) += 1;
             dropped += usize::from(s.places.len() < ways.len());
+            waits += usize::from(!s.everywhere.is_empty());
             many += usize::from(loops.len() > 1 || loops.iter().any(|l| !l.1.is_empty()));
         }
-        assert!([with, without, dropped, many, mixed].iter().all(|&n| n > 1000), "{with} {without} {dropped} {many} {mixed}");
+        assert!(
+            [with, without, dropped, many, mixed, waits].iter().all(|&n| n > 1000),
+            "{with} {without} {dropped} {many} {mixed} {waits}"
+        );
     }
 
     /// Whether a behavior may go around in just the places of `part` for ever, by steps that the first of an `unless` holds of
