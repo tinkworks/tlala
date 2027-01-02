@@ -747,6 +747,27 @@ fn what_is_suggested_for_a_config_is_right() {
     }
 }
 
+/// What only a spec can have as a value is said to go there, and a check has the value once it does (#322).
+#[test]
+fn a_tuple_or_a_record_in_a_config_goes_to_the_spec() {
+    let begin = "SPECIFICATION Spec\nCONSTANT\n";
+    for value in ["{<<\"a\", TRUE>>}", "<<1, 2>>", "[n |-> 1]", "{[n |-> 1]}", "[i \\in {1, 2} |-> i]", "[{1} -> {2}]", "(1)", "Id(1)"] {
+        let spec = |more: &str| {
+            let has_it = format!("Id(a) == a\nHasIt == S = {value}\n{more}");
+            UP.replace("Max, Step", "S, Max, Step").replace("Id(a) == a\n", &has_it)
+        };
+        let run = |more: &str, line: &str| {
+            let config = format!("{begin}{line}\n{GIVEN}INVARIANT HasIt\n");
+            newcomer("value", &spec(more), Some(&config), &["check", "Up.tla", "--no-deadlock"])
+        };
+        let (exit, said) = run("", &format!("S = {value}"));
+        let advice = "define it in the spec, as in `MyS == ...`, and write `S <- MyS`\n";
+        assert!(exit == Some(1) && said.contains("Up.cfg:3: ") && said.ends_with(advice), "{value}: {exit:?} {said}");
+        let (exit, said) = run(&format!("MyS == {value}\n"), "S <- MyS");
+        assert_eq!(exit, Some(0), "{value}: {said}");
+    }
+}
+
 /// The advice to translate is given only where it works: not for a spec that is written by hand beside an algorithm (#291).
 #[test]
 fn an_algorithm_beside_a_spec_by_hand_is_not_to_be_translated() {
