@@ -18,6 +18,7 @@ use crate::eval::Worker;
 use crate::lexer::small;
 use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root, Temporal};
 use crate::states::{Key, Lately, Path, States};
+use crate::table::Pairs;
 use crate::table::hash;
 use crate::value::{Data, FALSE, Out, TRUE, UNSET, Val, Values};
 use crate::vars::{Vars, bit};
@@ -279,15 +280,18 @@ struct Left {
     moved: bool,
 }
 
+/// No node has this number.
+const NO_NODE: u32 = u32::MAX;
+
 /// A place in a tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Twig {
     /// Not met yet.
     Bud,
-    /// The number of the place to read next, and the first value that was met there with the node after it. The nodes after
-    /// other values are in the [`Edges`]. Most nodes have no others, and the nodes of a way are made one after the other: going
-    /// down it again reads memory that lies together.
-    Read(u32, Val, u32),
+    /// The number of the place to read next, and the first two values that were met there, each with the node after it, or
+    /// [`NO_NODE`]. The nodes after other values are in [`Memory::edges`]. Most nodes have no others: one value, or whether something
+    /// holds. And the nodes of a way are made one after the other: going down it again reads memory that lies together.
+    Read(u32, [(Val, u32); 2]),
     /// The steps there are, as a range of [`Memory::steps`]. A condition that holds has none.
     Leaf(u32, u32),
 }
@@ -444,7 +448,7 @@ struct Tests {
 
 /// The pieces that read the same place first.
 struct Group {
-    /// Stands for a node in the [`Edges`] to its lists: no two groups ever have the same.
+    /// Stands for a node in [`Memory::edges`] to its lists: no two groups ever have the same.
     key: u32,
     place: u32,
     pieces: Vec<u32>,
@@ -551,59 +555,6 @@ impl Slot {
     }
 }
 
-/// Numbers by a pair of numbers.
-struct Edges {
-    all: Vec<(u64, u32)>,
-    len: usize,
-}
-
-/// No node has the number that this has in its high half.
-const FREE: u64 = u64::MAX;
-
-impl Edges {
-    fn new() -> Self {
-        Self { all: vec![(FREE, 0); 1 << 10], len: 0 }
-    }
-
-    fn place(&self, key: u64) -> usize {
-        let h = (key ^ key >> 29).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        (h >> 32) as usize & (self.all.len() - 1)
-    }
-
-    fn get(&self, node: u32, val: Val) -> Option<u32> {
-        let key = u64::from(node) << 32 | u64::from(val.0);
-        let mut at = self.place(key);
-        loop {
-            match self.all[at] {
-                (k, to) if k == key => return Some(to),
-                (FREE, _) => return None,
-                _ => {}
-            }
-            at = (at + 1) & (self.all.len() - 1);
-        }
-    }
-
-    fn put(&mut self, node: u32, val: Val, to: u32) {
-        if self.len * 2 >= self.all.len() {
-            let size = self.all.len() * 2;
-            let old = std::mem::replace(&mut self.all, vec![(FREE, 0); size]);
-            for (key, val) in old.into_iter().filter(|e| e.0 != FREE) {
-                self.fill(key, val);
-            }
-        }
-        self.len += 1;
-        self.fill(u64::from(node) << 32 | u64::from(val.0), to);
-    }
-
-    fn fill(&mut self, key: u64, val: u32) {
-        let mut at = self.place(key);
-        while self.all[at].0 != FREE {
-            at = (at + 1) & (self.all.len() - 1);
-        }
-        self.all[at] = (key, val);
-    }
-}
-
 /// What one thread remembers.
 pub(crate) struct Memory {
     actions: Vec<Piece>,
@@ -625,7 +576,8 @@ pub(crate) struct Memory {
     spots: Vec<Spot>,
     spot_of: HashMap<Place, u32>,
     twigs: Vec<Twig>,
-    edges: Edges,
+    /// The nodes after others, each by the number of the one before and the value.
+    edges: Pairs,
     steps: Vec<Step>,
     /// What steps do to one row: which it is, and the number of the changes to it.
     rows: Vec<(u32, u32)>,
@@ -735,8 +687,8 @@ impl Memory {
             keys: 0,
             spots: Vec::new(),
             spot_of: HashMap::new(),
-            twigs: Vec::new(),
-            edges: Edges::new(),
+            twigs: ENDS.map(|(from, to)| Twig::Leaf(from, to)).to_vec(),
+            edges: Pairs::new(),
             steps: Vec::new(),
             rows: Vec::new(),
             changes: Vec::new(),
@@ -1022,10 +974,10 @@ impl Memory {
             match self.twigs[node as usize] {
                 Twig::Bud => return None,
                 Twig::Leaf(from, to) => return Some((from, to)),
-                Twig::Read(spot, first, to) => {
+                Twig::Read(spot, near) => {
                     self.walked = self.walked.wrapping_add(1);
                     let v = self.value(vals, w, spot);
-                    node = if v == first { to } else { self.edges.get(node, v)? };
+                    node = after(&self.edges, node, near, v)?;
                 }
             }
         }
@@ -1037,10 +989,10 @@ impl Memory {
             match self.twigs[node as usize] {
                 Twig::Bud => return None,
                 Twig::Leaf(from, to) => return Some((from, to)),
-                Twig::Read(spot, first, to) => {
+                Twig::Read(spot, near) => {
                     let v = self.value(vals, w, spot);
                     self.way.push((spot, v));
-                    node = if v == first { to } else { self.edges.get(node, v)? };
+                    node = after(&self.edges, node, near, v)?;
                 }
             }
         }
@@ -1061,19 +1013,25 @@ impl Memory {
     /// there. They always should: what is read next follows from what was read before. If not, nothing is
     /// kept, so the answer is still right, but it is worked out each time.
     fn learn(&mut self, from: usize, root: u32, leaf: (u32, u32)) -> bool {
+        // Ways that say the same of a condition end in one node, which is then nearly always at hand.
+        let end = ENDS.iter().zip(0..).find(|e| *e.0 == leaf).map(|e| e.1);
         let mut node = root;
         for i in from..self.way.len() {
             let (spot, v) = self.way[i];
             match self.twigs[node as usize] {
-                Twig::Bud => {
-                    let to = self.bud();
-                    self.twigs[node as usize] = Twig::Read(spot, v, to);
-                }
-                Twig::Read(s, ..) if s == spot => {}
+                Twig::Bud => self.twigs[node as usize] = Twig::Read(spot, [(UNSET, NO_NODE); 2]),
+                Twig::Read(s, _) if s == spot => {}
                 _ => {
                     debug_assert!(false, "after the same values, another place is read");
                     return false;
                 }
+            }
+            if let Some(end) = end
+                && i + 1 == self.way.len()
+                && self.after(node, v).is_none()
+            {
+                self.link(node, v, end);
+                return true;
             }
             node = self.child(node, v);
         }
@@ -1088,8 +1046,8 @@ impl Memory {
     /// The node after `node` for the value `v`, if it was met there.
     fn after(&self, node: u32, v: Val) -> Option<u32> {
         match self.twigs[node as usize] {
-            Twig::Read(_, first, to) if first == v => Some(to),
-            _ => self.edges.get(node, v),
+            Twig::Read(_, near) => after(&self.edges, node, near, v),
+            _ => self.edges.get((node, v.0)),
         }
     }
 
@@ -1099,8 +1057,19 @@ impl Memory {
             return n;
         }
         let new = self.bud();
-        self.edges.put(node, v, new);
+        self.link(node, v, new);
         new
+    }
+
+    /// Has the node `to` come after `node` for the value `v`, which wasn't met there.
+    fn link(&mut self, node: u32, v: Val, to: u32) {
+        if let Twig::Read(_, near) = &mut self.twigs[node as usize]
+            && let Some(free) = near.iter_mut().find(|n| n.1 == NO_NODE)
+        {
+            *free = (v, to);
+        } else {
+            self.edges.put((node, v.0), to);
+        }
     }
 
     fn bud(&mut self) -> u32 {
@@ -1112,10 +1081,11 @@ impl Memory {
     fn forget(&mut self) {
         #[cfg(test)]
         limit::FORGOTTEN.set(limit::FORGOTTEN.get() + 1);
-        self.edges = Edges::new();
+        self.edges = Pairs::new();
         self.spots.clear();
         self.spot_of.clear();
         self.twigs.clear();
+        self.twigs.extend(ENDS.map(|(from, to)| Twig::Leaf(from, to)));
         self.steps.clear();
         self.rows.clear();
         self.changes.clear();
@@ -1242,7 +1212,7 @@ impl Memory {
     /// The pieces of a group that do something when its place holds `v`: where in [`Memory::live`].
     fn alive(&mut self, p: &Program, w: &mut Worker, group: usize, v: Val) -> Out<usize> {
         let key = self.groups[group].key;
-        if let Some(at) = self.edges.get(key, v) {
+        if let Some(at) = self.edges.get((key, v.0)) {
             return Ok(at as usize);
         }
         let mut pieces = Vec::new();
@@ -1260,7 +1230,7 @@ impl Memory {
         }
         let root = self.bud();
         self.live.push(Live { apart: pieces.len() == 1, pieces, root, asked: 0, missed: 0 });
-        self.edges.put(key, v, small(self.live.len() - 1));
+        self.edges.put((key, v.0), small(self.live.len() - 1));
         Ok(self.live.len() - 1)
     }
 
@@ -1749,9 +1719,22 @@ impl Memory {
     }
 }
 
+/// The node after `node` for the value `v`, if it was met there: in `near`, which the node has itself, or in `edges`.
+#[inline]
+fn after(edges: &Pairs, node: u32, near: [(Val, u32); 2], v: Val) -> Option<u32> {
+    match near {
+        [(first, to), _] | [_, (first, to)] if first == v && to != NO_NODE => Some(to),
+        // There are others only once it has two.
+        [_, (_, NO_NODE)] => None,
+        _ => edges.get((node, v.0)),
+    }
+}
+
 /// What is at the end of a condition's way: whether it holds.
 const HOLDS: (u32, u32) = (0, 0);
 const FAILS: (u32, u32) = (1, 1);
+/// What the first nodes say, whatever is in the trees.
+const ENDS: [(u32, u32); 2] = [HOLDS, FAILS];
 
 /// The kinds of conditions, in the order of [`Memory::tests`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2555,23 +2538,28 @@ pub(crate) mod tests {
         assert_eq!(notes.reads.len(), 1);
     }
 
-    /// The first way through a tree is in its nodes, and only where another one leaves it is there an edge.
+    /// The first two ways on from a node are in it, and only for more is there an edge. Ways that say the same of a condition end
+    /// in one node.
     #[test]
-    fn the_first_way_needs_no_edges() {
+    fn two_ways_need_no_edges() {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
         let p = load(&dir.join("JobLease.tla"), &dir.join("JobLease.cfg"));
         let mut memory = Memory::new(&p, &mut Worker::new(&p), p.next, &vec![0; p.vars.len()]);
         let root = memory.bud();
-        let ways = [[TRUE, TRUE, TRUE], [TRUE, FALSE, TRUE], [FALSE, TRUE, TRUE], [TRUE, TRUE, FALSE]];
-        for (leaf, way) in (0..).zip(ways) {
+        let ways =
+            [[TRUE, TRUE, TRUE], [TRUE, FALSE, TRUE], [FALSE, TRUE, TRUE], [TRUE, TRUE, FALSE], [TRUE, TRUE, ABSENT], [ABSENT, TRUE, TRUE]];
+        let leaf = |i: u32| if i < 2 { HOLDS } else { (i, i + 1) };
+        for (i, way) in (0..).zip(ways) {
             memory.way = (0..).zip(way).collect();
-            assert!(memory.learn(0, root, (leaf, leaf + 1)));
-            assert_eq!(memory.edges.len, leaf as usize, "one edge for each way but the first");
+            assert!(memory.learn(0, root, leaf(i)));
+            assert_eq!(memory.edges.len(), (i as usize).saturating_sub(3), "one edge for each third way on from a node");
         }
-        for (leaf, way) in (0..).zip(ways) {
-            let end = way.iter().try_fold(root, |node, &v| memory.after(node, v)).expect("a way that was learned");
-            assert_eq!(memory.twigs[end as usize], Twig::Leaf(leaf, leaf + 1));
+        let end = |way: [Val; 3]| way.iter().try_fold(root, |node, &v| memory.after(node, v)).expect("a way that was learned");
+        for (i, way) in (0..).zip(ways) {
+            let (from, to) = leaf(i);
+            assert_eq!(memory.twigs[end(way) as usize], Twig::Leaf(from, to));
         }
+        assert_eq!(end(ways[0]), end(ways[1]));
         assert_eq!(memory.after(root, UNSET), None);
     }
 

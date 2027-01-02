@@ -12,6 +12,7 @@ use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
 use crate::recall::{self, Memory};
 use crate::states::{Path, States};
+use crate::table::Pairs;
 use crate::value::{Fault, Out, Val, fault};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -281,6 +282,15 @@ impl Formulas {
         }
     }
 
+    /// Whether the plain formula `f` asks something of a step, or of a state if not `step`.
+    fn asks(&self, f: u32, step: bool) -> bool {
+        match &self.all[f as usize] {
+            Formula::Is(l, _) => self.literals[*l as usize].1 == step,
+            Formula::And(all) | Formula::Or(all) => all.iter().any(|&f| self.asks(f, step)),
+            Formula::Always(_) | Formula::Eventually(_) => false,
+        }
+    }
+
     /// Whether the plain formula `f` holds for a step with these literals.
     fn holds(&self, f: u32, step: &[u64]) -> bool {
         match &self.all[f as usize] {
@@ -354,49 +364,177 @@ impl Wanted {
     }
 }
 
-/// What is said of each step. Few steps are told apart by it: each has one of a few rows.
+/// The numbers of the rows that say what holds of a step: the one of the state that it is from, and its own.
+type Row = (u32, u32);
+
+/// What is said of each step. Few states are told apart by it, and far fewer steps, but many more pairs of the two: so each says
+/// its part, and [`Said::word`] puts them together.
 struct Said {
-    /// The plain formulas that the properties and the fairness are made of: a row has a bit for each, as they come.
-    formulas: Vec<u32>,
-    rows: Vec<Vec<u64>>,
-    /// The row's number, for each step of the graph.
+    /// A bit for each of the plain formulas that the properties and the fairness are made of, as they come in [`Sides`].
+    of_states: Rows,
+    of_steps: Rows,
+    /// The bits of the formulas that are an `/\`.
+    ands: Vec<u64>,
+    /// The number of the row of each state.
+    states: Vec<u32>,
+    /// The number of its own row, for each step of the graph.
     steps: Vec<u32>,
     /// For the step from each state to itself.
     stays: Vec<u32>,
 }
 
 impl Said {
-    /// Whether the formula with the bit `bit` holds for a step with this row.
-    fn holds(&self, bit: u32, row: u32) -> bool {
-        has(&self.rows[row as usize], bit)
+    /// What all threads were told, with one number for each row. The bits `ands` are as in [`Sides`].
+    fn new(all: Vec<Told>, ands: Vec<u64>) -> Self {
+        let words = ands.len();
+        let (mut of_states, mut of_steps, mut parts) = (Rows::new(words), Rows::new(words), Vec::new());
+        for told in all {
+            let [states, steps] = [(&mut of_states, &told.rows[0]), (&mut of_steps, &told.rows[1])]
+                .map(|(all, rows)| (0..rows.len).map(|n| all.number(rows.get(n))).collect::<Vec<_>>());
+            parts.extend(told.parts.into_iter().map(|mut part| {
+                part.number(&states, &steps);
+                part
+            }));
+        }
+        parts.sort_unstable_by_key(|p| p.from);
+        let (mut states, mut steps, mut stays) = (Vec::new(), Vec::new(), Vec::new());
+        for part in parts {
+            states.extend(part.states);
+            steps.extend(part.steps);
+            stays.extend(part.stays);
+        }
+        Self { of_states, of_steps, ands, states, steps, stays }
     }
+
+    /// Which of 64 formulas hold for a step.
+    fn word(&self, (state, step): Row, i: usize) -> u64 {
+        (self.of_states.get(state)[i] | self.of_steps.get(step)[i]) ^ self.ands[i]
+    }
+
+    /// Whether the formula with the bit `bit` holds for a step.
+    fn holds(&self, bit: u32, row: Row) -> bool {
+        self.word(row, bit as usize / 64) >> (bit % 64) & 1 == 1
+    }
+
+    /// Whether one of the formulas with these bits does.
+    fn any(&self, bits: &[u64], row: Row) -> bool {
+        bits.iter().enumerate().any(|(i, bits)| bits & self.word(row, i) != 0)
+    }
+}
+
+/// A row of so many words that has just these bits.
+fn mask(bits: impl Iterator<Item = u32>, words: usize) -> Vec<u64> {
+    let mut row = vec![0; words];
+    bits.for_each(|bit| row[bit as usize / 64] |= 1 << (bit % 64));
+    row
 }
 
 fn has(row: &[u64], bit: u32) -> bool {
     row[bit as usize / 64] >> (bit % 64) & 1 == 1
 }
 
-/// Rows of literals, numbered: a bit for each that holds.
-#[derive(Default)]
+/// What a state and a step each say of some formulas. Of an `\/`, that one of its parts holds; of an `/\`, that one doesn't: what
+/// both say is then either, and of an `/\` the opposite of that.
+struct Sides {
+    all: Vec<Side>,
+    ands: Vec<u64>,
+}
+
+struct Side {
+    formula: u32,
+    and: bool,
+    /// The parts that ask something of a state, and those that do of a step. None if a part asks both: the step says it all then.
+    parts: Option<[Vec<u32>; 2]>,
+}
+
+impl Sides {
+    fn new(f: &Formulas, formulas: &[u32]) -> Self {
+        let mut ands = vec![0; formulas.len().div_ceil(64).max(1)];
+        let side = |(i, &formula): (usize, &u32)| {
+            let (and, parts) = match &f.all[formula as usize] {
+                Formula::And(all) => (true, all.clone()),
+                Formula::Or(all) => (false, all.clone()),
+                _ => (false, vec![formula]),
+            };
+            if parts.iter().any(|&part| f.asks(part, false) && f.asks(part, true)) {
+                return Side { formula, and: false, parts: None };
+            }
+            ands[i / 64] |= u64::from(and) << (i % 64);
+            let (of_step, of_state) = parts.into_iter().partition(|&part| f.asks(part, true));
+            Side { formula, and, parts: Some([of_state, of_step]) }
+        };
+        Self { all: formulas.iter().enumerate().map(side).collect(), ands }
+    }
+
+    /// Whether what a step says depends on the state too.
+    fn mixed(&self) -> bool {
+        self.all.iter().any(|side| side.parts.is_none())
+    }
+
+    /// Puts in `row` what a state says, or a step, for which these literals hold: for a step those of its state too, if
+    /// some formula is mixed.
+    fn say(&self, f: &Formulas, step: bool, literals: &[u64], row: &mut [u64]) {
+        row.fill(0);
+        for (i, side) in self.all.iter().enumerate() {
+            let says = match &side.parts {
+                Some(parts) => parts[usize::from(step)].iter().any(|&part| f.holds(part, literals) != side.and),
+                None => step && f.holds(side.formula, literals),
+            };
+            row[i / 64] |= u64::from(says) << (i % 64);
+        }
+    }
+}
+
+/// Rows of bits, numbered.
 struct Rows {
-    all: Vec<Vec<u64>>,
-    numbers: HashMap<Vec<u64>, u32>,
+    /// How many words each has.
+    words: usize,
+    all: Vec<u64>,
+    len: u32,
+    /// The number of each row, at the first free place from the one that its hash says. At most half of it is taken.
+    places: Vec<u32>,
     last: u32,
 }
 
 impl Rows {
+    fn new(words: usize) -> Self {
+        Self { words, all: Vec::new(), len: 0, places: vec![NONE; 64], last: NONE }
+    }
+
+    fn get(&self, n: u32) -> &[u64] {
+        &self.all[n as usize * self.words..][..self.words]
+    }
+
     fn number(&mut self, row: &[u64]) -> u32 {
-        // Steps one after the other often say the same.
-        if self.all.get(self.last as usize).is_some_and(|last| last == row) {
+        // What comes one after the other often says the same.
+        if self.last != NONE && self.get(self.last) == row {
             return self.last;
         }
-        self.last = self.numbers.get(row).copied().unwrap_or_else(|| {
-            let n = small(self.all.len());
-            self.all.push(row.to_vec());
-            self.numbers.insert(row.to_vec(), n);
-            n
-        });
+        if self.len as usize * 2 >= self.places.len() {
+            self.places = vec![NONE; self.places.len() * 2];
+            for n in 0..self.len {
+                let at = self.place(self.get(n));
+                self.places[at] = n;
+            }
+        }
+        let at = self.place(row);
+        if self.places[at] == NONE {
+            self.places[at] = self.len;
+            self.len = small(self.len as usize + 1);
+            self.all.extend(row);
+        }
+        self.last = self.places[at];
         self.last
+    }
+
+    /// Where the number of the row is, or is to be.
+    fn place(&self, row: &[u64]) -> usize {
+        let h = row.iter().fold(0_u64, |h, &word| (h.rotate_left(23) ^ word ^ word >> 32).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut at = (h >> 32) as usize & (self.places.len() - 1);
+        while self.places[at] != NONE && self.get(self.places[at]) != row {
+            at = (at + 1) & (self.places.len() - 1);
+        }
+        at
     }
 }
 
@@ -406,17 +544,75 @@ const BATCH: u32 = 256;
 /// Whether a step is one that a loop has to have.
 type Goal<S> = Box<dyn Fn(&S, &Step) -> bool>;
 
-/// What one thread was told: its rows, and for each state that it started at, those of the steps from there
-/// on and of the states.
-#[derive(Default)]
+/// What one thread was told.
 struct Told {
-    rows: Rows,
-    parts: Vec<(u32, Vec<u32>, Vec<u32>)>,
+    /// What the literals of states say, and those of steps.
+    rows: [Rows; 2],
+    /// If a formula is mixed, what is said of a step: the row of its state, and its own.
+    pairs: Option<(Vec<Row>, Pairs)>,
+    parts: Vec<Part>,
     /// The least of what couldn't be worked out.
     fault: Option<Box<Fault>>,
 }
 
+/// The numbers of the rows of [`BATCH`] states, of the steps from there on, and of the states' steps to themselves.
+#[derive(Default)]
+struct Part {
+    from: u32,
+    states: Vec<u32>,
+    steps: Vec<u32>,
+    stays: Vec<u32>,
+}
+
+impl Part {
+    /// Has each row by another number.
+    fn number(&mut self, states: &[u32], steps: &[u32]) {
+        self.states.iter_mut().for_each(|n| *n = states[*n as usize]);
+        self.steps.iter_mut().chain(&mut self.stays).for_each(|n| *n = steps[*n as usize]);
+    }
+}
+
 impl Told {
+    fn new(words: usize, mixed: bool) -> Self {
+        let pairs = mixed.then(|| (Vec::new(), Pairs::new()));
+        Self { rows: [Rows::new(words), Rows::new(words)], pairs, parts: Vec::new(), fault: None }
+    }
+
+    /// The number of what is said of a step with this row, from a state with the row `state`.
+    fn step(&mut self, state: u32, step: &[u64]) -> u32 {
+        let own = self.rows[1].number(step);
+        let Some((all, numbers)) = &mut self.pairs else { return own };
+        numbers.get((state, own)).unwrap_or_else(|| {
+            let n = small(all.len());
+            all.push((state, own));
+            numbers.put((state, own), n);
+            n
+        })
+    }
+
+    /// Has the rows be of the formulas and not of the literals: many are the same by these.
+    fn say(&mut self, f: &Formulas, sides: &Sides) {
+        let words = sides.ands.len();
+        let mut row = vec![0; words];
+        let [of_states, of_steps] = &self.rows;
+        let mut said = [Rows::new(words), Rows::new(words)];
+        let mut say = |step: bool, literals: &[u64]| {
+            sides.say(f, step, literals, &mut row);
+            said[usize::from(step)].number(&row)
+        };
+        let states: Vec<u32> = (0..of_states.len).map(|n| say(false, of_states.get(n))).collect();
+        let steps: Vec<u32> = match &self.pairs {
+            None => (0..of_steps.len).map(|n| say(true, of_steps.get(n))).collect(),
+            Some((pairs, _)) => {
+                let both =
+                    |&(state, step): &Row| of_states.get(state).iter().zip(of_steps.get(step)).map(|(a, b)| a | b).collect::<Vec<_>>();
+                pairs.iter().map(|pair| say(true, &both(pair))).collect()
+            }
+        };
+        self.parts.iter_mut().for_each(|part| part.number(&states, &steps));
+        self.rows = said;
+    }
+
     fn failed(&mut self, fault: Box<Fault>) {
         if self.fault.as_ref().is_none_or(|known| fault.rank() < known.rank()) {
             self.fault = Some(fault);
@@ -501,7 +697,7 @@ fn ask(
     states: &States,
     mut merged: Vec<(u32, Vec<Val>)>,
     graph: &Graph,
-    (f, formulas): (&Formulas, Vec<u32>),
+    (f, formulas): (&Formulas, &[u32]),
     looked: &Looked,
     workers: &mut [Worker],
 ) -> Out<Said> {
@@ -512,16 +708,19 @@ fn ask(
     let all: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     let (of_state, of_step) = (|i: usize| !literals[i].1, |i: usize| literals[i].1);
     let any_step = literals.iter().any(|l| l.1);
+    let sides = Sides::new(f, formulas);
     let real = states.by_view().map(|numbers| Real { p, states, numbers, merged });
     let some = |w: &mut Worker, memory: &mut Memory, told: &mut Told, from: u32| {
         let (mut state, mut path, mut next, mut other) = (Vec::new(), Path::default(), Vec::new(), Path::default());
-        let (mut steps, mut stays) = (Vec::new(), Vec::new());
+        let mut part = Part { from, ..Part::default() };
         let (mut row, mut step) = (vec![0; words], vec![0; words]);
         for n in from..(from + BATCH).min(states.len()) {
             if states.hole(n) || !looked.at(n) {
                 // No step leads there, or none from there. What is said of it only keeps the numbers in line.
                 row.fill(0);
-                stays.push(told.rows.number(&row));
+                let of = told.rows[0].number(&row);
+                part.states.push(of);
+                part.stays.push(told.step(of, &row));
                 continue;
             }
             looked.set(w, n);
@@ -542,8 +741,10 @@ fn ask(
                 w.state.clone_from(&state);
             }
             memory.ahead(p, w, &of_step);
+            let of = told.rows[0].number(&row);
+            part.states.push(of);
             for (i, &to) in to.iter().chain([&n]).enumerate() {
-                step.copy_from_slice(&row);
+                step.fill(0);
                 if any_step {
                     states.get_near(to, &mut next, &mut other);
                     w.state.clone_from(&state);
@@ -553,15 +754,16 @@ fn ask(
                         told.failed(e);
                     }
                 }
-                if i < graph.at[n as usize + 1] - graph.at[n as usize] { &mut steps } else { &mut stays }.push(told.rows.number(&step));
+                if i < graph.at[n as usize + 1] - graph.at[n as usize] { &mut part.steps } else { &mut part.stays }
+                    .push(told.step(of, &step));
             }
         }
-        told.parts.push((from, steps, stays));
+        told.parts.push(part);
     };
     let work = |w: &mut Worker| {
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
         memory.set_literals(p, literals);
-        let mut told = Told::default();
+        let mut told = Told::new(words, sides.mixed());
         loop {
             let from = taken.fetch_add(BATCH, Ordering::Relaxed);
             if from >= states.len() {
@@ -569,6 +771,7 @@ fn ask(
             }
             some(w, &mut memory, &mut told, from);
         }
+        told.say(f, &sides);
         all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(told);
     };
     std::thread::scope(|s| {
@@ -582,36 +785,15 @@ fn ask(
     if let Some(fault) = all.iter_mut().filter_map(|told| told.fault.take()).min_by(|a, b| a.rank().cmp(&b.rank())) {
         return Err(fault);
     }
-    // What the literals say matters only for the formulas: many rows are the same by these.
-    let mut rows = Rows::default();
-    let mut parts = Vec::new();
-    for told in all {
-        let mut row = vec![0; formulas.len().div_ceil(64)];
-        let number = |literals: &Vec<u64>| {
-            row.fill(0);
-            for (i, _) in formulas.iter().enumerate().filter(|(_, n)| f.holds(**n, literals)) {
-                row[i / 64] |= 1 << (i % 64);
-            }
-            rows.number(&row)
-        };
-        let numbers: Vec<u32> = told.rows.all.iter().map(number).collect();
-        parts.extend(told.parts.into_iter().map(|(from, mut steps, mut stays)| {
-            steps.iter_mut().chain(&mut stays).for_each(|n| *n = numbers[*n as usize]);
-            (from, steps, stays)
-        }));
-    }
-    parts.sort_unstable_by_key(|p| p.0);
-    let mut said = Said { formulas, rows: rows.all, steps: Vec::with_capacity(graph.to.len()), stays: Vec::new() };
-    for (_, steps, stays) in parts {
-        said.steps.extend(steps);
-        said.stays.extend(stays);
-    }
-    Ok(said)
+    Ok(Said::new(all, sides.ands))
 }
 
 /// What the formulas that must hold become after a step: the ones that must hold next, and which of the
 /// eventual ones were put off.
 type After = Vec<(u32, u64)>;
+
+/// The ways by a step of each kind, if they are known: a range of [`Search::ways`]. Empty if none is.
+type Ways = Vec<Option<(u32, u32)>>;
 
 /// Which of the steps from a place is next.
 #[derive(Default)]
@@ -626,8 +808,7 @@ struct Cursor {
 #[derive(Clone, Copy)]
 struct Step {
     to: u32,
-    /// The row of its literals.
-    said: u32,
+    said: Row,
     put_off: u64,
 }
 
@@ -644,10 +825,10 @@ struct Search<'a> {
     set_numbers: HashMap<Vec<u32>, u32>,
     /// The formulas `<>P` that were followed, each with a bit in [`Step::put_off`].
     eventual: Vec<u32>,
-    /// The kind of each row: rows of one kind say the same of the formulas that are followed.
-    kinds: Vec<u32>,
-    /// The ways from a set, by the kind of the step: a range of `ways`.
-    after: Vec<Vec<Option<(u32, u32)>>>,
+    /// The kind of each row of a state, and of a step: rows of one kind say the same of the formulas that are followed.
+    kinds: [Vec<u32>; 2],
+    /// The ways from a set, by the kind of the state and then by that of the step: a range of `ways`.
+    after: Vec<Vec<Ways>>,
     ways: After,
     /// The bit of each plain formula in a row.
     bits: &'a [u32],
@@ -678,14 +859,12 @@ impl<'a> Search<'a> {
     ) -> Self {
         let mut followed = Vec::new();
         wanted.along.iter().for_each(|&n| f.plain_parts(n, &mut followed));
-        let mut rows = Rows::default();
-        let kind = |row: u32| {
-            let mut kind = vec![0; followed.len().div_ceil(64)];
-            for (i, _) in followed.iter().enumerate().filter(|(_, n)| said.holds(bits[**n as usize], row)) {
-                kind[i / 64] |= 1 << (i % 64);
-            }
-            rows.number(&kind)
-        };
+        let followed = mask(followed.iter().map(|&f| bits[f as usize]), said.ands.len());
+        let kinds = [&said.of_states, &said.of_steps].map(|rows| {
+            let mut kinds = Rows::new(followed.len());
+            let of = |n: u32| rows.get(n).iter().zip(&followed).map(|(row, followed)| row & followed).collect::<Vec<_>>();
+            (0..rows.len).map(|n| kinds.number(&of(n))).collect()
+        });
         Self {
             p,
             states,
@@ -698,7 +877,7 @@ impl<'a> Search<'a> {
             set_numbers: HashMap::new(),
             eventual: Vec::new(),
             after: Vec::new(),
-            kinds: (0..small(said.rows.len())).map(kind).collect(),
+            kinds,
             ways: Vec::new(),
             bits,
             places: Vec::new(),
@@ -735,19 +914,21 @@ impl<'a> Search<'a> {
     }
 
     /// Whether the plain formula `f` holds for a step with this row.
-    fn holds(&self, f: u32, row: u32) -> bool {
+    fn holds(&self, f: u32, row: Row) -> bool {
         self.said.holds(self.bits[f as usize], row)
     }
 
     /// Every way to satisfy the set's formulas with a step that has this row: a range of [`Search::ways`].
-    fn ways(&mut self, set: u32, row: u32) -> Out<(u32, u32)> {
-        let kind = self.kinds[row as usize];
-        if self.after.len() <= set as usize {
-            self.after.resize(set as usize + 1, vec![None; self.kinds.iter().max().map_or(0, |&k| k as usize + 1)]);
-        }
-        if let Some(known) = self.after[set as usize][kind as usize] {
+    fn ways(&mut self, set: u32, row: Row) -> Out<(u32, u32)> {
+        let kind = (self.kinds[0][row.0 as usize] as usize, self.kinds[1][row.1 as usize] as usize);
+        if let Some(&Some(known)) = self.after.get(set as usize).and_then(|a| a[kind.0].get(kind.1)) {
             return Ok(known);
         }
+        let [states, steps] = [0, 1].map(|i| self.kinds[i].iter().max().map_or(0, |&kind| kind as usize + 1));
+        if self.after.len() <= set as usize {
+            self.after.resize(set as usize + 1, vec![Vec::new(); states]);
+        }
+        self.after[set as usize][kind.0].resize(steps, None);
         let mut done = Vec::new();
         let mut ways = vec![(self.sets[set as usize].clone(), Vec::new(), 0_u64)];
         while let Some((mut todo, mut next, mut put_off)) = ways.pop() {
@@ -808,7 +989,7 @@ impl<'a> Search<'a> {
         let from = small(self.ways.len());
         self.ways.extend(done);
         let range = (from, small(self.ways.len()));
-        self.after[set as usize][kind as usize] = Some(range);
+        self.after[set as usize][kind.0][kind.1] = Some(range);
         Ok(range)
     }
 
@@ -835,7 +1016,8 @@ impl<'a> Search<'a> {
         let mut stayed = false;
         for i in from..=to {
             let at = order.get(i - from).copied().unwrap_or(i);
-            let (next, said) = if at == to { (state, self.said.stays[state as usize]) } else { (self.graph.to[at], self.said.steps[at]) };
+            let (next, own) = if at == to { (state, self.said.stays[state as usize]) } else { (self.graph.to[at], self.said.steps[at]) };
+            let said = (self.said.states[state as usize], own);
             // A step of `Next` that stays says the same as the one that is always there, unless there is a view.
             if next == state && std::mem::replace(&mut stayed, true) {
                 continue;
@@ -858,21 +1040,24 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    /// The next step from a place that has one of the rows that `may` allows, once all places are known. In the order of the
-    /// states' numbers.
-    fn next(&self, place: u32, at: &mut Cursor, may: &[bool]) -> Option<Step> {
+    /// The next step from a place for which no formula with a bit in `never` holds, once all places are known. In the order of
+    /// the states' numbers.
+    fn next(&self, place: u32, at: &mut Cursor, never: &[u64]) -> Option<Step> {
         let (state, set) = self.places[place as usize];
         let all = &self.graph.to[self.graph.at[state as usize]..self.graph.at[state as usize + 1]];
         let numbers = |set: u32, state: u32| self.numbers[set as usize].get(state as usize).copied().unwrap_or(NONE);
+        let of = self.said.states[state as usize];
+        let after = self.after.get(set as usize).map_or(&[][..], |after| &after[self.kinds[0][of as usize] as usize]);
         while at.step <= all.len() && self.looked.at(state) {
-            let (next, said) = match all.get(at.step) {
+            let (next, own) = match all.get(at.step) {
                 Some(&next) => (next, self.said.steps[self.graph.at[state as usize] + at.step]),
                 None => (state, self.said.stays[state as usize]),
             };
             // As in `steps`: of two that stay only the first.
-            if may[said as usize]
-                && !(next == state && at.stayed)
-                && let Some((from, to)) = self.after[set as usize][self.kinds[said as usize] as usize]
+            let said = (of, own);
+            if !(next == state && at.stayed)
+                && let Some(&Some((from, to))) = after.get(self.kinds[1][own as usize] as usize)
+                && !self.said.any(never, said)
             {
                 while from + at.way < to {
                     let (set, put_off) = self.ways[(from + at.way) as usize];
@@ -891,7 +1076,7 @@ impl<'a> Search<'a> {
     }
 
     /// Notes the places that a step to `next` with this row leads to from the set `set`.
-    fn go(&mut self, next: u32, set: u32, row: u32) -> Out<()> {
+    fn go(&mut self, next: u32, set: u32, row: Row) -> Out<()> {
         let (from, to) = self.ways(set, row)?;
         for way in from..to {
             self.place(next, self.ways[way as usize].0);
@@ -912,20 +1097,20 @@ impl<'a> Search<'a> {
                 continue;
             }
             let steps = self.graph.at[state as usize]..self.graph.at[state as usize + 1];
-            let mut stayed = false;
+            let (of, mut stayed) = (self.said.states[state as usize], false);
             for step in steps {
                 let next = self.graph.to[step];
                 // As in `steps`: of two that stay only the first.
                 if next != state || !std::mem::replace(&mut stayed, true) {
-                    self.go(next, set, self.said.steps[step])?;
+                    self.go(next, set, (of, self.said.steps[step]))?;
                 }
             }
             if !stayed {
-                self.go(state, set, self.said.stays[state as usize])?;
+                self.go(state, set, (of, self.said.stays[state as usize]))?;
             }
         }
         let to = |set: usize| {
-            let ranges = self.after.get(set).into_iter().flatten().flatten();
+            let ranges = self.after.get(set).into_iter().flatten().flatten().flatten();
             ranges.flat_map(|&(from, to)| &self.ways[from as usize..to as usize]).copied().collect::<HashSet<_>>()
         };
         let to: Vec<After> = (0..self.sets.len()).map(|set| to(set).into_iter().collect()).collect();
@@ -963,20 +1148,20 @@ impl<'a> Search<'a> {
         let bit = |f: u32| self.bits[f as usize];
         let (mut found, mut tarjan) = (Vec::new(), Tarjan::new(self.places.len()));
         let mut todo: Vec<Loop> = vec![((0..small(self.places.len())).collect(), Vec::new())];
-        let mut seen = vec![0; self.said.formulas.len().div_ceil(64)];
-        let mut mays: HashMap<Vec<u32>, Rc<Vec<bool>>> = HashMap::new();
+        let mut seen = vec![0; self.said.ands.len()];
         while let Some((places, never)) = todo.pop() {
-            let may = || (0..small(self.said.rows.len())).map(|row| !never.iter().any(|&f| self.holds(f, row))).collect();
-            let may = mays.entry(never.clone()).or_insert_with(|| Rc::new(may())).clone();
+            // Most often there are none.
+            let words = if never.is_empty() { 0 } else { seen.len() };
+            let not = mask(never.iter().map(|&f| bit(f)), words);
             tarjan.parts(
                 &places,
-                |place, at| self.next(place, at, &may).map(|s| s.to),
+                |place, at| self.next(place, at, &not).map(|s| s.to),
                 |of, part, label| {
                     seen.fill(0);
-                    let (mut put_off, mut any, mut last) = (u64::MAX, false, NONE);
+                    let (mut put_off, mut any, mut last) = (u64::MAX, false, (NONE, NONE));
                     for &p in part {
                         let mut at = Cursor::default();
-                        while let Some(s) = self.next(p, &mut at, &may) {
+                        while let Some(s) = self.next(p, &mut at, &not) {
                             if of[s.to as usize] != label {
                                 continue;
                             }
@@ -984,7 +1169,7 @@ impl<'a> Search<'a> {
                             put_off &= s.put_off;
                             if s.said != last {
                                 last = s.said;
-                                seen.iter_mut().zip(&self.said.rows[last as usize]).for_each(|(seen, row)| *seen |= row);
+                                seen.iter_mut().enumerate().for_each(|(i, seen)| *seen |= self.said.word(last, i));
                             }
                         }
                     }
@@ -1024,7 +1209,7 @@ impl<'a> Search<'a> {
         within: Option<&HashMap<u32, u32>>,
         goal: &dyn Fn(&Self, &Step) -> bool,
     ) -> Out<Option<(u32, Vec<Step>)>> {
-        let none = Step { to: NONE, said: 0, put_off: 0 };
+        let none = Step { to: NONE, said: (0, 0), put_off: 0 };
         let mut before: HashMap<u32, (u32, Step)> = from.iter().map(|&p| (p, (NONE, none))).collect();
         let mut todo: VecDeque<u32> = from.iter().copied().collect();
         let mut steps = Vec::new();
@@ -1447,9 +1632,9 @@ pub(crate) fn check(
     }
     formulas.sort_unstable();
     formulas.dedup();
-    let said = ask(p, states, merged, &graph, (&f, formulas), looked, workers)?;
     let mut bits = vec![NONE; f.all.len()];
-    said.formulas.iter().zip(0..).for_each(|(&n, bit)| bits[n as usize] = bit);
+    formulas.iter().zip(0..).for_each(|(&n, bit)| bits[n as usize] = bit);
+    let said = ask(p, states, merged, &graph, (&f, &formulas), looked, workers)?;
     // Each way to break a property by itself. What is reported is of the first that is found broken or can't be checked, so
     // those after that one needn't be looked at.
     let (taken, first) = (AtomicUsize::new(0), AtomicUsize::new(usize::MAX));
@@ -1520,6 +1705,75 @@ mod tests {
 
     const LITERALS: u32 = 3;
 
+    /// None yet, of literals of which the first asks something of a state and the others do of a step.
+    fn formulas_of_literals() -> Formulas {
+        let literals = (0..LITERALS).map(|id| (Root { id, frame: 0 }, id > 0)).collect();
+        Formulas { literals, ..Formulas::default() }
+    }
+
+    /// Draws which literals hold of each state and step, and says it as [`ask`] does: what is read back is what the literals say.
+    fn said(draw: &mut Draw, f: &Formulas, sides: &Sides, graph: &Graph) -> Said {
+        let words = sides.ands.len();
+        let (mut of_states, mut of_steps) = (Rows::new(words), Rows::new(words));
+        let (mut states, mut steps, mut stays) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut row, mut all) = (vec![0; words], Vec::new());
+        for n in 1..graph.at.len() {
+            let state = u64::from(draw.below(2));
+            sides.say(f, false, &[state], &mut row);
+            states.push(of_states.number(&row));
+            let count = graph.at[n] - graph.at[n - 1];
+            for i in 0..=count {
+                let literals = state | u64::from(draw.below(1 << (LITERALS - 1))) << 1;
+                // As `Told::say`: a step has the literals of its state only if it needs them.
+                sides.say(f, true, &[if sides.mixed() { literals } else { literals & !1 }], &mut row);
+                let own = of_steps.number(&row);
+                if i < count { &mut steps } else { &mut stays }.push(own);
+                all.push(((states[n - 1], own), literals));
+            }
+        }
+        let said = Said { of_states, of_steps, ands: sides.ands.clone(), states, steps, stays };
+        for (row, literals) in all {
+            for (bit, side) in (0..).zip(&sides.all) {
+                assert_eq!(said.holds(bit, row), f.holds(side.formula, &[literals]), "formula {} of {literals:b}", side.formula);
+            }
+        }
+        said
+    }
+
+    /// Rows have the numbers that they were given first, also once there are many.
+    #[test]
+    fn rows_keep_their_numbers() {
+        let mut rows = Rows::new(2);
+        let row = |n: u32| [u64::from(n % 3) << 40, u64::from(n)];
+        for _ in 0..2 {
+            for n in 0..1000 {
+                assert_eq!(rows.number(&row(n)), n);
+                assert_eq!(rows.number(&row(n)), n);
+            }
+        }
+        assert_eq!(rows.len, 1000);
+        assert!((0..1000).all(|n| rows.get(n) == row(n)));
+    }
+
+    /// What is said isn't a row for each pair of a state and a step: `\/` and `/\` of one of each are put together from two.
+    #[test]
+    fn a_state_and_a_step_say_their_parts() {
+        let mut f = formulas_of_literals();
+        let [state, step, other] = [0, 1, 2].map(|l| f.add(Formula::Is(l, true)));
+        let fair = f.add(Formula::Or(vec![state, step]));
+        let both = f.add(Formula::And(vec![state, step]));
+        let deep = f.add(Formula::Or(vec![both, other]));
+        let (always, never) = (f.add(Formula::And(vec![])), f.add(Formula::Or(vec![])));
+        assert!(!Sides::new(&f, &[state, step, fair, both, always, never]).mixed());
+        assert!(Sides::new(&f, &[fair, deep]).mixed());
+        let graph = Graph { at: vec![0, 20, 40], to: vec![0; 40] };
+        for formulas in [vec![state, step, fair, both, always, never], vec![fair, deep, both]] {
+            for seed in 0..50 {
+                said(&mut Draw(seed), &f, &Sides::new(&f, &formulas), &graph);
+            }
+        }
+    }
+
     /// The loops that are found are all there are: on small graphs, against a look at each set of places with each choice of
     /// what its steps must not be.
     #[test]
@@ -1527,7 +1781,7 @@ mod tests {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
         let p = crate::recall::tests::load(&dir.join("JobLease.tla"), &dir.join("JobLease.cfg"));
         let states = States::new(&[], false, 1);
-        let (mut with, mut without, mut dropped, mut many) = (0, 0, 0, 0);
+        let (mut with, mut without, mut dropped, mut many, mut mixed) = (0, 0, 0, 0, 0);
         for seed in 0..40_000 {
             let draw = &mut Draw(seed);
             let count = 1 + draw.below(4);
@@ -1536,7 +1790,7 @@ mod tests {
                 graph.to.extend((0..count).filter(|_| draw.below(3) == 0));
                 graph.at.push(graph.to.len());
             }
-            let mut f = Formulas::default();
+            let mut f = formulas_of_literals();
             let mut wanted = Wanted::default();
             for _ in 0..=draw.below(3) {
                 let part = draw.formula(&mut f, 3);
@@ -1545,13 +1799,9 @@ mod tests {
             let formulas: Vec<u32> = (0..small(f.all.len())).filter(|&n| f.plain(n)).collect();
             let mut bits = vec![NONE; f.all.len()];
             formulas.iter().zip(0..).for_each(|(&n, bit)| bits[n as usize] = bit);
-            let rows: Vec<Vec<u64>> = (0..1_u64 << LITERALS)
-                .map(|literals| vec![formulas.iter().zip(0..).fold(0, |row, (&n, bit)| row | u64::from(f.holds(n, &[literals])) << bit)])
-                .collect();
-            let row = |draw: &mut Draw| draw.below(1 << LITERALS);
-            let steps = graph.to.iter().map(|_| row(draw)).collect();
-            let stays = (0..count).map(|_| row(draw)).collect();
-            let said = Said { formulas, rows, steps, stays };
+            let sides = Sides::new(&f, &formulas);
+            mixed += usize::from(sides.mixed());
+            let said = said(draw, &f, &sides, &graph);
             let looked = Looked::default();
             let search = || Search::new(&p, &states, &graph, &said, &looked, &f, &wanted, &bits);
 
@@ -1589,7 +1839,7 @@ mod tests {
             dropped += usize::from(s.places.len() < ways.len());
             many += usize::from(loops.len() > 1 || loops.iter().any(|l| !l.1.is_empty()));
         }
-        assert!([with, without, dropped, many].iter().all(|&n| n > 1000), "{with} {without} {dropped} {many}");
+        assert!([with, without, dropped, many, mixed].iter().all(|&n| n > 1000), "{with} {without} {dropped} {many} {mixed}");
     }
 
     /// Whether a behavior may go around in just the places of `part` for ever, by steps that the first of an `unless` holds of

@@ -413,6 +413,66 @@ impl Shard {
     }
 }
 
+/// Numbers by a pair of numbers, for one thread.
+pub(crate) struct Pairs {
+    all: Vec<(u64, u32)>,
+    len: usize,
+}
+
+/// A place that has nothing: no pair has [`u32::MAX`] twice.
+const FREE: u64 = u64::MAX;
+
+impl Pairs {
+    pub(crate) fn new() -> Self {
+        Self { all: vec![(FREE, 0); 1 << 10], len: 0 }
+    }
+
+    /// How many pairs there are.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    fn place(&self, key: u64) -> usize {
+        let h = (key ^ key >> 29).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (h >> 32) as usize & (self.all.len() - 1)
+    }
+
+    pub(crate) fn get(&self, (a, b): (u32, u32)) -> Option<u32> {
+        let key = u64::from(a) << 32 | u64::from(b);
+        let mut at = self.place(key);
+        loop {
+            match self.all[at] {
+                (k, to) if k == key => return Some(to),
+                (FREE, _) => return None,
+                _ => {}
+            }
+            at = (at + 1) & (self.all.len() - 1);
+        }
+    }
+
+    /// Notes the number of a pair that has none.
+    pub(crate) fn put(&mut self, (a, b): (u32, u32), to: u32) {
+        if self.len * 2 >= self.all.len() {
+            let size = self.all.len() * 2;
+            let old = std::mem::replace(&mut self.all, vec![(FREE, 0); size]);
+            for (key, val) in old.into_iter().filter(|e| e.0 != FREE) {
+                self.fill(key, val);
+            }
+        }
+        self.len += 1;
+        self.fill(u64::from(a) << 32 | u64::from(b), to);
+    }
+
+    fn fill(&mut self, key: u64, val: u32) {
+        let mut at = self.place(key);
+        while self.all[at].0 != FREE {
+            at = (at + 1) & (self.all.len() - 1);
+        }
+        self.all[at] = (key, val);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
