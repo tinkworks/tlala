@@ -28,6 +28,7 @@ mod parser;
 mod pluscal;
 mod print;
 mod program;
+mod progress;
 mod prove;
 mod recall;
 mod simulate;
@@ -38,6 +39,7 @@ mod trace;
 mod value;
 mod vars;
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -123,6 +125,9 @@ enum Cmd {
         /// Let the spec run programs with the community modules' `IOExec` and the like. Without it that is an error.
         #[arg(long)]
         allow_exec: bool,
+        /// Don't say on a terminal every few seconds how far the check is.
+        #[arg(long)]
+        no_progress: bool,
         #[command(flatten)]
         reports: Reports,
         #[command(flatten)]
@@ -332,7 +337,7 @@ fn main() -> ExitCode {
     ExitCode::from(match cli.cmd {
         Cmd::Parse { files, table } => files.iter().map(|f| tell(f, table)).max().unwrap_or(0),
         Cmd::Translate { spec } => translate_one(&spec),
-        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec, reports, storage } => {
+        Cmd::Check { spec, config, workers, simulate, depth, seed, no_deadlock, library, allow_exec, no_progress, reports, storage } => {
             let config = config.unwrap_or_else(|| spec.with_extension("cfg"));
             if let Some(behaviors) = simulate {
                 let seed = seed.unwrap_or_else(any_seed);
@@ -346,7 +351,15 @@ fn main() -> ExitCode {
                 };
                 return ExitCode::from(simulate_one(&spec, &config, options, &library, allow_exec, reports.difftrace));
             }
-            check_one(&spec, &config, workers.unwrap_or_else(check::cores), no_deadlock, &library, allow_exec, (&reports, &storage))
+            check_one(
+                &spec,
+                &config,
+                workers.unwrap_or_else(check::cores),
+                no_deadlock,
+                &library,
+                allow_exec,
+                (&reports, &storage, !no_progress),
+            )
         }
         Cmd::CheckAll { list, workers, no_deadlock, library, allow_exec } => {
             let mut options: Vec<std::ffi::OsString> = Vec::new();
@@ -775,7 +788,7 @@ fn check_one(
     no_deadlock: bool,
     library: &[PathBuf],
     allow_exec: bool,
-    (reports, storage): (&Reports, &Storage),
+    (reports, storage, may_tell): (&Reports, &Storage, bool),
 ) -> u8 {
     let started = std::time::Instant::now();
     let mut deadlock = true;
@@ -827,10 +840,13 @@ fn check_one(
         goes_on: reports.goes_on,
         dump: dump.into(),
         numbers: states::NUMBERS,
+        progress: (may_tell && std::io::stderr().is_terminal()).then(progress::Progress::default),
     };
-    let report = check::check(p, &options, store, &mut |wrong, trace| {
-        answer(Some(wrong));
-        print_trace(trace, None, reports.difftrace);
+    let report = progress::shown(options.progress.as_ref(), started, || {
+        check::check(p, &options, store, &mut |wrong, trace| {
+            answer(Some(wrong));
+            print_trace(trace, None, reports.difftrace);
+        })
     });
     if let Some((path, e)) = &report.unwritten {
         eprintln!("{}: {e}", path.display());
