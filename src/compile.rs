@@ -583,6 +583,8 @@ struct Compiler<'t> {
     around_itself: HashMap<Key, Option<usize>>,
     /// [`Compiler::is_by_itself`] of the definitions asked so far.
     by_itself: HashMap<Key, bool>,
+    /// Of each copy that was asked for, [`Compiler::keeps_its_with`].
+    keeps_its_with: HashMap<Key, bool>,
     /// The sources of the files in the order that TLC goes through their modules, the spec's last.
     file_order: Vec<usize>,
     /// The `LET`s around what [`Compiler::what_is_read_in`] is at.
@@ -798,6 +800,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         made_from: HashMap::new(),
         around_itself: HashMap::new(),
         by_itself: HashMap::new(),
+        keeps_its_with: HashMap::new(),
         declared: HashMap::new(),
         file_order: in_order(sources, by_name).into_iter().filter_map(|name| by_name.get(name).copied()).collect(),
         walk_lets: None,
@@ -2361,9 +2364,9 @@ impl<'t> Compiler<'t> {
         false
     }
 
-    /// The definition `g`, as it is read where `to` has its constants and variables.
-    fn def_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
-        let read = self.read_here(g, to)?;
+    /// The definition `g`, as it is read where `to` has its constants and variables: as `I!Op` if `member`, or by its name.
+    fn def_here(&mut self, g: &Global, to: usize, member: bool) -> Out<Rc<Global>> {
+        let read = self.read_here(g, to, member)?;
         if read.otherwise.is_some() || !self.inner.contains(&read.ctx) {
             return Ok(read);
         }
@@ -2459,11 +2462,98 @@ impl<'t> Compiler<'t> {
         Ok(uses_itself)
     }
 
-    /// [`Compiler::def_here`], in the context that the instances give it.
-    fn read_here(&mut self, g: &Global, to: usize) -> Out<Rc<Global>> {
+    /// Whether `I!Op`, which is `g`, has what the `WITH` says though `Op` is of a module that [`Compiler::is_not_copied`]
+    /// takes: the instance's copy is a definition of its own, and so are the operators with arguments that it goes through.
+    /// Only a definition without arguments that it reads by its name may have a value by then. Not so where it isn't sure
+    /// whether TLC has come to one of those (#301). What can't be followed is refused if the two readings may differ.
+    fn keeps_its_with(&mut self, g: &Global) -> Out<bool> {
+        if let Some(&known) = self.keeps_its_with.get(&key(g)) {
+            return Ok(known);
+        }
+        // As in `around_itself`: the walk may fill an instance whose `WITH` asks for `g` again.
+        self.keeps_its_with.insert(key(g), false);
+        let found = self.reads_as_a_copy(g)?;
+        if found.is_none() {
+            let root = self.modules[&(0, self.tree(0).main_module().number().get())];
+            let base = self.under(g.ctx, root, None)?;
+            if self.reads_moved(g, base)? {
+                self.keeps_its_with.remove(&key(g));
+                let t = self.tree(g.tree);
+                return fault(format!(
+                    "`{}` of an instance reads what can't be followed, and the instance may have something else there than TLC works out before the first state, so it can't be checked",
+                    t.name(t[g.def].name)
+                ));
+            }
+        }
+        let found = found.unwrap_or(false);
+        self.keeps_its_with.insert(key(g), found);
+        Ok(found)
+    }
+
+    /// The walk of [`Compiler::keeps_its_with`], or nothing where what is read can't be followed.
+    fn reads_as_a_copy(&mut self, g: &Global) -> Out<Option<bool>> {
+        let root = self.modules[&(0, self.tree(0).main_module().number().get())];
+        let inside = |c: &Self, d: &Global| -> Vec<Reading> { c.tree(d.tree).inside(d.def).map(|e| ((d.ctx, d.tree, e), None)).collect() };
+        let (mut todo, mut seen, made) = (inside(self, g), HashSet::new(), self.ctxs.len());
+        while let Some(at) = todo.pop() {
+            let (ctx, tree, e) = at.0;
+            if !seen.insert((ctx, tree, e.number().get())) {
+                continue;
+            }
+            if self.ctxs.len() - made > WALKED {
+                return Ok(None);
+            }
+            match self.what_is_read_in(at, g.ctx, &mut todo)? {
+                (Read::Unknown | Read::Instance, _) => return Ok(None),
+                // Of a nested module, an instance in a `LET` may put something in place for what is around that module too.
+                (Read::Def(d, ..), true) if !self.is_of_file(&d) => return Ok(None),
+                (Read::Nothing | Read::Declared { .. }, _) => {}
+                // What uses itself is the copy there too.
+                (Read::Def(d, ..), _) if (d.tree, d.def) == (g.tree, g.def) => {}
+                (Read::Def(d, ..), _) => {
+                    let of = self.written_in_module(d.tree, d.def).map(|at| (d.tree, at)).filter(|&of| self.is_free_nested(of));
+                    if let Some(of) = of.filter(|_| self.tree(d.tree)[d.def].params.is_empty()) {
+                        if !self.comes_first(of, ctx, true) {
+                            continue;
+                        }
+                        let base = self.under(d.ctx, root, None)?;
+                        if self.reads_moved(&d, base)? {
+                            return Ok(Some(false));
+                        }
+                    }
+                    todo.extend(inside(self, &d));
+                }
+            }
+        }
+        Ok(Some(true))
+    }
+
+    /// The context that the instances from `owner` to `ctx` make in the module `owner` itself, if that is of a file that the
+    /// spec extends and `ctx` is of an instance that has it too.
+    fn in_the_file(&mut self, ctx: usize, owner: ModuleAt) -> Out<Option<usize>> {
+        if !self.root.contains(&owner) {
+            return Ok(None);
+        }
+        if self.module_of(ctx) == Some(owner) {
+            return Ok(self.modules.get(&owner).copied());
+        }
+        let of = self.made_of(ctx);
+        if let Some((&instance, &at)) = self.parts.get(&of).zip(self.part_modules.get(&of)) {
+            let Some(instance) = self.in_the_file(instance, owner)? else { return Ok(None) };
+            return Ok(self.part_ctxs.get(&(instance, at)).copied());
+        }
+        let Some((i, scope)) = self.origins.get(&of).filter(|(_, scope)| scope.names.is_none()).cloned() else { return Ok(None) };
+        let Some(around) = self.in_the_file(scope.ctx, owner)? else { return Ok(None) };
+        let bare = self.bare.contains(&of);
+        self.instance_of_kind(i, &Scope { ctx: around, ..scope }, bare).map(Some)
+    }
+
+    /// [`Compiler::def_here`], in the context that the instances give it. `member`: it is read as `I!Op`.
+    fn read_here(&mut self, g: &Global, to: usize, member: bool) -> Out<Rc<Global>> {
         let read = Rc::new(Global { ctx: self.under(g.ctx, to, g.owner)?, ..g.clone() });
         // What is read by its name in a copy may be no copy.
-        let g = &Global { owner: if self.is_not_copied(g) { None } else { g.owner }, ..g.clone() };
+        let shared = self.is_not_copied(g) && !(member && self.keeps_its_with(&read)?);
+        let g = &Global { owner: if shared { None } else { g.owner }, ..g.clone() };
         let t = self.tree(g.tree);
         let def = &t[g.def];
         let Some(owner) = g.owner.or_else(|| self.module_of(g.ctx)) else { return Ok(read) };
@@ -2479,7 +2569,11 @@ impl<'t> Compiler<'t> {
         let root = self.modules[&(0, self.tree(0).main_module().number().get())];
         let base = self.under(g.ctx, root, g.owner)?;
         if base == read.ctx {
-            return Ok(read);
+            // Nothing is something else there, but what it reads was read when TLC was at the module that has it.
+            let Some(ctx) = self.in_the_file(g.ctx, owner)?.filter(|&ctx| ctx != read.ctx) else { return Ok(read) };
+            let own = Rc::new(Global { ctx, ..g.clone() });
+            let is_early = self.is_constant_level(&own)? && matches!(self.worked_out_early(&own)?, Early::Works);
+            return Ok(if is_early { own } else { read });
         }
         let once = Rc::new(Global { ctx: base, ..g.clone() });
         if !self.is_constant_level(&once)? {
@@ -3015,7 +3109,7 @@ impl<'t> Compiler<'t> {
             let (owner, Home { module: home, local, unit, passed, .. }) = member.unwrap_or((d.owner, Home::default()));
             let around = self.around_what_passed(&d, root, &passed)?;
             if !around.is_empty() {
-                let here = self.def_here(&Global { owner, ..(*d).clone() }, ctx)?;
+                let here = self.def_here(&Global { owner, ..(*d).clone() }, ctx, true)?;
                 let Some(all) = self.reads_as_around(here, &around)? else { return Ok(Some(self.has_the_specs(&d))) };
                 for g in all {
                     todo.extend(self.tree(g.tree).inside(g.def).map(|e| (((g.ctx, g.tree, e), None), reader)));
@@ -3135,7 +3229,7 @@ impl<'t> Compiler<'t> {
                 match self.what_is_read_in(at, g.ctx, &mut parts)? {
                     (Read::Nothing, false) => {}
                     (Read::Declared { site, put_there: false, stopped: false }, false) if !moved.contains(&site) => {}
-                    (Read::Def(d, _, _, None), false) => todo.push(self.def_here(&d, g.ctx)?),
+                    (Read::Def(d, _, _, None), false) => todo.push(self.def_here(&d, g.ctx, false)?),
                     _ => return Ok(None),
                 }
             }
@@ -3456,7 +3550,7 @@ impl<'t> Compiler<'t> {
             return Ok(bind);
         }
         Ok(match bind {
-            Bind::Def(g) => Bind::Def(self.def_here(&g, scope.ctx)?),
+            Bind::Def(g) => Bind::Def(self.def_here(&g, scope.ctx, false)?),
             Bind::Op(of) => {
                 let ctx = self.under(of.scope.ctx, scope.ctx, None)?;
                 if ctx == of.scope.ctx {
@@ -3945,7 +4039,7 @@ impl<'t> Compiler<'t> {
             }
             Some(Bind::Def(g)) => {
                 let copy = Global { owner, ..(**g).clone() };
-                plain = Some(Bind::Def(self.def_here(&copy, scope.ctx)?));
+                plain = Some(Bind::Def(self.def_here(&copy, scope.ctx, true)?));
             }
             Some(Bind::Instance(parts)) => {
                 plain = Some(Bind::Instance(parts.iter().map(|p| Part { owner, ..p.clone() }).collect()));
@@ -5801,6 +5895,19 @@ impl<'t> Compiler<'t> {
         Ok(Some(self.let_node(&lets, call)))
     }
 
+    /// Where the body of the definition `g` is read. A function that uses itself is the same one there, whatever its name alone
+    /// would be in an instance: TLC may have worked out another by then.
+    fn body_scope(&self, g: &Global, primed: bool) -> Scope<'t> {
+        let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed };
+        let t = self.tree(g.tree);
+        let def = &t[g.def];
+        let name = t.name(def.name);
+        if self.instanced.is_empty() || def.fn_bounds.is_empty() || !mentions(t, def.body, name) || !self.is_its_name(g) {
+            return inside;
+        }
+        inside.with(name, Bind::Def(Rc::new(Global { otherwise: None, ..g.clone() })))
+    }
+
     /// The function made of a module's `f[x \in S] == ...` that uses itself.
     fn recursive_function(&mut self, g: &Global, scope: &Scope<'t>) -> Out<Option<Rc<Made<'t>>>> {
         let t = self.tree(g.tree);
@@ -5811,7 +5918,7 @@ impl<'t> Compiler<'t> {
         if self.inner.contains(&g.ctx) || !self.is_its_name(g) {
             return self.made_inside(g, scope).map(Some);
         }
-        let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: scope.primed };
+        let inside = self.body_scope(g, scope.primed);
         let func = if let Some(&f) = self.funcs.get(&(key(g), scope.primed, self.enabled)) {
             f
         } else {
@@ -5895,7 +6002,7 @@ impl<'t> Compiler<'t> {
                 self.constants.insert(key(g), (once, func));
                 let copying = std::mem::take(&mut self.copying);
                 self.enter(0, 0);
-                let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+                let inside = self.body_scope(g, false);
                 let body = self.body(if def.fn_bounds.is_empty() { Body::Expr(def.body) } else { Body::Function(g.def) }, &inside);
                 self.copying = copying;
                 let frame = self.frames.pop().map_or(0, |f| f.slots);
@@ -5908,7 +6015,7 @@ impl<'t> Compiler<'t> {
         if let Some(made) = self.recursive_function(g, scope)? {
             return self.recursive_use(&made, &[], scope);
         }
-        let inside = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+        let inside = self.body_scope(g, false);
         let takes_operators = def.params.iter().any(|p| p.arity > 0);
         let using_itself = self.copying.contains(&key(g));
         // A function has its arguments' values, not their next ones: where one may be primed, only a copy will do.
