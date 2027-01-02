@@ -2189,6 +2189,8 @@ impl<'t> Compiler<'t> {
         if let Some(&known) = self.by_itself.get(&key(&there)) {
             return known;
         }
+        // As in `around_itself`: its own walk may ask for it again, each time in a new context that isn't noted there.
+        self.by_itself.insert(key(&there), false);
         let found = self.reads_the_same(&there, from).unwrap_or(false);
         self.by_itself.insert(key(&there), found);
         found
