@@ -883,9 +883,7 @@ fn check_one(
         println!("{}{nowhere}", checked(p));
     }
     print_rest(&report, reports.difftrace);
-    if let Some(coverage) = &report.coverage {
-        print_coverage(&loaded, coverage, true, report.is_whole);
-    }
+    print_actions(&loaded, &report, code == 0);
     // What stopped the check says how it ends, and else the first thing that was wrong.
     let code = match report.passed_over.first() {
         Some(first) => {
@@ -1130,6 +1128,17 @@ fn passed_over(all: &[check::Wrong]) -> String {
         })
         .collect();
     format!("The check went on after errors. Violated: {}.", said.join(", "))
+}
+
+/// Prints the coverage if it was asked for, and else names the actions that were never taken in a check that passed, for who
+/// doesn't know of it. TLC has no such line: it comes after those that are read for the answer.
+fn print_actions(loaded: &Loaded, report: &check::Report, passed: bool) {
+    if let Some(coverage) = &report.coverage {
+        print_coverage(loaded, coverage, true, report.is_whole);
+    } else if passed && report.passed_over.is_empty() && report.generated > 0 && !report.never.is_empty() {
+        // Without a first state the warning says more.
+        println!("Never taken: {}. See --coverage.", report.never.join(", "));
+    }
 }
 
 /// Prints how often each action was taken, and which never were.

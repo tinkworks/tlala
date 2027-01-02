@@ -7,7 +7,7 @@
 
 use crate::disk::{self, Bytes, CHECKPOINT, Failure, From, at};
 use crate::live::Steps;
-use crate::program::{Lib, Op, Program};
+use crate::program::{ActId, Lib, Op, Program};
 use crate::states::States;
 use crate::value::{Data, Sym, Val, Values};
 use std::fs::File;
@@ -16,8 +16,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// What a checkpoint begins with. A new number refuses the older ones: in 1, an initial state of four
-/// variables of -1 could have the number that says a state came from nowhere (#315).
-const FORMAT: &str = "tlala checkpoint 2";
+/// variables of -1 could have the number that says a state came from nowhere (#315), and 2 doesn't say which actions were taken.
+const FORMAT: &str = "tlala checkpoint 3";
 
 /// Where a search is between two levels, or in one.
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -44,6 +44,8 @@ pub(crate) struct Saved {
     /// The first state of each level.
     pub(crate) levels: Vec<u32>,
     pub(crate) merged: Vec<(u32, Vec<Val>)>,
+    /// The actions that a step was of ([`crate::eval::Worker::taken`]).
+    pub(crate) taken: Vec<ActId>,
 }
 
 /// The files of values and steps, which a checkpoint adds to.
@@ -138,6 +140,7 @@ impl Log {
             to.num(*n);
             to.nums(state.iter().map(|v| v.0));
         }
+        to.nums(saved.taken.iter().copied());
         let new = folder.join("checkpoint.new");
         let write = || {
             let mut file = File::create(&new)?;
@@ -180,8 +183,9 @@ impl Log {
             let found = from.many(From::pairs)?;
             let levels = from.nums()?;
             let merged = from.many(|from| Ok((from.num()?, vals(from)?)))?;
+            let taken = from.nums()?;
             let place = Place { depth, end, left, found };
-            Ok((values, steps, Saved { order, sizes, initial, generated, place, levels, merged }))
+            Ok((values, steps, Saved { order, sizes, initial, generated, place, levels, merged, taken }))
         };
         let ((count, values_end), (lists, steps_end), saved) = at(&name, read().map_err(wrong))?;
 

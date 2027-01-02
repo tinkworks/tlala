@@ -1,6 +1,8 @@
 //! `--coverage`: how often each action of `Next` was taken, and how many of its steps came to a new state. The actions are
 //! those that TLC takes `Next` apart into ([`Program::choices`]). TLC has one action for `A /\ (B \/ C)`, an `IF`, or an `\E` over a
 //! set that differs from state to state: there the definitions and alternatives inside are counted one by one too.
+//!
+//! Every check notes which actions it took, without counting ([`never_taken`]).
 
 use crate::eval::Choice;
 use crate::program::{Act, ActId, Program};
@@ -152,5 +154,59 @@ impl Coverage {
     /// What was never taken, but for what is inside something that wasn't either.
     pub(crate) fn never(&self) -> impl Iterator<Item = &Row> {
         self.in_order().into_iter().map(|r| r.1).filter(|r| r.taken() == 0 && r.within.is_none_or(|w| self.rows[w].taken() > 0))
+    }
+}
+
+/// The definitions that `Next` chooses between and that no step went through, where `taken` has the innermost [`Act::Named`] of each
+/// step, sorted. Of those inside one that was never taken only that one is there.
+pub(crate) fn never_taken(p: &Program, taken: &[ActId]) -> Vec<String> {
+    let Some(next) = p.next else { return Vec::new() };
+    let mut done = HashSet::new();
+    is_taken(p, next.id, taken, &mut done);
+    let mut never = Vec::new();
+    add_never(p, next.id, &done, &mut never);
+    never.into_iter().map(|n| n.1.to_owned()).collect()
+}
+
+/// The parts of an action that are actions.
+fn parts(act: &Act) -> Vec<ActId> {
+    match act {
+        Act::Any(all) | Act::All(all) => all.clone(),
+        Act::If(_, a, b) | Act::Compose(a, b) => vec![*a, *b],
+        Act::Case(arms, other) => arms.iter().map(|a| a.1).chain(*other).collect(),
+        Act::Exists(_, _, a) | Act::Forall(_, _, a) | Act::Let(_, a) | Act::Late(_, a) | Act::Named(_, _, a) | Act::Inside(_, _, a) => {
+            vec![*a]
+        }
+        // In one that uses itself no definition is an `Act::Named`.
+        Act::Call(..) | Act::Passed(..) | Act::Guard(_) | Act::Set(..) | Act::In(..) | Act::Same(_) => Vec::new(),
+    }
+}
+
+/// Whether a step went through `a`; adds the definitions that one went through to `done`, by their places.
+fn is_taken(p: &Program, a: ActId, taken: &[ActId], done: &mut HashSet<Place>) -> bool {
+    let act = &p.acts[a as usize];
+    let mut is = taken.binary_search(&a).is_ok();
+    for a in parts(act) {
+        is |= is_taken(p, a, taken, done);
+    }
+    if is && let Some(&(def, _)) = p.defined.get(&a) {
+        done.insert(def);
+    }
+    is
+}
+
+/// Adds the definitions in `a` that aren't `done`, each once.
+fn add_never<'p>(p: &'p Program, a: ActId, done: &HashSet<Place>, never: &mut Vec<(Place, &'p str)>) {
+    let act = &p.acts[a as usize];
+    if let (Act::Named(name, ..), Some(&(def, _))) = (act, p.defined.get(&a))
+        && !done.contains(&def)
+    {
+        if !never.iter().any(|n| n.0 == def) {
+            never.push((def, name));
+        }
+        return;
+    }
+    for a in parts(act) {
+        add_never(p, a, done, never);
     }
 }

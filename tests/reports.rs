@@ -296,6 +296,52 @@ fn a_step_counts_for_all_that_it_goes_through() {
     assert!(said.contains("\nNever taken: C.\n"), "{said}");
 }
 
+/// Checks a spec of `x` and `y` without `--coverage`: its definitions and more of its config.
+fn checked(test: &str, definitions: &str, config: &str, more: &[&str]) -> Output {
+    let dir = folder(test);
+    let spec = format!("---- MODULE T ----\nEXTENDS Naturals, TLC\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n{definitions}\n====\n");
+    std::fs::write(dir.join("T.tla"), spec).expect("write the spec");
+    std::fs::write(dir.join("T.cfg"), format!("INIT Init\nNEXT Next\n{config}\n")).expect("write the config");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_tlala"));
+    let out = run.current_dir(&dir).args(["check", "T.tla"]).args(more).output().expect("run tlala");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+    out
+}
+
+/// Each check that passes names the actions that were never taken, in a line after all that TLC says too.
+#[test]
+fn a_pass_names_the_actions_that_were_never_taken() {
+    let never = "Up == x' = (x + 1) % 4 /\\ y' = y\nNever == x = 5 /\\ x' = 6 /\\ y' = y\nLost(n) == x = n + 5 /\\ x' = n /\\ y' = y\n";
+    let line = |out: &Output| text(out).lines().find(|l| l.starts_with("Never taken: ")).map(str::to_owned);
+    for (test, next, config, said) in [
+        ("plain", "Next == Up \\/ Never", "", Some("Never")),
+        ("each", "Next == Up \\/ \\E n \\in 1..3 : Lost(n) \\/ Never", "", Some("Lost, Never")),
+        ("within", "Next == \\E n \\in {x} : Up \\/ Lost(n)", "", Some("Lost")),
+        // One that is taken for one value is taken, and of several in one that never is that one is named.
+        ("one", "Go(n) == x = n /\\ x' = 0 /\\ y' = y\nNext == Up \\/ Go(3) \\/ Go(9)", "", None),
+        ("outer", "Both == Never \\/ Lost(1)\nNext == Up \\/ Both", "", Some("Both")),
+        ("view", "Next == Up \\/ Never\nSeen == x", "VIEW Seen", Some("Never")),
+        ("register", "Put == x = 0 /\\ TLCSet(1, x) /\\ x' = 1 /\\ y' = y\nNext == Up \\/ Put \\/ Never", "", Some("Never")),
+        // Worked out anew each time.
+        ("random", "Draw == x = 0 /\\ x' = RandomElement(1..3) /\\ y' = y\nNext == Up \\/ Draw \\/ Never", "", Some("Never")),
+        ("all", "Next == Up", "", None),
+    ] {
+        let out = checked(&format!("never-{test}"), &format!("{never}{next}"), config, &[]);
+        assert_eq!(out.status.code(), Some(0), "{test}: {}", text(&out));
+        assert_eq!(line(&out), said.map(|names| format!("Never taken: {names}. See --coverage.")), "{test}: {}", text(&out));
+        let after = text(&out).lines().skip_while(|l| !l.starts_with("The depth of")).skip(1).count();
+        assert_eq!(after, 1 + usize::from(said.is_some()), "{test}: {}", text(&out));
+    }
+    // What was taken before the end of a check that fails, or that goes on after an error, isn't all that could be.
+    let broken = format!("{never}Next == Up \\/ Never\nLow == x < 2");
+    for (more, test) in [(&[][..], "fails"), (&["--continue"], "goes-on")] {
+        let out = checked(&format!("never-{test}"), &broken, "INVARIANT Low", more);
+        assert_eq!((out.status.code(), line(&out)), (Some(12), None), "{test}: {}", text(&out));
+    }
+    let out = checked("never-stopped", &format!("{never}Next == (Up /\\ TLCSet(\"exit\", TRUE)) \\/ Never"), "", &[]);
+    assert_eq!((out.status.code(), line(&out)), (Some(0), None), "{}", text(&out));
+}
+
 /// "Never" is said only where nothing was left to look at.
 #[test]
 fn what_was_not_taken_is_said_by_how_far_the_check_came() {
