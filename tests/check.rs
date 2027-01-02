@@ -2197,6 +2197,47 @@ fn a_replaced_definition_that_reads_a_replaced_constant_is_refused_where_an_inst
     }
 }
 
+/// #312: the same where the replacement reads the constant under the name that a `WITH` gives it, or in what one says. What
+/// each `Inv` says holds in TLC 1.7.4.
+#[test]
+fn a_replaced_definition_that_reads_a_constant_by_another_name_is_refused_where_an_instance_has_another() {
+    let constants = "---- MODULE Ch ----\nCONSTANT H(_), N\nFoo == 1\n====\n";
+    let lib = "---- MODULE Lib ----\nEXTENDS Ch\nOne == <<Foo>>\n====\n";
+    let head = "EXTENDS Ch, Naturals\nVARIABLE x\nHDef(a) == <<a>>\nG(a) == <<a, a>>\nNDef == 5\n";
+    let operator = "CONSTANT P(_)\nOwnFoo == P(2)";
+    let value = "CONSTANT M\nOwnFoo == <<M>>";
+    let nested = "CONSTANT P(_)\n---- MODULE In ----\nCONSTANT R(_)\nInFoo == R(2)\n====\nINSTANCE In WITH R <- P\nOwnFoo == InFoo";
+    let around = "CONSTANT P(_)\n---- MODULE In ----\nInFoo == P(2)\n====\nINSTANCE In\nOwnFoo == InFoo";
+    let (refused, holds) = ((5, "in an instance that has something else for what it reads"), (0, "No error has been found"));
+    for (test, own, with, lib_with, foo, (code, said)) in [
+        ("operator", operator, "P <- H", "H <- G", "<<2, 2>>", refused),
+        ("lambda", operator, "P <- LAMBDA a : H(a)", "H <- G", "<<2, 2>>", refused),
+        ("twice", nested, "P <- H", "H <- G", "<<2, 2>>", refused),
+        ("around", around, "P <- H", "H <- G", "<<2, 2>>", refused),
+        ("value", value, "M <- N", "N <- 9", "<<9>>", refused),
+        ("expression", value, "M <- N + 1", "N <- 9", "<<10>>", refused),
+        // The name that the other module has for it is not what counts.
+        ("crossed", "CONSTANT N, M\nOwnFoo == <<M>>", "N <- 3, M <- N", "N <- 9", "<<9>>", refused),
+        ("other-value", "CONSTANT N\nOwnFoo == <<N>>", "N <- 4", "N <- 9", "<<4>>", holds),
+        ("other-operator", operator, "P <- G", "H <- LAMBDA a : 7", "<<2, 2>>", holds),
+        ("same", operator, "P <- H", "H <- HDef", "<<2>>", holds),
+        ("unread", operator, "P <- H", "N <- 9", "<<2>>", holds),
+    ] {
+        let own = format!("---- MODULE Own ----\n{own}\n====\n");
+        let units = format!("INSTANCE Own WITH {with}\nI == INSTANCE Lib WITH {lib_with}\nInv == I!One = <<{foo}>>");
+        let spec = format!("---- MODULE T ----\n{head}{units}\nInit == x = 2\nNext == UNCHANGED x\n====\n");
+        // A constant with a plain value is no different from one that the config has a definition for.
+        for (kind, n) in [("plain", "N = 5"), ("defined", "N <- NDef")] {
+            let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT H <- HDef\nCONSTANT {n}\nCONSTANT Foo <- OwnFoo\n");
+            let files = [("Ch", constants), ("Lib", lib), ("Own", own.as_str())];
+            let out = check_texts(&format!("renamed-constant-{test}-{kind}"), &spec, &config, &files);
+            let all = text(&out);
+            assert_eq!(out.status.code(), Some(code), "{test}, {kind}: {all}");
+            assert!(all.contains(said), "{test}, {kind}: {all}");
+        }
+    }
+}
+
 #[test]
 fn a_file_that_is_not_utf_8_is_an_error() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-utf-8.json");
