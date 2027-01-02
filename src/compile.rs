@@ -2472,22 +2472,20 @@ impl<'t> Compiler<'t> {
         }
         // As in `around_itself`: the walk may fill an instance whose `WITH` asks for `g` again.
         self.keeps_its_with.insert(key(g), false);
-        let found = match self.reads_as_a_copy(g)? {
-            Some(found) => found,
-            None => {
-                let root = self.modules[&(0, self.tree(0).main_module().number().get())];
-                let base = self.under(g.ctx, root, None)?;
-                if self.reads_moved(g, base)? {
-                    self.keeps_its_with.remove(&key(g));
-                    let t = self.tree(g.tree);
-                    return fault(format!(
-                        "`{}` of an instance reads what can't be followed, and the instance may have something else there than TLC works out before the first state, so it can't be checked",
-                        t.name(t[g.def].name)
-                    ));
-                }
-                false
+        let found = self.reads_as_a_copy(g)?;
+        if found.is_none() {
+            let root = self.modules[&(0, self.tree(0).main_module().number().get())];
+            let base = self.under(g.ctx, root, None)?;
+            if self.reads_moved(g, base)? {
+                self.keeps_its_with.remove(&key(g));
+                let t = self.tree(g.tree);
+                return fault(format!(
+                    "`{}` of an instance reads what can't be followed, and the instance may have something else there than TLC works out before the first state, so it can't be checked",
+                    t.name(t[g.def].name)
+                ));
             }
-        };
+        }
+        let found = found.unwrap_or(false);
         self.keeps_its_with.insert(key(g), found);
         Ok(found)
     }
