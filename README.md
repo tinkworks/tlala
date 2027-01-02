@@ -196,8 +196,10 @@ Where its answer isn't TLC 1.7.4's, on purpose:
 - `PointOnLine` is exact, and an error where a difference, a sum or `-segment` is over 32 bits. TLC goes by Java's numbers: the difference wraps
   around, a sum that is too large is the largest or smallest number, and over 4 million a sum may be rounded to a whole number before it is
   cut. TLC takes only records for points, tlala functions too.
-- A step that a condition in a `LET` or a definition allows in two ways (`a == x < 5 \/ x < 4`) is generated once, where TLC counts two. The
-  states and the depth are the same, but `TLCGet("stats").generated` may be lower.
+- A step that a condition allows in two ways is generated once, where TLC counts two, if the condition is in a `LET` (`a == x < 5 \/ x < 4`),
+  an argument (`Both(TRUE \/ TRUE, x' = 1 - x)`), the body of a `\A` or an operator that uses itself. The states and the depth are the
+  same, but `TLCGet("stats").generated` may be lower. A definition that is a constant is one way in both, but TLC 1.7.4 counts one too
+  for a definition that has a `TLCGet` which it doesn't come to (`TRUE \/ TLCGet("level") > 0`). Here that is two, as in newer TLCs.
 - A `LAMBDA` that a recursive operator gives itself (`R(LAMBDA a : a + n, n - 1)`) has the `n` of where it is written. TLC has the one of where it
   is used, and runs out of stack where the `LAMBDA` uses the operator that it takes the place of (`R(LAMBDA a : T(a), n - 1)`).
 - `TLCGet("level")` in an invariant, a constraint or a `VIEW` is TLC 1.7.4's, one less than TLC 1.8's.
@@ -280,7 +282,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 687 expressions, 316 of them errors, 751 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 687 expressions, 316 of them errors, 752 small
 configs in `tests/checks`, which of 293 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

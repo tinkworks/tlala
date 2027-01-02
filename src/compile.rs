@@ -6844,8 +6844,8 @@ impl<'t> Compiler<'t> {
                     return self.guard(e, scope);
                 }
                 // TLC works out a definition that is a constant before the first state, so what is random in one is the same in
-                // all steps.
-                if def.params.is_empty() && self.global_level(&g)? & !ASKS == UNSTEADY {
+                // all steps, and one that holds in two ways is no more than `TRUE`.
+                if def.params.is_empty() && (self.global_level(&g)? & !ASKS == UNSTEADY || self.is_value(e, &g, scope)?) {
                     return self.guard(e, scope);
                 }
                 if self.copying.contains(&key(&g)) {
@@ -6972,6 +6972,73 @@ impl<'t> Compiler<'t> {
             },
             _ => false,
         }
+    }
+
+    /// Whether TLC has a value for the definition `g`, without parameters, where `e` names it in an action: it worked that out
+    /// before the first state. For a name that the config replaces it has the other definition as it is written, and it has no
+    /// value of one with an `ENABLED` in it, or of an instance in a `LET`.
+    fn is_value(&mut self, e: ExprId, g: &Global, scope: &Scope<'t>) -> Out<bool> {
+        if self.global_level(g)? & ASKS != 0 || self.is_put_for(e, g, scope) {
+            return Ok(false);
+        }
+        // An unnamed `INSTANCE` of a module without constants and variables gives the definitions themselves, and no copies.
+        if let Some(owner) = g.owner
+            && matches!(self.tree(scope.tree)[e], Expr::Name(_))
+            && let Some(at) = self.written_in_module(g.tree, g.def).map(|at| (g.tree, at))
+            && owner != at
+            && !self.declares_at(at)
+            && self.has_unnamed(owner, at)
+            && (!self.is_free_nested(at) || (0..self.sources.len()).any(|file| self.works_out(file, at)))
+        {
+            return self.may_be_first(&Global { owner: None, ..g.clone() }, None);
+        }
+        Ok(!self.is_in_let(g) && self.may_be_first(g, None)?)
+    }
+
+    /// Whether the config has `g` in place of what `e` names, or of what the `WITH` of an instance has there.
+    fn is_put_for(&self, e: ExprId, g: &Global, scope: &Scope<'t>) -> bool {
+        let of = self.tree(g.tree);
+        let own = of.name(of[g.def].name);
+        let (mut ctx, mut tree, mut e) = (scope.ctx, scope.tree, e);
+        loop {
+            let t = self.tree(tree);
+            let name = match t[e] {
+                Expr::Member(_, part) => return t.word(part) != own,
+                Expr::Name(_) => t.word(e),
+                _ => return false,
+            };
+            // A constant of an instance is what that puts there, or what has its name around it.
+            loop {
+                let Some(entry) = self.ctxs[ctx].get(name) else { return false };
+                if entry.site.is_none() {
+                    return entry.over || entry.odd;
+                }
+                let of = self.made_of(self.instance_of(ctx));
+                let Some((i, around)) = self.origins.get(&of) else { return true };
+                let given = self.tree(around.tree);
+                let put = given[*i].with.iter().find(|(n, _)| !self.bare.contains(&of) && given.name(*n) == name);
+                ctx = around.ctx;
+                if let Some(&(_, with)) = put {
+                    (tree, e) = (around.tree, with);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Whether an instance that made the copy `g` is written in a `LET`.
+    fn is_in_let(&self, g: &Global) -> bool {
+        let Some(owner) = g.owner else { return false };
+        let mut ctx = g.ctx;
+        while !self.is_within(ctx, owner)
+            && let Some((i, around)) = self.origins.get(&self.made_of(self.instance_of(ctx)))
+        {
+            if !self.outside.contains(&(around.tree, i.number().get())) {
+                return true;
+            }
+            ctx = around.ctx;
+        }
+        false
     }
 
     /// Whether `e` may give a variable a value.

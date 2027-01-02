@@ -1094,6 +1094,65 @@ fn moves(said: &str) -> usize {
     states.len() - states.windows(2).filter(|two| two[0] == two[1]).count()
 }
 
+/// How many states are generated where a condition holds in two ways: one for a step of a definition that TLC has worked out
+/// before the first state, and two for one that it hasn't. `tests/checks/Twofold.tla` has those of the spec's own module.
+#[test]
+fn a_step_that_is_allowed_in_two_ways_is_counted_as_tlc_does() {
+    const PART: &str = "---- MODULE Part ----\nA == TRUE \\/ TRUE\nB(n) == A\n====\n";
+    let holds = "D == TRUE \\/ TRUE\n";
+    let flips = "---- MODULE M ----\nEXTENDS Integers\nCONSTANT c\nVARIABLE y\nN == c /\\ y' = 1 - y\n====\n";
+    let within = |units: &str| format!("---- MODULE M ----\nEXTENDS Integers\nVARIABLE y\n{units}\n====\n");
+    let m = "I == INSTANCE M WITH y <- x\nNext == I!N\n";
+    // What TLC 1.7.4 generates, and tlala where that is something else.
+    for (test, spec, config, module, tlc, here) in [
+        ("with-definition", &*format!("{holds}I == INSTANCE M WITH y <- x, c <- D\nNext == I!N\n"), "", flips.to_owned(), 3, None),
+        ("with-itself", "I == INSTANCE M WITH y <- x, c <- (TRUE \\/ TRUE)\nNext == I!N\n", "", flips.to_owned(), 5, None),
+        (
+            "with-replaced",
+            &*format!("{holds}E == FALSE\nI == INSTANCE M WITH y <- x, c <- E\nNext == I!N\n"),
+            "CONSTANT E <- D\n",
+            flips.to_owned(),
+            5,
+            None,
+        ),
+        ("own-of-instance", m, "", within("A == TRUE \\/ TRUE\nN == A /\\ y' = 1 - y"), 5, None),
+        ("unnamed-in-instance", m, "", within("INSTANCE Part\nN == A /\\ y' = 1 - y"), 3, None),
+        ("local-in-instance", m, "", within("LOCAL INSTANCE Part\nN == A /\\ y' = 1 - y"), 5, None),
+        ("named-in-instance", m, "", within("J == INSTANCE Part\nN == J!A /\\ y' = 1 - y"), 5, None),
+        ("both-in-instance", m, "", within("INSTANCE Part\nJ == INSTANCE Part\nN == J!A /\\ y' = 1 - y"), 5, None),
+        ("nested-in-instance", m, "", within("---- MODULE Q ----\nA == TRUE \\/ TRUE\n====\nINSTANCE Q\nN == A /\\ y' = 1 - y"), 5, None),
+        (
+            "replaced-in-module",
+            &*format!("INSTANCE Part\n{holds}Next == A /\\ x' = 1 - x\n"),
+            "CONSTANT A <- [Part]D\n",
+            String::new(),
+            5,
+            None,
+        ),
+        ("let-instance", "Next == LET I == INSTANCE Part IN I!A /\\ x' = 1 - x\n", "", String::new(), 5, None),
+        ("used-in-let-instance", "Next == LET I == INSTANCE Part IN I!B(1) /\\ x' = 1 - x\n", "", String::new(), 3, None),
+        // README names these.
+        ("let", "Next == LET a == x < 5 \\/ x < 4 IN a /\\ x' = 1 - x\n", "", String::new(), 5, Some(3)),
+        ("argument", "Both(v, w) == v /\\ w\nNext == Both(TRUE \\/ TRUE, x' = 1 - x)\n", "", String::new(), 5, Some(3)),
+        ("for-all", "Next == (\\A i \\in {1, 2} : x < 5 \\/ x < 4) /\\ x' = 1 - x\n", "", String::new(), 9, Some(3)),
+        (
+            "uses-itself",
+            "RECURSIVE R(_)\nR(n) == IF n = 0 THEN TRUE \\/ TRUE ELSE R(n - 1)\nNext == R(2) /\\ x' = 1 - x\n",
+            "",
+            String::new(),
+            5,
+            Some(3),
+        ),
+        ("register", "A == TRUE \\/ TLCGet(\"level\") > 0\nNext == A /\\ x' = 1 - x\n", "", String::new(), 3, Some(5)),
+    ] {
+        let spec = format!("---- MODULE T ----\nEXTENDS Integers, TLC\nVARIABLE x\nInit == x = 0\n{spec}====\n");
+        let more = [("M", &*module), ("Part", PART)];
+        let out = check_texts(&format!("twofold-{test}"), &spec, &format!("INIT Init\nNEXT Next\n{config}"), &more);
+        let said = text(&out);
+        assert!(said.contains(&format!("\n{} states generated, 2 distinct", here.unwrap_or(tlc))), "{test}: {said}");
+    }
+}
+
 /// Random behaviors with TLC's seeds: as many states are generated, and what is wrong is found after as many steps.
 #[test]
 fn simulations_have_tlcs_answers() {
