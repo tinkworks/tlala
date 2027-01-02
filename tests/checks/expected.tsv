@@ -46,6 +46,14 @@ Bounded.fails.cfg	75	error		2
 Bounded.never.cfg	12	invariant Never		5
 Bounded.unlike.cfg	75	error		0
 Bounded.wrong.cfg	75	error		2
+Boxes.Constrained.cfg	75	error		0
+Boxes.Counts.cfg	75	error		5
+Boxes.CountsOnly.cfg	0	pass	10	0
+Boxes.Grows.cfg	0	pass	10	0
+Boxes.Names.cfg	75	error		2
+Boxes.NamesApart.cfg	75	error		2
+Boxes.NeverThree.cfg	13	action property NeverThree		4
+Boxes.Written.cfg	75	error		5
 Caught.cfg	0	pass	5	0
 Checked.alone.cfg	12	invariant Alone		4
 Checked.before.cfg	0	pass	136	0

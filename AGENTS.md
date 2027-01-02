@@ -86,11 +86,14 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   must still hold; a new row there is a config and its first five columns.
 - `src/coverage.rs`, `src/dump.rs`: how often each action is taken, and the files of the states and steps. What asks for either, or for `--continue`,
   is searched in TLC's order (`Options::is_in_order`). `tests/reports.rs` holds them to `tests/checks/reports/`, which `compare/small.py` writes too.
+  Every check notes which actions were taken, where a step is worked out (`Worker::took`), for the line `Never taken`: a new way to
+  find the steps of `Next` must note them too.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
   Where the `A` of a fairness condition is a part of `Next` (`recall::tags`), the search notes which steps are of it, and `live.rs` asks
   nothing of them. It is such a part only if both use one definition, by its number in `Program::uses`, with equal arguments: never by
   what they look like. `tests/checks/Takes.tla` must still hold after a change there.
+  Of a step that changes `v`, `[A]_v` is asked only as `A` (`recall::boxed`), and as a whole where that doesn't hold: `tests/checks/Boxes.tla`.
 - `src/kinds.rs`: whether the values that a variable has in all states can be compared. Where they can, `live.rs` finds the steps of a
   fairness condition's action from a state (`Memory::take_own`), and doesn't ask it of each step: that must never leave out an error of
   evaluation. After a change to either, `tests/checks/Offers.tla` must still hold.
