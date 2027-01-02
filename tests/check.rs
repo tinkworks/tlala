@@ -1922,6 +1922,40 @@ fn a_module_from_further_away_is_extended_only_with_a_file_of_its_name() {
     }
 }
 
+/// The file that SANY reads for such a name is refused where it needs the one that asks, by way of others too, though nothing
+/// of it is used. The codes are TLC 1.7.4's answers: it refuses the first group with 150, as a circular dependency, and takes
+/// the second.
+#[test]
+fn a_file_read_for_a_module_from_further_away_is_not_in_a_circle() {
+    let nested = |name: &str, body: &str| format!("---- MODULE {name} ----\n{body}\n====\n");
+    let asks = nested("B", "EXTENDS O, A");
+    let inner = nested("Z", "EXTENDS P");
+    for (test, uses, p, a, r, said) in [
+        ("extends", "EXTENDS A", asks.as_str(), "EXTENDS P", "", Some("P.tla:3:12")),
+        ("from-the-other", "EXTENDS P", &asks, "EXTENDS P", "", Some("P.tla:3:12")),
+        ("instance", "EXTENDS A", &asks, "I == INSTANCE P", "", Some("P.tla:3:12")),
+        ("let", "EXTENDS A", &asks, "D == LET I == INSTANCE P IN 1", "", Some("P.tla:3:12")),
+        ("nested", "EXTENDS P", &asks, &inner, "", Some("P.tla:3:12")),
+        ("through-another", "EXTENDS P", &asks, "EXTENDS R", "EXTENDS P", Some("P.tla:3:12")),
+        ("not-nested", "EXTENDS P", "EXTENDS O, A", "EXTENDS R", "EXTENDS P", Some("P.tla:2:12")),
+        ("spec", &asks, "", "EXTENDS R", "EXTENDS T", Some("T.tla:3:12")),
+        ("none", "EXTENDS P", &asks, "EXTENDS R", "W == 2", None),
+        ("same-file", "EXTENDS P", &asks, "EXTENDS O", "", None),
+        ("unread", &format!("EXTENDS O\n{asks}"), "", "EXTENDS R", "EXTENDS T", None),
+    ] {
+        let spec = nested("T", &format!("{uses}\nVARIABLE x\nInit == x = 0\nNext == x' = x"));
+        let far = nested("Q", &nested("A", "V == 1"));
+        let more = [("O", &nested("O", "EXTENDS Q")), ("Q", &far), ("P", &nested("P", p)), ("A", &nested("A", a)), ("R", &nested("R", r))];
+        let more = more.map(|(name, text)| (name, text.as_str()));
+        let out = check_texts(&format!("far-circle-{test}"), &spec, "INIT Init\nNEXT Next\n", &more);
+        assert_eq!(out.status.code(), Some(i32::from(said.is_some())), "{test}: {}", text(&out));
+        if let Some(place) = said {
+            assert!(text(&out).contains(&format!("{place}: the module `A` in ")), "{test}: {}", text(&out));
+            assert!(text(&out).contains("which is in a circle with this one"), "{test}: {}", text(&out));
+        }
+    }
+}
+
 /// What can't be checked is never a pass: each kind has its exit code, and says where.
 #[test]
 fn what_cannot_be_checked_has_its_own_exit_code() {
@@ -3000,6 +3034,50 @@ fn what_tlc_has_from_the_instance_is_not_refused() {
     let chain: Vec<_> = chain.collect();
     let more: Vec<_> = chain.iter().map(|(name, units)| (name.as_str(), units.clone())).collect();
     run("chain", "", spec("Naturals", "Z == INSTANCE M11 WITH c <- 5", "<<Z!D11, x>>"), &more, Ok("<<<<5, 1, 2>>, 2>>"));
+}
+
+/// What a nested module has is also the file's own where that has an unnamed `INSTANCE` of it, and TLC 1.7.4 works it out
+/// before what the nested `N` has: it has the instance's value, 22 (#283). Where `P` is worked out before that it has the
+/// spec's, 7, and that is refused.
+#[test]
+fn what_an_unnamed_instance_gives_the_file_is_worked_out_first() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let lib = module("A", &format!("CONSTANT c\n{}I == INSTANCE N", module("N", "P == c\nQ == P\nR(a) == <<a, P>>")));
+    let holder = module("M", "J == INSTANCE A WITH c <- 22");
+    let given = format!("{holder}INSTANCE M");
+    let extends = |units: &str| format!("EXTENDS A\n{units}");
+    let through_two = format!("{}INSTANCE O", module("O", &given));
+    let local = format!("{}INSTANCE M", module("M", "LOCAL J == INSTANCE A WITH c <- 22\nK(a) == <<a, J!I!Q>>"));
+    let copier = module("O", "CONSTANT d\nJ == INSTANCE A WITH c <- d");
+    let local_copy = format!("{copier}{}INSTANCE M", module("M", "LOCAL INSTANCE O WITH d <- 22\nK(a) == <<a, J!I!Q>>"));
+    let through_a_copy = format!("{}INSTANCE O WITH c <- 27", module("O", &extends(&given)));
+    for (test, b, head, units, show, is_first) in [
+        ("given-to-the-spec", String::new(), "A", given.as_str(), "J!I!Q", true),
+        ("given-to-a-file", extends(&given), "B", "", "J!I!Q", true),
+        ("given-through-two", extends(&through_two), "B", "", "J!I!Q", true),
+        ("given-through-a-copy", through_a_copy, "A, B", "", "J!I!Q", true),
+        // What has arguments is worked out where it is used.
+        ("given-with-arguments", extends(&given), "B", "", "J!I!R(3)", false),
+        // TLC comes to `M` and `N` with `B`, and only the spec is given `J`.
+        ("given-later", extends(&holder), "B", "INSTANCE M", "J!I!Q", false),
+        // It comes to `N` with `C` before.
+        ("given-after-another", extends(&given), "C, B", "", "J!I!Q", false),
+        // The spec isn't given what is `LOCAL` in `M`: TLC comes to that with `M`, after `N`.
+        ("given-but-local", String::new(), "A", &local, "K(3)", false),
+        ("given-but-of-a-local-copy", String::new(), "A", &local_copy, "K(3)", false),
+        // `B` is given `P` itself before.
+        ("given-after-what-it-reads", extends(&format!("INSTANCE N\n{given}")), "B", "", "J!I!Q", false),
+    ] {
+        let units = format!("EXTENDS TLC, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT(<<{show}, x>>)");
+        let more = [("A", lib.as_str()), ("B", &module("B", &b)), ("C", &module("C", "EXTENDS A"))];
+        let out = check_texts(test, &module("T", &units), "CONSTANT c = 7\nINIT Init\nNEXT Next\nINVARIANT Show\n", &more);
+        let said = text(&out);
+        if is_first {
+            assert!(out.status.success() && said.lines().any(|l| l == "<<22, 2>>"), "{test}: {said}");
+        } else {
+            assert!(out.status.code() == Some(5) && said.contains("`P`, of a nested module, is read by what has"), "{test}: {said}");
+        }
+    }
 }
 
 /// What TLC 1.7.4 prints for each of these: a definition of a nested module that declares nothing is shared through an

@@ -767,6 +767,7 @@ impl Search<'_> {
                     break 'search;
                 }
             }
+            self.states.pack();
             from = to;
         }
         // The states that are left may be deeper than those that were looked at.
@@ -901,6 +902,7 @@ impl Search<'_> {
                 }
             }
             self.some_of_level(workers, &mut had.place);
+            self.states.pack();
             if !self.has_numbers() {
                 return had.place.depth;
             }

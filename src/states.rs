@@ -23,8 +23,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 const WIDTH: usize = 4;
-/// The state that an initial state came from.
-pub(crate) const NONE: u32 = u32::MAX;
+/// What a number that no state got has in place of its key and of the state it was reached from.
+const HOLE: u32 = u32::MAX;
+/// The state that an initial state came from. It isn't [`HOLE`]: each part of a key may be that, as the number of the value -1 is.
+pub(crate) const NONE: u32 = u32::MAX - 1;
 /// How many numbers a search gives to states, and to rows, before it stops: half of those there are, as threads look only between
 /// two batches whether any are left.
 pub(crate) const NUMBERS: u32 = 1 << 31;
@@ -279,7 +281,7 @@ impl States {
             parts,
             rows: Rows::new(),
             rows_at: Index::new(),
-            all: Rows::of(NONE),
+            all: Rows::of(HOLE),
             views: view.then(Rows::new),
             keys: RwLock::new(Keys::new(1)),
             taken: AtomicU64::new(0),
@@ -359,6 +361,11 @@ impl States {
         Ok(())
     }
 
+    /// Packs the states that stay as they are. No thread may be adding any, or have a [`Block`] open.
+    pub(crate) fn pack(&mut self) {
+        self.all.pack(self.threads);
+    }
+
     /// Whether the states take the memory that they may, so that it is time to [`States::spill`].
     pub(crate) fn is_full(&self) -> bool {
         let Some(Disk { most: Some(most), keys, .. }) = &self.disk else { return false };
@@ -372,7 +379,9 @@ impl States {
         let table = if new * 8 > table * TAKEN * 7 { table * 2 } else { table } * size_of::<Bucket>() as u64;
         // A number of a row takes 13 to 26 bytes in the index.
         let rows = self.rows.bytes() + u64::from(self.rows.len()) * 20;
-        table + rows + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
+        // To go to disk the states are sorted, in a list that is made then.
+        let sorted = new * size_of::<u64>() as u64;
+        table + rows + sorted + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
     }
 
     /// Whether so many states or rows are numbered that the search must stop.
@@ -467,7 +476,7 @@ impl States {
             if !self.all.give_back(block.next, block.end) {
                 self.holes.fetch_add(block.end - block.next, Ordering::Relaxed);
                 for n in block.next..block.end {
-                    self.all.put(n, [NONE; WIDTH + 1]);
+                    self.all.put(n, [HOLE; WIDTH + 1]);
                 }
             }
         }
@@ -638,9 +647,8 @@ impl States {
         let mut some = Vec::new();
         for from in states.clone().step_by(TOGETHER as usize) {
             some.clear();
-            some.extend(
-                (from..states.end.min(from + TOGETHER)).filter(|&n| !self.hole(n)).map(|n| (n, hash_of(&self.key_of(n), self.view_of(n)))),
-            );
+            let there = (from..states.end.min(from + TOGETHER)).filter_map(|n| Some((n, self.all.get_if_there(n)?)));
+            some.extend(there.map(|(n, [a, b, c, d, _])| (n, hash_of(&[a, b, c, d], self.view_of(n)))));
             // As in [`States::touch`].
             std::hint::black_box(some.iter().fold(0, |seen, &(_, hash)| seen ^ keys.first(hash)));
             for &(n, hash) in &some {
@@ -670,7 +678,7 @@ impl States {
                 if let Some(lane) = lanes(word.load(Ordering::Relaxed), tag(hash)).next() {
                     let number = numbers[lane].load(Ordering::Acquire);
                     if number != 0 {
-                        seen ^= u64::from(self.all.get(number - 1)[0]);
+                        seen ^= u64::from(self.all.touch(number - 1));
                     }
                     break;
                 }
@@ -864,7 +872,8 @@ impl States {
         let mut at = n;
         loop {
             at = self.all.get(at)[WIDTH];
-            if at == NONE {
+            // A checkpoint of an older tlala has [`HOLE`] for it.
+            if at >= NONE {
                 break;
             }
             all.push(at);
@@ -964,6 +973,42 @@ mod tests {
         assert_eq!((a.taken, b.taken), (vec![(0, 2)], vec![(FIRST, FIRST + 1)]));
     }
 
+    /// Four variables that are all -1, whose number has every bit set, are a state: in a table that grows, on disk, and for a check
+    /// that goes on from the files. So are all others of values at the ends of what numbers can be.
+    #[test]
+    fn no_state_is_taken_for_a_number_that_no_state_got() {
+        let dir = disk::tests::folder("minus");
+        let ends = [Val(0), Val(1), Val(u32::MAX - 2), Val(u32::MAX)];
+        let few = (0..256).map(|n| (0..4).map(|i| ends[n >> (2 * i) & 3]).collect());
+        // Enough that the table grows.
+        let many = (0..5000).map(|n| vec![Val(n * 2 + 3), Val(1), Val(1), Val(1)]);
+        let all: Vec<Vec<Val>> = few.chain(many).collect();
+        let lately = &mut Lately::new();
+        for from in [NONE, 0] {
+            let mut known = |s: &States, new: bool, what: &str| {
+                for (n, vals) in (0..).zip(&all) {
+                    assert_eq!(add(s, s.key(lately, vals), from, None), (n, new), "{vals:?} {what}");
+                    assert!(!s.hole(n), "{vals:?} {what}");
+                }
+            };
+            let mut s = States::new(&[0, 1, 2, 3], false, 1);
+            s.keep_in(&dir, None).expect("make the files");
+            known(&s, true, "at first");
+            assert!(s.keys.get_mut().expect("the table").chunks.len() > 1);
+            known(&s, false, "in a table that grew");
+            s.spill().expect("write the files");
+            known(&s, false, "on disk");
+            s.save().expect("write the files");
+            let sizes = s.sizes();
+            drop(s);
+            for most in [None, Some(0)] {
+                let mut s = States::new(&[0, 1, 2, 3], false, 1);
+                s.recover(&dir, most, sizes).expect("read the files");
+                known(&s, false, "from the files");
+            }
+        }
+    }
+
     /// A tag is found in each place that has it, and in no other, whatever is beside it.
     #[test]
     fn a_tag_is_found_where_it_is() {
@@ -1041,6 +1086,7 @@ mod tests {
                 for block in &mut blocks {
                     s.close(block);
                 }
+                s.pack();
                 if part < 2 {
                     s.spill().expect("write the files");
                     assert_eq!((s.taken.load(Ordering::Relaxed), s.spilled), (0, s.len()));
@@ -1053,6 +1099,7 @@ mod tests {
             for most in [None, Some(0), Some(1 << 20)] {
                 let mut s = States::new(&[0], view, threads);
                 s.recover(&dir, most, sizes).expect("read the files");
+                s.pack();
                 assert_eq!((s.count(), s.spilled > 0), (STATES, most.is_some()));
                 there(&s, &numbers, "once more");
             }

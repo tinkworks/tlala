@@ -1,11 +1,18 @@
 //! What to do about an error, for who is new to TLA+, TLC's configs or tlala: a few words with
 //! the error or after it. None of it changes an answer or an exit code.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::error::{Error, ErrorKind};
+
+use crate::ast::{Decl, Expr, Tree};
+use crate::config::Config;
+use crate::levels::{self, STATE, TEMPORAL};
+use crate::lexer::Tok;
+use crate::modules::Source;
 
 /// The one of `names` that `name` is sure enough to be meant for: with a letter or two to change, and less than any other.
 pub(crate) fn nearest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
@@ -21,6 +28,35 @@ pub(crate) fn nearest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) 
         [(n, one), (next, _), ..] if n < next => Some(one),
         _ => None,
     }
+}
+
+/// The only one of `names` that `name` is by a slip of the hand. Names that are someone's own are often near to each other and not
+/// the same: `InvA` and `InvB`, `Safe` and `Unsafe`.
+fn slipped<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let all: HashSet<&str> = names.into_iter().filter(|other| is_slip(name, other)).collect();
+    let mut all = all.into_iter();
+    all.next().filter(|_| all.next().is_none())
+}
+
+/// Whether two names are the same but for upper and lower case, or for one slip in a word of small letters: a letter doubled or
+/// not, or, in a longer word and not at its ends, two swapped or one left out.
+fn is_slip(a: &str, b: &str) -> bool {
+    if a.to_lowercase() == b.to_lowercase() {
+        return a != b;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (long, short) = if a.len() < b.len() { (b, a) } else { (a, b) };
+    let Some(at) = (0..long.len()).find(|&i| short.get(i) != Some(&long[i])) else { return false };
+    let before = long[..at].iter().rev().take_while(|c| c.is_lowercase()).count();
+    let after = long[at..].iter().take_while(|c| c.is_lowercase()).count();
+    // The word may start with a large letter.
+    let before = before + usize::from(at > before && long[at - before - 1].is_uppercase());
+    if long.len() == short.len() + 1 && long[at + 1..] == short[at..] {
+        let doubled = before >= 2 && after >= 1 && long[at - 1] == long[at];
+        return doubled || before >= 1 && after >= 2 && before + after >= 5;
+    }
+    let swapped = long.len() == short.len() && after >= 2 && [long[at + 1], long[at]] == short[at..at + 2];
+    swapped && before + after >= 4 && long[at + 2..] == short[at + 2..]
 }
 
 /// How many letters have to be put in, left out, replaced or swapped with the next to make `b` of `a`.
@@ -40,6 +76,201 @@ fn changes(a: &str, b: &str) -> usize {
         older = std::mem::replace(&mut old, new);
     }
     old[b.len()]
+}
+
+/// Each in backquotes, up to eight of them.
+fn listed(names: &[&str]) -> String {
+    let mut out = names.iter().take(8).map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    if names.len() > 8 {
+        let _ = write!(out, " and {} more", names.len() - 8);
+    }
+    out
+}
+
+/// The files in the folder of `path` with this ending, but for itself and those whose names a terminal wouldn't show.
+fn beside(path: &Path, ending: &str) -> Vec<String> {
+    let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let names = std::fs::read_dir(folder).into_iter().flatten().filter_map(|f| f.ok()?.file_name().into_string().ok());
+    let mut names: Vec<String> = names
+        .filter(|n| n.ends_with(ending) && !n.contains(char::is_control) && path.file_name().is_none_or(|own| own != n.as_str()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// For a spec that isn't there.
+pub(crate) fn no_spec(spec: &Path) -> Option<String> {
+    let mut whole = spec.as_os_str().to_owned();
+    whole.push(".tla");
+    let whole = PathBuf::from(whole);
+    if whole.is_file() {
+        return Some(format!("did you mean `{}`?", whole.display()));
+    }
+    let name = spec.file_name()?.to_str()?;
+    let there = beside(spec, ".tla");
+    let near = slipped(name, there.iter().map(String::as_str))?;
+    Some(format!("did you mean `{}`?", spec.with_file_name(near).display()))
+}
+
+/// For a config that isn't there: those beside it that may have been meant, and aren't another spec's.
+pub(crate) fn no_config(spec: &Path, config: &Path) -> Option<String> {
+    let stem = spec.file_stem()?.to_str()?;
+    let others = |name: &str| {
+        let ends = name.match_indices('.').map(|(at, _)| &name[..at]);
+        ends.filter(|s| *s != stem).any(|s| [config, spec].iter().any(|p| p.with_file_name(format!("{s}.tla")).exists()))
+    };
+    let mut there = beside(config, ".cfg");
+    there.retain(|n| !others(n));
+    let of_spec: Vec<&str> =
+        there.iter().map(String::as_str).filter(|n| n.strip_prefix(stem).is_some_and(|rest| rest.starts_with(['.', '_', '-']))).collect();
+    if config == spec.with_extension("cfg") && !of_spec.is_empty() {
+        // With the folder, as it is given to `--config`.
+        let paths: Vec<String> = of_spec.iter().map(|n| config.with_file_name(n).display().to_string()).collect();
+        return Some(format!("name one with `--config`: {}", listed(&paths.iter().map(String::as_str).collect::<Vec<_>>())));
+    }
+    let name = config.file_name()?.to_str()?;
+    let whole = format!("{name}.cfg");
+    let near = there.iter().map(String::as_str).find(|n| *n == whole).or_else(|| slipped(name, there.iter().map(String::as_str)))?;
+    Some(format!("did you mean `{}`?", config.with_file_name(near).display()))
+}
+
+/// The modules whose definitions a spec has as its own: itself and those that it extends, but for tlala's own.
+fn extended<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Vec<&'a Tree> {
+    let mut all = vec![0];
+    let mut i = 0;
+    while i < all.len() {
+        let tree = &sources[all[i]].tree;
+        let names = tree.module().extends.iter().map(|&m| tree.text(m)).filter(|m| !OWN.contains(m));
+        let more: HashSet<usize> = names.filter_map(|m| by_name.get(m).copied()).filter(|at| !all.contains(at)).collect();
+        all.extend(more);
+        i += 1;
+    }
+    all.into_iter().map(|at| &sources[at].tree).collect()
+}
+
+/// For a spec that can't be checked as its config asks, `msg` being why: what the config names and the spec doesn't have, or the
+/// other way round.
+pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source], by_name: &HashMap<String, usize>) -> Option<String> {
+    let known = levels::names(sources, by_name).ok()?;
+    let trees = extended(sources, by_name);
+
+    let constants: Vec<(&str, &Decl)> = trees.iter().flat_map(|t| t.constants().map(|c| (t.name(c.name), c))).collect();
+    let missing: Vec<(&str, &Decl)> = constants.iter().copied().filter(|c| !config.constants.iter().any(|g| g.0 == c.0)).collect();
+    if let Some(&(name, constant)) = missing.iter().find(|c| msg == format!("the config gives the constant `{}` no value", c.0)) {
+        // A config can't name a symbol.
+        let is_word = |name: &str| name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !is_word(name) {
+            return None;
+        }
+        let strange = config.constants.iter().filter(|c| !known.iter().any(|k| k.0 == c.0));
+        let mut like = strange.filter(|c| slipped(&c.0, missing.iter().map(|m| m.0)) == Some(name));
+        if let (Some((other, _, line)), None) = (like.next(), like.next()) {
+            return Some(format!("did you mean `{name}` where line {line} of {} has `{other}`?", file.display()));
+        }
+        let names: Vec<&str> = missing.iter().map(|c| c.0).filter(|n| is_word(n)).collect();
+        let how = if constant.arity == 0 {
+            format!("`CONSTANT {name} = 3`, or `CONSTANT {name} = {{a, b}}` if it is a set")
+        } else {
+            let params = ('a'..='z').take(constant.arity as usize).map(String::from).collect::<Vec<_>>().join(", ");
+            format!("`CONSTANT {name} <- My{name}`, where the spec defines `My{name}({params})`")
+        };
+        return Some(format!("give a value to {} in {}, such as {how}", listed(&names), file.display()));
+    }
+
+    // Only for a check, which can't make a run pass that fails without it, as a wrong constraint or another behavior can.
+    let invariants = config.invariants.iter().map(|a| (&a.0, a.1, STATE));
+    let checks: Vec<(&String, usize, u8)> = invariants.chain(config.properties.iter().map(|a| (&a.0, a.1, TEMPORAL))).collect();
+    let &(name, _, level) =
+        checks.iter().find(|a| msg == format!("the config's line {} names `{}`, which the spec doesn't define", a.1, a.0))?;
+    let near = slipped(name, known.iter().map(|k| k.0.as_str()))?;
+    // One that the config names already isn't this one misspelled: that would leave out what this one is for.
+    let one = [&config.specification, &config.init, &config.next];
+    let is_used = checks.iter().any(|c| c.0 == near) || one.into_iter().flatten().any(|o| o.0 == near || o.0 == *name);
+    // A definition that the config replaces may make another of this one.
+    let is_replaced = config.constants.iter().any(|c| !constants.iter().any(|k| k.0 == c.0));
+    let (tree, def) = trees.iter().find_map(|t| t.defs().find(|d| t.name(d.name) == near).map(|d| (t, d)))?;
+    let is_boolean = match tree[def.body] {
+        Expr::And(_) | Expr::Or(_) | Expr::Forall(..) | Expr::Exists(..) | Expr::Fair(..) => true,
+        Expr::Prefix(op, _) => matches!(op, Tok::Not | Tok::Always | Tok::Eventually),
+        Expr::Infix(op, ..) => {
+            use Tok::{And, Eq, Ge, Gt, Iff, Implies, In, Le, LeadsTo, Lt, Ne, NotIn, Or, SubsetEq};
+            matches!(op, And | Or | Implies | Iff | LeadsTo | Eq | Ne | In | NotIn | SubsetEq | Lt | Gt | Le | Ge)
+        }
+        _ => false,
+    };
+    let fits = is_boolean && def.fn_bounds.is_empty() && known.iter().any(|k| k.0 == near && k.1 == Some(level));
+    (fits && !is_used && !is_replaced).then(|| format!("did you mean `{near}`? The check then uses `{near}`, not `{name}`."))
+}
+
+/// The modules of TLA+'s `CommunityModules`, but for `ShiViz`, which needs one that isn't there.
+const COMMUNITY: &[&str] = &[
+    "BagsExt",
+    "Bitwise",
+    "CBOR",
+    "CSV",
+    "Combinatorics",
+    "DifferentialEquations",
+    "DyadicRationals",
+    "FiniteSetsExt",
+    "FiniteSetsExtTheorems",
+    "Folds",
+    "FoldsTheorems",
+    "FunctionTheorems",
+    "Functions",
+    "GraphTheorems",
+    "GraphViz",
+    "Graphs",
+    "HTML",
+    "IOUtils",
+    "Json",
+    "Quorum",
+    "QuorumTheorems",
+    "Relation",
+    "SVG",
+    "SequencesExt",
+    "SequencesExtTheorems",
+    "Statistics",
+    "UndirectedGraphs",
+    "VectorClocks",
+];
+
+/// The modules that tlala has itself.
+const OWN: &[&str] = &[
+    "Bags",
+    "FiniteSetTheorems",
+    "FiniteSets",
+    "Integers",
+    "Naturals",
+    "NaturalsInduction",
+    "Randomization",
+    "Reals",
+    "SequenceTheorems",
+    "Sequences",
+    "TLAPS",
+    "TLC",
+    "WellFoundedInduction",
+];
+
+/// For a module that isn't there, which the one in `asks` names.
+pub(crate) fn no_module(name: &str, asks: &Path, library: &[PathBuf]) -> Option<String> {
+    let get =
+        "the CommunityModules with `git clone https://github.com/tlaplus/CommunityModules`, and add `--library CommunityModules/modules`";
+    if COMMUNITY.contains(&name) {
+        return Some(format!("get {get}"));
+    }
+    let mut files = beside(asks, ".tla");
+    files.extend(library.iter().flat_map(|dir| beside(&dir.join("-"), ".tla")));
+    let files: Vec<&str> = files.iter().filter_map(|f| f.strip_suffix(".tla")).collect();
+    let near = nearest(name, files.iter().chain(OWN).chain(COMMUNITY).copied())?;
+    let is_known = OWN.contains(&near) || COMMUNITY.contains(&near);
+    if !is_known && !is_slip(name, near) {
+        return None;
+    }
+    Some(if files.contains(&near) || OWN.contains(&near) {
+        format!("did you mean `{near}`?")
+    } else {
+        format!("did you mean `{near}`? Get {get}.")
+    })
 }
 
 /// What a state without a next one is, if it isn't a mistake.
@@ -81,6 +312,8 @@ enum Here {
     Without,
     /// What there is takes more than a word in its place.
     Says(&'static str),
+    /// The same, with what is wrong beside.
+    Lacks(String),
 }
 
 fn ends(arg: &str, ending: &str) -> bool {
@@ -104,7 +337,8 @@ fn tlcs(args: &[&str], all: &[&str]) -> Option<(usize, Here)> {
         (option @ ("-continue" | "-difftrace"), _) => (1, Here::Is(vec![format!("-{option}")])),
         // TLC adds the ending where there is none.
         ("-config", Some(file)) if ends(file, "cfg") => (2, with("--config", file)),
-        ("-config", Some(file)) => (2, with("--config", &format!("{file}.cfg"))),
+        ("-config", Some(file)) if Path::new(&format!("{file}.cfg")).is_file() => (2, with("--config", &format!("{file}.cfg"))),
+        ("-config", Some(file)) => (2, Here::Lacks(format!("`--config FILE`, and there is no `{file}.cfg`"))),
         ("-config", None) => (1, Here::Says("`--config FILE`")),
         // TLC takes its number of minutes for how often to say it.
         ("-coverage", _) => (taken, Here::Is(vec!["--coverage".to_owned()])),
@@ -185,6 +419,10 @@ fn from_tlc(args: &[&str]) -> Option<String> {
                 said
             }
             Here::Without => writeln!(out, "error: `{}` is an option of TLC's that isn't needed here: leave it out", given.join(" ")),
+            Here::Lacks(ours) => {
+                whole = false;
+                writeln!(out, "error: `{}` is an option of TLC's: here there is {ours}", given.join(" "))
+            }
             Here::Says(ours) => {
                 whole = false;
                 writeln!(out, "error: `{}` is an option of TLC's: here there is {ours}", given.join(" "))
@@ -195,16 +433,16 @@ fn from_tlc(args: &[&str]) -> Option<String> {
         return None;
     }
     let parsed = <crate::Cli as clap::Parser>::try_parse_from(&line);
-    // TLC takes a spec without its `.tla`.
+    // TLC takes a spec without its `.tla`. What else it may be, as the config in its place, isn't known.
     if let Ok(crate::Cli { cmd: crate::Cmd::Check { spec, .. } }) = &parsed
         && !spec.as_os_str().to_string_lossy().ends_with(".tla")
     {
         let mut named = line.iter_mut().filter(|a| spec.as_os_str() == a.as_str());
         match (named.next(), named.next()) {
-            (Some(one), None) => one.push_str(".tla"),
+            (Some(one), None) if Path::new(&format!("{one}.tla")).is_file() => one.push_str(".tla"),
             _ => whole = false,
         }
-        // `-` is a spec, and `-.tla` is none.
+        // `-` is a spec, and `-.tla` is an option that there isn't.
         whole &= <crate::Cli as clap::Parser>::try_parse_from(&line).is_ok();
     }
     match parsed {
@@ -268,6 +506,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tells_a_slip_from_another_name() {
+        for (a, b) in [
+            ("TypeOk", "TypeOK"),
+            ("Spce", "Spec"),
+            ("TyypeOK", "TypeOK"),
+            ("TypeeOK", "TypeOK"),
+            ("Spec", "Specc"),
+            ("Livness", "Liveness"),
+            ("no_lsos", "no_loss"),
+        ] {
+            assert!(is_slip(a, b) && is_slip(b, a), "{a} {b}");
+        }
+        for (a, b) in [
+            ("InvA", "InvB"),
+            ("SafetyA", "SafetyB"),
+            ("InvXY", "InvYX"),
+            ("InvA", "InvAA"),
+            ("Unsafe", "Safe"),
+            ("NoDeadlock", "Deadlock"),
+            ("NotDone", "Done"),
+            ("Safe1", "Safe2"),
+            ("Safe1", "Safe11"),
+            ("Safe12", "Safe21"),
+            ("Node", "Nodes"),
+            ("Lock", "Rock"),
+            ("Read", "Reed"),
+            ("Read", "Red"),
+            ("Writing", "Waiting"),
+            ("Started", "Starved"),
+            ("Granted", "Grunted"),
+            ("MinSize", "MaxSize"),
+            ("is_on", "is_no"),
+            ("Liveness", "Safety"),
+            ("Same", "Same"),
+            ("", "a"),
+            ("≤≤", "≤"),
+        ] {
+            assert!(!is_slip(a, b) && !is_slip(b, a), "{a} {b}");
+        }
+        assert_eq!(slipped("Spce", ["Spec", "SPCE"]), None);
+        assert_eq!(slipped("Spce", ["Spec", "Spec", "Next"]), Some("Spec"));
+    }
+
     /// None of TLC's options is without an answer, and none that is taken to be needless is mapped to something too.
     #[test]
     fn knows_the_options_of_tlc() {
@@ -287,6 +569,38 @@ mod tests {
     mod props {
         use super::super::*;
         use tear_pbt::prelude::*;
+
+        /// A name that is misspelled, with any symbol in it, has one answer: the only one that is as near, or none.
+        #[test]
+        fn any_misspelled_name_has_one_answer_or_none() {
+            let letter = || gens::constant_from(vec!["a", "b", "A", "É", "é", "ß", "İ", "–", "≤", "1", "2", "\u{301}", "\u{1f980}", "_"]);
+            let name = gens::vec(letter(), 0..=9).map(|l| l.concat());
+            let case = gens::tuple((gens::vec(name, 1..=5), gens::vec(gens::tuple((gens::usize_range(0..=9), letter())), 0..=3)));
+            property(case, |cx, (names, slips): (Vec<String>, Vec<(usize, &str)>)| {
+                let mut given: Vec<char> = names[0].chars().collect();
+                for (at, l) in slips {
+                    let at = at.min(given.len());
+                    given.splice(at..given.len().min(at + 1), l.chars());
+                }
+                let given: String = given.into_iter().collect();
+                if let Some(one) = slipped(&given, names.iter().map(String::as_str)) {
+                    prop_assert!(names.iter().all(|n| n == one || !is_slip(&given, n)) && is_slip(one, &given), "{given}: {one}");
+                }
+                let near = nearest(&given, names.iter().map(String::as_str));
+                cx.collect(if near.is_some() { "one" } else { "none" });
+                if let Some(near) = near {
+                    let far = |other: &str| changes(&given.to_lowercase(), &other.to_lowercase());
+                    prop_assert!(near != given && far(near) <= 2, "{given}: {near}");
+                    prop_assert!(names.iter().all(|n| n == near || *n == given || far(n) > far(near)), "{given}: {near}");
+                }
+            })
+            .cover("one", 5.0)
+            .cover("none", 10.0)
+            .runs(2_000)
+            .seed(168)
+            .failure_dir("none")
+            .check();
+        }
 
         /// No command line makes what is said of it panic, and a line that is named is one that is taken.
         #[test]

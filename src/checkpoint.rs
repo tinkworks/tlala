@@ -15,7 +15,9 @@ use std::io::{BufReader, BufWriter, Error, ErrorKind, Read, Seek, SeekFrom, Writ
 use std::path::Path;
 use std::sync::OnceLock;
 
-const FORMAT: &str = "tlala checkpoint 1";
+/// What a checkpoint begins with. A new number refuses the older ones: in 1, an initial state of four
+/// variables of -1 could have the number that says a state came from nowhere (#315).
+const FORMAT: &str = "tlala checkpoint 2";
 
 /// Where a search is between two levels, or in one.
 #[derive(Default, Clone, PartialEq, Debug)]

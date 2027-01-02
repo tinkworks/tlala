@@ -1,7 +1,7 @@
 //! What a part of a definition, a theorem or a step is: `Op!1`, `Op!(x)!<<`, `Op!Label`, `Op!:`. As SANY does it, down from
 //! the definition, one `!` after another, with the arguments that each name on the way takes.
 
-use super::{ANY, Arg, CONSTANT, Checker, Given, Info, Names, Op, Out, Sym, Symbol, arguments, part};
+use super::{ANY, Arg, CONSTANT, Checker, Given, Info, Is, Names, Op, Out, Sym, Symbol, arguments, part};
 use crate::ast::{AssumeId, Assumption, BoundId, Expr, ExprId, Id, LetPart, List, Tree};
 use crate::lexer::Tok;
 use std::collections::HashMap;
@@ -329,6 +329,12 @@ impl Checker<'_> {
         path
     }
 
+    /// What to say of `item`, which isn't there, if it is the `=` of a `!=`: `x != -1` takes the part `=` of `x` (#300).
+    fn unequal(&self, item: &Item) -> &'static str {
+        let is_one = item.name == "=" && self.t().source()[..item.at as usize].ends_with('!');
+        if is_one { " (there is no operator `!=`: write `#` or `/=`)" } else { "" }
+    }
+
     /// Whether `e` takes a part of what a name stands for, and isn't only a name, as `I!Op` is.
     pub(super) fn picks(&self, e: ExprId) -> bool {
         let t = self.t();
@@ -441,7 +447,15 @@ impl Checker<'_> {
         let mut instance = false;
         let arity = match &self.symbols[s as usize] {
             Symbol::Open => return Ok(None),
-            Symbol::Declared { .. } | Symbol::Step { .. } if last > 0 => {
+            Symbol::Declared { is, .. } if last > 0 => {
+                let what = match is {
+                    Is::Constant => "is a constant and no definition",
+                    Is::Variable => "is a variable and no definition",
+                    Is::Param | Is::New => "isn't a definition",
+                };
+                return self.wrong(item.at, format!("`{full}` {what}, so it has no parts{}", self.unequal(&path[i + 1])));
+            }
+            Symbol::Step { .. } if last > 0 => {
                 return self.wrong(item.at, format!("`{full}` isn't defined, so it has no parts"));
             }
             Symbol::Declared { arity, .. } => *arity as usize,
@@ -500,7 +514,8 @@ impl Checker<'_> {
     fn label_at(&mut self, path: &[Item], i: usize, want: Want, way: &mut Way) -> Out<Option<usize>> {
         let item = &path[i];
         let Some((label, hidden)) = self.labeled(&way.holder, &item.name) else {
-            return self.wrong(item.at, format!("nothing in `{}` has the name `{}`", path[i - 1].name, item.name));
+            let hint = self.unequal(item);
+            return self.wrong(item.at, format!("nothing in `{}` has the name `{}`{hint}", path[i - 1].name, item.name));
         };
         if hidden {
             return self.undeclared(item.at);

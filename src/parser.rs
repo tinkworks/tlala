@@ -116,28 +116,40 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
 }
 
 /// Adds to `e` what the lexer made of `\mod`, if that is what was read last before it but for a name on the
-/// same line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50). Or of `!=`, if that is up to
-/// three tokens before it: `x != y /\ x' = 1` is read as the part `=` of `x`, and a definition of `/\` up to the `'` (#287).
+/// same line: SANY reads `x \mod y` as `x \ mod` and then `y`, which starts a definition (#50). Or of `!=`, if that is at `e`,
+/// as in `1 != 2`, or a little before it: `x != y /\ x' = 1` is read as the part `=` of `x`, and a definition of `/\` up to the
+/// `'` (#287), and `x != Len(y)` as that and one of `Len(y)`, up to the next line (#300).
 #[cold]
 fn unknown_operator(source: &Source, e: &mut Fail) {
     let src = source.text.as_str();
     let mut toks = Tokens::new(source);
-    // The token at `e` and the five before it, the last first.
-    let mut last = [*toks.get(0); 6];
+    // An `=` that is meant, as in `M!=(a, b)` and `F(M!=, 1)`, has one of these after it.
+    let is_unequal = |bang: &Token, eq: &Token, next: &Token| {
+        let is_one = bang.tok == Tok::Bang && eq.tok == Tok::Eq && bang.span.to == eq.span.from;
+        let is_meant = matches!(next.tok, Tok::LParen | Tok::RParen | Tok::Comma | Tok::Bang);
+        is_one && !is_meant && !src[eq.span.to as usize..next.span.from as usize].contains('\n')
+    };
+    // The token at `e` and the three before it, the last first.
+    let mut last = [*toks.get(0); 4];
+    // How many tokens there are from what follows the last `!=` on, but for names and arguments, as far as no definition
+    // starts there.
+    let mut since = None;
     while last[0].at() < e.at && last[0].tok != Tok::Eof {
         toks.skip(1);
-        last = [*toks.get(0), last[0], last[1], last[2], last[3], last[4]];
+        last = [*toks.get(0), last[0], last[1], last[2]];
+        let [next, eq, bang, _] = &last;
+        since = match next.tok {
+            _ if is_unequal(bang, eq, next) => Some(0),
+            Tok::DefEq => None,
+            Tok::Ident | Tok::LParen | Tok::RParen | Tok::Comma => since,
+            _ => since.map(|n| n + 1),
+        };
     }
-    let unequal = last.windows(3).any(|w| {
-        let [next, eq, bang] = [w[0], w[1], w[2]];
-        let is_one = bang.tok == Tok::Bang && eq.tok == Tok::Eq && bang.span.to == eq.span.from;
-        is_one && !src[eq.span.to as usize..next.span.from as usize].contains('\n')
-    });
-    if unequal {
+    if is_unequal(toks.get(0), toks.get(1), toks.get(2)) || since.is_some_and(|n| n <= 3) {
         e.msg = format!("{} (there is no operator `!=`: write `#` or `/=`)", e.msg);
         return;
     }
-    let [here, one, two, three, ..] = last;
+    let [here, one, two, three] = last;
     let glued = |slash: Token, name: Token| slash.tok == Tok::Setminus && name.tok == Tok::Ident && slash.span.to == name.span.from;
     let name = if glued(one, here) {
         here
@@ -2470,12 +2482,30 @@ mod tests {
             "a != f(1)",
             "a != b /\\ c' = 1",
             "IF a != b THEN 1 ELSE 2",
+            "1 != 2",
+            "a' != a",
+            "a[1] != 2",
+            "{a} != {}",
+            "a != Len(b)",
+            "a != Op(b, c) /\\ c = 1",
+            "a != IF b THEN 1 ELSE 2",
         ];
         for src in all {
             let msg = error(&format!("x == {src}\ny == 1")).2;
             assert!(msg.ends_with(hint), "{src}: {msg}");
         }
-        for src in ["x == M!=(1, 2) 3", "x == a # b c", "x == M!=\ny = 1", "x == M!Op = 1 2"] {
+        assert!(error("x != 3").2.ends_with(hint));
+        for src in [
+            "x == M!=(1, 2) 3",
+            "x == M!=(a) 3",
+            "x\nM!=(1, 2)",
+            "x == F(M!=, 2) 3",
+            "x == F(1, M!=) 3",
+            "x == a # b c",
+            "x == M!=\ny = 1",
+            "x == M!Op = 1 2",
+            "x == a != b == 1 2",
+        ] {
             assert!(!error(src).2.contains("no operator"), "{src}: {}", error(src).2);
         }
         assert_eq!(body("M!=(1, 2)"), "((! M =) 1 2)");

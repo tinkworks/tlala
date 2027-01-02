@@ -61,14 +61,98 @@ impl<T> Items<T> {
     }
 }
 
-type Chunk<const W: usize> = Box<[[AtomicU32; W]]>;
+enum Chunk<const W: usize> {
+    /// Rows that may still be put in place.
+    Open(Box<[[AtomicU32; W]]>),
+    /// In a box, as there is a place for each chunk from the start.
+    Packed(Box<Packed<W>>),
+}
+
+impl<const W: usize> Chunk<W> {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Open(rows) => rows.len() * W * 4,
+            Self::Packed(packed) => packed.bytes.len(),
+        }
+    }
+}
+
+/// Rows that stay as they are, each number in no more bytes than the numbers of its column need: how far it is from the least of
+/// them, or all ones for a [`u32::MAX`], which stands for none.
+struct Packed<const W: usize> {
+    columns: [Column; W],
+    /// How many bytes a row takes.
+    width: usize,
+    bytes: Box<[u8]>,
+}
+
+/// Where a column is in a row, and a one for each bit it has.
+#[derive(Clone, Copy)]
+struct Column {
+    least: u32,
+    byte: usize,
+    ones: u32,
+}
+
+/// How many bytes are read at once for a row: no column ends after them.
+const READ: usize = 24;
+
+impl<const W: usize> Packed<W> {
+    /// The rows packed, unless that takes as much.
+    fn new(rows: &[[AtomicU32; W]]) -> Option<Self> {
+        let (mut least, mut most) = ([u32::MAX; W], [0; W]);
+        for row in rows {
+            for (i, n) in row.iter().enumerate() {
+                let n = n.load(Ordering::Relaxed);
+                if n != u32::MAX {
+                    (least[i], most[i]) = (least[i].min(n), most[i].max(n));
+                }
+            }
+        }
+        let mut width = 0;
+        let columns = std::array::from_fn(|i| {
+            // One more than there are, for the one that stands for none.
+            let most = most[i].saturating_sub(least[i]).saturating_add(1);
+            let bytes = most.bit_width().div_ceil(8);
+            let byte = width;
+            width += bytes as usize;
+            Column { least: least[i], byte, ones: u32::MAX >> (u32::BITS - bytes * 8) }
+        });
+        if width >= W * 4 || width + 4 > READ {
+            return None;
+        }
+        let mut bytes = vec![0; rows.len() * width + READ].into_boxed_slice();
+        for (row, at) in rows.iter().zip((0..).step_by(width)) {
+            let to: &mut [u8; READ] = bytes[at..].first_chunk_mut()?;
+            // The zeros above a number are written over by the next one.
+            for (n, c) in row.iter().zip(&columns) {
+                let n = n.load(Ordering::Relaxed);
+                let code = if n == u32::MAX { c.ones } else { n - c.least };
+                to[c.byte..c.byte + 4].copy_from_slice(&code.to_le_bytes());
+            }
+        }
+        Some(Self { columns, width, bytes })
+    }
+
+    #[inline]
+    fn get(&self, n: usize) -> [u32; W] {
+        let row: &[u8; READ] = self.bytes[n * self.width..].first_chunk().expect("as many bytes after the last row");
+        self.columns.map(|c| {
+            let word: &[u8; 4] = row[c.byte..].first_chunk().expect("no column ends after what is read");
+            let code = u32::from_le_bytes(*word) & c.ones;
+            if code == c.ones { u32::MAX } else { c.least + code }
+        })
+    }
+}
 
 /// Rows of `W` numbers. Those that are in a file too needn't stay in memory.
 pub(crate) struct Rows<const W: usize> {
     chunks: Vec<OnceLock<Chunk<W>>>,
     len: AtomicU32,
-    /// How many chunks are in memory.
+    /// How many bytes the chunks in memory take.
     held: AtomicUsize,
+    /// The chunks before this one were packed, if that made them smaller.
+    packed: usize,
     file: Option<RowFile<W>>,
     /// How many rows are in the file: the first ones.
     written: u32,
@@ -87,6 +171,7 @@ impl<const W: usize> Rows<W> {
             chunks: (0..ROW_CHUNKS).map(|_| OnceLock::new()).collect(),
             len: AtomicU32::new(0),
             held: AtomicUsize::new(0),
+            packed: 0,
             file: None,
             written: 0,
             empty,
@@ -115,10 +200,11 @@ impl<const W: usize> Rows<W> {
 
     pub(crate) fn put(&self, n: u32, row: [u32; W]) {
         let new = || {
-            self.held.fetch_add(1, Ordering::Relaxed);
-            (0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect()
+            let chunk = Chunk::Open((0..ROWS).map(|_| std::array::from_fn(|_| AtomicU32::new(self.empty))).collect());
+            self.held.fetch_add(chunk.bytes(), Ordering::Relaxed);
+            chunk
         };
-        let chunk = self.chunks[n as usize / ROWS].get_or_init(new);
+        let Chunk::Open(chunk) = self.chunks[n as usize / ROWS].get_or_init(new) else { unreachable!("a row that stays as it is") };
         for (to, from) in chunk[n as usize % ROWS].iter().zip(row) {
             to.store(from, Ordering::Relaxed);
         }
@@ -126,21 +212,70 @@ impl<const W: usize> Rows<W> {
 
     /// Whether no row was put in place for the number `n`, or one that is all `empty`.
     pub(crate) fn is_new(&self, n: u32) -> bool {
+        self.get_if_there(n).is_none()
+    }
+
+    /// The row with the number `n`, unless it [`Rows::is_new`].
+    pub(crate) fn get_if_there(&self, n: u32) -> Option<[u32; W]> {
         // A chunk that isn't in memory may be in the file.
-        n >= self.written && self.chunks[n as usize / ROWS].get().is_none() || self.get(n) == [self.empty; W]
+        if n >= self.written && self.chunks[n as usize / ROWS].get().is_none() {
+            return None;
+        }
+        Some(self.get(n)).filter(|row| *row != [self.empty; W])
     }
 
     pub(crate) fn get(&self, n: u32) -> [u32; W] {
         let Some(chunk) = self.chunks[n as usize / ROWS].get() else {
             return self.file.as_ref().expect("a number is given out once its row is in place").get(n);
         };
-        let row = &chunk[n as usize % ROWS];
-        std::array::from_fn(|i| row[i].load(Ordering::Relaxed))
+        match chunk {
+            Chunk::Open(rows) => rows[n as usize % ROWS].each_ref().map(|n| n.load(Ordering::Relaxed)),
+            Chunk::Packed(rows) => rows.get(n as usize % ROWS),
+        }
+    }
+
+    /// Reads something of a row, so that the processor has it in its cache.
+    pub(crate) fn touch(&self, n: u32) -> u32 {
+        match self.chunks[n as usize / ROWS].get() {
+            Some(Chunk::Open(rows)) => rows[n as usize % ROWS][0].load(Ordering::Relaxed),
+            Some(Chunk::Packed(rows)) => rows.bytes[n as usize % ROWS * rows.width].into(),
+            None => self.get(n)[0],
+        }
+    }
+
+    /// Packs the chunks of which every number was given out, on so many threads. No thread may be adding rows, or have numbers that
+    /// it will still put rows in place for.
+    pub(crate) fn pack(&mut self, threads: usize) {
+        let full = self.len() as usize / ROWS;
+        let new = self.chunks.get_mut(self.packed..full).unwrap_or_default();
+        if new.is_empty() {
+            return;
+        }
+        self.packed = full;
+        let pack = |chunks: &mut [OnceLock<Chunk<W>>]| {
+            for chunk in chunks.iter_mut().filter_map(OnceLock::get_mut) {
+                let Chunk::Open(rows) = chunk else { continue };
+                if let Some(packed) = Packed::new(rows) {
+                    self.held.fetch_sub(chunk.bytes(), Ordering::Relaxed);
+                    *chunk = Chunk::Packed(Box::new(packed));
+                    self.held.fetch_add(chunk.bytes(), Ordering::Relaxed);
+                }
+            }
+        };
+        let each = new.len().div_ceil(threads);
+        if each == new.len() {
+            return pack(new);
+        }
+        std::thread::scope(|s| {
+            for chunks in new.chunks_mut(each) {
+                s.spawn(|| pack(chunks));
+            }
+        });
     }
 
     /// The bytes of the rows that are in memory.
     pub(crate) fn bytes(&self) -> u64 {
-        (self.held.load(Ordering::Relaxed) * ROWS * W * 4) as u64
+        self.held.load(Ordering::Relaxed) as u64
     }
 
     /// Has the file at `path` for its rows: a new one, or one with `len` rows, which are all there are then. None of them is
@@ -192,8 +327,8 @@ impl<const W: usize> Rows<W> {
             if self.bytes() <= most {
                 break;
             }
-            if self.chunks[at].take().is_some() {
-                *self.held.get_mut() -= 1;
+            if let Some(chunk) = self.chunks[at].take() {
+                *self.held.get_mut() -= chunk.bytes();
             }
         }
     }
@@ -281,6 +416,56 @@ impl Shard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows are read back after they are packed: those that aren't there, those with a number for none, columns of every width and
+    /// chunks that are left as they are, and rows can be added after them.
+    #[test]
+    fn packed_rows_are_what_they_were() {
+        const NONE: u32 = u32::MAX;
+        for threads in [1, 3] {
+            let mut rows = Rows::<5>::of(NONE);
+            let size = small(ROWS);
+            let of = |n: u32| match (n / size, n % 1000) {
+                (_, 7) => [NONE; 5],
+                (_, 8) => [5, 6, 7, 8, NONE],
+                // Each column is as wide as its largest number: a byte less for one that leaves room for none.
+                (0, _) => [n % 255, n % 256, 70_000 + n % 65_535, 9, n % 65_536],
+                (1, _) => [n.wrapping_mul(0x9E37_79B9) % (1 << 24), 0, NONE - 1 - n % 3, 1, n],
+                // As wide as they can be.
+                (2, k) => {
+                    if k % 2 == 0 {
+                        [0; 5]
+                    } else {
+                        [NONE - 1; 5]
+                    }
+                }
+                _ => [n; 5],
+            };
+            let all = 4 * size + 100;
+            for n in 0..all {
+                assert_eq!(rows.take(1), n);
+                if n % 1000 != 7 {
+                    rows.put(n, of(n));
+                }
+            }
+            let same = |rows: &Rows<5>, what: &str| {
+                for n in 0..all {
+                    assert_eq!((rows.get(n), rows.is_new(n)), (of(n), n % 1000 == 7), "{n} {what}");
+                    rows.touch(n);
+                }
+            };
+            same(&rows, "at first");
+            let chunk = rows.bytes() / 5;
+            rows.pack(threads);
+            same(&rows, "packed");
+            let widths = rows.chunks.iter().map_while(|c| c.get()).map(|c| if let Chunk::Packed(p) = c { p.width } else { 0 });
+            assert_eq!(widths.collect::<Vec<_>>(), [1 + 2 + 3 + 1 + 3, 3 + 1 + 4 + 1 + 3, 0, 15, 0]);
+            assert!(rows.bytes() < chunk * 4 && rows.bytes() > chunk * 3, "{} of {chunk}", rows.bytes());
+            rows.pack(threads);
+            assert_eq!(rows.push([1; 5]), all);
+            same(&rows, "packed again");
+        }
+    }
 
     /// Threads that add the same items at once agree on each one's number, and each item is in once.
     #[test]
