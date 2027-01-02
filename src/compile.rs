@@ -698,6 +698,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         assumes: Vec::new(),
         init: none,
         next: None,
+        init_is: Default::default(),
+        next_is: Default::default(),
         invariants: Vec::new(),
         first: Vec::new(),
         steps: Vec::new(),
@@ -872,7 +874,29 @@ impl<'t> Compiler<'t> {
         }
         self.given = Some(Vars::default());
         self.p.init = self.root(|c| c.one_by_one(&init, true))?;
+        if let Some((e, s)) = init.first() {
+            let start = self.start(*e, s.tree);
+            let t = self.tree(s.tree);
+            let def = match (&config.init, t[*e]) {
+                (Some((name, line)), _) => Some(self.asked_for(name, *line, &scope)?),
+                // Several conjuncts of the specification are the predicate together.
+                (None, Expr::Name(_) | Expr::Member(..) | Expr::Call(..)) if init.len() == 1 => {
+                    let head = if let Expr::Call(head, _) = t[*e] { head } else { *e };
+                    if let Bind::Def(g) = self.resolve(head, s)? { Some(g) } else { None }
+                }
+                _ => None,
+            };
+            self.p.init_is = match def {
+                Some(g) => {
+                    let (t, def) = (self.tree(g.tree), &self.tree(g.tree)[g.def]);
+                    (t.name(def.name).to_owned(), (crate::lexer::small(g.tree), def.at))
+                }
+                None => ("the initial predicate".to_owned(), (start.tree, start.from)),
+            };
+        }
         if let Some((e, s)) = next.first() {
+            let start = self.start(*e, s.tree);
+            self.p.next_is = ("a step of Next".to_owned(), (start.tree, start.from));
             self.next = Some(self.behind(*e, s)?);
             let named = match &config.next {
                 Some((name, line)) => Some(self.asked_for(name, *line, &scope)?),

@@ -422,7 +422,7 @@ impl Program {
         w.narrows = true;
         w.initial = true;
         self.act::<true>(w, root.id, None, &mut |w| {
-            self.whole(&w.state, "Init")?;
+            self.whole::<true>(w)?;
             found(w)
         })
         .map(drop)
@@ -434,7 +434,7 @@ impl Program {
         w.next.fill(UNSET);
         w.named = ActId::MAX;
         self.act::<false>(w, root.id, None, &mut |w| {
-            self.whole(&w.next, "a step of Next")?;
+            self.whole::<false>(w)?;
             found(w)
         })
         .map(drop)
@@ -487,18 +487,34 @@ impl Program {
         w.named = choice.named;
         w.inside_of.clear();
         self.act::<false>(w, choice.act, None, &mut |w| {
-            self.whole(&w.next, "a step of Next")?;
+            self.whole::<false>(w)?;
             found(w)
         })
         .map(drop)
     }
 
-    /// Fails for a state with a variable that `what` gives no value.
-    fn whole(&self, vals: &[Val], what: &str) -> Out<()> {
+    /// Fails if `Init`, or the action that was just done, gave a variable no value.
+    fn whole<const INIT: bool>(&self, w: &Worker) -> Out<()> {
+        let vals = if INIT { &w.state } else { &w.next };
         match vals.iter().position(|&v| v == UNSET) {
-            Some(v) => fault(format!("{what} says nothing about the variable `{}`", self.vars[v])),
+            Some(v) => Err(self.says_nothing::<INIT>(w.named, &self.vars[v])),
             None => Ok(()),
         }
+    }
+
+    #[cold]
+    #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
+    fn says_nothing<const INIT: bool>(&self, named: ActId, var: &str) -> Box<Fault> {
+        let (what, at) = match (self.acts.get(named as usize), self.defined.get(&named)) {
+            _ if INIT => (&self.init_is.0, self.init_is.1),
+            (Some(Act::Named(name, ..)), Some(&(def, _))) => (name, def),
+            _ => (&self.next_is.0, self.next_is.1),
+        };
+        let how =
+            if INIT { "a first state has a value for each".to_owned() } else { format!("if it stays as it is, say `UNCHANGED {var}`") };
+        let mut e = Fault::new(format!("{what} says nothing about the variable `{var}`: {how}"));
+        e.at = Some(at);
+        e
     }
 
     /// The state that stands for all that are the same as `state` but for the names of model values.
@@ -1202,7 +1218,7 @@ impl Program {
         w.next.clear();
         w.next.resize(self.vars.len(), UNSET);
         self.then::<false>(w, Some(&Rest { act: Todo::These(acts), then: None }), &mut |w| {
-            self.whole(&w.next, "a step of Next")?;
+            self.whole::<false>(w)?;
             found(w)
         })
         .map(drop)
@@ -1216,7 +1232,7 @@ impl Program {
         w.next.clear();
         w.next.resize(self.vars.len(), UNSET);
         let done = self.then::<false>(w, Some(&Rest { act: Todo::These(acts), then: None }), &mut |w| {
-            self.whole(&w.next, "a step of Next")?;
+            self.whole::<false>(w)?;
             found(w)
         });
         w.notes.on = false;
