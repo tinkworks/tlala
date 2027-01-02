@@ -361,6 +361,11 @@ impl States {
         Ok(())
     }
 
+    /// Packs the states that stay as they are. No thread may be adding any, or have a [`Block`] open.
+    pub(crate) fn pack(&mut self) {
+        self.all.pack(self.threads);
+    }
+
     /// Whether the states take the memory that they may, so that it is time to [`States::spill`].
     pub(crate) fn is_full(&self) -> bool {
         let Some(Disk { most: Some(most), keys, .. }) = &self.disk else { return false };
@@ -374,7 +379,9 @@ impl States {
         let table = if new * 8 > table * TAKEN * 7 { table * 2 } else { table } * size_of::<Bucket>() as u64;
         // A number of a row takes 13 to 26 bytes in the index.
         let rows = self.rows.bytes() + u64::from(self.rows.len()) * 20;
-        table + rows + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
+        // To go to disk the states are sorted, in a list that is made then.
+        let sorted = new * size_of::<u64>() as u64;
+        table + rows + sorted + self.all.bytes() + self.views.as_ref().map_or(0, Rows::bytes) > *most
     }
 
     /// Whether so many states or rows are numbered that the search must stop.
@@ -640,9 +647,8 @@ impl States {
         let mut some = Vec::new();
         for from in states.clone().step_by(TOGETHER as usize) {
             some.clear();
-            some.extend(
-                (from..states.end.min(from + TOGETHER)).filter(|&n| !self.hole(n)).map(|n| (n, hash_of(&self.key_of(n), self.view_of(n)))),
-            );
+            let there = (from..states.end.min(from + TOGETHER)).filter_map(|n| Some((n, self.all.get_if_there(n)?)));
+            some.extend(there.map(|(n, [a, b, c, d, _])| (n, hash_of(&[a, b, c, d], self.view_of(n)))));
             // As in [`States::touch`].
             std::hint::black_box(some.iter().fold(0, |seen, &(_, hash)| seen ^ keys.first(hash)));
             for &(n, hash) in &some {
@@ -672,7 +678,7 @@ impl States {
                 if let Some(lane) = lanes(word.load(Ordering::Relaxed), tag(hash)).next() {
                     let number = numbers[lane].load(Ordering::Acquire);
                     if number != 0 {
-                        seen ^= u64::from(self.all.get(number - 1)[0]);
+                        seen ^= u64::from(self.all.touch(number - 1));
                     }
                     break;
                 }
@@ -1080,6 +1086,7 @@ mod tests {
                 for block in &mut blocks {
                     s.close(block);
                 }
+                s.pack();
                 if part < 2 {
                     s.spill().expect("write the files");
                     assert_eq!((s.taken.load(Ordering::Relaxed), s.spilled), (0, s.len()));
@@ -1092,6 +1099,7 @@ mod tests {
             for most in [None, Some(0), Some(1 << 20)] {
                 let mut s = States::new(&[0], view, threads);
                 s.recover(&dir, most, sizes).expect("read the files");
+                s.pack();
                 assert_eq!((s.count(), s.spilled > 0), (STATES, most.is_some()));
                 there(&s, &numbers, "once more");
             }
