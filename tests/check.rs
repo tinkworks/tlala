@@ -3084,6 +3084,11 @@ fn what_an_unnamed_instance_gives_the_file_is_worked_out_first() {
     let copier = module("O", "CONSTANT d\nJ == INSTANCE A WITH c <- d");
     let local_copy = format!("{copier}{}INSTANCE M", module("M", "LOCAL INSTANCE O WITH d <- 22\nK(a) == <<a, J!I!Q>>"));
     let through_a_copy = format!("{}INSTANCE O WITH c <- 27", module("O", &extends(&given)));
+    // `Z` has no arguments, so TLC works it out before `K` reads it: where the module that has it is come to (#321).
+    let reads = |j: &str, z: &str| module("M", &format!("{j}J == INSTANCE A WITH c <- 22\n{z}Z == J!I!Q\nK(a) == <<a, Z>>"));
+    let (read, read_local) = (reads("", ""), reads("LOCAL ", "LOCAL "));
+    let above = format!("INSTANCE N\n{read}INSTANCE M\nE == Z\nG(a) == <<a, E>>");
+    let below = format!("{read}INSTANCE M\nE == Z\nG(a) == <<a, E>>\nINSTANCE N");
     for (test, b, head, units, show, is_first) in [
         ("given-to-the-spec", String::new(), "A", given.as_str(), "J!I!Q", true),
         ("given-to-a-file", extends(&given), "B", "", "J!I!Q", true),
@@ -3100,6 +3105,15 @@ fn what_an_unnamed_instance_gives_the_file_is_worked_out_first() {
         ("given-but-of-a-local-copy", String::new(), "A", &local_copy, "K(3)", false),
         // `B` is given `P` itself before.
         ("given-after-what-it-reads", extends(&format!("INSTANCE N\n{given}")), "B", "", "J!I!Q", false),
+        // `K` reads the `Z` of `M`, and the spec has its own copy of that, or is given it.
+        ("read-in-a-local", String::new(), "A", &format!("{read}LOCAL INSTANCE M"), "K(3)[2]", false),
+        ("read-in-a-local-of-a-file", extends(&format!("{read}LOCAL INSTANCE M\nH(a) == K(a)")), "B", "", "H(3)[2]", false),
+        ("read-in-a-named", String::new(), "A", &format!("{read}W == INSTANCE M"), "W!K(3)[2]", false),
+        ("read-and-local", String::new(), "A", &format!("{read_local}INSTANCE M"), "K(3)[2]", false),
+        ("read-by-the-spec-above", String::new(), "A", &above, "G(3)[2]", false),
+        ("read-of-a-local", String::new(), "A", &format!("{read}LOCAL INSTANCE M"), "Z", true),
+        ("read-in-what-is-given", String::new(), "A", &format!("{read}INSTANCE M"), "K(3)[2]", true),
+        ("read-by-the-spec-below", String::new(), "A", &below, "G(3)[2]", true),
     ] {
         let units = format!("EXTENDS TLC, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT(<<{show}, x>>)");
         let more = [("A", lib.as_str()), ("B", &module("B", &b)), ("C", &module("C", "EXTENDS A"))];

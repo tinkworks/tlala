@@ -236,6 +236,8 @@ Refused by name, as TLC's answer there isn't what the spec says:
   constant (or the same value written another way). TLC has the spec's value for `P` there, as it has worked `P` out
   before the first state. An unnamed `INSTANCE M WITH`, where `M` declares something, isn't such an instance: it has
   those definitions as `M` has them, with nothing of the `WITH`, as in TLC.
+  The same goes for a `Z` without arguments in a nested module that reads such a `P` through an instance, as `J!P`, where TLC
+  may have worked `P` out before it comes to `Z`.
 - A definition that the config puts in place of another, used in an instance that has something else for what it reads.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
