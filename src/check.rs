@@ -413,6 +413,9 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         }
         let live = live::check(p, &s.states, (initial, merged), &steps, &looked, &mut workers);
         workers[0].registers = registers;
+        if let Some(progress) = s.progress {
+            progress.ending();
+        }
         match live {
             Ok(None) => {}
             Ok(Some((name, states, lasso))) => {

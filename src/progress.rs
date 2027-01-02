@@ -5,6 +5,7 @@
 
 use crate::check::grouped;
 use crate::checkpoint::Place;
+use std::io::Write;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -52,6 +53,7 @@ impl Progress {
         self.left.fetch_add((new as u64).wrapping_sub(states as u64), Ordering::Relaxed);
     }
 
+    /// Also after a violation that `--continue` has shown already: the check still goes on.
     pub(crate) fn properties(&self) {
         self.part.store(PROPERTIES, Ordering::Relaxed);
     }
@@ -64,14 +66,14 @@ impl Progress {
     fn line(&self, time: Duration) -> Option<String> {
         let count = |n: &AtomicU64| grouped(n.load(Ordering::Relaxed));
         let said = match self.part.load(Ordering::Relaxed) {
-            INITIAL => "looking for the first states".to_owned(),
+            INITIAL => "getting the first states".to_owned(),
             STEPS => format!(
                 "{} states generated, {} distinct, {} left to go on from",
                 count(&self.generated),
                 count(&self.distinct),
                 count(&self.left)
             ),
-            PROPERTIES => format!("all {} states found, checking the temporal properties", count(&self.distinct)),
+            PROPERTIES => format!("{} states found, checking the temporal properties", count(&self.distinct)),
             _ => return None,
         };
         Some(format!("{}  {said}", clock(time)))
@@ -94,8 +96,13 @@ fn gap(time: Duration, (least, most): (Duration, Duration)) -> Duration {
 /// Does `run`, and if there is a `progress`, has what it says by then written to the standard error, time after time.
 pub(crate) fn shown<T>(progress: Option<&Progress>, started: Instant, run: impl FnOnce() -> T) -> T {
     let Some(progress) = progress else { return run() };
-    // An answer is no other if this can't be written.
-    told(progress, started, GAPS, &mut |line| drop(std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes())), run)
+    let mut say = |line: &str| {
+        // What a spec prints may take several writes, and holds this for all of them: a line comes before it or after it.
+        let _printing = std::io::stdout().lock();
+        // An answer is no other if this can't be written.
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    };
+    told(progress, started, GAPS, &mut say, run)
 }
 
 fn told<T>(
@@ -133,7 +140,7 @@ mod tests {
     fn a_line_says_what_the_part_of_the_check_has() {
         let p = Progress::default();
         let at = |s| p.line(Duration::from_secs(s));
-        assert_eq!(at(5).as_deref(), Some("0:05  looking for the first states"));
+        assert_eq!(at(5).as_deref(), Some("0:05  getting the first states"));
         // Going on from a checkpoint within a level: what is left of it, and what was found of the next.
         let place = Place { depth: 3, end: 900, left: vec![vec![(800, 864)], vec![]], found: vec![vec![], vec![(900, 964), (964, 970)]] };
         p.steps(12_000, (1000, 1000), &place);
@@ -144,7 +151,7 @@ mod tests {
         p.steps(7, (5, 6), &Place { end: 2, ..Place::default() });
         assert_eq!(at(0).as_deref(), Some("0:00  7 states generated, 5 distinct, 4 left to go on from"));
         p.properties();
-        assert_eq!(at(60).as_deref(), Some("1:00  all 5 states found, checking the temporal properties"));
+        assert_eq!(at(60).as_deref(), Some("1:00  5 states found, checking the temporal properties"));
         p.ending();
         assert_eq!(at(60), None);
     }
@@ -168,7 +175,7 @@ mod tests {
             while !lines.recv().expect("a line").ends_with("  3 states generated, 2 distinct, 1 left to go on from\n") {}
             first
         });
-        assert_eq!(done, "0:00  looking for the first states\n");
+        assert_eq!(done, "0:00  getting the first states\n");
     }
 
     /// In the end it has what the check says, whichever way the search goes, and nothing is left.

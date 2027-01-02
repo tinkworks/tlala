@@ -109,7 +109,7 @@ A command line of TLC's is refused, and the error names each option as it is her
 `--no-deadlock`. Without `--workers` there is one thread for each core, as with TLC's `-workers auto`, but only one with `--simulate`.
 
 On a terminal, a check that takes longer than 5 seconds says every now and then how far it is: the states generated, the distinct
-ones and those left to go on from. That goes to the standard error, only if it is a terminal, and not with `--no-progress`.
+ones and those left to go on from. That goes to the standard error, only if it is a terminal, and not with `--no-progress` or `--simulate`.
 
 It looks at every state the spec can reach, on all cores, and prints `No error has been found` with the
 number of distinct states, or a shortest way to a state that is wrong. After a pass it says how much it checked, as
