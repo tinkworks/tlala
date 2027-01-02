@@ -96,10 +96,10 @@ fn gap(time: Duration, (least, most): (Duration, Duration)) -> Duration {
 /// Does `run`, and if there is a `progress`, has what it says by then written to the standard error, time after time.
 pub(crate) fn shown<T>(progress: Option<&Arc<Progress>>, started: Instant, run: impl FnOnce() -> T) -> T {
     let Some(progress) = progress else { return run() };
-    let shared = std::io::stdout().is_terminal();
+    let shared = one_terminal();
     let say = move |line: &str, runs: &dyn Fn() -> bool| {
         // What a spec prints may take several writes, and holds this for all of them: a line comes before it or after it, and
-        // never after the answer. What goes elsewhere doesn't wait for this terminal.
+        // never after the answer. What goes elsewhere, to another terminal too, doesn't wait for this one.
         let _printing = shared.then(|| std::io::stdout().lock());
         if runs() {
             // An answer is no other if this can't be written.
@@ -107,6 +107,25 @@ pub(crate) fn shown<T>(progress: Option<&Arc<Progress>>, started: Instant, run: 
         }
     };
     told(progress, started, GAPS, say, run)
+}
+
+/// Whether the standard output and the standard error are the same terminal.
+#[cfg(unix)]
+fn one_terminal() -> bool {
+    use std::os::fd::{AsFd, BorrowedFd};
+    let device = |fd: BorrowedFd| {
+        let terminal = fd.is_terminal().then(|| fd.try_clone_to_owned().ok())??;
+        let about = std::fs::File::from(terminal).metadata().ok()?;
+        Some(std::os::unix::fs::MetadataExt::rdev(&about))
+    };
+    let out = device(std::io::stdout().as_fd());
+    out.is_some() && out == device(std::io::stderr().as_fd())
+}
+
+/// Elsewhere a process has one console.
+#[cfg(not(unix))]
+fn one_terminal() -> bool {
+    std::io::stdout().is_terminal() && std::io::stderr().is_terminal()
 }
 
 /// Has `say` be given a line time after time while `run` goes on, and a way to ask whether it still does. Nothing waits for
@@ -185,8 +204,8 @@ mod tests {
         assert_eq!(done, "0:00  getting the first states\n");
     }
 
-    /// A terminal that takes no line doesn't keep the check, nor its end. Once it takes one again, the check is over, and the
-    /// line isn't written.
+    /// A terminal that takes no line doesn't keep the check, nor its end, and a line that had to wait its turn until then can
+    /// tell that the check is over.
     #[test]
     fn a_line_that_cant_be_written_keeps_nothing() {
         let p = Arc::new(Progress::default());
@@ -198,8 +217,10 @@ mod tests {
             let _ = stuck.recv();
             let _ = to.send((before, runs()));
         };
-        let done = told(&p, Instant::now(), (soon, soon), say, || at_it.recv().is_ok());
-        assert!(done, "the check has ended while a line is being written");
+        let (end, ended) = mpsc::channel();
+        std::thread::spawn(move || end.send(told(&p, Instant::now(), (soon, soon), say, || at_it.recv().is_ok())));
+        let done = ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(done, Ok(true), "the check has ended while a line is being written");
         go_on.send(()).expect("it still waits");
         assert_eq!(after.recv(), Ok((true, false)));
     }
