@@ -7,7 +7,7 @@ VARIABLE x
 Either == \E i \in {1, 2} : i > 0
 Or == TRUE \/ TRUE
 OfConstant == \E i \in Few : i > 0
-Labelled == here :: (TRUE \/ TRUE)
+Labeled == here :: (TRUE \/ TRUE)
 Short == TRUE \/ 1 = TRUE
 Named == Or
 Replaced == FALSE
@@ -21,7 +21,7 @@ Init == Either /\ x = 0
 One == Either /\ Go
 OneOr == Or /\ Go
 OneOfConstant == OfConstant /\ Go
-OneLabelled == Labelled /\ Go
+OneLabeled == Labeled /\ Go
 OneShort == Short /\ Go
 OneNamed == Named /\ Go
 OneInside == (\A i \in {1, 2} : Either) /\ Go
@@ -35,6 +35,6 @@ TwoReplaced == Replaced /\ Go
 TwoOfGiven == Given /\ Go
 TwoHere == (TRUE \/ TRUE) /\ Go
 TwoOfLet == LET P == INSTANCE TwofoldParts WITH c <- 1 IN P!Holds /\ Go
-Next == One \/ OneOr \/ OneOfConstant \/ OneLabelled \/ OneShort \/ OneNamed \/ OneInside \/ OneOfTwo \/ OneOfInstance \/ TwoOfArguments
+Next == One \/ OneOr \/ OneOfConstant \/ OneLabeled \/ OneShort \/ OneNamed \/ OneInside \/ OneOfTwo \/ OneOfInstance \/ TwoOfArguments
   \/ TwoAbove \/ TwoOfState \/ TwoAsks \/ TwoReplaced \/ TwoOfGiven \/ TwoHere \/ TwoOfLet
 ====
