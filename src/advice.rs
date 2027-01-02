@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::levels::{self, STATE, TEMPORAL};
 use crate::lexer::Tok;
 use crate::modules::Source;
+use crate::value::Fault;
 
 /// The one of `names` that `name` is sure enough to be meant for: with a letter or two to change, and less than any other.
 pub(crate) fn nearest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
@@ -148,9 +149,10 @@ fn extended<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Vec<
     all.into_iter().map(|at| &sources[at].tree).collect()
 }
 
-/// For a spec that can't be checked as its config asks, `msg` being why: what the config names and the spec doesn't have, or the
+/// For a spec that can't be checked as its config asks, `why` being the error: what the config names and the spec doesn't have, or the
 /// other way round.
-pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source], by_name: &HashMap<String, usize>) -> Option<String> {
+pub(crate) fn unfit(why: &Fault, config: &Config, file: &Path, sources: &[Source], by_name: &HashMap<String, usize>) -> Option<String> {
+    let msg = why.msg.as_str();
     let known = levels::names(sources, by_name).ok()?;
     let trees = extended(sources, by_name);
 
@@ -162,12 +164,21 @@ pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source],
         if !is_word(name) {
             return None;
         }
-        let strange = config.constants.iter().filter(|c| !known.iter().any(|k| k.0 == c.0));
-        let mut like = strange.filter(|c| slipped(&c.0, missing.iter().map(|m| m.0)) == Some(name));
-        if let (Some((other, _, line)), None) = (like.next(), like.next()) {
-            return Some(format!("did you mean `{name}` where line {line} of {} has `{other}`?", file.display()));
+        let mut names: Vec<&str> = missing.iter().map(|c| c.0).filter(|n| is_word(n)).collect();
+        let strange: Vec<_> = config.constants.iter().filter(|c| !known.iter().any(|k| k.0 == c.0)).collect();
+        // The first of them that one line of the config, and no other, may have misspelled.
+        let misspelled = names.iter().find_map(|&name| {
+            let mut like = strange.iter().filter(|c| slipped(&c.0, missing.iter().map(|m| m.0)) == Some(name));
+            like.next().filter(|_| like.next().is_none()).map(|(other, _, line)| (name, other, line))
+        });
+        if let Some((name, other, line)) = misspelled {
+            let mut help = format!("did you mean `{name}` where line {line} of {} has `{other}`?", file.display());
+            names.retain(|n| *n != name);
+            if !names.is_empty() {
+                let _ = write!(help, " It gives no value to {} either.", listed(&names));
+            }
+            return Some(help);
         }
-        let names: Vec<&str> = missing.iter().map(|c| c.0).filter(|n| is_word(n)).collect();
         let how = if constant.arity == 0 {
             format!("`CONSTANT {name} = 3`, or `CONSTANT {name} = {{a, b}}` if it is a set")
         } else {
@@ -181,7 +192,7 @@ pub(crate) fn unfit(msg: &str, config: &Config, file: &Path, sources: &[Source],
     let invariants = config.invariants.iter().map(|a| (&a.0, a.1, STATE));
     let checks: Vec<(&String, usize, u8)> = invariants.chain(config.properties.iter().map(|a| (&a.0, a.1, TEMPORAL))).collect();
     let &(name, _, level) =
-        checks.iter().find(|a| msg == format!("the config's line {} names `{}`, which the spec doesn't define", a.1, a.0))?;
+        checks.iter().find(|a| why.line == Some(a.1) && msg == format!("this names `{}`, which the spec doesn't define", a.0))?;
     let near = slipped(name, known.iter().map(|k| k.0.as_str()))?;
     // One that the config names already isn't this one misspelled: that would leave out what this one is for.
     let one = [&config.specification, &config.init, &config.next];

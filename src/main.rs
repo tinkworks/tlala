@@ -658,16 +658,19 @@ impl Loaded {
             }
         });
         let p = program.map_err(|w| misnamed(&w))?.map_err(|e| {
-            let said = placed(spec, &sources, &e);
+            let placed = match e.line {
+                Some(line) => format!("{}:{line}: {}", config_file.display(), said(&sources, &e.msg)),
+                None => placed(spec, &sources, &e),
+            };
             let of = |line: usize| {
-                said.contains(&format!(": the config's line {line} names `")) && said.ends_with(", which the spec doesn't define")
+                e.line == Some(line) && e.msg.starts_with("this names `") && e.msg.ends_with(", which the spec doesn't define")
             };
             let meant = config.meant.iter().find(|m| of(m.0)).map_or("", |m| &m.1);
-            eprintln!("{said}{meant}");
+            eprintln!("{placed}{meant}");
             // What isn't there for want of a translation isn't misspelled.
             let untranslated = |s: &modules::Source| !s.own && matches!(pluscal::kept(&s.tree), pluscal::Kept::Nothing(_));
             if meant.is_empty() && !sources.iter().any(untranslated) {
-                help(advice::unfit(&e.msg, &config, config_file, &sources, &by_name));
+                help(advice::unfit(&e, &config, config_file, &sources, &by_name));
             }
             EVALUATION
         })?;
