@@ -86,6 +86,7 @@ fn parse_text(source: &Source, file: Option<&str>) -> Result<Tree> {
         last_op: VOID,
         bare: false,
         opened: 0,
+        in_domain: false,
         angle_actions: 0,
         tree: Tree::new(src.len()),
         pending: Vec::new(),
@@ -400,6 +401,9 @@ struct Parser<'a> {
     /// Where the expression after the last `{` or `[` starts: a tuple there, and then `\in`, is only read as
     /// names (see [`Parser::angle`]).
     opened: u32,
+    /// Whether the sets in the brackets of a function's definition (`f[i \in S] == e`) are being read: a `LET` there
+    /// defines nothing (see [`Parser::let_in`]).
+    in_domain: bool,
     /// How many `<<A>>_v` were read.
     angle_actions: u32,
     tree: Tree,
@@ -800,7 +804,10 @@ impl<'a> Parser<'a> {
                     params = self.comma_list(Self::param)?;
                     self.expect(Tok::RParen)?;
                 } else if self.eat(Tok::LBracket) {
+                    // No other definition starts in there, and an error ends the parse: nothing to put back.
+                    self.in_domain = true;
                     fn_bounds = self.quant_bounds()?;
+                    self.in_domain = false;
                     self.expect(Tok::RBracket)?;
                 }
                 first.name
@@ -1620,11 +1627,20 @@ impl<'a> Parser<'a> {
         Ok(self.tree.node(at, Expr::If(parts)))
     }
 
+    /// `LET a == 1 IN a`. Not in the brackets of a function's definition: SANY knows that a definition starts at `f`
+    /// only if the next `==` is its own (`belchDEF`), so it takes no `==` before that one (#332). `RECURSIVE` alone has none.
     fn let_in(&mut self) -> Result<ExprId> {
         let at = self.at();
         self.toks.skip(1);
         let (mark, start) = (self.pending.len(), self.toks.count());
         while !self.is(Tok::LetIn) {
+            if self.in_domain && !self.is(Tok::Recursive) {
+                return Self::fail_at(
+                    at,
+                    "`LET` can't define anything between the `[` and `]` of a function's definition, as in SANY: \
+                     define it before the function, or write `f == [x \\in S |-> e]`",
+                );
+            }
             let part =
                 if self.eat(Tok::Recursive) { LetPart::Recursive(self.comma_list(Self::decl)?) } else { LetPart::Def(self.local_def()?) };
             let part = self.tree.add(part);
@@ -2970,6 +2986,38 @@ mod tests {
         for bad in ["X == L!M:: 1", "X == L(x)!M:: 1", "X == L!M!N:: 1", "X == L!1:: 1"] {
             let e = parse(&format!("---- MODULE M ----\n{bad}\n====")).unwrap_err();
             assert!(!e.unsupported, "{bad}: {e:?}");
+        }
+    }
+
+    /// SANY finds where a definition starts from its `==`, so a function's has no other `==` before its own (#332).
+    /// `sany/corpus/operators/` has these for SANY.
+    #[test]
+    fn no_let_defines_in_the_brackets_of_a_functions_definition() {
+        for (src, line, col) in [
+            ("f[i \\in LET S == {1, 2} IN S] == i", 2, 9),
+            ("f[i \\in (LET S == {1} IN S)] == i", 2, 10),
+            ("f[<<a, b>> \\in (LET S == {1} IN S) \\X {2}] == a", 2, 17),
+            ("f[a \\in {1}, b \\in (LET S == {1} IN S)] == a", 2, 21),
+            ("LOCAL f[i \\in LET S == {1} IN S] == i", 2, 15),
+            ("X == LET f[i \\in LET S == {1} IN S] == i IN f", 2, 18),
+            ("f[i \\in {LET g[x \\in {1}] == x IN g[1]}] == i", 2, 10),
+            ("f[i \\in LET RECURSIVE A(_) A(n) == n IN {A(1)}] == i", 2, 9),
+            ("f[i \\in LET I == INSTANCE N IN I!S] == i", 2, 9),
+            ("THEOREM TRUE\n<1> f[i \\in LET S == {1} IN S] == i\n<1> QED", 3, 13),
+            ("THEOREM TRUE\n<1> DEFINE f[i \\in LET S == {1} IN S] == i\n<1> QED", 3, 20),
+        ] {
+            let (l, c, msg, unsupported) = error(src);
+            assert_eq!((l, c, unsupported), (line, col, false), "{src}: {msg}");
+            assert!(msg.starts_with("`LET` can't define anything between the `[` and `]`"), "{src}: {msg}");
+        }
+        for src in [
+            "f[i \\in LET RECURSIVE A(_) IN {1}] == i",
+            "f[i \\in {1}] == LET S == {i} IN S\ng == LET S == 1 IN S",
+            "f == [<<a, b>> \\in (LET S == {1} IN S) \\X {2} |-> a]",
+            "X == {i \\in LET S == {1} IN S : TRUE}",
+            "THEOREM TRUE\n<1> f[1 \\in LET S == {1} IN S]\n<1> QED",
+        ] {
+            module(src);
         }
     }
 

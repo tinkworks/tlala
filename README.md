@@ -681,7 +681,8 @@ field may be named `@` or a reserved word (`r.IN`), as in SANY, but not `THEOREM
 `@` be one. `S \X T \X U` is one
 set of triples and `(S \X T) \X U` a set of pairs. A label takes all that follows it, so where that
 would change what the operator before it applies to (`a * L:: b + c`) it needs parentheses after it,
-and a subscript (`[A]_v`, `WF_v(A)`) is a name or in brackets, `[A]_(-v)`: both as in SANY. The plan
+and a subscript (`[A]_v`, `WF_v(A)`) is a name or in brackets, `[A]_(-v)`: both as in SANY. So is a `LET` that
+defines something in the set of a function's definition, `f[i \in LET S == {1} IN S] == i`, an error. The plan
 is in [AGENTS.md](AGENTS.md#next).
 
 ```bash
