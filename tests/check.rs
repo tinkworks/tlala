@@ -2940,6 +2940,41 @@ fn a_copy_has_what_its_instance_says_through_what_has_arguments() {
         }
     }
 
+    // Through an instance in a `LET` too, and a function that uses itself is the copy there; but what reads a function by its
+    // name has what TLC has worked out.
+    let nested = "R(a) == c\nP == c\nW == LET J == INSTANCE Q0 WITH q <- R(0) IN J!q0\nWc == LET J == INSTANCE Q0 WITH q <- c IN J!q0\n\
+        WP == LET J == INSTANCE Q0 WITH q <- P IN J!q0\nWm == LET J == INSTANCE Q0 WITH q <- R(0) IN <<J!q0, P>>\n\
+        Wa == LET J(y) == INSTANCE Q0 WITH q <- R(y) IN J(3)!q0\nWn == LET J == INSTANCE Q2 WITH q <- R(0) IN J!n0\n\
+        G[i \\in 0..1] == IF i = 0 THEN c ELSE G[i-1]\nH == G[1]\nHG == G";
+    let lib = ("A", format!("EXTENDS Integers\nCONSTANT c\n{}INSTANCE N", module("N", nested)));
+    let q0 = ("Q0", "CONSTANT q\nq0 == q".to_owned());
+    let q2 = ("Q2", format!("CONSTANT q\n{}INSTANCE M", module("M", "n0 == q")));
+    let more = [q0, q2, lib, user, through];
+    for (read, value) in [
+        ("W", "27"),
+        ("Wc", "27"),
+        ("WP", "1"),
+        ("Wm", "<<27, 1>>"),
+        ("Wa", "27"),
+        ("G[0]", "27"),
+        ("G[1]", "27"),
+        ("G", "(0 :> 27 @@ 1 :> 27)"),
+        ("H", "1"),
+        ("HG[1]", "1"),
+    ] {
+        let show = format!("<<M0!{read}, 2>>");
+        let value = format!("<<{value}, 2>>");
+        run("copy-let", "CONSTANT c = 1", spec("B", "", &show), &more, Ok(&value));
+        // There the order of TLC's modules counts for what reads another one by its name (#301).
+        if !["WP", "Wm", "H", "HG[1]"].contains(&read) {
+            run("copy-let-through", "CONSTANT c = 1\nCONSTANT d1 = 5", spec("A, C", "", &show), &more, Ok(&value));
+        }
+    }
+    let t = spec("B", "V == INSTANCE A WITH c <- x", "<<V!G[1], V!W, M0!G[1], G[1]>>");
+    run("copy-state", "CONSTANT c = 1", t, &more, Ok("<<2, 2, 27, 1>>"));
+    // One of a module nested in the instanced one isn't followed. TLC has 27.
+    run("copy-let-nested", "CONSTANT c = 1", spec("B", "", "<<M0!Wn, 2>>"), &more, Err("`Wn` of an instance reads what can't be followed"));
+
     // What the module `B` works out before the first state was read there, whatever instance of a module that extends `B`
     // it is then read through, and whether or not that puts anything else in place.
     let lib = ("A", format!("CONSTANT c\n{}LOCAL INSTANCE N\nE == Q\nF == <<c, Q>>", module("N", "P == c\nQ == P")));
