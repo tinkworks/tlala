@@ -10,6 +10,7 @@ use crate::check::{Lasso, STACK};
 use crate::eval::{Registers, Worker};
 use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
+use crate::progress::Progress;
 use crate::recall::{self, Memory};
 use crate::states::{Path, States};
 use crate::value::{Fault, Out, Val, fault};
@@ -502,7 +503,7 @@ fn ask(
     mut merged: Vec<(u32, Vec<Val>)>,
     graph: &Graph,
     (f, formulas): (&Formulas, Vec<u32>),
-    looked: &Looked,
+    (looked, progress): (&Looked, Option<&Progress>),
     workers: &mut [Worker],
 ) -> Out<Said> {
     merged.sort_by_key(|m| m.0);
@@ -562,12 +563,11 @@ fn ask(
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
         memory.set_literals(p, literals);
         let mut told = Told::default();
-        loop {
-            let from = taken.fetch_add(BATCH, Ordering::Relaxed);
-            if from >= states.len() {
-                break;
-            }
+        while let Some(from) = Some(taken.fetch_add(BATCH, Ordering::Relaxed)).filter(|from| *from < states.len()) {
             some(w, &mut memory, &mut told, from);
+            if let Some(progress) = progress {
+                progress.asked(BATCH.min(states.len() - from));
+            }
         }
         all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(told);
     };
@@ -660,7 +660,11 @@ struct Search<'a> {
     in_order: bool,
     /// Values as they are written, for that order.
     written: HashMap<Val, Rc<str>>,
+    progress: Option<&'a Progress>,
 }
+
+/// After how many places a search for loops says that it went through them.
+const MANY: u32 = 1 << 16;
 
 const NONE: u32 = u32::MAX;
 
@@ -705,6 +709,7 @@ impl<'a> Search<'a> {
             numbers: Vec::new(),
             in_order: false,
             written: HashMap::new(),
+            progress: None,
         }
     }
 
@@ -908,6 +913,11 @@ impl<'a> Search<'a> {
         let mut at = 0;
         while let Some(&(state, set)) = self.places.get(at) {
             at += 1;
+            if at.is_multiple_of(MANY as usize)
+                && let Some(progress) = self.progress
+            {
+                progress.followed(MANY);
+            }
             if !self.looked.at(state) {
                 continue;
             }
@@ -962,6 +972,7 @@ impl<'a> Search<'a> {
         let wanted = self.wanted;
         let bit = |f: u32| self.bits[f as usize];
         let (mut found, mut tarjan) = (Vec::new(), Tarjan::new(self.places.len()));
+        tarjan.progress = self.progress;
         let mut todo: Vec<Loop> = vec![((0..small(self.places.len())).collect(), Vec::new())];
         let mut seen = vec![0; self.said.formulas.len().div_ceil(64)];
         let mut mays: HashMap<Vec<u32>, Rc<Vec<bool>>> = HashMap::new();
@@ -1261,18 +1272,19 @@ impl<'a> Search<'a> {
 }
 
 /// Finds the strongly connected parts of a graph, again and again in parts of these (Tarjan's algorithm).
-struct Tarjan {
+struct Tarjan<'a> {
     /// The part that each place was last found in.
     of: Vec<u32>,
     parts: u32,
     /// When each place was come to, from 1, and the earliest that it leads to.
     index: Vec<u32>,
     low: Vec<u32>,
+    progress: Option<&'a Progress>,
 }
 
-impl Tarjan {
+impl Tarjan<'_> {
     fn new(places: usize) -> Self {
-        Self { of: vec![0; places], parts: 0, index: vec![0; places], low: vec![0; places] }
+        Self { of: vec![0; places], parts: 0, index: vec![0; places], low: vec![0; places], progress: None }
     }
 
     /// Gives each strongly connected part of `places` to `each`, with the part that every place is in and the number of this
@@ -1291,6 +1303,11 @@ impl Tarjan {
             loop {
                 if let Some(place) = enter.take() {
                     count += 1;
+                    if count % MANY == 0
+                        && let Some(progress) = self.progress
+                    {
+                        progress.followed(MANY);
+                    }
                     (self.index[place as usize], self.low[place as usize]) = (count, count);
                     stack.push(place);
                     way.push((place, Cursor::default()));
@@ -1434,7 +1451,7 @@ pub(crate) fn check(
     states: &States,
     initial: Initial,
     found: &[Steps],
-    looked: &Looked,
+    (looked, progress): (&Looked, Option<&Progress>),
     workers: &mut [Worker],
 ) -> Out<Option<Broken>> {
     let (initial, merged) = initial;
@@ -1447,9 +1464,12 @@ pub(crate) fn check(
     }
     formulas.sort_unstable();
     formulas.dedup();
-    let said = ask(p, states, merged, &graph, (&f, formulas), looked, workers)?;
+    let said = ask(p, states, merged, &graph, (&f, formulas), (looked, progress), workers)?;
     let mut bits = vec![NONE; f.all.len()];
     said.formulas.iter().zip(0..).for_each(|(&n, bit)| bits[n as usize] = bit);
+    if let Some(progress) = progress {
+        progress.loops(each.len());
+    }
     // Each way to break a property by itself. What is reported is of the first that is found broken or can't be checked, so
     // those after that one needn't be looked at.
     let (taken, first) = (AtomicUsize::new(0), AtomicUsize::new(usize::MAX));
@@ -1461,8 +1481,15 @@ pub(crate) fn check(
                 return;
             }
             let (name, wanted) = &each[n];
-            let found = match Search::new(p, states, &graph, &said, looked, &f, wanted, &bits).broken(initial) {
-                Ok(None) => continue,
+            let mut search = Search::new(p, states, &graph, &said, looked, &f, wanted, &bits);
+            search.progress = progress;
+            let found = match search.broken(initial) {
+                Ok(None) => {
+                    if let Some(progress) = progress {
+                        progress.searched();
+                    }
+                    continue;
+                }
                 Ok(Some((states, lasso))) => Ok(Some(((*name).clone(), states, lasso))),
                 Err(e) => Err(e),
             };

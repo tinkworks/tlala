@@ -17,7 +17,8 @@ const GAPS: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(
 const INITIAL: u8 = 0;
 const STEPS: u8 = 1;
 const PROPERTIES: u8 = 2;
-const ENDING: u8 = 3;
+const LOOPS: u8 = 3;
+const ENDING: u8 = 4;
 
 /// What the threads of a check have done, as far as they have said. They do so for many states at once.
 #[derive(Default)]
@@ -26,6 +27,13 @@ pub(crate) struct Progress {
     generated: AtomicU64,
     distinct: AtomicU64,
     left: AtomicU64,
+    /// The states that the temporal properties were asked of, with the numbers that none got.
+    asked: AtomicU64,
+    /// The searches for loops that found none, and how many there are.
+    searched: AtomicU64,
+    searches: AtomicU64,
+    /// The states that these searches went through, each time that one does.
+    followed: AtomicU64,
 }
 
 impl Progress {
@@ -53,9 +61,31 @@ impl Progress {
         self.left.fetch_add((new as u64).wrapping_sub(states as u64), Ordering::Relaxed);
     }
 
-    /// Also after a violation that `--continue` has shown already: the check still goes on.
+    /// The temporal properties are checked from here. Also after a violation that `--continue` has shown already: the check
+    /// still goes on.
     pub(crate) fn properties(&self) {
         self.part.store(PROPERTIES, Ordering::Relaxed);
+    }
+
+    /// A thread has asked what the properties need of so many states more.
+    pub(crate) fn asked(&self, states: u32) {
+        self.asked.fetch_add(states.into(), Ordering::Relaxed);
+    }
+
+    /// What the properties need is known, and so many searches look for a loop that breaks one from here.
+    pub(crate) fn loops(&self, searches: usize) {
+        self.searches.store(searches as u64, Ordering::Relaxed);
+        self.part.store(LOOPS, Ordering::Relaxed);
+    }
+
+    /// One of these has gone through so many states more, or once more.
+    pub(crate) fn followed(&self, states: u32) {
+        self.followed.fetch_add(states.into(), Ordering::Relaxed);
+    }
+
+    /// One of these found no loop.
+    pub(crate) fn searched(&self) {
+        self.searched.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn ending(&self) {
@@ -73,7 +103,16 @@ impl Progress {
                 count(&self.distinct),
                 count(&self.left)
             ),
-            PROPERTIES => format!("{} states found, checking the temporal properties", count(&self.distinct)),
+            PROPERTIES => {
+                let asked = self.asked.load(Ordering::Relaxed).min(self.distinct.load(Ordering::Relaxed));
+                format!("temporal properties: {} of {} states looked at", grouped(asked), count(&self.distinct))
+            }
+            LOOPS => format!(
+                "temporal properties: looking for loops that break them, {} of {} searches done, {} states gone through",
+                count(&self.searched),
+                count(&self.searches),
+                count(&self.followed)
+            ),
             _ => return None,
         };
         Some(format!("{}  {said}", clock(time)))
@@ -150,8 +189,17 @@ mod tests {
         // Between two levels.
         p.steps(7, (5, 6), &Place { end: 2, ..Place::default() });
         assert_eq!(at(0).as_deref(), Some("0:00  7 states generated, 5 distinct, 4 left to go on from"));
+        p.set(9000, 1500, 0);
         p.properties();
-        assert_eq!(at(60).as_deref(), Some("1:00  5 states found, checking the temporal properties"));
+        p.asked(1024);
+        assert_eq!(at(60).as_deref(), Some("1:00  temporal properties: 1,024 of 1,500 states looked at"));
+        p.asked(1024);
+        assert_eq!(at(60).as_deref(), Some("1:00  temporal properties: 1,500 of 1,500 states looked at"));
+        p.loops(3);
+        p.searched();
+        p.followed(65_536);
+        let loops = "temporal properties: looking for loops that break them, 1 of 3 searches done, 65,536 states gone through";
+        assert_eq!(at(61), Some(format!("1:01  {loops}")));
         p.ending();
         assert_eq!(at(60), None);
     }
