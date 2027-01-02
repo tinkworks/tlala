@@ -39,6 +39,18 @@ CI has no Java. Pins: [pins.tsv](pins.tsv) (commits, jar and crate SHA-256). The
 `compare.py` is the harness, `tables.py` writes RESULTS.md, `mutants.tsv` lists the broken specs,
 `cases/` the smallest cases below. `parse.sh` is apart from these: see [What tlala parses](#what-tlala-parses).
 
+## Before a release
+
+```bash
+python3 -I compare/release.py tla2tools.jar <tlala> <the last release's tlala> --seed 7 --count 1000 --newer <a newer tla2tools.jar>
+```
+
+[release.py](release.py) compares a build with TLC 1.7.4 and with the last release, on random specs of every `random_*.py` here. It fails and names the seed of
+each spec where the build's answer isn't TLC's though it gives one, and where the build refuses what the last release had right. Where a newer TLC has the
+build's answer it isn't a failure, and `\cdot` is compared only with that one. It says how many specs of each area were compared, how many of them TLC had an answer for, and how many
+differ in a way that isn't a failure: a refusal that the last release had too, or a value where TLC fails.
+With `--keep <folder>` each spec that differs is left there, with what all of them said, and `--least 3` makes three of each area as small as it can. Use a new seed each time.
+
 ## What tlala parses
 
 ```bash

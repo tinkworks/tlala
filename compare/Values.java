@@ -16,25 +16,29 @@ public class Values {
     PrintStream out = System.out;
     BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
     for (String dir; (dir = in.readLine()) != null; ) {
-      try {
-        ToolIO.setMode(ToolIO.SYSTEM);
-        ToolIO.setUserDir(dir);
-        ModelValue.init();
-        FastTool tool = new FastTool(dir, "T", "T", new SimpleFilenameToStream(dir));
-        ExprNode[] all = tool.getAssumptions();
-        for (int i = 0; i < all.length; i++) {
-          try {
-            tool.isValid(all[i]);
-          } catch (Throwable e) {
-            String why = String.valueOf(e.getMessage()).replaceAll("\\s+", " ");
-            out.println("\n!!FAIL " + i + " " + why.substring(0, Math.min(300, why.length())));
-          }
-        }
-      } catch (Throwable e) {
-        out.println("\n!!BROKEN " + String.valueOf(e).replaceAll("\\s+", " "));
-      }
+      ask(dir, out);
       out.println("\n!!DONE");
       out.flush();
+    }
+  }
+
+  static void ask(String dir, PrintStream out) {
+    try {
+      ToolIO.setMode(ToolIO.SYSTEM);
+      ToolIO.setUserDir(dir);
+      ModelValue.init();
+      FastTool tool = new FastTool(dir, "T", "T", new SimpleFilenameToStream(dir));
+      ExprNode[] all = tool.getAssumptions();
+      for (int i = 0; i < all.length; i++) {
+        try {
+          tool.isValid(all[i]);
+        } catch (Throwable e) {
+          String why = String.valueOf(e.getMessage()).replaceAll("\\s+", " ");
+          out.println("\n!!FAIL " + i + " " + why.substring(0, Math.min(300, why.length())));
+        }
+      }
+    } catch (Throwable e) {
+      out.println("\n!!BROKEN " + String.valueOf(e).replaceAll("\\s+", " "));
     }
   }
 }

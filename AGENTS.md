@@ -107,6 +107,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   (`specs`) on TLC and tlala. By hand, with new seeds, after a change to `eval.rs`, `value.rs` or how `Next` is compiled.
 - `compare/hidden.py`: random specs with `\EE` in the specification on tlala and Spot, and writes `tests/checks/hidden/`. By hand, with new
   seeds, after a change to how `\EE` is compiled.
+- `compare/release.py`: a build against TLC and the last release, on the specs of every `random_*.py`. By hand, with a new seed, before a release.
 - `compare/`: every tinkworks spec and 76 broken ones on TLC, tla-mc, tlx and tlala. By hand: it needs Java.
 - `src/print.rs`: a tree as TLA+ text that parses to the same tree, and that SANY reads. A new form of the
   tree needs an arm there, in its tests' `Shape`, and in the generator of modules (`props`), whose `KINDS`
