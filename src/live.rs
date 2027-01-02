@@ -17,7 +17,7 @@ use crate::table::Pairs;
 use crate::value::{Fault, Out, Val, fault};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The steps found from some states: how many from each, and the states they lead to.
@@ -860,8 +860,8 @@ impl<'a> Answered<'a> {
 }
 
 /// Asks every literal of every step. After one that fails the others are asked too: the fault that is reported
-/// is then the same however the threads took turns.
-#[expect(clippy::too_many_lines, reason = "one state after the other, each asked all")]
+/// is then the same however the threads took turns. One thread finds the `groups` first, if they aren't known: that needs no answer.
+#[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "one state after the other, each asked all")]
 fn ask(
     p: &Program,
     states: &States,
@@ -869,6 +869,7 @@ fn ask(
     graph: &Graph,
     (f, formulas): (&Formulas, &[u32]),
     looked: &Looked,
+    groups: Option<&OnceLock<Groups>>,
     workers: &mut [Worker],
 ) -> Out<Said> {
     merged.sort_by_key(|m| m.0);
@@ -957,7 +958,11 @@ fn ask(
         }
         told.parts.push(part);
     };
+    let grouped = AtomicBool::new(false);
     let work = |w: &mut Worker, talk: Talk| {
+        if let Some(groups) = groups.filter(|_| !grouped.swap(true, Ordering::Relaxed)) {
+            groups.get_or_init(|| Groups::new(graph, |n| !states.hole(n)));
+        }
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
         let (tagged, known) = answered.as_ref().map_or((Vec::new(), 0), |a| (a.taken(), a.known));
         memory.set_literals(p, literals, kinds.clone(), &tagged);
@@ -1443,6 +1448,21 @@ impl<'a> Search<'a> {
                 self.go(state, set, (of, self.said.stays[state as usize]))?;
             }
         }
+        let loops = self.loops_of_sets();
+        self.places.retain(|p| loops[p.1 as usize]);
+        self.places.shrink_to_fit();
+        for (numbers, loops) in self.numbers.iter_mut().zip(loops) {
+            if loops { numbers.fill(NONE) } else { *numbers = Vec::new() }
+        }
+        for (n, &(state, set)) in self.places.iter().enumerate() {
+            self.numbers[set as usize][state as usize] = small(n);
+        }
+        Ok(())
+    }
+
+    /// Whether a loop may go through places with each set, by the ways that are known: none can if each of its steps there puts off the
+    /// same formula.
+    fn loops_of_sets(&self) -> Vec<bool> {
         let to = |set: usize| {
             let ranges = self.after.get(set).into_iter().flatten().flatten().flatten();
             ranges.flat_map(|&(from, to)| &self.ways[from as usize..to as usize]).copied().collect::<HashSet<_>>()
@@ -1465,61 +1485,80 @@ impl<'a> Search<'a> {
                 }
             },
         );
-        self.places.retain(|p| loops[p.1 as usize]);
-        self.places.shrink_to_fit();
-        for (numbers, loops) in self.numbers.iter_mut().zip(loops) {
-            if loops { numbers.fill(NONE) } else { *numbers = Vec::new() }
-        }
-        for (n, &(state, set)) in self.places.iter().enumerate() {
-            self.numbers[set as usize][state as usize] = small(n);
-        }
-        Ok(())
+        loops
     }
 
     /// Every loop that satisfies all that is wanted, as large as it can be: its places, and what its steps must not be.
     fn fair(&self) -> Vec<Loop> {
-        let wanted = self.wanted;
-        let bit = |f: u32| self.bits[f as usize];
-        let (mut found, mut tarjan) = (Vec::new(), Tarjan::new(self.places.len()));
-        let mut todo: Vec<Loop> = vec![((0..small(self.places.len())).collect(), Vec::new())];
-        let mut seen = vec![0; self.said.flips.len()];
-        while let Some((places, never)) = todo.pop() {
-            // Most often there are none.
-            let words = if never.is_empty() { 0 } else { seen.len() };
-            let not = mask(never.iter().map(|&f| bit(f)), words);
-            tarjan.parts(
-                &places,
-                |place, at| self.next(place, at, &not).map(|s| s.to),
-                |of, part, label| {
-                    seen.fill(0);
-                    let (mut put_off, mut any, mut last) = (u64::MAX, false, (NONE, NONE));
-                    for &p in part {
-                        let mut at = Cursor::default();
-                        while let Some(s) = self.next(p, &mut at, &not) {
-                            if of[s.to as usize] != label {
-                                continue;
-                            }
-                            any = true;
-                            put_off &= s.put_off;
-                            if s.said != last {
-                                last = s.said;
-                                seen.iter_mut().enumerate().for_each(|(i, seen)| *seen |= self.said.word(last, i));
-                            }
-                        }
-                    }
-                    if !any || put_off != 0 || wanted.again.iter().any(|&f| !has(&seen, bit(f))) {
-                        return;
-                    }
-                    // Without the steps that must not be repeated, the part may fall apart: look in each piece.
-                    let mut without = never.clone();
-                    let unless = wanted.unless.iter().filter(|(a, b)| has(&seen, bit(*a)) && !b.is_some_and(|b| has(&seen, bit(b))));
-                    without.extend(unless.map(|w| w.0));
-                    let to = if without.len() == never.len() { &mut found } else { &mut todo };
-                    to.push((part.to_vec(), without));
-                },
-            );
+        let all = vec![((0..small(self.places.len())).collect(), Vec::new())];
+        self.sought().loops(all, &mut Tarjan::new(self.places.len()), |place, at, never| self.next(place, at, never))
+    }
+
+    fn sought(&self) -> Sought<'a> {
+        Sought { said: self.said, wanted: self.wanted, bits: self.bits }
+    }
+
+    /// Whether what is wanted may be found, from the loops that the fairness alone allows: false only if [`Search::broken`] finds none.
+    /// A loop of places goes around in one of these. Which places a behavior comes to isn't asked, as that takes longer: all are
+    /// taken that some row of a state and some row of a step could lead to.
+    fn may_break(&mut self, fair: &FairStates) -> bool {
+        if self.wanted.along.is_empty() {
+            let steps = Bare { graph: self.graph, said: self.said, looked: self.looked };
+            return self.sought().any(fair, |state, at, never| steps.next(state, at, never));
         }
-        found
+        let first = self.set(self.wanted.along.clone());
+        let Some(goes) = self.sets_of_loops(first) else { return true };
+        let mut labels = Vec::new();
+        let mut todo = Vec::new();
+        for (label, (states, never)) in (0..).zip(&fair.loops) {
+            let from = self.places.len();
+            for (set, goes) in (0..).zip(&goes) {
+                for &state in states {
+                    if goes.get(self.kinds[0][self.said.states[state as usize] as usize] as usize) == Some(&true) {
+                        self.place(state, set);
+                    }
+                }
+            }
+            labels.resize(self.places.len(), label);
+            if from < self.places.len() {
+                todo.push(((small(from)..small(self.places.len())).collect(), never.clone()));
+            }
+        }
+        let mut tarjan = Tarjan::new(labels.len());
+        (tarjan.of, tarjan.parts) = (labels, small(fair.loops.len()));
+        !self.sought().loops(todo, &mut tarjan, |place, at, never| self.next(place, at, never)).is_empty()
+    }
+
+    /// For each set that `first` can lead to, whatever the states are, and for each kind of state: whether a loop may go on from there.
+    /// None if there is too much to look at, or something that can't be checked.
+    fn sets_of_loops(&mut self, first: u32) -> Option<Vec<Vec<bool>>> {
+        const MANY: usize = 1 << 12;
+        let rows = [0, 1].map(|i| {
+            let mut rows: Vec<u32> = Vec::new();
+            for (row, &kind) in (0..).zip(&self.kinds[i]) {
+                // Kinds are numbered as they come.
+                if kind as usize == rows.len() {
+                    rows.push(row);
+                }
+            }
+            rows
+        });
+        let mut set = first;
+        while (set as usize) < self.sets.len() {
+            if self.sets.len() * rows[0].len() * rows[1].len() > MANY {
+                return None;
+            }
+            for &state in &rows[0] {
+                for &step in &rows[1] {
+                    self.ways(set, (state, step)).ok()?;
+                }
+            }
+            set += 1;
+        }
+        let loops = self.loops_of_sets();
+        let goes_on = |&(from, to): &(u32, u32)| self.ways[from as usize..to as usize].iter().any(|way| loops[way.0 as usize]);
+        let of_kind = |ways: &Ways| ways.iter().flatten().any(goes_on);
+        Some(self.after.iter().zip(&loops).map(|(after, &is_loop)| after.iter().map(|ways| is_loop && of_kind(ways)).collect()).collect())
     }
 
     /// The shortest way of at least one step from `from` to a step that `goal` accepts, within a group.
@@ -1846,6 +1885,202 @@ impl Tarjan {
     }
 }
 
+/// The strongly connected parts of the states.
+struct Groups {
+    /// The number of the part that each state is in, from 1. It is 0 for what is no state.
+    of: Vec<u32>,
+    /// The states, one part after the other, and where each part ends.
+    all: Vec<u32>,
+    ends: Vec<usize>,
+}
+
+impl Groups {
+    /// Those of the states for which `is_state` holds: a number without a state is in none, as what is said of it means nothing.
+    fn new(graph: &Graph, is_state: impl Fn(u32) -> bool) -> Self {
+        let states: Vec<u32> = (0..small(graph.at.len() - 1)).filter(|&n| is_state(n)).collect();
+        let (mut all, mut ends) = (Vec::with_capacity(states.len()), Vec::new());
+        let mut tarjan = Tarjan::new(graph.at.len() - 1);
+        tarjan.parts(
+            &states,
+            |state, at| {
+                at.step += 1;
+                graph.to[graph.at[state as usize]..graph.at[state as usize + 1]].get(at.step - 1).copied()
+            },
+            |_, part, _| {
+                all.extend(part);
+                ends.push(all.len());
+            },
+        );
+        Self { of: tarjan.of, all, ends }
+    }
+
+    fn part(&self, n: usize) -> &[u32] {
+        &self.all[n.checked_sub(1).map_or(0, |before| self.ends[before])..self.ends[n]]
+    }
+}
+
+/// The steps between the states alone, with nothing that must hold from one on.
+struct Bare<'a> {
+    graph: &'a Graph,
+    said: &'a Said,
+    looked: &'a Looked,
+}
+
+impl Bare<'_> {
+    /// As [`Search::next`], for the places with an empty set, each of which has its state's number.
+    fn next(&self, state: u32, at: &mut Cursor, never: &[u64]) -> Option<Step> {
+        let steps = self.graph.at[state as usize]..self.graph.at[state as usize + 1];
+        while at.step <= steps.len() && self.looked.at(state) {
+            let step = steps.start + at.step;
+            at.step += 1;
+            let (to, own) =
+                if step == steps.end { (state, self.said.stays[state as usize]) } else { (self.graph.to[step], self.said.steps[step]) };
+            if to == state && std::mem::replace(&mut at.stayed, true) {
+                continue;
+            }
+            let said = (self.said.states[state as usize], own);
+            if !self.said.any(never, said) {
+                return Some(Step { to, said, put_off: 0 });
+            }
+        }
+        None
+    }
+}
+
+/// The loops of states that the fairness of the spec allows, each as large as it can be. What breaks a property goes around in one of
+/// these, as it is fair too.
+struct FairStates {
+    loops: Vec<Loop>,
+    /// The number of the loop that each state is in, or [`NONE`].
+    of: Vec<u32>,
+}
+
+impl FairStates {
+    fn new(steps: &Bare, groups: &Groups, sought: &Sought, threads: usize) -> Self {
+        let next = |state, at: &mut Cursor, never: &[u64]| steps.next(state, at, never);
+        let (taken, all) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let work = || {
+            let (mut found, mut todo, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+            loop {
+                let from = taken.fetch_add(64, Ordering::Relaxed);
+                if from >= groups.ends.len() {
+                    break;
+                }
+                for n in from..(from + 64).min(groups.ends.len()) {
+                    sought.judge((groups.part(n), &groups.of, small(n + 1)), (&[], &[]), &next, &mut seen, (&mut found, &mut todo));
+                }
+            }
+            if !todo.is_empty() {
+                let mut tarjan = Tarjan::new(groups.of.len());
+                (tarjan.of, tarjan.parts) = (groups.of.clone(), small(groups.ends.len()));
+                found.extend(sought.loops(todo, &mut tarjan, next));
+            }
+            all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(found);
+        };
+        std::thread::scope(|s| {
+            (1..threads).for_each(|_| _ = s.spawn(work));
+            work();
+        });
+        let loops: Vec<Loop> = all.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut of = vec![NONE; groups.of.len()];
+        for (n, (states, _)) in (0..).zip(&loops) {
+            for &state in states {
+                of[state as usize] = n;
+            }
+        }
+        Self { loops, of }
+    }
+}
+
+/// What a loop is looked for that satisfies.
+struct Sought<'a> {
+    said: &'a Said,
+    wanted: &'a Wanted,
+    /// As in [`Search`].
+    bits: &'a [u32],
+}
+
+impl Sought<'_> {
+    /// The bits of some formulas, or nothing for none: most often there are none.
+    fn mask(&self, never: &[u32]) -> Vec<u64> {
+        mask(never.iter().map(|&f| self.bits[f as usize]), if never.is_empty() { 0 } else { self.said.flips.len() })
+    }
+
+    /// Looks at a strongly connected part of the places: those that `of` says are in the part `label`. `never` is what its steps must
+    /// not be, as formulas and as their bits. Puts it in the first of `to` if it is a loop that satisfies what is wanted. If one may be
+    /// in it without some of the steps, puts it in the second, with these.
+    fn judge(
+        &self,
+        (part, of, label): (&[u32], &[u32], u32),
+        (never, not): (&[u32], &[u64]),
+        next: &impl Fn(u32, &mut Cursor, &[u64]) -> Option<Step>,
+        seen: &mut Vec<u64>,
+        to: (&mut Vec<Loop>, &mut Vec<Loop>),
+    ) {
+        let bit = |f: u32| self.bits[f as usize];
+        seen.clear();
+        seen.resize(self.said.flips.len(), 0);
+        let (mut put_off, mut any, mut last) = (u64::MAX, false, (NONE, NONE));
+        for &p in part {
+            let mut at = Cursor::default();
+            while let Some(s) = next(p, &mut at, not) {
+                if of[s.to as usize] != label {
+                    continue;
+                }
+                any = true;
+                put_off &= s.put_off;
+                if s.said != last {
+                    last = s.said;
+                    seen.iter_mut().enumerate().for_each(|(i, seen)| *seen |= self.said.word(last, i));
+                }
+            }
+        }
+        if !any || put_off != 0 || self.wanted.again.iter().any(|&f| !has(seen, bit(f))) {
+            return;
+        }
+        // Without the steps that must not be repeated, the part may fall apart: look in each piece.
+        let mut without = never.to_vec();
+        let unless = self.wanted.unless.iter().filter(|(a, b)| has(seen, bit(*a)) && !b.is_some_and(|b| has(seen, bit(b))));
+        without.extend(unless.map(|w| w.0));
+        let to = if without.len() == never.len() { to.0 } else { to.1 };
+        to.push((part.to_vec(), without));
+    }
+
+    /// Every loop that satisfies what is wanted, as large as it can be, in the places of each of `todo` without the steps there that
+    /// must not be. `tarjan` has a part for each of these. `next` gives the steps from a place one by one.
+    fn loops(&self, mut todo: Vec<Loop>, tarjan: &mut Tarjan, next: impl Fn(u32, &mut Cursor, &[u64]) -> Option<Step>) -> Vec<Loop> {
+        let (mut found, mut seen) = (Vec::new(), Vec::new());
+        while let Some((places, never)) = todo.pop() {
+            let not = self.mask(&never);
+            tarjan.parts(
+                &places,
+                |place, at| next(place, at, &not).map(|s| s.to),
+                |of, part, label| self.judge((part, of, label), (&never, &not), &next, &mut seen, (&mut found, &mut todo)),
+            );
+        }
+        found
+    }
+
+    /// Whether there is such a loop in those that the fairness allows.
+    fn any(&self, fair: &FairStates, next: impl Fn(u32, &mut Cursor, &[u64]) -> Option<Step>) -> bool {
+        let (mut found, mut todo, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+        for (label, (states, never)) in (0..).zip(&fair.loops) {
+            let not = self.mask(never);
+            self.judge((states, &fair.of, label), (never, &not), &next, &mut seen, (&mut found, &mut todo));
+            if !found.is_empty() {
+                return true;
+            }
+        }
+        if todo.is_empty() {
+            return false;
+        }
+        // The states that are in no loop have a part of their own, which no step goes on to.
+        let mut tarjan = Tarjan::new(fair.of.len());
+        (tarjan.of, tarjan.parts) = (fair.of.clone(), small(fair.loops.len()));
+        !self.loops(todo, &mut tarjan, next).is_empty()
+    }
+}
+
 /// The places of a loop, and what its steps must not be.
 type Loop = (Vec<u32>, Vec<u32>);
 
@@ -1855,8 +2090,9 @@ pub(crate) type Broken = (String, Vec<u32>, Lasso);
 /// How many initial states there are, and those that a `VIEW` makes one with one of these, each with its number.
 pub(crate) type Initial = (u32, Vec<(u32, Vec<Val>)>);
 
-/// What the behaviors satisfy that break each property, with its name: one of these for each way to break it.
-fn wanted<'p>(p: &'p Program, w: &mut Worker) -> (Formulas, Vec<(&'p String, Wanted)>) {
+/// What the fairness asks, and what the behaviors satisfy that break each property, with its name: one of these for each way to
+/// break it.
+fn wanted<'p>(p: &'p Program, w: &mut Worker) -> (Formulas, Wanted, Vec<(&'p String, Wanted)>) {
     let mut f = Formulas::default();
     let mut fairness = Wanted::default();
     for t in &p.fairness {
@@ -1880,7 +2116,7 @@ fn wanted<'p>(p: &'p Program, w: &mut Worker) -> (Formulas, Vec<(&'p String, Wan
             each.push((name, wanted));
         }
     }
-    (f, each)
+    (f, fairness, each)
 }
 
 /// Whether `asks` holds of an expression in the properties or the fairness.
@@ -1924,7 +2160,7 @@ fn one_answer(p: &Program, w: &mut Worker) -> Out<()> {
             "`TLCGet` of how much is checked, in `Next`, a constraint or the `VIEW`, can't be checked with a `VIEW` and a temporal property: the steps are worked out once more then",
         );
     }
-    let (f, each) = wanted(p, w);
+    let (f, _, each) = wanted(p, w);
     let asks = f.literals.iter().map(|l| recall::uses_get(p, l.0)).collect::<Vec<_>>();
     if !asks.contains(&true) {
         return Ok(());
@@ -1958,7 +2194,7 @@ pub(crate) fn check(
 ) -> Out<Option<Broken>> {
     let (initial, merged) = initial;
     let graph = Graph::new(states.len(), found);
-    let (f, each) = wanted(p, &mut workers[0]);
+    let (f, fairness, each) = wanted(p, &mut workers[0]);
     let mut formulas = Vec::new();
     for (_, w) in &each {
         formulas.extend(w.again.iter().copied().chain(w.unless.iter().flat_map(|&(a, b)| [Some(a), b]).flatten()));
@@ -1968,7 +2204,13 @@ pub(crate) fn check(
     formulas.dedup();
     let mut bits = vec![NONE; f.all.len()];
     formulas.iter().zip(0..).for_each(|(&n, bit)| bits[n as usize] = bit);
-    let said = ask(p, states, merged, &graph, (&f, &formulas), looked, workers)?;
+    // The few states of a behavior are looked at quicker than these would be found.
+    let groups = (!looked.is_behavior).then(OnceLock::new);
+    let said = ask(p, states, merged, &graph, (&f, &formulas), looked, groups.as_ref(), workers)?;
+    let fair = groups.as_ref().and_then(OnceLock::get).map(|groups| {
+        let sought = Sought { said: &said, wanted: &fairness, bits: &bits };
+        FairStates::new(&Bare { graph: &graph, said: &said, looked }, groups, &sought, workers.len())
+    });
     // Each way to break a property by itself. What is reported is of the first that is found broken or can't be checked, so
     // those after that one needn't be looked at.
     let (taken, first) = (AtomicUsize::new(0), AtomicUsize::new(usize::MAX));
@@ -1980,7 +2222,12 @@ pub(crate) fn check(
                 return;
             }
             let (name, wanted) = &each[n];
-            let found = match Search::new(p, states, &graph, &said, looked, &f, wanted, &bits).broken(initial) {
+            let search = || Search::new(p, states, &graph, &said, looked, &f, wanted, &bits);
+            // Most often there is nothing to find, which this says without a look at which places a behavior comes to.
+            if fair.as_ref().is_some_and(|fair| !search().may_break(fair)) {
+                continue;
+            }
+            let found = match search().broken(initial) {
                 Ok(None) => continue,
                 Ok(Some((states, lasso))) => Ok(Some(((*name).clone(), states, lasso))),
                 Err(e) => Err(e),
@@ -2116,6 +2363,7 @@ mod tests {
         let p = crate::recall::tests::load(&dir.join("JobLease.tla"), &dir.join("JobLease.cfg"));
         let states = States::new(&[], false, 1);
         let (mut with, mut without, mut dropped, mut many, mut mixed, mut waits, mut short) = (0, 0, 0, 0, 0, 0, 0);
+        let (mut spared, mut in_pieces) = (0, 0);
         for seed in 0..40_000 {
             let draw = &mut Draw(seed);
             let count = 1 + draw.below(4);
@@ -2125,10 +2373,13 @@ mod tests {
                 graph.at.push(graph.to.len());
             }
             let mut f = formulas_of_literals();
-            let mut wanted = Wanted::default();
-            for _ in 0..=draw.below(3) {
+            let (mut fairness, mut wanted) = (Wanted::default(), Wanted::default());
+            for n in 0..=draw.below(3) {
                 let part = draw.formula(&mut f, 3);
                 wanted.add(&mut f, part);
+                if n == 0 {
+                    fairness = wanted.clone();
+                }
             }
             let formulas: Vec<u32> = (0..small(f.all.len())).filter(|&n| f.plain(n)).collect();
             let mut bits = vec![NONE; f.all.len()];
@@ -2171,14 +2422,71 @@ mod tests {
             let found: HashSet<_> = found.into_iter().map(|(state, set)| (state, s.sets[set as usize].clone())).collect();
             assert_eq!(found, expected, "seed {seed}");
             *(if found.is_empty() { &mut without } else { &mut with }) += 1;
+
+            // What the fairness alone allows leaves out no loop, also if it asks nothing or all that is wanted.
+            for fairness in [&Wanted::default(), &fairness, &wanted] {
+                let sought = Sought { said: &said, wanted: fairness, bits: &bits };
+                let steps = Bare { graph: &graph, said: &said, looked: &looked };
+                let fair = FairStates::new(&steps, &Groups::new(&graph, |_| true), &sought, 1);
+                let is_open = search().may_break(&fair);
+                assert!(is_open || found.is_empty(), "seed {seed}");
+                spared += usize::from(!is_open);
+                in_pieces += usize::from(fair.loops.iter().any(|l| !l.1.is_empty()));
+            }
             dropped += usize::from(s.places.len() < ways.len());
             waits += usize::from(!s.everywhere.is_empty());
             many += usize::from(loops.len() > 1 || loops.iter().any(|l| !l.1.is_empty()));
         }
         assert!(
-            [with, without, dropped, many, mixed, waits, short].iter().all(|&n| n > 1000),
-            "{with} {without} {dropped} {many} {mixed} {waits} {short}"
+            [with, without, dropped, many, mixed, waits, short, spared, in_pieces].iter().all(|&n| n > 1000),
+            "{with} {without} {dropped} {many} {mixed} {waits} {short} {spared} {in_pieces}"
         );
+        // Most graphs without a loop are told by that alone.
+        assert!(spared > without * 2, "{spared} of {}", without * 3);
+    }
+
+    /// What a step must not be in one loop of states doesn't hold in another that it leads to.
+    #[test]
+    fn each_loop_of_states_is_looked_at_by_itself() {
+        let mut f = formulas_of_literals();
+        let [asked, once, never] = [0, 1, 2].map(|l| f.add(Formula::Is(l, true)));
+        // A loop with a step `once` has to come by the state 1, and no loop has a step `never`.
+        let wanted = Wanted { unless: vec![(once, Some(asked)), (never, None)], ..Wanted::default() };
+        let sides = Sides::new(&f, &[asked, once, never]);
+        let (mut of_states, mut of_steps) = (Rows::new(1), Rows::new(1));
+        let mut rows = |step: bool, literals: &[u64]| {
+            let (rows, mut row) = (if step { &mut of_steps } else { &mut of_states }, vec![0]);
+            let number = |&literal: &u64| {
+                sides.say(&f, step, &[literal], &mut row);
+                rows.number(&row)
+            };
+            literals.iter().map(number).collect::<Vec<_>>()
+        };
+        // 0 leads to 1, and 1 and 2 to each other by steps `once`. 1 stays by a step `never`, and the others by `once`.
+        let graph = Graph { at: vec![0, 1, 2, 3], to: vec![1, 2, 1], ..Graph::default() };
+        let (states, steps, stays) = (rows(false, &[0, 1, 0]), rows(true, &[0, 2, 2]), rows(true, &[2, 4, 2]));
+        let said = Said { of_states, of_steps, flips: sides.flips.clone(), states, steps, stays };
+        let (looked, bits, nothing) = (Looked::default(), [0, 1, 2], Wanted::default());
+        let bare = Bare { graph: &graph, said: &said, looked: &looked };
+        let sought = |wanted| Sought { said: &said, wanted, bits: &bits };
+        let fair = FairStates::new(&bare, &Groups::new(&graph, |_| true), &sought(&nothing), 1);
+        assert_eq!(fair.loops.len(), 2);
+        assert!(sought(&wanted).any(&fair, |state, at, never| bare.next(state, at, never)));
+    }
+
+    /// The parts of the states are those that lead to each other, and a number that no state has is in none.
+    #[test]
+    fn states_that_lead_to_each_other_are_one_part() {
+        // 0 and 2 lead to each other, and 2 to 3. No state is 1.
+        let graph = Graph { at: vec![0, 1, 1, 3, 3], to: vec![2, 0, 3], ..Graph::default() };
+        let groups = Groups::new(&graph, |n| n != 1);
+        let mut parts: Vec<Vec<u32>> = (0..groups.ends.len()).map(|n| groups.part(n).to_vec()).collect();
+        for (n, part) in (1..).zip(&mut parts) {
+            assert!(part.iter().all(|&state| groups.of[state as usize] == n));
+            part.sort_unstable();
+        }
+        assert_eq!(parts, [vec![3], vec![0, 2]]);
+        assert_eq!(groups.of[1], 0);
     }
 
     /// Holds the short path of [`Search::next`] to the one for any number of ways: the same steps in the same order. Says whether some
