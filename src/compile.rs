@@ -2916,7 +2916,13 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             let mut parts: Vec<Reading> = self.tree(g.tree).inside(g.def).map(|e| ((g.ctx, g.tree, e), None)).collect();
+            // What a `LET` has is followed where it is named, and may name itself.
+            let mut looked_at = HashSet::new();
             while let Some(at) = parts.pop() {
+                let (ctx, tree, e) = at.0;
+                if !looked_at.insert((ctx, tree, e.number().get())) {
+                    continue;
+                }
                 match self.what_is_read_in(at, g.ctx, &mut parts)? {
                     (Read::Nothing, false) => {}
                     (Read::Declared { site, put_there: false, stopped: false }, false) if !moved.contains(&site) => {}

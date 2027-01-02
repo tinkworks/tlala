@@ -3090,6 +3090,12 @@ fn what_several_instances_lead_to_is_as_in_tlc_or_refused() {
     let only = format!("CONSTANT c\n{nested}");
     let given = format!("{only}{holder}INSTANCE M");
     let holds = format!("EXTENDS A\n{holder}INSTANCE M");
+    // A `LET` whose definition names itself is followed once.
+    let with_let = |q: &str| format!("CONSTANT c\n{}", module("N", &format!("EXTENDS Naturals\nP == c\nQ == {q}")));
+    let calls_itself = with_let("LET RECURSIVE f(_) f(n) == IF n = 0 THEN 0 ELSE f(n-1) IN <<f(3), P>>");
+    let calls_itself_to_read = with_let("LET RECURSIVE f(_) f(n) == IF n = 0 THEN P ELSE f(n-1) IN f(3)");
+    let function_of_itself = with_let("LET f[n \\in 0..3] == IF n = 0 THEN P ELSE f[n-1] IN f[3]");
+    let calls_itself_to_name_it = with_let("LET RECURSIVE f(_) f(n) == IF n = 0 THEN c ELSE f(n-1) IN <<f(3), P>>");
     let by_name = "INSTANCE B WITH c <- 25";
     let instance = "J == INSTANCE A WITH c <- 25";
     let inner = module("O", "INSTANCE N");
@@ -3098,6 +3104,11 @@ fn what_several_instances_lead_to_is_as_in_tlc_or_refused() {
         ("passed-on", &only, &holds, "A", by_name.to_owned(), "I!Q", Some("7")),
         ("passed-on-through-two", &only, &holds, "A", by_name.to_owned(), "I!S", Some("7")),
         ("passed-on-with-arguments", &only, &holds, "A", by_name.to_owned(), "I!R(3)", Some("<<3, 7>>")),
+        ("passed-on-recursive", &calls_itself, &holds, "A", by_name.to_owned(), "I!Q", Some("<<0, 7>>")),
+        ("passed-on-recursive-and-reads", &calls_itself_to_read, &holds, "A", by_name.to_owned(), "I!Q", Some("7")),
+        ("passed-on-recursive-function", &function_of_itself, &holds, "A", by_name.to_owned(), "I!Q", Some("7")),
+        // <<7, 7>>: it names `c` itself.
+        ("passed-on-recursive-and-read", &calls_itself_to_name_it, &holds, "A", by_name.to_owned(), "I!Q", None),
         // 7 and <<7, 7>>: these name `c` themselves.
         ("passed-on-and-read", &only, &holds, "A", by_name.to_owned(), "I!P", None),
         ("passed-on-and-read-too", &only, &holds, "A", by_name.to_owned(), "I!V", None),
