@@ -15,7 +15,7 @@ use crate::lexer::{Span, Tok, small};
 use crate::modules::{Builtin, Source, coded, find, in_code, in_order, names_changers, standard};
 use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
-use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault};
+use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault, fault_in_config};
 use crate::vars::Vars;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -794,7 +794,9 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         put_in: Vec::new(),
     };
     let done = c.all().map_err(|mut e| {
-        e.at.get_or_insert(c.at);
+        if e.line.is_none() {
+            e.at.get_or_insert(c.at);
+        }
         e
     });
     (done, c.p)
@@ -837,14 +839,14 @@ impl<'t> Compiler<'t> {
         let mut init = Vec::new();
         let mut next = Vec::new();
         if let Some((name, line)) = &config.specification {
-            if config.init.is_some() || config.next.is_some() {
-                return fault("the config has both `SPECIFICATION` and `INIT` or `NEXT`");
+            if let Some((_, line)) = config.init.as_ref().or(config.next.as_ref()) {
+                return fault_in_config(*line, "the config has both `SPECIFICATION` and `INIT` or `NEXT`");
             }
             let (body, at) = self.asked(name, *line, &scope)?;
             self.in_specification = true;
-            self.split_spec(body, &at, false, &mut init, &mut next)?;
+            self.for_line(*line, |c| c.split_spec(body, &at, false, &mut init, &mut next))?;
             if next.is_empty() {
-                return fault(format!("`{name}` has no `[][Next]_v`: it says nothing about a step"));
+                return fault_in_config(*line, format!("`{name}` has no `[][Next]_v`: it says nothing about a step"));
             }
             self.all_in_subscript()?;
             self.in_specification = false;
@@ -853,22 +855,27 @@ impl<'t> Compiler<'t> {
             self.p.no_behavior = true;
         } else {
             let (Some((i, il)), Some((n, nl))) = (&config.init, &config.next) else {
-                return fault("the config has no `SPECIFICATION`, and not both `INIT` and `NEXT`");
+                // No line is wrong: the first that asks for a behavior is where one is missed.
+                let asks = config.init.iter().chain(&config.next).chain(&config.invariants).chain(&config.properties);
+                let line = asks.map(|a| a.1).min().unwrap_or(1);
+                return fault_in_config(line, "the config has no `SPECIFICATION`, and not both `INIT` and `NEXT`");
             };
             init.push(self.asked(i, *il, &scope)?);
             next.push(self.asked(n, *nl, &scope)?);
         }
+        // The line that the first state and the steps are from.
+        let from = config.specification.as_ref().or(config.init.as_ref()).map_or(1, |s| s.1);
         if init.is_empty() && !self.p.no_behavior {
-            return fault("the specification says nothing about the first state");
+            return fault_in_config(from, "the specification says nothing about the first state");
         }
         if next.len() > 1 {
-            return fault("the specification has two `[][Next]_v`: tlala reads one");
+            return fault_in_config(from, "the specification has two `[][Next]_v`: tlala reads one");
         }
         for (e, s) in &init {
             if self.config.init.is_some() && self.level(*e, s)? & STEADY == 0 {
-                return fault("the first state follows from an `INIT` that has no variable in it: TLC refuses that");
+                return fault_in_config(from, "the first state follows from an `INIT` that has no variable in it: TLC refuses that");
             }
-            self.holds_or_varies("the specification, whose first state", *e, s)?;
+            self.for_line(from, |c| c.holds_or_varies("the specification, whose first state", *e, s))?;
         }
         self.given = Some(Vars::default());
         self.p.init = self.root(|c| c.one_by_one(&init, true))?;
@@ -888,7 +895,7 @@ impl<'t> Compiler<'t> {
         let each = |c: &mut Self, names: &'t [(String, usize)]| -> Out<Vec<Named>> {
             let one = |(name, line): &'t (String, usize)| {
                 let (e, at) = c.asked(name, *line, &scope)?;
-                c.holds_or_varies(&format!("`{name}`, which the config's line {line} asks for,"), e, &at)?;
+                c.for_line(*line, |c| c.holds_or_varies(&format!("`{name}`"), e, &at))?;
                 Ok((name.clone(), c.checked(name, *line, &scope)?))
             };
             names.iter().map(one).collect()
@@ -898,7 +905,7 @@ impl<'t> Compiler<'t> {
         self.p.action_constraints = each(self, &config.action_constraints)?;
         for (name, line) in &config.properties {
             let (body, at) = self.asked(name, *line, &scope)?;
-            self.split_property(name, body, &at)?;
+            self.for_line(*line, |c| c.split_property(name, body, &at))?;
         }
         let one = |c: &mut Self, name: &'t Option<(String, usize)>| -> Out<Option<Named>> {
             let Some((name, line)) = name else { return Ok(None) };
@@ -910,14 +917,14 @@ impl<'t> Compiler<'t> {
             && self.p.hidden.is_empty()
         {
             let set = self.checked(name, *line, &scope)?;
-            self.p.symmetry = self.symmetry(name, set)?;
+            self.p.symmetry = self.for_line(*line, |c| c.symmetry(name, set))?;
         }
         if let Some((name, line)) = &config.view {
-            self.view_shows_all(name)?;
+            self.for_line(*line, |c| c.view_shows_all(name))?;
             let (view, at) = self.asked(name, *line, &scope)?;
             let literal = matches!(self.tree(at.tree)[view], Expr::Num(_) | Expr::Str(_));
             if !literal && self.level(view, &at)? & STEADY == 0 {
-                return fault(format!("the `VIEW` `{name}` has no variable in it: TLC refuses that"));
+                return fault_in_config(*line, format!("the `VIEW` `{name}` has no variable in it: TLC refuses that"));
             }
         }
         self.p.view = one(self, &config.view)?;
@@ -950,7 +957,7 @@ impl<'t> Compiler<'t> {
         for (name, line) in &self.config.postconditions {
             // TLC says nothing of it then, and that it found no error.
             if self.p.no_behavior {
-                return fault(format!("the config's line {line} has the `POSTCONDITION` `{name}`, and no behavior to check it after"));
+                return fault_in_config(*line, format!("this has the `POSTCONDITION` `{name}`, and no behavior to check it after"));
             }
             let root = self.checked(name, *line, scope)?;
             self.p.postconditions.push((name.clone(), root));
@@ -1074,18 +1081,29 @@ impl<'t> Compiler<'t> {
                 if def.params.is_empty() && def.fn_bounds.is_empty() {
                     return Ok(g);
                 }
-                fault(format!("the config's line {line} names `{name}`, which takes arguments"))
+                fault_in_config(line, format!("this names `{name}`, which takes arguments"))
             }
-            _ => fault(format!("the config's line {line} names `{name}`, which the spec doesn't define")),
+            _ => fault_in_config(line, format!("this names `{name}`, which the spec doesn't define")),
         }
     }
 
     fn checked(&mut self, name: &'t str, line: usize, scope: &Scope<'t>) -> Out<Root> {
         let (body, at) = self.asked(name, line, scope)?;
         if self.level(body, &at)? & TEMPORAL != 0 {
-            return fault(format!("the config's line {line} names `{name}`, a temporal formula: that can only be a `PROPERTY`"));
+            return fault_in_config(line, format!("this names `{name}`, a temporal formula: that can only be a `PROPERTY`"));
         }
-        self.root(|c| c.expr(body, &at))
+        self.for_line(line, |c| c.root(|c| c.expr(body, &at)))
+    }
+
+    /// Does `f` for the config's line `line`. An error that has no place in a module, and that `f` came to none for, is there.
+    fn for_line<T>(&mut self, line: usize, f: impl FnOnce(&mut Self) -> Out<T>) -> Out<T> {
+        let before = self.at;
+        f(self).map_err(|mut e| {
+            if e.at.is_none() && self.at == before {
+                e.line.get_or_insert(line);
+            }
+            e
+        })
     }
 
     // Modules.
@@ -1212,11 +1230,14 @@ impl<'t> Compiler<'t> {
     fn constants_first(&mut self) -> Out<()> {
         for (name, ctx, tree) in std::mem::take(&mut self.put_in) {
             let scope = Scope { names: None, ctx, tree, primed: false };
-            let Some(bind) = self.find(name, &scope)? else {
-                let why = || format!("the config has something in place of the constant `{name}` that the spec doesn't define");
-                return fault(self.fails(name, &scope).unwrap_or_else(why));
-            };
-            let root = self.root(|c| c.used(&bind, &[], &scope))?;
+            let line = self.config.constants.iter().rfind(|(n, c, _)| n == name && precedence(c).0).map_or(1, |l| l.2);
+            let root = self.for_line(line, |c| {
+                let Some(bind) = c.find(name, &scope)? else {
+                    let why = || format!("the config has something in place of the constant `{name}` that the spec doesn't define");
+                    return fault(c.fails(name, &scope).unwrap_or_else(why));
+                };
+                c.root(|c| c.used(&bind, &[], &scope))
+            })?;
             self.p.constants.push(root);
         }
         Ok(())
@@ -1236,10 +1257,10 @@ impl<'t> Compiler<'t> {
             match (c, module) {
                 _ if known => {}
                 (Constant::Is { .. }, None) => {
-                    return fault(format!("the config's line {line} replaces `{name}`, which the spec's module doesn't have"));
+                    return fault_in_config(*line, format!("this replaces `{name}`, which the spec's module doesn't have"));
                 }
                 (Constant::Is { .. }, Some(m)) => {
-                    return fault(format!("the config's line {line} replaces `{name}` of the module `{m}`, which the spec doesn't have"));
+                    return fault_in_config(*line, format!("this replaces `{name}` of the module `{m}`, which the spec doesn't have"));
                 }
                 _ => self.p.unused.push((name.clone(), *line)),
             }
@@ -1269,7 +1290,7 @@ impl<'t> Compiler<'t> {
                 continue;
             }
             let module = module.as_deref();
-            let wrong = |why: &str| fault(format!("the config's line {line} has `{other}` in place of `{name}`, {why}"));
+            let wrong = |why: &str| fault_in_config(*line, format!("this has `{other}` in place of `{name}`, {why}"));
             if is(module, other) {
                 return wrong(&format!("and another line has something in place of `{other}`"));
             }

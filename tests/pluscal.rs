@@ -124,7 +124,9 @@ fn check_says_when_the_translation_is_old_or_missing() {
             text(&tlala(&dir, &["check", name, "--config", "Nothing.cfg"]))
         };
         let said = check(&module);
-        assert!(!said.contains("warning") && said.contains(name), "{name}: {said}");
+        // A module with constants comes to those first.
+        let ends = ["Nothing.cfg:1: this names `NoSuchInit`", "the config gives the constant `"];
+        assert!(!said.contains("warning") && ends.iter().any(|e| said.contains(e)), "{name}: {said}");
 
         let (algorithm, rest) = module.split_once("\\* BEGIN TRANSLATION").expect("a translation");
         let line = algorithm.lines().count() + 1;

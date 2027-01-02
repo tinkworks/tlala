@@ -20,6 +20,8 @@ use std::sync::{Mutex, OnceLock};
 pub(crate) struct Fault {
     pub(crate) msg: String,
     pub(crate) at: Option<(u32, u32)>,
+    /// The config's line, where that is what is wrong and not a place in a module.
+    pub(crate) line: Option<usize>,
     /// The set that failed only because it can't be written out, for what can still ask it.
     pub(crate) held: Option<Box<crate::eval::Held>>,
     /// Whether no node was told yet that it failed: `held` is then its own set, if it makes one.
@@ -41,7 +43,7 @@ pub(crate) enum InTlc {
 impl Fault {
     #[expect(clippy::unnecessary_box_returns, reason = "a fault is kept in a box, so that a result is small")]
     pub(crate) fn new(msg: impl Into<String>) -> Box<Self> {
-        Box::new(Self { msg: msg.into(), at: None, held: None, fresh: true, in_tlc: InTlc::Unsure })
+        Box::new(Self { msg: msg.into(), at: None, line: None, held: None, fresh: true, in_tlc: InTlc::Unsure })
     }
 
     /// One that is the spec's: TLC fails there as well.
@@ -63,6 +65,14 @@ pub(crate) type Out<T> = Result<T, Box<Fault>>;
 #[cold]
 pub(crate) fn fault<T>(msg: impl Into<String>) -> Out<T> {
     Err(Fault::new(msg))
+}
+
+/// What is wrong in the config, at its line `line`.
+#[cold]
+pub(crate) fn fault_in_config<T>(line: usize, msg: impl Into<String>) -> Out<T> {
+    let mut e = Fault::new(msg);
+    e.line = Some(line);
+    Err(e)
 }
 
 /// [`fault`] for what fails in TLC as well: see [`Fault::of_spec`].

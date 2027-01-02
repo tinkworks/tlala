@@ -662,13 +662,13 @@ fn what_is_suggested_for_a_config_is_right() {
     // In a list of names a key that is misspelled is one of them, and known only from the spec.
     let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN Few\nCONSTANT Max = 3\n{begin}{rest}"));
     assert!(
-        exit == Some(5) && said.ends_with("line 2 names `CONSTRAIN`, which the spec doesn't define: did you mean `CONSTRAINT`?\n"),
+        exit == Some(5) && said.ends_with("Up.cfg:2: this names `CONSTRAIN`, which the spec doesn't define: did you mean `CONSTRAINT`?\n"),
         "{said}"
     );
     let (exit, said) = run(&format!("INVARIANT TypeOK\nCONSTRAINT Few\nCONSTANT Max = 3\n{begin}{rest}"));
     assert_eq!(exit, Some(0), "{said}");
     let (_, said) = run(&format!("INVARIANT TypeOK\nCONSTRAIN\nCONSTANT Max = 3\n{begin}{rest}"));
-    assert!(said.contains("line 2 names `CONSTRAIN`, which the spec doesn't define\n") && !said.contains("did you mean"), "{said}");
+    assert!(said.contains("Up.cfg:2: this names `CONSTRAIN`, which the spec doesn't define\n") && !said.contains("did you mean"), "{said}");
     let (exit, said) = run(&format!("INIT x = 0\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
     assert!(exit == Some(1) && said.contains("`INIT` takes the name of a definition, and no expression"), "{said}");
     let (exit, said) = run(&format!("INIT Init\nNEXT Next\nCONSTANT Max = 3\n{rest}"));
@@ -814,7 +814,7 @@ fn what_is_suggested_for_names_is_right() {
         (
             "invariant",
             format!("SPECIFICATION Spec\nINVARIANT TypeOk\n{rest}"),
-            "names `TypeOk`, which the spec doesn't define\n",
+            "Up.cfg:2: this names `TypeOk`, which the spec doesn't define\n",
             "help: did you mean `TypeOK`? The check then uses `TypeOK`, not `TypeOk`.\n",
             format!("SPECIFICATION Spec\nINVARIANT TypeOK\n{rest}"),
         ),
@@ -830,6 +830,20 @@ fn what_is_suggested_for_names_is_right() {
             "SPECIFICATION Spec\nCONSTANTS Max = 3 Step = 1\n".to_owned(),
             "no value\n",
             "help: give a value to `Op` in Up.cfg, such as `CONSTANT Op <- MyOp`, where the spec defines `MyOp(a)`\n",
+            format!("SPECIFICATION Spec\n{rest}"),
+        ),
+        (
+            "misspelled-and-missing",
+            "SPECIFICATION Spec\nCONSTANT Stpe = 1\n".to_owned(),
+            "Up.tla:3:11: the config gives the constant `Max` no value\n",
+            "help: did you mean `Step` where line 2 of Up.cfg has `Stpe`? It gives no value to `Max`, `Op` either.\n",
+            format!("SPECIFICATION Spec\n{rest}"),
+        ),
+        (
+            "misspelled-first",
+            "SPECIFICATION Spec\nCONSTANT Maxx = 3\n".to_owned(),
+            "no value\n",
+            "help: did you mean `Max` where line 2 of Up.cfg has `Maxx`? It gives no value to `Step`, `Op` either.\n",
             format!("SPECIFICATION Spec\n{rest}"),
         ),
         (
@@ -849,6 +863,39 @@ fn what_is_suggested_for_names_is_right() {
     let algorithm = "---- MODULE Up ----\n(* --algorithm up\nvariables x = 0;\nbegin A: x := 1;\nend algorithm; *)\nSpac == 1\n====\n";
     let (exit, said) = newcomer("names-pluscal", algorithm, Some("SPECIFICATION Spec\n"), &["check", "Up.tla"]);
     assert!(exit == Some(5) && !said.contains("help: "), "{exit:?} {said}");
+}
+
+/// #288: what is wrong in a config is said at its line there, and not at a line of the spec that has nothing to do with it.
+#[test]
+fn what_is_wrong_in_a_config_is_said_at_its_line() {
+    let spec = UP.replace(
+        "Id(a)",
+        "NoStep == Init\nNoInit == [][Next]_x\nTwo == Spec /\\ [][Init]_x\nNo == 1 = 2\nOne == {1}\nLate == <>(x = 1)\nId(a)",
+    );
+    for (test, lines, says) in [
+        ("specification", "SPECIFICATION Spce", "2: this names `Spce`, which the spec doesn't define"),
+        ("init", "INIT Inti\nNEXT Next", "2: this names `Inti`, which the spec doesn't define"),
+        ("next", "INIT Init\nNEXT Nxet", "3: this names `Nxet`, which the spec doesn't define"),
+        ("temporal", "SPECIFICATION Spec\nINVARIANT Spec", "3: this names `Spec`, a temporal formula: that can only be a `PROPERTY`"),
+        ("list", "SPECIFICATION Spec\nINVARIANTS\nTypeOK\nId", "5: this names `Id`, which takes arguments"),
+        ("property", "SPECIFICATION Spec\nPROPERTY Later", "3: this names `Later`, which the spec doesn't define"),
+        ("none", "INVARIANT TypeOK", "2: the config has no `SPECIFICATION`, and not both `INIT` and `NEXT`"),
+        ("half", "INVARIANT TypeOK\nINIT Init", "2: the config has no `SPECIFICATION`, and not both `INIT` and `NEXT`"),
+        ("both", "SPECIFICATION Spec\nNEXT Next", "3: the config has both `SPECIFICATION` and `INIT` or `NEXT`"),
+        ("step", "SPECIFICATION NoStep", "2: `NoStep` has no `[][Next]_v`"),
+        ("first", "SPECIFICATION NoInit", "2: the specification says nothing about the first state"),
+        ("two", "SPECIFICATION Two", "2: the specification has two `[][Next]_v`"),
+        ("constant", "INIT No\nNEXT Next", "2: the first state follows from an `INIT` that has no variable"),
+        ("false", "SPECIFICATION Spec\nINVARIANT No", "3: `No` is FALSE whatever the state"),
+        ("symmetry", "SPECIFICATION Spec\nSYMMETRY One", "3: `One` holds 1, which isn't a function"),
+        ("view", "SPECIFICATION Spec\nVIEW One", "3: the `VIEW` `One` has no variable in it"),
+        ("replaces", "SPECIFICATION Spec\nCONSTANT Foo <- Id", "3: this replaces `Foo`, which the spec's module doesn't have"),
+        ("by", "SPECIFICATION Spec\nCONSTANT Nat <- Foo", "3: this has `Foo` in place of `Nat`, and the spec's module has nothing"),
+        ("after", "POSTCONDITION No", "2: this has the `POSTCONDITION` `No`, and no behavior to check it after"),
+    ] {
+        let (exit, said) = newcomer(&format!("place-{test}"), &spec, Some(&format!("{GIVEN}{lines}\n")), &["check", "Up.tla"]);
+        assert!(exit == Some(5) && said.starts_with(&format!("Up.cfg:{says}")), "{test}: {exit:?} {said}");
+    }
 }
 
 /// For a file or a module that isn't there, the one that may have been meant is named, if there is one.
