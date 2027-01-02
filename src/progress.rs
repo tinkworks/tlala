@@ -5,9 +5,9 @@
 
 use crate::check::grouped;
 use crate::checkpoint::Place;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// The shortest time between two lines, and the longest.
@@ -94,38 +94,64 @@ fn gap(time: Duration, (least, most): (Duration, Duration)) -> Duration {
 }
 
 /// Does `run`, and if there is a `progress`, has what it says by then written to the standard error, time after time.
-pub(crate) fn shown<T>(progress: Option<&Progress>, started: Instant, run: impl FnOnce() -> T) -> T {
+pub(crate) fn shown<T>(progress: Option<&Arc<Progress>>, started: Instant, run: impl FnOnce() -> T) -> T {
     let Some(progress) = progress else { return run() };
-    let mut say = |line: &str| {
-        // What a spec prints may take several writes, and holds this for all of them: a line comes before it or after it.
-        let _printing = std::io::stdout().lock();
-        // An answer is no other if this can't be written.
-        let _ = std::io::stderr().write_all(line.as_bytes());
+    let shared = one_terminal();
+    let say = move |line: &str, runs: &dyn Fn() -> bool| {
+        // What a spec prints may take several writes, and holds this for all of them: a line comes before it or after it, and
+        // never after the answer. What goes elsewhere, to another terminal too, doesn't wait for this one.
+        let _printing = shared.then(|| std::io::stdout().lock());
+        if runs() {
+            // An answer is no other if this can't be written.
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }
     };
-    told(progress, started, GAPS, &mut say, run)
+    told(progress, started, GAPS, say, run)
 }
 
+/// Whether the standard output and the standard error are the same terminal.
+#[cfg(unix)]
+fn one_terminal() -> bool {
+    use std::os::fd::{AsFd, BorrowedFd};
+    let device = |fd: BorrowedFd| {
+        let terminal = fd.is_terminal().then(|| fd.try_clone_to_owned().ok())??;
+        let about = std::fs::File::from(terminal).metadata().ok()?;
+        Some(std::os::unix::fs::MetadataExt::rdev(&about))
+    };
+    let out = device(std::io::stdout().as_fd());
+    out.is_some() && out == device(std::io::stderr().as_fd())
+}
+
+/// Elsewhere a process has one console.
+#[cfg(not(unix))]
+fn one_terminal() -> bool {
+    std::io::stdout().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Has `say` be given a line time after time while `run` goes on, and a way to ask whether it still does. Nothing waits for
+/// `say`: a terminal that takes no more, as after Ctrl-S, would keep the check from its end.
 fn told<T>(
-    progress: &Progress,
+    progress: &Arc<Progress>,
     started: Instant,
     gaps: (Duration, Duration),
-    say: &mut (dyn FnMut(&str) + Send),
+    say: impl Fn(&str, &dyn Fn() -> bool) + Send + 'static,
     run: impl FnOnce() -> T,
 ) -> T {
     let (running, ended) = mpsc::channel::<()>();
-    std::thread::scope(|s| {
-        s.spawn(move || {
-            while ended.recv_timeout(gap(started.elapsed(), gaps)) == Err(mpsc::RecvTimeoutError::Timeout) {
-                if let Some(line) = progress.line(started.elapsed()) {
-                    say(&format!("{line}\n"));
-                }
+    let progress = Arc::clone(progress);
+    let tell = move || {
+        while ended.recv_timeout(gap(started.elapsed(), gaps)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            if let Some(line) = progress.line(started.elapsed()) {
+                say(&format!("{line}\n"), &|| ended.try_recv() == Err(mpsc::TryRecvError::Empty));
             }
-        });
-        let done = run();
-        // Ends the thread at once, as a panic in `run` does.
-        drop(running);
-        done
-    })
+        }
+    };
+    // Without the thread the check is only silent.
+    let _ = std::thread::Builder::new().spawn(tell);
+    let done = run();
+    // Ends the thread, as a panic in `run` does.
+    drop(running);
+    done
 }
 
 #[cfg(test)]
@@ -165,10 +191,10 @@ mod tests {
     /// It is said for as long as the check runs, and the last line is before its end.
     #[test]
     fn a_check_that_runs_is_told_of() {
-        let (p, (to, lines)) = (Progress::default(), mpsc::channel());
+        let (p, (to, lines)) = (Arc::new(Progress::default()), mpsc::channel());
         let soon = Duration::from_millis(1);
-        let mut say = |line: &str| drop(to.send(line.to_owned()));
-        let done = told(&p, Instant::now(), (soon, soon), &mut say, || {
+        let say = move |line: &str, _: &dyn Fn() -> bool| drop(to.send(line.to_owned()));
+        let done = told(&p, Instant::now(), (soon, soon), say, || {
             let first = lines.recv().expect("a line");
             p.set(3, 2, 1);
             p.part.store(STEPS, Ordering::Relaxed);
@@ -176,6 +202,27 @@ mod tests {
             first
         });
         assert_eq!(done, "0:00  getting the first states\n");
+    }
+
+    /// A terminal that takes no line doesn't keep the check, nor its end, and a line that had to wait its turn until then can
+    /// tell that the check is over.
+    #[test]
+    fn a_line_that_cant_be_written_keeps_nothing() {
+        let p = Arc::new(Progress::default());
+        let soon = Duration::from_millis(1);
+        let ((begun, at_it), (go_on, stuck), (to, after)) = (mpsc::channel(), mpsc::channel::<()>(), mpsc::channel());
+        let say = move |_: &str, runs: &dyn Fn() -> bool| {
+            let before = runs();
+            let _ = begun.send(());
+            let _ = stuck.recv();
+            let _ = to.send((before, runs()));
+        };
+        let (end, ended) = mpsc::channel();
+        std::thread::spawn(move || end.send(told(&p, Instant::now(), (soon, soon), say, || at_it.recv().is_ok())));
+        let done = ended.recv_timeout(Duration::from_secs(60));
+        assert_eq!(done, Ok(true), "the check has ended while a line is being written");
+        go_on.send(()).expect("it still waits");
+        assert_eq!(after.recv(), Ok((true, false)));
     }
 
     /// In the end it has what the check says, whichever way the search goes, and nothing is left.
@@ -198,7 +245,7 @@ mod tests {
                     goes_on,
                     dump: std::sync::Mutex::default(),
                     numbers: NUMBERS,
-                    progress: Some(progress),
+                    progress: Some(Arc::new(progress)),
                 };
                 let report = check(&p, &options, None, &mut |_, _| {});
                 let told = options.progress.expect("it is there");

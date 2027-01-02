@@ -840,7 +840,7 @@ fn check_one(
         goes_on: reports.goes_on,
         dump: dump.into(),
         numbers: states::NUMBERS,
-        progress: (may_tell && std::io::stderr().is_terminal()).then(progress::Progress::default),
+        progress: (may_tell && std::io::stderr().is_terminal()).then(Default::default),
     };
     let report = progress::shown(options.progress.as_ref(), started, || {
         check::check(p, &options, store, &mut |wrong, trace| {

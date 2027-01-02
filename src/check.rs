@@ -15,8 +15,8 @@ use crate::progress::Progress;
 use crate::recall::{self, Here, Kind, Memory, Next};
 use crate::states::{Key, Lately, NONE, Path, States};
 use crate::value::{Data, Fault, Out, UNSET, Val};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What is wrong with a spec.
@@ -114,7 +114,7 @@ pub(crate) struct Options {
     /// How many numbers there are for states, and for the rows that they are made of: [`crate::states::NUMBERS`].
     pub(crate) numbers: u32,
     /// Where to note how far the check is, if that is shown.
-    pub(crate) progress: Option<Progress>,
+    pub(crate) progress: Option<Arc<Progress>>,
 }
 
 impl Options {
@@ -313,7 +313,7 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         store,
         pausing: AtomicBool::new(false),
         failed: None,
-        progress: options.progress.as_ref(),
+        progress: options.progress.as_deref(),
     };
     if let Some(dump) = s.dump {
         lock(dump).start();
