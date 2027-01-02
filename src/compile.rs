@@ -91,8 +91,8 @@ enum Early {
 struct Reader {
     file: usize,
     nested: bool,
-    /// For what the spec's own module has by an `INSTANCE`, where that is among its units. What a file has that the spec
-    /// extends isn't told apart so: [`Compiler::comes_first`] takes that as the spec reads it.
+    /// For what the spec's own module has by an `INSTANCE`, how many of its units may come before. What a file has
+    /// that the spec extends isn't told apart so: [`Compiler::comes_first`] takes that as the spec reads it.
     unit: Option<usize>,
 }
 
@@ -2947,7 +2947,8 @@ impl<'t> Compiler<'t> {
         if !self.is_constant_level(&copy)? || !matches!(self.worked_out_early(&copy)?, Early::Works) {
             return Ok(None);
         }
-        let nested = home.1 != self.tree(home.0).main_module().number().get();
+        let main = |file: usize| self.tree(file).main_module().number().get();
+        let nested = home.1 != main(home.0);
         let file = if nested {
             self.file_order.iter().copied().find(|&f| self.goes_through(f) && self.comes_through(f, home.0))
         } else {
@@ -2956,9 +2957,21 @@ impl<'t> Compiler<'t> {
         // An unnamed `INSTANCE` gives the file's module what a nested one without constants and variables defines: TLC works
         // that out with the file's own definitions, before it comes to those of the modules nested there (#283). It doesn't
         // give what is `LOCAL` there.
-        let is_given =
-            |file| !local && self.is_free_nested(home) && self.has_unnamed((file, self.tree(file).main_module().number().get()), home);
-        Ok(file.map(|file| Reader { file, nested: nested && !is_given(file), unit: unit.filter(|_| !nested && file == 0) }))
+        let is_given = |file| !local && self.is_free_nested(home) && self.has_unnamed((file, main(file)), home);
+        Ok(file.map(|file| {
+            let is_given = nested && is_given(file);
+            let unit = match file {
+                // The units up to the one that gives it: what else that one gives may come first.
+                0 if is_given => {
+                    let units = self.tree(0)[self.tree(0).main_module()].units.iter().enumerate();
+                    let after = units.filter(|(_, u)| matches!(u, Unit::Instance { local: false, .. })).map(|(n, _)| n + 1);
+                    std::iter::once(0).chain(after).find(|&n| self.leads_to(0, home, Some(n)))
+                }
+                0 if !nested => unit,
+                _ => None,
+            };
+            Reader { file, nested: nested && !is_given, unit }
+        }))
     }
 
     /// Whether TLC goes through the definitions of the file's module: not if it is instanced, and has constants or variables.
@@ -2981,8 +2994,8 @@ impl<'t> Compiler<'t> {
     }
 
     /// Whether an unnamed `INSTANCE` in the file, or in what it goes on to, leads to the module `of`: SANY then may have what
-    /// that one defines among what the file does. With `until`, only by what the file's own module extends and its units before
-    /// that one.
+    /// that one defines among what the file does. A `LOCAL` one doesn't: it makes copies. With `until`, only by what the
+    /// file's own module extends and its units before that one.
     fn leads_to(&self, file: usize, of: ModuleAt, until: Option<usize>) -> bool {
         let main = (file, self.tree(file).main_module());
         let is_asked = |m: ModuleId| (file, m.number().get()) != of && (until.is_none() || m == main.1);
@@ -2995,7 +3008,7 @@ impl<'t> Compiler<'t> {
             let t = self.tree(tree);
             let units = until.filter(|_| (tree, module) == main).unwrap_or(t[module].units.len());
             let given = t[module].units.iter().take(units).filter_map(|u| match *u {
-                Unit::Instance { instance, .. } => Some(t[instance].module),
+                Unit::Instance { instance, local: false } => Some(t[instance].module),
                 _ => None,
             });
             for (tree, module) in given.chain(t[module].extends.iter().copied()).filter_map(|name| self.module(name, tree)) {

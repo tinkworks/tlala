@@ -3134,6 +3134,43 @@ fn what_several_instances_lead_to_is_as_in_tlc_or_refused() {
     }
 }
 
+/// TLC 1.7.4 goes through the spec's own units in their order, also for what an unnamed `INSTANCE` gives the spec of a nested
+/// module, and a `LOCAL` one makes copies, so it doesn't work out what the nested module itself has (#283). Without a value,
+/// TLC has the one in the comment and that is refused.
+#[test]
+fn what_comes_before_an_instance_in_the_spec_is_as_in_tlc_or_refused() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let lib = module("A", &format!("CONSTANT c\n{}I == INSTANCE N", module("N", "P == c\nQ == P")));
+    let instance = "J == INSTANCE A WITH c <- 25";
+    let holder = module("M", instance);
+    let inner = module("O", "INSTANCE N");
+    let inner_local = module("O", "LOCAL INSTANCE N");
+    let through_two = format!("{holder}{}", module("M2", "INSTANCE M"));
+    for (test, units, want) in [
+        ("local-above", format!("LOCAL INSTANCE N\n{instance}"), Some("25")),
+        ("local-in-a-nested-one-above", format!("{inner_local}INSTANCE O\n{instance}"), Some("25")),
+        ("local-of-a-nested-one-above", format!("{inner}LOCAL INSTANCE O\n{instance}"), Some("25")),
+        ("held-and-given-below", format!("{holder}INSTANCE M\nINSTANCE N"), Some("25")),
+        ("held-and-given-by-a-nested-one-below", format!("{holder}{inner}INSTANCE M\nINSTANCE O"), Some("25")),
+        ("held-through-two", format!("{through_two}INSTANCE M2\nINSTANCE N"), Some("25")),
+        ("held-and-local-above", format!("{holder}LOCAL INSTANCE N\nINSTANCE M"), Some("25")),
+        // 7 and 7.
+        ("held-and-given-above", format!("{holder}INSTANCE N\nINSTANCE M"), None),
+        ("held-and-given-by-a-nested-one-above", format!("{holder}{inner}INSTANCE O\nINSTANCE M"), None),
+        // 25: one unit gives both, and which comes first isn't followed.
+        ("held-with-it", format!("{}INSTANCE M", module("M", &format!("{instance}\nINSTANCE N"))), None),
+    ] {
+        let units = format!("EXTENDS TLC, A\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT(<<J!I!Q, x>>)");
+        let out = check_texts(test, &module("T", &units), "CONSTANT c = 7\nINIT Init\nNEXT Next\nINVARIANT Show\n", &[("A", &lib)]);
+        let said = text(&out);
+        if let Some(want) = want {
+            assert!(out.status.success() && said.lines().any(|l| l == format!("<<{want}, 2>>")), "{test}: {said}");
+        } else {
+            assert!(out.status.code() == Some(5) && said.contains("`P`, of a nested module, is read by what has"), "{test}: {said}");
+        }
+    }
+}
+
 /// What TLC 1.7.4 prints for each of these: a definition of a nested module that declares nothing is shared through an
 /// unnamed `INSTANCE`, whose `WITH` isn't put in place in it (#264).
 #[test]
