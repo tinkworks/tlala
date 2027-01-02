@@ -103,6 +103,14 @@ enum Had {
     Maybe,
 }
 
+/// Where what a name is comes from, for [`Compiler::given`].
+enum Said {
+    /// What a `WITH` says, and the tree and the context that it is in.
+    With(ExprId, usize, usize),
+    /// The same name, in this context.
+    Name(usize),
+}
+
 /// What an expression reads, for [`Compiler::what_is_read`].
 enum Read {
     Nothing,
@@ -1396,11 +1404,18 @@ impl<'t> Compiler<'t> {
                     None => continue,
                 },
             };
-            let bind = self.within(ctx, name);
+            let from = match self.given(name, ctx) {
+                Said::With(e, tree, ctx) => {
+                    self.reads(e, tree, ctx, seen, all);
+                    continue;
+                }
+                Said::Name(from) => from,
+            };
+            let bind = self.within(from, name);
             match bind.and_then(|b| self.standing(b)).as_ref() {
                 Some(Bind::Def(g)) => {
                     // A constant that the config has a definition for: an instance may have something else for it.
-                    let declared = self.ctxs[ctx].get(name).is_some_and(|n| n.site.is_some());
+                    let declared = self.ctxs[from].get(name).is_some_and(|n| n.site.is_some());
                     if declared && bind.is_some_and(|b| self.is_same(name, b)) {
                         all.entry(name).or_insert(false);
                     }
@@ -1415,6 +1430,26 @@ impl<'t> Compiler<'t> {
                 Some(_) => _ = all.entry(name).or_insert(false),
             }
         }
+    }
+
+    /// Where what `name` is in `ctx` comes from: for a constant or a variable of an instance, what its `WITH` says, or else
+    /// the same name around it, and so on outwards. The value alone doesn't tell: it may be worked out already.
+    fn given(&self, name: &str, mut ctx: usize) -> Said {
+        while let Some(site) = self.ctxs[ctx].get(name).and_then(|n| n.site) {
+            let of = self.made_of(self.instance_of(ctx));
+            let Some((i, scope)) = self.origins.get(&of) else { break };
+            let t = self.tree(scope.tree);
+            if self.bare.contains(&of) {
+                // No `WITH` is put in place there, and another constant of the same name is another one.
+                if self.ctxs[scope.ctx].get(name).is_none_or(|n| n.site != Some(site)) {
+                    break;
+                }
+            } else if let Some(&(_, e)) = t[*i].with.iter().find(|&&(n, _)| t.name(n) == name) {
+                return Said::With(e, scope.tree, scope.ctx);
+            }
+            ctx = scope.ctx;
+        }
+        Said::Name(ctx)
     }
 
     /// Whether what an instance has for a constant or a variable is what the spec's module has.
