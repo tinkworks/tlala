@@ -980,7 +980,9 @@ fn what_says_nothing_about_a_variable_is_named() {
                 Inc == x < 3 /\\ x' = x + 1 /\\ UNCHANGED y\nReset == x = 3 /\\ x' = 0\nNext == Inc \\/ Reset\n\
                 Part == x = 0\nMove(i) == x' = i\nMoves == \\E i \\in 1..2 : Move(i)\nBoth == (Inc \\/ Reset) /\\ x < 9\n\
                 Spec == Init /\\ [][Next]_<<x, y>>\nFirst == Part /\\ [][Next]_<<x, y>>\n\
-                Halves == Part /\\ x < 9 /\\ [][Next]_<<x, y>>\nBare == Init /\\ [][x' = 1]_<<x, y>>\n====\n";
+                Halves == Part /\\ x < 9 /\\ [][Next]_<<x, y>>\nBare == Init /\\ [][x' = 1]_<<x, y>>\n\
+                Whole(i) == x' = i /\\ y' = y\nMixed == \\E i \\in 1..2 : (i = 2 /\\ x' = 0) \\/ Whole(i)\n\
+                Named == \\E i \\in 1..2 : (i = 2 /\\ x' = 5 /\\ y' = y) \\/ Whole(i)\nSmall == x < 5\n====\n";
     let step = "says nothing about the variable `y`: if it stays as it is, say `UNCHANGED y`";
     let first = "says nothing about the variable `y`: a first state has a value for each";
     for (config, says) in [
@@ -988,6 +990,8 @@ fn what_says_nothing_about_a_variable_is_named() {
         ("INIT Init\nNEXT Next\n", format!("T.tla:6:1: Reset {step}\n")),
         ("INIT Init\nNEXT Moves\n", format!("T.tla:9:1: Move {step}\n")),
         ("INIT Init\nNEXT Both\n", format!("T.tla:11:1: Both {step}\n")),
+        // What is done for 1 leaves no name for what is done for 2.
+        ("INIT Init\nNEXT Mixed\n", format!("T.tla:17:1: Mixed {step}\n")),
         ("SPECIFICATION Bare\n", format!("T.tla:15:20: a step of Next {step}\n")),
         ("INIT Part\nNEXT Next\n", format!("T.tla:8:1: Part {first}\n")),
         ("SPECIFICATION First\n", format!("T.tla:8:1: Part {first}\n")),
@@ -998,6 +1002,8 @@ fn what_says_nothing_about_a_variable_is_named() {
         assert_eq!(out.status.code(), Some(5), "{config}: {said}");
         assert!(said.contains(&says), "{config}: {said}");
     }
+    let said = text(&check_text("says-nothing", spec, "INIT Init\nNEXT Named\nINVARIANT Small\n"));
+    assert!(said.contains("State 2: <Named>") && !said.contains("<Whole"), "{said}");
 }
 
 /// Two loops as near as each other, of 2 and of 3 states, that different threads come to first: the same one is

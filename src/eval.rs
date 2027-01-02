@@ -2870,6 +2870,7 @@ impl Program {
     }
 
     /// Does `a` in every way it can be done, each followed by the rest; whether to stop.
+    #[expect(clippy::too_many_lines, reason = "an arm for each kind of action")]
     fn act<const INIT: bool>(&self, w: &mut Worker, a: ActId, rest: Option<&Rest>, found: &mut Found) -> Out<bool> {
         match &self.acts[a as usize] {
             Act::All(_) => self.all::<INIT>(w, a, 0, rest, found),
@@ -2898,7 +2899,13 @@ impl Program {
                     None => fault("no condition of a CASE in an action holds, and it has no OTHER"),
                 }
             }
-            Act::Exists(slot, sets, body) => self.nest_steps(w, sets, *slot, &mut |p, w| p.act::<INIT>(w, *body, rest, found)),
+            Act::Exists(slot, sets, body) => {
+                let named = w.named;
+                self.nest_steps(w, sets, *slot, &mut |p, w| {
+                    w.named = named;
+                    p.act::<INIT>(w, *body, rest, found)
+                })
+            }
             Act::Forall(slot, sets, body) => {
                 let mut choices = Vec::new();
                 self.nest(w, sets, *slot, &mut |_, w| {
