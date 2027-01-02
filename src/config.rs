@@ -124,7 +124,11 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>> {
         } else if c == '-' || (word > 0 && rest[..word].bytes().all(|b| b.is_ascii_digit())) {
             let digits = usize::from(c == '-');
             let n = digits + rest[digits..].bytes().take_while(u8::is_ascii_digit).count();
-            let Ok(number) = rest[..n].parse() else { return err(format!("`{}` isn't an integer of 32 bits", &rest[..n.max(1)])) };
+            let Ok(number) = rest[..n].parse() else {
+                // A `->`, as in `[S -> T]`.
+                let advice = if n == digits { instead_of(&out, line, rest) } else { String::new() };
+                return err(format!("`{}` isn't an integer of 32 bits{advice}", &rest[..n.max(1)]));
+            };
             out.push((Tok::Int(number), line));
             n
         } else if word > 0 {
@@ -139,8 +143,55 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>> {
     Ok(out)
 }
 
+/// What to do about a constant's value that only a spec can have.
+fn in_the_spec(name: &str) -> String {
+    format!(
+        ": a value here is no tuple, record, function or other expression: define it in the spec, as in `My{name} == ...`, and write \
+         `{name} <- My{name}`"
+    )
+}
+
+/// The constant whose value the tokens `before` end in, if `rest` goes on with a tuple, a record, a function or parentheses there.
+fn beyond_a_value<'a>(before: &'a [(Tok, usize)], line: usize, rest: &str) -> Option<&'a str> {
+    let is = |at: usize, signs: &[char]| matches!(before[at].0, Tok::Sign(c) if signs.contains(&c));
+    // The `=` of a constant, and none in a set or a record.
+    let at = (1..before.len())
+        .rev()
+        .find(|&i| is(i, &['=']) && matches!(before[i - 1].0, Tok::Word(_)) && (i == 1 || !is(i - 2, &['{', '['])))?;
+    let Tok::Word(name) = &before[at - 1].0 else { return None };
+    let key = before[..at - 1].iter().rev().find_map(|(t, _)| KEYS.iter().find(|k| matches!(t, Tok::Word(w) if w == *k)))?;
+    if !matches!(*key, "CONSTANT" | "CONSTANTS") || KEYS.contains(&name.as_str()) {
+        return None;
+    }
+    let mut value = &before[at + 1..];
+    // The module that the value is for.
+    if let [(Tok::Sign('['), _), (Tok::Word(_), _), (Tok::Sign(']'), _), after @ ..] = value {
+        value = after;
+    }
+    let mut open = Vec::new();
+    let has_no_end = value.iter().all(|(t, _)| {
+        match t {
+            Tok::Sign(c @ ('{' | '[')) => open.push(*c),
+            Tok::Sign('}' | ']') => drop(open.pop()),
+            _ => {}
+        }
+        !open.is_empty()
+    });
+    let starts = |with: &[&str]| with.iter().any(|w| rest.starts_with(w));
+    let is_beyond = if has_no_end {
+        starts(&["<<", "(", "|->"]) || (open.contains(&'[') && starts(&["\\", ":", "->", "."]))
+    } else {
+        // What is given arguments, as in `f(3)`.
+        matches!(value, [(Tok::Word(_), l)] if *l == line) && starts(&["("])
+    };
+    is_beyond.then_some(name)
+}
+
 /// What to do about `rest`, which starts with what no config has, after the tokens `before` it: nothing unless that is sure.
 fn instead_of(before: &[(Tok, usize)], line: usize, rest: &str) -> String {
+    if let Some(name) = beyond_a_value(before, line, rest) {
+        return in_the_spec(name);
+    }
     let key = before.iter().rev().find_map(|(t, _)| if let Tok::Word(w) = t { KEYS.iter().find(|k| *k == w) } else { None });
     let constants = matches!(key, Some(&("CONSTANT" | "CONSTANTS")));
     let last = before.last().filter(|t| t.1 == line).map(|t| &t.0);
@@ -157,8 +208,7 @@ fn instead_of(before: &[(Tok, usize)], line: usize, rest: &str) -> String {
                 [(Tok::Word(name), _), (Tok::Sign('='), _)] => Some(name.as_str()),
                 _ => None,
             });
-            let name = name.unwrap_or("N");
-            format!(": a value here is no expression: define it in the spec, as in `My{name} == ...`, and write `{name} <- My{name}`")
+            in_the_spec(name.unwrap_or("N"))
         }
         Some(Tok::Word(w)) if ["<", ">", "+", "\\", "/\\"].iter().any(|op| rest.starts_with(op)) => match key {
             Some(&key) if !constants && key != "CHECK_DEADLOCK" && w != key => {
@@ -308,13 +358,25 @@ impl Parser {
         Ok(module)
     }
 
+    /// The error `e` in the value of `name`, which starts at `from`, with what to do if it is in a record or a function on that line.
+    fn in_brackets(&self, from: usize, name: &str, mut e: ConfigError) -> ConfigError {
+        let brackets = self.toks[from..=self.pos].iter().rposition(|t| t.0 == Tok::Sign('[')).map(|i| from + i);
+        // `[M]` is the module that the value is for.
+        let is_module = brackets == Some(from) && self.toks.get(from + 2).is_some_and(|t| t.0 == Tok::Sign(']'));
+        if *self.peek() != Tok::End && !is_module && brackets.is_some_and(|b| self.toks[b].1 == self.line()) {
+            e.msg += &in_the_spec(name);
+        }
+        e
+    }
+
     fn constants(&mut self, into: &mut Vec<(String, Constant, usize)>) -> Result<()> {
         while let Some((name, line)) = self.name() {
             let given = match self.peek() {
                 Tok::Sign('=') => {
                     self.pos += 1;
-                    let module = self.of_module()?;
-                    Constant::Value { module, value: self.value()? }
+                    let from = self.pos;
+                    let read = self.of_module().and_then(|module| Ok(Constant::Value { module, value: self.value()? }));
+                    read.map_err(|e| self.in_brackets(from, &name, e))?
                 }
                 Tok::Arrow => {
                     self.pos += 1;
@@ -436,6 +498,54 @@ mod tests {
         }
     }
 
+    /// A tuple, a record, a function or parentheses in a value are for the spec, and the constant is named (#322).
+    #[test]
+    fn a_value_for_the_spec_is_said_to_be_one() {
+        for (src, line) in [
+            ("CONSTANT S = <<1, 2>>", 1),
+            ("CONSTANT S = <<-1, 2>>", 1),
+            ("CONSTANT N = 3\nS = {<<\"a\", TRUE>>}", 2),
+            ("CONSTANTS\n  N = 3 S = {1,\n  {<<2>>}}", 3),
+            ("CONSTANT S = [M]<<1>>", 1),
+            ("CONSTANT S = (1)", 1),
+            ("CONSTANT S = f(1)", 1),
+            ("CONSTANT S = {1, (2)}", 1),
+            ("CONSTANT S = [a |-> 1]", 1),
+            ("CONSTANT S = [TYPE |-> 1]", 1),
+            ("CONSTANT S = {[a |-> 1]}", 1),
+            ("CONSTANT S = {a |-> 1}", 1),
+            ("CONSTANT S = [x \\in {1} |-> x]", 1),
+            ("CONSTANT S = [a: {1}]", 1),
+            ("CONSTANT S = [{1} -> {2}]", 1),
+            ("CONSTANT S = [f EXCEPT !.a = 1]", 1),
+            ("CONSTANT S = [f EXCEPT ![1] = 2]", 1),
+            ("CONSTANT S = {[a, b]}", 1),
+            ("CONSTANT S = {1, [a]}", 1),
+        ] {
+            let Err(e) = parse(src) else { panic!("{src:?} is read") };
+            assert!(e.line == line && e.msg.ends_with("as in `MyS == ...`, and write `S <- MyS`"), "{src:?}: {e:?}");
+        }
+        // Not in a value, or not sure to be one of these.
+        for src in [
+            "CONSTANT S = 3\nOp(x) = 3",
+            "CONSTANT S = 3\nINIT (Init)",
+            "CONSTANT S = 3\nINVARIANT <<A>>",
+            "CONSTANT S <- <<1>>",
+            "CONSTANT S = 3 <<",
+            "CONSTANT S = 1.5",
+            "CONSTANT S = {1, -}",
+            "CONSTANT S = [M",
+            "CONSTANT S = [M]",
+            "CONSTANT S = [M] =",
+            "CONSTANT S = [M\nN = 3",
+            "INIT Init = <<1>>",
+            "<<",
+        ] {
+            let Err(e) = parse(src) else { panic!("{src:?} is read") };
+            assert!(!e.msg.contains("define it in the spec, as in"), "{src:?}: {e:?}");
+        }
+    }
+
     mod props {
         use super::super::*;
         use tear_pbt::prelude::*;
@@ -464,6 +574,10 @@ mod tests {
                 "+",
                 "..",
                 "<",
+                "<<",
+                "(",
+                "|->",
+                "->",
                 "/\\",
                 "[",
                 "]",
