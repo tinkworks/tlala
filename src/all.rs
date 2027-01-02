@@ -186,8 +186,15 @@ fn check_row(tlala: &Path, folder: &Path, list: &Path, row: &Row, options: &[OsS
     let what = format!("{} {}", spec.display(), config.display());
     let mut named = OsString::from("--config=");
     named.push(&config);
-    // Its warnings are shown whatever it comes to.
-    let run = Command::new(tlala).arg("check").args(options).arg(named).arg("--").arg(&spec).stderr(Stdio::inherit()).output();
+    // Its warnings are shown whatever it comes to, on this one's terminal: how far it is would stand between the answers there.
+    let run = Command::new(tlala)
+        .args(["check", "--no-progress"])
+        .args(options)
+        .arg(named)
+        .arg("--")
+        .arg(&spec)
+        .stderr(Stdio::inherit())
+        .output();
     let out = match run {
         Ok(out) => out,
         Err(e) => {

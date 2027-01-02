@@ -11,6 +11,7 @@ use crate::eval::{Choice, Counts, Worker};
 use crate::lexer::small;
 use crate::live::{self, Looked, Steps};
 use crate::program::{Act, ActId, Named, Program, Root};
+use crate::progress::Progress;
 use crate::recall::{self, Here, Kind, Memory, Next};
 use crate::states::{Key, Lately, NONE, Path, States};
 use crate::value::{Data, Fault, Out, UNSET, Val};
@@ -112,6 +113,8 @@ pub(crate) struct Options {
     pub(crate) dump: Mutex<Dump>,
     /// How many numbers there are for states, and for the rows that they are made of: [`crate::states::NUMBERS`].
     pub(crate) numbers: u32,
+    /// Where to note how far the check is, if that is shown.
+    pub(crate) progress: Option<Progress>,
 }
 
 impl Options {
@@ -241,6 +244,7 @@ struct Search<'p> {
     pausing: AtomicBool,
     /// The file that couldn't be written, which stopped the search.
     failed: Option<Failure>,
+    progress: Option<&'p Progress>,
 }
 
 /// What a thread stopped for: what is wrong, the last state that was found before it, and the one after it.
@@ -309,6 +313,7 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         store,
         pausing: AtomicBool::new(false),
         failed: None,
+        progress: options.progress.as_ref(),
     };
     if let Some(dump) = s.dump {
         lock(dump).start();
@@ -337,11 +342,17 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         }
         s.count_initial();
         if s.failed.is_none() {
+            if let Some(progress) = s.progress {
+                progress.steps(s.generated.load(Ordering::Relaxed), (s.states.count(), s.states.len()), &had.place);
+            }
             depth = match &mut in_order {
                 Some(other) => s.levels_in_order(&mut workers[0], other, &mut looked),
                 None => s.levels(&mut workers, &mut looked, &mut had),
             };
         }
+    }
+    if let Some(progress) = s.progress {
+        progress.ending();
     }
     let (initial, first_generated) = had.initial;
     let w = &mut workers[0];
@@ -397,6 +408,9 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         let merged = std::mem::take(s.merged.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
         // They are set to what they were at each state, and with a `VIEW` the steps, which may set them, are worked out again.
         let registers = workers[0].registers.clone();
+        if let Some(progress) = s.progress {
+            progress.properties();
+        }
         let live = live::check(p, &s.states, (initial, merged), &steps, &looked, &mut workers);
         workers[0].registers = registers;
         match live {
@@ -754,6 +768,9 @@ impl Search<'_> {
                 }
                 count(w, |c| c.queue -= 1);
                 self.expand_in_order(w, other, n, &mut steps);
+                if let Some(progress) = self.progress {
+                    progress.set(self.generated.load(Ordering::Relaxed), self.states.count(), self.states.len() - n - 1);
+                }
                 if self.stop.load(Ordering::Relaxed) || self.cannot_write() || !self.has_numbers() {
                     break 'search;
                 }
@@ -1179,6 +1196,9 @@ impl Search<'_> {
         }
         drop(keys);
         self.states.done(known);
+        if let Some(progress) = self.progress {
+            progress.add(batch.from.len(), batch.keys.len(), batch.keys.len() - known);
+        }
         batch.clear();
     }
 
@@ -1320,7 +1340,7 @@ mod tests {
     use std::path::Path;
 
     fn options(workers: usize) -> Options {
-        Options { workers, deadlock: true, coverage: false, goes_on: false, dump: Mutex::default(), numbers: NUMBERS }
+        Options { workers, deadlock: true, coverage: false, goes_on: false, dump: Mutex::default(), numbers: NUMBERS, progress: None }
     }
 
     /// What doesn't depend on how threads take turns, or on where the search was stopped.

@@ -108,6 +108,9 @@ tlala check tests/specs/JobLease.tla --config tests/specs/JobLease.liveness.cfg 
 A command line of TLC's is refused, and the error names each option as it is here: `-config FILE` is `--config FILE` and `-deadlock` is
 `--no-deadlock`. Without `--workers` there is one thread for each core, as with TLC's `-workers auto`, but only one with `--simulate`.
 
+On a terminal, a check that takes longer than 5 seconds says every now and then how far it is: the states generated, the distinct
+ones and those left to go on from. That goes to the standard error, only if it is a terminal, and not with `--no-progress`.
+
 It looks at every state the spec can reach, on all cores, and prints `No error has been found` with the
 number of distinct states, or a shortest way to a state that is wrong. After a pass it says how much it checked, as
 `Checked 2 invariants, 1 temporal property.`, or `Checked no invariant and no property.` It checks `ASSUME`s, invariants,
