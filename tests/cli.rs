@@ -1151,6 +1151,38 @@ fn what_is_suggested_in_place_of_a_name_is_right() {
     assert!(exit == Some(5) && said.contains("help: the spec defines `") && said.contains("`Nats`") && !said.contains("`More`"), "{said}");
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 
+    // What reads it through an instance without a name, of a file's module or a nested one, isn't one of them, and a name is listed once.
+    let helper = "---- MODULE Helper ----\nEXTENDS Naturals, Deeper\nBig == N + 1\nLOCAL Few == 1\n====\n";
+    let deeper = "---- MODULE Deeper ----\nEXTENDS Naturals\nCONSTANT N\nBigger == N + 2\n====\n";
+    let twice = "---- MODULE Twice ----\nLOCAL Few == 1\n====\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-in-place-instance");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    for (module, text) in [("Helper", helper), ("Twice", twice), ("Deeper", deeper)] {
+        std::fs::write(dir.join(module).with_extension("tla"), text).expect("write the module");
+    }
+    let nested = "---- MODULE Inner ----\nLess == Max + 3\n====\nINSTANCE Inner\n";
+    let spec = UP.replace("EXTENDS Naturals", "EXTENDS Naturals, Twice").replace(
+        "Id(a)",
+        &format!("INSTANCE Helper WITH N <- Max\n{nested}Limit == Big\nLeast == Less\nMost == Bigger\nLast == Limit\nFew == 2\nId(a)"),
+    );
+    std::fs::write(dir.join("Up.tla"), &spec).expect("write the spec");
+    let run = |constants: &str| {
+        let config = format!("SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\nCONSTANTS\n{constants}\n");
+        std::fs::write(dir.join("Up.cfg"), config).expect("write the config");
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check", "Up.tla"]).current_dir(&dir).output().expect("run tlala");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for wrong in ["Limitt", "Leasts", "Unlike"] {
+        let (exit, said) = run(&format!("Step = 1 Op <- Id\nMax <- {wrong}"));
+        let help = "help: the spec defines `Few`, which can be in place of `Max`\n";
+        assert!(exit == Some(5) && said.ends_with(help), "{wrong}: {exit:?} {said}");
+    }
+    for (right, fits) in [("Few", true), ("Limit", false), ("Least", false), ("Last", false), ("Most", false)] {
+        let (exit, said) = run(&format!("Step = 1 Op <- Id\nMax <- {right}"));
+        assert_eq!(exit == Some(0), fits, "{right}: {exit:?} {said}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+
     // Nothing that it takes.
     let (exit, said) =
         newcomer("in-place-none", UP, Some("SPECIFICATION Spec\nCONSTANTS Step = 1 Op <- Id\nMax <- Limit\n"), &["check", "Up.tla"]);

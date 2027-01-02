@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 
 use clap::error::{Error, ErrorKind};
 
-use crate::ast::{Decl, Expr, Tree};
+use crate::ast::{Decl, Expr, Tree, Unit};
 use crate::compile::{symbol, undefined_in_place};
 use crate::config::{Config, Constant};
 use crate::levels::{self, CONSTANT, Named, STATE, TEMPORAL};
 use crate::lexer::Tok;
-use crate::modules::Source;
+use crate::modules::{Source, find};
 use crate::value::Fault;
 
 /// The one of `names` that `name` is sure enough to be meant for: with a letter or two to change, and less than any other.
@@ -154,6 +154,37 @@ fn extended<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Vec<
     all.into_iter().map(|at| &sources[at].tree).collect()
 }
 
+/// The names of the definitions that a spec has from instances without a name, `INSTANCE M WITH ...`, and not from tlala's own modules.
+fn given<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    // Each module, and whether it is there by an instance: one may be extended too.
+    let mut all = vec![(0, sources[0].tree.main_module(), false)];
+    let mut i = 0;
+    while let Some(&(at, module, is_given)) = all.get(i) {
+        i += 1;
+        let tree = &sources[at].tree;
+        let mut uses: Vec<_> = tree[module].extends.iter().map(|&m| (m, is_given)).collect();
+        for unit in &tree[module].units {
+            match unit {
+                // What is `LOCAL` in an instance isn't given.
+                Unit::Instance { local, instance } if !(is_given && *local) => uses.push((tree[*instance].module, true)),
+                Unit::Def(d) if is_given && !tree[*d].local => names.push(tree.name(tree[*d].name)),
+                _ => {}
+            }
+        }
+        for (name, is_given) in uses {
+            let text = tree.text(name);
+            let Some((at, module)) = find(sources, by_name, at, text, name.from) else { continue };
+            // A nested module may have the name of one of tlala's.
+            let is_own = OWN.contains(&text) && module == sources[at].tree.main_module();
+            if !is_own && !all.contains(&(at, module, is_given)) {
+                all.push((at, module, is_given));
+            }
+        }
+    }
+    names
+}
+
 /// For a spec that can't be checked as its config asks, `why` being the error: what the config names and the spec doesn't have, or the
 /// other way round.
 pub(crate) fn unfit(why: &Fault, config: &Config, file: &Path, sources: &[Source], by_name: &HashMap<String, usize>) -> Option<String> {
@@ -200,7 +231,7 @@ pub(crate) fn unfit(why: &Fault, config: &Config, file: &Path, sources: &[Source
         _ => None,
     });
     if let Some((name, other)) = replaces {
-        return in_place(name, other, config, &trees, &known);
+        return in_place(name, other, config, &trees, &given(sources, by_name), &known);
     }
 
     // Only for a check, which can't make a run pass that fails without it, as a wrong constraint or another behavior can.
@@ -229,11 +260,11 @@ pub(crate) fn unfit(why: &Fault, config: &Config, file: &Path, sources: &[Source
 }
 
 /// For a line `name <- other` of the config where the spec has no `other`: the definition that was meant, or else those that can be there.
-fn in_place(name: &str, other: &str, config: &Config, trees: &[&Tree], known: &[Named]) -> Option<String> {
+fn in_place(name: &str, other: &str, config: &Config, trees: &[&Tree], given: &[&str], known: &[Named]) -> Option<String> {
     let op_of = |name: &str| known.iter().find(|k| k.0 == name).and_then(|k| k.1);
     let mut declared = trees.iter().flat_map(|t| t.constants().map(move |c| (t.name(c.name), c.arity as usize)));
     let (arity, most) = declared.find(|c| c.0 == name).map(|c| (c.1, CONSTANT)).or_else(|| op_of(name))?;
-    let readers = readers(name, config, trees);
+    let readers = readers(name, config, trees, given);
     let fits = |other: &str| {
         // A config can't name a symbol, and a line for what another line replaces is an error.
         other.chars().all(|c| c.is_alphanumeric() || c == '_')
@@ -241,7 +272,10 @@ fn in_place(name: &str, other: &str, config: &Config, trees: &[&Tree], known: &[
             && !config.constants.iter().any(|c| c.0 == other)
             && !readers.contains(other)
     };
-    let defined: Vec<&str> = trees.iter().flat_map(|t| t.defs().map(|d| t.name(d.name))).filter(|n| fits(n)).collect();
+    let mut defined: Vec<&str> = trees.iter().flat_map(|t| t.defs().map(|d| t.name(d.name))).filter(|n| fits(n)).collect();
+    // A module that is extended may have a `LOCAL` one of the same name.
+    let mut seen = HashSet::new();
+    defined.retain(|n| seen.insert(*n));
     // One that the config names already is there for something else.
     let is_used = |near: &str| {
         let one = [&config.specification, &config.init, &config.next, &config.symmetry, &config.view, &config.alias].into_iter().flatten();
@@ -256,8 +290,8 @@ fn in_place(name: &str, other: &str, config: &Config, trees: &[&Tree], known: &[
 }
 
 /// `name` and the definitions that may read it, by the names in them and in what they use: none can be in place of it. What is in an
-/// instance isn't looked at, and may.
-fn readers<'a>(name: &'a str, config: &'a Config, trees: &[&'a Tree]) -> HashSet<&'a str> {
+/// instance isn't looked at, and may: so may each of `given`, the names that one without a name gives.
+fn readers<'a>(name: &'a str, config: &'a Config, trees: &[&'a Tree], given: &[&'a str]) -> HashSet<&'a str> {
     let mut read_by: HashMap<&str, Vec<&str>> = HashMap::new();
     for (of, c, _) in &config.constants {
         if let Constant::Is { name: other, .. } = c {
@@ -265,6 +299,7 @@ fn readers<'a>(name: &'a str, config: &'a Config, trees: &[&'a Tree]) -> HashSet
         }
     }
     let mut todo = vec![name];
+    todo.extend(given);
     for &t in trees {
         for def in t.defs() {
             let of = t.name(def.name);
