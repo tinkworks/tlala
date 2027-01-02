@@ -317,6 +317,63 @@ fn compare_parse_records_each_file_and_its_exit_code() {
     std::fs::remove_dir_all(&dir).expect("remove the test directory");
 }
 
+/// `compare/run.sh setup` takes a jar out of the archive that `compare/pins.tsv` names, and holds the jar to its
+/// SHA-256. No jar is pinned at the `v1.8.0` release, where upstream replaces it (#295). Scripts stand for what
+/// `setup` needs and the test doesn't, and for `curl`: it gives the archive.
+#[cfg(unix)]
+#[test]
+fn compare_setup_takes_a_pinned_jar_out_of_an_archive() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let pinned = include_str!("../compare/pins.tsv");
+    assert!(pinned.lines().any(|line| line.starts_with("jar\ttlc-1.8.0\t")), "{pinned}");
+    assert!(!pinned.contains("/releases/download/v1.8.0/"), "{pinned}");
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compare-setup");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear the test directory");
+    }
+    let write = |file: &str, text: &str| {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("make a directory");
+        std::fs::write(&file, text).expect("write a file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    };
+    write("compare/run.sh", include_str!("../compare/run.sh"));
+    for tool in ["java", "cargo", "cc"] {
+        write(&format!("bin/{tool}"), "#!/bin/sh\n");
+    }
+    // The archive goes to the file after `-o`.
+    write(
+        "bin/curl",
+        "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\nexec python3 -I -c \
+         'import sys, zipfile; zipfile.ZipFile(sys.argv[1], \"w\").writestr(\"in/a.jar\", b\"\")' \"$2\"\n",
+    );
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").expect("a PATH"));
+
+    for (file, sha, code, says) in [
+        ("in/a.jar", EMPTY, 0, format!("jar a {EMPTY}")),
+        ("in/b.jar", EMPTY, 1, "compare: a: no in/b.jar in https://none".to_owned()),
+        ("in/a.jar", "0", 1, format!("compare: a: sha256 {EMPTY}, pinned 0")),
+    ] {
+        write("compare/pins.tsv", &format!("jar\ta\thttps://none\t{sha}\t{file}\n"));
+        let out = Command::new("bash")
+            .arg(dir.join("compare/run.sh"))
+            .arg("setup")
+            .env("COMPARE_DIR", dir.join("work"))
+            .env("PATH", &path)
+            .output()
+            .expect("run compare/run.sh");
+        let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{said}");
+        assert!(said.contains(&says), "{said}");
+        assert_eq!(dir.join("work/tools/a.jar").exists(), code == 0, "{said}");
+        std::fs::remove_dir_all(dir.join("work")).expect("clear what it fetched");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+}
+
 /// `scripts/sany-compare.sh` checks the cached jar's SHA-256 on every run, refuses a gap that is listed
 /// twice or without its issue, and holds a probe's `Bad` name to SANY's verdict (#40). An empty file
 /// stands for the jar and a script for `java`: this SANY accepts every file but `BadEnd.tla`.
