@@ -279,7 +279,7 @@ known, as it may be from there; and in a proof, a step `@ = c` after one in pare
 
 A config's `INIT` with a prime in it isn't refused before the check, as in TLC: it fails only when the check comes to the prime.
 
-`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 687 expressions, 316 of them errors, 743 small
+`cargo t` holds it to TLC 1.7.4's recorded answers: the value of 687 expressions, 316 of them errors, 751 small
 configs in `tests/checks`, which of 293 small modules it refuses for a name that is used twice, a label or a nested module that can't be seen, which of 1,065 for one that isn't known, a number of
 arguments or a level, and the target specs in `tests/specs`. `compare/small.py` writes them.
 `compare/random_specs.py` looks for more: it makes random expressions and state machines, asks both tools, and

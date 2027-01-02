@@ -91,6 +91,7 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   Where the `A` of a fairness condition is a part of `Next` (`recall::tags`), the search notes which steps are of it, and `live.rs` asks
   nothing of them. It is such a part only if both use one definition, by its number in `Program::uses`, with equal arguments: never by
   what they look like. `tests/checks/Takes.tla` must still hold after a change there.
+  Of a step that changes `v`, `[A]_v` is asked only as `A` (`recall::boxed`), and as a whole where that doesn't hold: `tests/checks/Boxes.tla`.
 - `src/kinds.rs`: whether the values that a variable has in all states can be compared. Where they can, `live.rs` finds the steps of a
   fairness condition's action from a state (`Memory::take_own`), and doesn't ask it of each step: that must never leave out an error of
   evaluation. After a change to either, `tests/checks/Offers.tla` must still hold.
