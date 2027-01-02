@@ -15,6 +15,7 @@
 //! ([`crate::states`]): its values are put together only where they are asked for.
 
 use crate::eval::Worker;
+use crate::kinds::Kinds;
 use crate::lexer::small;
 use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root, Temporal};
 use crate::states::{Key, Lately, Path, States};
@@ -99,6 +100,8 @@ pub(crate) struct Notes {
     /// The same places, once there are more than are quick to look through.
     places: HashSet<Place>,
     pub(crate) changes: Vec<Change>,
+    /// Every value or change that a variable was given, on ways that end in no step too, if that is wanted.
+    pub(crate) given: Option<Vec<Change>>,
 }
 
 impl Notes {
@@ -269,6 +272,17 @@ enum What {
     /// A condition that is `v \subseteq S` for a variable `v` and a set `S` that is the same in every state:
     /// remembered for each element of `v`. The whole, the variable and `S`.
     Member(NodeId, u32, NodeId),
+}
+
+/// A fairness condition whose steps are found from the state as `Next`'s are, and then looked for among the steps that there are,
+/// in place of asking its action of each of those.
+#[derive(Clone, Copy)]
+struct Own {
+    /// The number of `<<A>>_v` in [`Memory::actions`].
+    action: u32,
+    /// The literals that ask whether it can be taken, and whether a step is one of it.
+    enabled: Option<u32>,
+    taken: u32,
 }
 
 /// What is left to ask of each step from a state about a literal.
@@ -602,6 +616,10 @@ pub(crate) struct Memory {
     literals: Vec<Piece>,
     /// The roots of their trees.
     roots: Vec<u32>,
+    /// Those of them that are answered by [`Memory::take_own`], and how many of the actions are `Next`'s.
+    own: Vec<Own>,
+    of_next: usize,
+    kinds: Option<Arc<Kinds>>,
     talk: Option<Talk>,
     /// Those of steps that are still to ask for each step of a state ([`Memory::ahead`]).
     left: Vec<Left>,
@@ -720,6 +738,9 @@ impl Memory {
             tests: Default::default(),
             literals: Vec::new(),
             roots: Vec::new(),
+            own: Vec::new(),
+            of_next: 0,
+            kinds: None,
             talk: None,
             left: Vec::new(),
             wholes: Vec::new(),
@@ -755,6 +776,7 @@ impl Memory {
             }
         }
         m.actions = found.into_iter().map(|(slots, acts)| m.piece(p, slots, What::Act(acts))).collect();
+        m.of_next = m.actions.len();
         m.wholes = Whole::all(&m.actions);
         for (i, all) in conditions.into_iter().enumerate() {
             let mut tests: Vec<(Vec<(u32, Val)>, What)> = Vec::new();
@@ -1178,7 +1200,9 @@ impl Memory {
         let first = small(self.steps.len());
         let vars = p.vars.len();
         let mut all: Vec<Change> = Vec::new();
-        p.note_steps(w, self.frame, &slots, acts, &mut |w| {
+        let is_own = i as usize >= self.of_next;
+        w.notes.given = is_own.then(Vec::new);
+        let done = p.note_steps(w, self.frame, &slots, acts, &mut |w| {
             all.clear();
             for var in 0..vars {
                 let to = w.next[var];
@@ -1203,9 +1227,16 @@ impl Memory {
             let changed = all.iter().fold(0, |all, c| all | bit(c.var));
             self.steps.push(Step { from, to: small(self.rows.len()), changed });
             Ok(false)
-        })?;
+        });
+        let given = w.notes.given.take().unwrap_or_default();
+        done?;
         debug_assert!(w.notes.reads.iter().all(|r| piece.vars.has(r.0.var)), "reads what it was not known to");
-        let leaf = (first, small(self.steps.len()));
+        let mut leaf = (first, small(self.steps.len()));
+        if is_own && !self.kinds.as_ref().is_some_and(|kinds| kinds.fit(&p.values, &given)) {
+            leaf = ODD;
+        } else if is_own && leaf.0 == leaf.1 {
+            leaf = FAILS;
+        }
         let root = one.map_or(piece.root, |o| o.1);
         let from = self.way.len();
         self.note_way(&w.notes.reads);
@@ -1707,8 +1738,9 @@ impl Memory {
         any
     }
 
-    /// Takes what [`Memory::ask`] is to be asked.
-    pub(crate) fn set_literals(&mut self, p: &Program, literals: &[(Root, bool)]) {
+    /// Takes what [`Memory::ask`] is to be asked. With the `kinds` of the variables in all states that will be asked about,
+    /// [`Memory::take_own`] answers what it can of it.
+    pub(crate) fn set_literals(&mut self, p: &Program, literals: &[(Root, bool)], kinds: Option<Arc<Kinds>>) {
         self.frame = literals.iter().map(|l| l.0.frame).chain([self.frame]).max().unwrap_or(0);
         self.literals.clear();
         self.roots.clear();
@@ -1721,6 +1753,84 @@ impl Memory {
             piece.literal = Some(small(self.literals.len()));
             self.roots.push(piece.root);
             self.literals.push(piece);
+        }
+        self.own.clear();
+        self.actions.truncate(self.of_next);
+        self.kinds = kinds;
+        // Each such action gives every variable a value, or says that it stays the same: then it is compared too.
+        if !self.kinds.as_ref().is_some_and(|kinds| kinds.are_known()) {
+            return;
+        }
+        for (i, l) in literals.iter().enumerate() {
+            let Some((enabled, act)) = own(p, l) else { continue };
+            let enabled = literals.iter().position(|l| l.0.id == enabled && !l.1).map(small);
+            let piece = self.piece(p, Vec::new(), What::Act(vec![act]));
+            self.actions.push(piece);
+            self.own.push(Own { action: small(self.actions.len() - 1), enabled, taken: small(i) });
+        }
+    }
+
+    /// Finds the steps of the fairness conditions from the worker's state, which is `here` in the store: puts in `found` the key of
+    /// the state that each leads to, with the number of the literal that holds of the step there. Notes in `row` which
+    /// conditions can be taken, and in `known` all literals that this answers, which needn't be asked. Where asking one may be
+    /// an error, or is quicker, it isn't among them. The worker's next state is another one after this.
+    pub(crate) fn take_own(
+        &mut self,
+        p: &Program,
+        w: &mut Worker,
+        here: &mut Here,
+        (row, known): (&mut [u64], &mut [u64]),
+        found: &mut Vec<(Key, u32)>,
+    ) {
+        found.clear();
+        known.fill(0);
+        if self.own.is_empty() {
+            return;
+        }
+        if self.twigs.len() + self.rows.len() + self.steps.len() > limit::most() {
+            self.forget();
+        }
+        self.another();
+        for k in 0..self.own.len() {
+            let Own { action, enabled, taken } = self.own[k];
+            let piece = &mut self.actions[action as usize];
+            if !piece.plain && piece.asked >= limit::piece() {
+                piece.plain = piece.missed > piece.asked / 3;
+                piece.sit_out();
+                (piece.asked, piece.missed) = (0, 0);
+            }
+            if piece.plain {
+                piece.rested();
+                continue;
+            }
+            piece.asked += 1;
+            let root = piece.root;
+            let leaf = if let Some(leaf) = self.walk(&p.values, w, root) {
+                leaf
+            } else {
+                self.actions[action as usize].missed += 1;
+                self.way.clear();
+                let Ok(leaf) = self.work_out(p, w, action) else { continue };
+                leaf
+            };
+            if leaf == ODD {
+                continue;
+            }
+            let had = found.len();
+            let taking = self.take(p, w, here, leaf, &mut |_, next| {
+                found.push((next.key, taken));
+                Ok(())
+            });
+            if taking.is_err() {
+                found.truncate(had);
+                continue;
+            }
+            for l in [Some(taken), enabled].into_iter().flatten() {
+                known[l as usize / 64] |= 1 << (l % 64);
+            }
+            if let Some(l) = enabled {
+                row[l as usize / 64] |= u64::from(leaf.0 != leaf.1) << (l % 64);
+            }
         }
     }
 
@@ -1825,6 +1935,9 @@ fn after(edges: &Pairs, node: u32, near: [(Val, u32); 2], v: Val) -> Option<u32>
 /// What is at the end of a condition's way: whether it holds.
 const HOLDS: (u32, u32) = (0, 0);
 const FAILS: (u32, u32) = (1, 1);
+/// What is at the end of an action's way in place of its steps, if what it gives a variable may not be comparable with its value
+/// in some state.
+const ODD: (u32, u32) = (u32::MAX, u32::MAX);
 /// What the first nodes say, whatever is in the trees.
 const ENDS: [(u32, u32); 2] = [HOLDS, FAILS];
 
@@ -2075,6 +2188,37 @@ fn angle(p: &Program, n: NodeId) -> Option<(NodeId, Vec<(u32, NodeId)>)> {
     }
     let mut vars = Vec::new();
     same(p, p.kids(kids[0])[0], &mut vars).then_some((kids[1], vars))
+}
+
+/// For a literal that is the `<<A>>_v` of a fairness condition: the node that asks whether that can be taken, and its action, if
+/// the steps of that can be found from a state alone, once all values of each variable can be compared with each other.
+///
+/// Asking it of a step stops at the first part that doesn't hold. Finding its steps works out all that this may come to, in the
+/// same order, but for comparing what it gives a variable with the value that is there: so if that can't fail, and finding the steps
+/// didn't, asking can't fail either.
+fn own(p: &Program, &(root, step): &(Root, bool)) -> Option<(NodeId, ActId)> {
+    // With these, a state stands for others, and a step to it isn't the step that an action makes.
+    if !step || p.mapped > 0 || p.view.is_some() || !p.symmetry.is_empty() {
+        return None;
+    }
+    let &enabled = p.fair.get(&root.id)?;
+    let Op::Enabled(act) = p.nodes[enabled as usize].op else { return None };
+    angle(p, root.id)?;
+    let mut reach = Reach::new(p);
+    reach.act(act);
+    let is_plain = |&a: &ActId| {
+        !matches!(p.acts[a as usize], Act::In(..) | Act::Forall(..) | Act::Late(..) | Act::Call(..) | Act::Passed(..) | Act::Compose(..))
+    };
+    let gives_all = || (0..small(p.vars.len())).all(|v| reach.set.has(v) || reach.same.has(v));
+    if reach.unsteady || !reach.acts.iter().all(is_plain) || !gives_all() {
+        return None;
+    }
+    Some((enabled, act))
+}
+
+/// Whether [`Memory::take_own`] can answer one of the literals.
+pub(crate) fn any_own(p: &Program, literals: &[(Root, bool)]) -> bool {
+    literals.iter().any(|l| own(p, l).is_some())
 }
 
 /// The value of a part of `whole`.
@@ -2353,21 +2497,74 @@ pub(crate) mod tests {
         unanswered: usize,
         /// How many answers to that were told from one to the other.
         heard: u64,
+        /// How often the steps of a fairness condition were found from a state, those of them that led to one that is known, and how
+        /// often a condition had to be asked of steps after all.
+        own: [usize; 3],
+    }
+
+    /// What the fairness and the temporal properties ask, and whether of a step.
+    fn literals(p: &Program) -> Vec<(Root, bool)> {
+        fn add(t: &Temporal, all: &mut Vec<(Root, bool)>) {
+            match t {
+                Temporal::Holds(root, step) => all.push((*root, *step)),
+                Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => add(t, all),
+                Temporal::And(every) | Temporal::Or(every) => every.iter().for_each(|t| add(t, all)),
+            }
+        }
+        let mut all = Vec::new();
+        p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).for_each(|t| add(t, &mut all));
+        all
+    }
+
+    /// Finds the steps of each fairness condition from a state as `live` does: each has to hold of the same pairs of states as it
+    /// does when it is asked, and that may not be an error. `numbers` are of the states to look at, of all `states`.
+    fn compare_own(p: &Program, w: &mut Worker, states: &States, numbers: &[u32], at: &str, reached: &mut Reached) {
+        let all = literals(p);
+        if !any_own(p, &all) {
+            return;
+        }
+        let mut memory = Memory::new(p, w, None, states.places());
+        memory.set_literals(p, &all, Some(Arc::new(Kinds::new(&p.values, states))));
+        let has = |row: &[u64], i: usize| row[i / 64] >> (i % 64) & 1 == 1;
+        let lately = &mut Lately::new();
+        let (mut state, mut near, mut found) = (Vec::new(), Path::default(), Vec::new());
+        let (mut row, mut known) = (vec![0; all.len().div_ceil(64)], vec![0; all.len().div_ceil(64)]);
+        for &n in numbers {
+            states.get_near(n, &mut state, &mut near);
+            w.state.clone_from(&state);
+            row.fill(0);
+            memory.take_own(p, w, &mut Here { states, lately, near: &near }, (&mut row, &mut known), &mut found);
+            assert_eq!(w.state, state, "{at}: the state is another one after its steps");
+            // Those that come next are the likeliest to be one step away.
+            let to = numbers.iter().copied().filter(|&to| to.abs_diff(n) < 24 || (to ^ n) % 16 == 0);
+            let to: Vec<(u32, Vec<Val>)> = to.map(|to| (to, states.state(to))).collect();
+            for (i, &(root, step)) in all.iter().enumerate() {
+                if !has(&known, i) {
+                    reached.own[2] += usize::from(step);
+                    continue;
+                }
+                if !step {
+                    let is = p.holds(w, root).expect("it was worked out");
+                    assert_eq!(has(&row, i), is, "{at}: literal {i} of state {n}");
+                    continue;
+                }
+                reached.own[0] += 1;
+                for (to, next) in &to {
+                    w.next.clone_from(next);
+                    let is = p.holds(w, root).map_err(|e| e.msg).expect("asking it is no error");
+                    let said = found.contains(&(states.key_of(*to), small(i)));
+                    assert_eq!(said, is, "{at}: literal {i} of the step from state {n} to {to}");
+                    reached.own[1] += usize::from(is);
+                }
+            }
+        }
     }
 
     /// Asks what the fairness and the temporal properties ask of a state and of the steps from it, as `live` does and plainly.
     fn compare_literals(p: &Program, w: &mut Worker, memory: &mut Memory, state: &[Val], to: &[Vec<Val>], at: &str, reached: &mut Reached) {
-        fn literals(t: &Temporal, all: &mut Vec<(Root, bool)>) {
-            match t {
-                Temporal::Holds(root, step) => all.push((*root, *step)),
-                Temporal::Not(t) | Temporal::Always(t) | Temporal::Eventually(t) => literals(t, all),
-                Temporal::And(every) | Temporal::Or(every) => every.iter().for_each(|t| literals(t, all)),
-            }
-        }
-        let mut all = Vec::new();
-        p.fairness.iter().chain(p.temporal.iter().map(|t| &t.1)).for_each(|t| literals(t, &mut all));
+        let all = literals(p);
         if memory.literals.len() != all.len() {
-            memory.set_literals(p, &all);
+            memory.set_literals(p, &all, None);
         }
         let mut same = |w: &mut Worker, step: bool, said: Out<()>, row: &[u64]| {
             let is: Out<Vec<(usize, bool)>> =
@@ -2600,6 +2797,11 @@ pub(crate) mod tests {
             }
             n += 1;
         }
+        // Those that break an invariant aren't asked about.
+        let numbers: Vec<u32> = (0..n.min(400)).filter(|n| !broken.contains(n)).collect();
+        if !by_element {
+            compare_own(p, w, &states, &numbers, at, reached);
+        }
         reached.states += u64::from(n);
         reached.heard += asking.iter().filter_map(|m| m.talk.as_ref()).map(|talk| talk.heard).sum::<u64>();
         reached.forgotten += limit::FORGOTTEN.get();
@@ -2695,7 +2897,7 @@ pub(crate) mod tests {
         assert_eq!(missed(true), [(alone, 0), (0, alone)]);
 
         let mut m = Memory::new(&p, w, None, &vec![0; p.vars.len()]);
-        m.set_literals(&p, &[(Root { id: 0, frame: 0 }, false)]);
+        m.set_literals(&p, &[(Root { id: 0, frame: 0 }, false)], None);
         let [mine, other] = <[Talk; 2]>::try_from(Talk::among(2)).ok().expect("two");
         m.listen(mine);
         let place = Place { var: 0, next: false, part: Part::Whole };
@@ -2780,6 +2982,7 @@ pub(crate) mod tests {
         limit::NOW.set(LIMITS);
         assert!(specs > 80, "{specs}");
         assert!(reached.by_element > 0 && reached.passed_over > 0 && reached.asked[1] > 1000, "{reached:?}");
+        assert!(reached.own[0] > 1000 && reached.own[1] > 1000 && reached.own[2] > 100, "{reached:?}");
         assert!(forced.by_element > reached.by_element && forced.failed > 0 && forced.forgotten > 0, "{forced:?}");
     }
 

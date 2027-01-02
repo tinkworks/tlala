@@ -465,6 +465,8 @@ pub(crate) struct Program {
     pub(crate) alias: Option<Named>,
     /// What the spec assumes of its infinite runs (`WF_v(A)`), and the properties of those.
     pub(crate) fairness: Vec<Temporal>,
+    /// For the node that asks `<<A>>_v` of a step in each fairness condition, the one that asks `ENABLED <<A>>_v`.
+    pub(crate) fair: HashMap<NodeId, NodeId>,
     pub(crate) temporal: Vec<(String, Temporal)>,
 }
 

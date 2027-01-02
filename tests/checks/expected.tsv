@@ -359,6 +359,15 @@ Never.odd.cfg	151	error		0
 Never.property.cfg	151	error		0
 Never.spec.cfg	151	error		0
 Never.unreached.cfg	151	error		0
+Offers.add.cfg	255	error		0
+Offers.at.cfg	255	error		0
+Offers.both.cfg	255	error		0
+Offers.drop.cfg	255	error		0
+Offers.fits.cfg	0	pass	3	0
+Offers.push.cfg	255	error		0
+Offers.stays.cfg	255	error		0
+Offers.two.cfg	255	error		0
+Offers.whole.cfg	255	error		0
 OneOf.arguments.cfg	12	invariant LowAdd		3
 OneOf.constant.cfg	12	invariant LowK		3
 OneOf.constantfails.cfg	255	error		0

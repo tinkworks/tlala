@@ -1111,6 +1111,13 @@ impl Program {
                 }
             }
         };
+        if let Some(given) = &mut w.notes.given {
+            match to {
+                SAME => {}
+                CHANGED => given.extend_from_slice(&w.notes.changes[had..]),
+                v => given.push(Change { var, how: How::Becomes(v) }),
+            }
+        }
         w.next[var as usize] = to;
         let stop = self.then::<false>(w, rest, found);
         w.next[var as usize] = UNSET;

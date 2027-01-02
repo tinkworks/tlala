@@ -88,6 +88,9 @@ Checks TLA+ specifications, and checks that a Rust program's runs keep to them.
   is searched in TLC's order (`Options::is_in_order`). `tests/reports.rs` holds them to `tests/checks/reports/`, which `compare/small.py` writes too.
 - `src/recall.rs`: remembers what actions do and which conditions hold, by what they read. Its test holds it to plain
   evaluation on every state of the target specs, at limits low enough that it forgets: keep both true.
+- `src/kinds.rs`: whether the values that a variable has in all states can be compared. Where they can, `live.rs` finds the steps of a
+  fairness condition's action from a state (`Memory::take_own`), and doesn't ask it of each step: that must never leave out an error of
+  evaluation. After a change to either, `tests/checks/Offers.tla` must still hold.
 - `src/symmetry.rs`: the state that stands for all that are the same but for the names of model values.
 - `src/order.rs`: TLC's order of the variables, which says what a `VIEW` sees with a `SYMMETRY`: SANY's table of names, played through.
   After a change there or to views in `live.rs`, run `compare/random_views.py` with new seeds.
