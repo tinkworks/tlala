@@ -722,6 +722,7 @@ impl Program {
             Op::Implies => Val::bool(!self.test(w, kids[0])? || self.test(w, kids[1])?),
             Op::Iff => Val::bool(self.test(w, kids[0])? == self.test(w, kids[1])?),
             Op::Eq | Op::Same if w.notes.on && self.unchanged(w, op, kids)? => w.part,
+            Op::Eq if w.notes.on && w.notes.next && self.next_is(w, kids)? => w.part,
             Op::Same => Val::bool(self.eval(w, kids[0])? == self.eval(w, kids[1])?),
             Op::Eq => {
                 let (a, b) = (self.eval(w, kids[0])?, self.eval(w, kids[1])?);
@@ -1013,6 +1014,22 @@ impl Program {
         }
         w.part = Val::bool(if op == Op::Same { is == next } else { self.values.eq(is, next)? });
         w.notes.read(v, true, Part::Unchanged, w.part);
+        Ok(true)
+    }
+
+    /// Whether this compares a variable's next value with one that is written out: then whether they are the same is in
+    /// [`Worker::part`], and that is all that is noted of the next value.
+    fn next_is(&self, w: &mut Worker, kids: &[NodeId]) -> Out<bool> {
+        let Op::Prime(v) = self.nodes[kids[0] as usize].op else { return Ok(false) };
+        let next = w.next[v as usize];
+        if [UNSET, SAME, CHANGED].contains(&next) {
+            return Ok(false);
+        }
+        let to = self.eval(w, kids[1])?;
+        let is = self.values.eq(next, to)?;
+        let part = if self.values.as_sym(to).is_some() { Part::Whole } else { Part::Is(to) };
+        w.notes.read(v, true, part, if part == Part::Whole { next } else { Val::bool(is) });
+        w.part = Val::bool(is);
         Ok(true)
     }
 
