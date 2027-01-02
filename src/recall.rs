@@ -1232,7 +1232,7 @@ impl Memory {
         done?;
         debug_assert!(w.notes.reads.iter().all(|r| piece.vars.has(r.0.var)), "reads what it was not known to");
         let mut leaf = (first, small(self.steps.len()));
-        if is_own && !given.iter().all(|c| self.kinds.as_ref().is_some_and(|kinds| kinds.fits(&p.values, c.var, c.how))) {
+        if is_own && !self.kinds.as_ref().is_some_and(|kinds| kinds.fit(&p.values, &given)) {
             leaf = ODD;
         } else if is_own && leaf.0 == leaf.1 {
             leaf = FAILS;

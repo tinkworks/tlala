@@ -1,7 +1,7 @@
 //! What the values of a variable are made of, in all states together: whether a value can be compared with each of them, asked once
 //! and not of every pair. TLC stops where it compares `1` with `"a"`, so what leaves a comparison out has to know that it can't fail.
 
-use crate::recall::How;
+use crate::recall::{Change, How};
 use crate::states::States;
 use crate::value::{Data, Sym, Val, Values};
 use std::collections::{BTreeMap, HashSet};
@@ -152,9 +152,22 @@ impl Kinds {
         self.0.iter().all(Option::is_some)
     }
 
-    /// Whether a change can be made to any value of the variable, and what that makes of it can be compared with each of its values.
-    /// A change is noted before it is made: where the action can't be taken, it never is.
-    pub(crate) fn fits(&self, vals: &Values, var: u32, how: How) -> bool {
+    /// Whether the changes can be made to any value of their variables, and what they make of it can be compared with each of its
+    /// values. A change is noted before it is made: where the action can't be taken, it never is.
+    pub(crate) fn fit(&self, vals: &Values, given: &[Change]) -> bool {
+        // What is added to a set or taken from it is compared with what was added before too, which an empty set says nothing of.
+        let mut sets: BTreeMap<u32, Kind> = BTreeMap::new();
+        given.iter().all(|&Change { var, how }| {
+            let (How::Add(v) | How::Drop(v)) = how else { return self.fits(vals, var, how) };
+            let Some(All { kind: Kind::Set(of_states), form: Some(Form::Set) }) = &self.0[var as usize] else { return false };
+            let known = sets.remove(&var).unwrap_or_else(|| (**of_states).clone());
+            let all = Kind::of(vals, v, &mut PARTS.clone()).and_then(|kind| known.or(kind));
+            all.is_some_and(|all| sets.insert(var, all).is_none())
+        })
+    }
+
+    /// The same for one that isn't made to a set.
+    fn fits(&self, vals: &Values, var: u32, how: How) -> bool {
         let Some(All { kind, form }) = &self.0[var as usize] else { return false };
         match (how, kind, form) {
             (How::Becomes(v), kind, _) => kind.fits(vals, v),
@@ -162,7 +175,6 @@ impl Kinds {
             // Which place it is, and where the last one is, differs from value to value.
             (How::At(x, _), Kind::Seq(_), _) if vals.as_int(x).is_none() => false,
             (How::At(_, v) | How::Push(v), Kind::Seq(all), Some(Form::Seq)) => all.iter().all(|kind| kind.fits(vals, v)),
-            (How::Add(v) | How::Drop(v), Kind::Set(kind), Some(Form::Set)) => kind.fits(vals, v),
             _ => false,
         }
     }
@@ -220,30 +232,44 @@ mod tests {
         assert!(together > 5000 && apart > 5000 && fail > 5000, "{together} {apart} {fail}");
     }
 
-    /// What a change makes of any value is compared with each value: it fits only if none of these fails.
+    /// What changes make of any value, one after the other, is compared with each value: they fit only if none of these fails.
     #[test]
-    fn a_change_that_fits_can_be_compared() {
+    fn changes_that_fit_can_be_compared() {
         let (vals, draw) = (Values::new(), &mut Draw(2));
-        let (mut fits, mut not) = ([0; 5], 0);
-        for _ in 0..1_500_000 {
+        let (mut fits, mut not, mut many) = ([0; 5], 0, 0);
+        for _ in 0..2_500_000 {
             let Some(all) = (0..3).map(|_| draw.value(&vals, 2)).collect::<Option<Vec<_>>>() else { continue };
             let one = |v: Val| All::new(&vals, v);
             let Some(known) = one(all[0]).and_then(|a| a.or(one(all[1])?)?.or(one(all[2])?)) else { continue };
-            let (Some(x), Some(v)) = (draw.value(&vals, 1), draw.value(&vals, 1)) else { continue };
-            let which = draw.below(5) as usize;
-            let how = [How::Becomes(v), How::At(x, v), How::Add(v), How::Drop(v), How::Push(v)][which];
-            if !Kinds(vec![Some(known)]).fits(&vals, 0, how) {
+            // A whole value is the only thing that its variable is given, and what is done to a set isn't done to a function.
+            let first = draw.below(5);
+            let more = if first == 0 { 0 } else { draw.below(4).saturating_sub(1) };
+            let next = |draw: &mut Draw| match first {
+                2 | 3 => 2 + draw.below(2),
+                4 => [1, 4][draw.below(2) as usize],
+                _ => first,
+            };
+            let which: Vec<u32> = std::iter::once(first).chain((0..more).map(|_| next(draw))).collect();
+            let given = which.iter().map(|which| {
+                let (x, v) = (draw.value(&vals, 1)?, draw.value(&vals, 1)?);
+                let how = [How::Becomes(v), How::At(x, v), How::Add(v), How::Drop(v), How::Push(v)][*which as usize];
+                Some(Change { var: 0, how })
+            });
+            let Some(given) = given.collect::<Option<Vec<_>>>() else { continue };
+            if !Kinds(vec![Some(known)]).fit(&vals, &given) {
                 not += 1;
                 continue;
             }
+            many += u32::from(given.len() > 1);
             for &old in &all {
-                let Ok(made) = crate::recall::apply(&vals, old, how) else { panic!("{how:?} of {}", vals.show(old)) };
-                fits[which] += 1;
+                let made = given.iter().try_fold(old, |made, c| crate::recall::apply(&vals, made, c.how));
+                let Ok(made) = made else { panic!("{given:?} of {}", vals.show(old)) };
+                fits[first as usize] += 1;
                 for &other in &all {
-                    assert!(vals.eq(made, other).is_ok(), "{how:?}: {} and {}", vals.show(made), vals.show(other));
+                    assert!(vals.eq(made, other).is_ok(), "{given:?}: {} and {}", vals.show(made), vals.show(other));
                 }
             }
         }
-        assert!(fits.iter().all(|&n| n > 200) && not > 5000, "{fits:?} {not}");
+        assert!(fits.iter().all(|&n| n > 200) && not > 5000 && many > 200, "{fits:?} {not} {many}");
     }
 }
