@@ -855,10 +855,19 @@ impl Memory {
             }
             let mut pieces: Vec<Piece> = tests.into_iter().map(|(slots, what)| m.piece(p, slots, what)).collect();
             for t in pieces.iter_mut().filter(|t| of_step || t.unsteady) {
-                t.when = match t.what {
+                let when = match t.what {
                     What::Test(n) if !t.unsteady => idle(p, n).unwrap_or(u128::MAX),
                     _ => u128::MAX,
                 };
+                // It is asked only if one of them changes, so what is left to ask is `A`. Where that doesn't hold, or is an error, the
+                // whole is worked out as it is.
+                if let What::Test(n) = t.what
+                    && when != u128::MAX
+                    && let Some(a) = boxed(p, n)
+                {
+                    *t = m.piece(p, std::mem::take(&mut t.slots), What::Test(a));
+                }
+                t.when = when;
             }
             m.tests[i] = Tests { wholes: Whole::all(&pieces), pieces };
         }
@@ -2319,6 +2328,21 @@ fn idle(p: &Program, n: NodeId) -> Option<u128> {
     matches!(p.nodes[n as usize].op, Op::Or).then(|| same(p, p.kids(n)[0])).flatten()
 }
 
+/// The `A` of `[A]_v` as it is compiled: whether `v` is one value with `v'`, which can't fail, then `A`, and then `v' = v`.
+/// Without the first, which a spec may not have written so, `A` may hold where the whole is an error.
+fn boxed(p: &Program, n: NodeId) -> Option<NodeId> {
+    fn is_one(p: &Program, n: NodeId) -> bool {
+        match p.nodes[n as usize].op {
+            Op::And => p.kids(n).iter().all(|&k| is_one(p, k)),
+            op => op == Op::Same,
+        }
+    }
+    match (p.nodes[n as usize].op, p.kids(n)) {
+        (Op::Or, &[same, a, _]) if is_one(p, same) => Some(a),
+        _ => None,
+    }
+}
+
 /// Whether a step that changes the variables in `changed` changes one of `vars`. Each is compared, up to the
 /// first that differs, as `~(v' = v)` does: two values that can't be compared are an error, and working out
 /// the comparison itself says where.
@@ -2815,6 +2839,19 @@ pub(crate) mod tests {
         let name = spec.file_stem().map(|s| s.to_string_lossy().into_owned());
         let (sources, by_name) = modules::load(spec, name.as_deref(), &[]).ok().expect("a spec that loads");
         compile::compile(&sources, &by_name, &config).expect("a spec that compiles")
+    }
+
+    /// Asked of a step that changes `v`, `[A]_v` reads what `A` does, and not each variable of `v` to find one that changes.
+    #[test]
+    fn a_property_of_steps_reads_only_its_action() {
+        let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+        let p = load(&dir.join("Boxes.tla"), &dir.join("Boxes.Grows.cfg"));
+        let memory = Memory::new(&p, &mut Worker::new(&p), p.next, &vec![0; p.vars.len()]);
+        let steps = &memory.tests[Kind::Step as usize].pieces;
+        let n = small(p.vars.iter().position(|v| v == "n").expect("a variable"));
+        assert!(p.vars.len() > 1 && steps.len() == 1);
+        assert_eq!((&steps[0].vars, &steps[0].nexts), (&Vars::one(n), &Vars::one(n)));
+        assert_eq!(steps[0].when, (0..small(p.vars.len())).fold(0, |all, v| all | bit(v)));
     }
 
     fn all_hold(p: &Program, w: &mut Worker, named: &[crate::program::Named]) -> Out<bool> {
