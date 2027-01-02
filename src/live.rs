@@ -8,16 +8,17 @@
 
 use crate::check::{Lasso, STACK};
 use crate::eval::{Registers, Worker};
+use crate::kinds::Kinds;
 use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
-use crate::recall::{self, Memory, Talk};
-use crate::states::{Path, States};
+use crate::recall::{self, Here, Memory, Talk};
+use crate::states::{Lately, Path, States};
 use crate::table::Pairs;
 use crate::value::{Fault, Out, Val, fault};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The steps found from some states: how many from each, and the states they lead to.
 #[derive(Default)]
@@ -36,6 +37,8 @@ pub(crate) struct Looked {
     pub(crate) registers: Vec<Registers>,
     /// The first state whose steps weren't looked at, if the search was told to stop: no behavior goes on from there.
     pub(crate) until: Option<u32>,
+    /// The states are those of one random behavior: getting ready for many takes longer than asking so few.
+    pub(crate) is_behavior: bool,
 }
 
 impl Looked {
@@ -727,13 +730,14 @@ fn ask(
     let taken = AtomicU32::new(0);
     let all: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     let (of_state, of_step) = (|i: usize| !literals[i].1, |i: usize| literals[i].1);
-    let any_step = literals.iter().any(|l| l.1);
     let sides = Sides::new(f, formulas);
+    let kinds = (!looked.is_behavior && recall::any_own(p, literals)).then(|| Arc::new(Kinds::new(&p.values, states)));
     let real = states.by_view().map(|numbers| Real { p, states, numbers, merged });
-    let some = |w: &mut Worker, memory: &mut Memory, told: &mut Told, from: u32| {
+    let some = |w: &mut Worker, memory: &mut Memory, mut lately: Option<&mut Lately>, told: &mut Told, from: u32| {
         let (mut state, mut path, mut next, mut other) = (Vec::new(), Path::default(), Vec::new(), Path::default());
         let mut part = Part { from, ..Part::default() };
         let (mut row, mut step) = (vec![0; words], vec![0; words]);
+        let (mut known, mut own) = (vec![0; words], Vec::new());
         for n in from..(from + BATCH).min(states.len()) {
             if states.hole(n) || !looked.at(n) {
                 // No step leads there, or none from there. What is said of it only keeps the numbers in line.
@@ -746,9 +750,12 @@ fn ask(
             looked.set(w, n);
             states.get_near(n, &mut state, &mut path);
             w.state.clone_from(&state);
-            w.next.clone_from(&state);
             row.fill(0);
-            if let Err(e) = memory.ask(p, w, &of_state, &mut row) {
+            if let Some(lately) = lately.as_deref_mut() {
+                memory.take_own(p, w, &mut Here { states, lately, near: &path }, (&mut row, &mut known), &mut own);
+            }
+            w.next.clone_from(&state);
+            if let Err(e) = memory.ask(p, w, &|i| of_state(i) && !has(&known, small(i)), &mut row) {
                 told.failed(e);
             }
             let to = &graph.to[graph.at[n as usize]..graph.at[n as usize + 1]];
@@ -760,7 +767,10 @@ fn ask(
                 w.quiet = false;
                 w.state.clone_from(&state);
             }
-            memory.ahead(p, w, &of_step);
+            let any_step = (0..literals.len()).any(|i| of_step(i) && !has(&known, small(i)));
+            if any_step {
+                memory.ahead(p, w, &|i| of_step(i) && !has(&known, small(i)));
+            }
             let of = told.rows[0].number(&row);
             part.states.push(of);
             for (i, &to) in to.iter().chain([&n]).enumerate() {
@@ -774,15 +784,21 @@ fn ask(
                         told.failed(e);
                     }
                 }
-                if i < graph.at[n as usize + 1] - graph.at[n as usize] { &mut part.steps } else { &mut part.stays }
-                    .push(told.step(of, &step));
+                let is_stay = i == graph.at[n as usize + 1] - graph.at[n as usize];
+                // One of these changes a variable, so it isn't the one that stays.
+                if !own.is_empty() && !is_stay {
+                    let key = states.key_of(to);
+                    own.iter().filter(|own| own.0 == key).for_each(|own| step[own.1 as usize / 64] |= 1 << (own.1 % 64));
+                }
+                if is_stay { &mut part.stays } else { &mut part.steps }.push(told.step(of, &step));
             }
         }
         told.parts.push(part);
     };
     let work = |w: &mut Worker, talk: Talk| {
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
-        memory.set_literals(p, literals);
+        memory.set_literals(p, literals, kinds.clone());
+        let mut lately = kinds.is_some().then(|| w.lately.take().unwrap_or_else(|| Box::new(Lately::new())));
         memory.listen(talk);
         let mut told = Told::new(words, sides.mixed());
         loop {
@@ -792,7 +808,7 @@ fn ask(
             }
             // One that finds all that it asks would leave them lying for ever.
             memory.hear();
-            some(w, &mut memory, &mut told, from);
+            some(w, &mut memory, lately.as_deref_mut(), &mut told, from);
         }
         told.say(f, &sides);
         all.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(told);

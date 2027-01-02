@@ -741,6 +741,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         view: None,
         alias: None,
         fairness: Vec::new(),
+        fair: HashMap::new(),
         temporal: Vec::new(),
     };
     let mut c = Compiler {
@@ -7486,6 +7487,7 @@ impl<'t> Compiler<'t> {
                     let a = c.expr(a, scope)?;
                     Ok(c.node(Op::And, &[changed, a]))
                 })?;
+                self.p.fair.insert(taken.id, enabled.id);
                 let off = not(Temporal::Holds(enabled, false));
                 let off = if strong { eventually(always(off)) } else { always(eventually(off)) };
                 Temporal::Or(vec![always(eventually(Temporal::Holds(taken, true))), off])

@@ -17,6 +17,7 @@ mod eval;
 mod files;
 mod inputs;
 mod json;
+mod kinds;
 mod levels;
 mod lexer;
 mod live;

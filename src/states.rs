@@ -14,7 +14,7 @@
 
 use crate::disk::{self, Failure};
 use crate::lexer::small;
-use crate::table::{Index, Rows, hash};
+use crate::table::{Index, Pairs, Rows, hash};
 use crate::value::Val;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -658,7 +658,7 @@ impl States {
     }
 
     /// The key of the state `n`.
-    fn key_of(&self, n: u32) -> Key {
+    pub(crate) fn key_of(&self, n: u32) -> Key {
         let all = self.all.get(n);
         std::array::from_fn(|i| all[i])
     }
@@ -840,6 +840,24 @@ impl States {
             }
         }
         path.key = key;
+    }
+
+    /// Gives `each` the variables of every row of values that a state has, once for each row, with their values.
+    pub(crate) fn each_value(&self, mut each: impl FnMut(u32, Val)) {
+        let mut seen = Pairs::new();
+        let (mut vals, mut path, mut had) = (Vec::new(), Path::default(), Vec::new());
+        for n in (0..self.len()).filter(|&n| !self.hole(n)) {
+            self.get_near(n, &mut vals, &mut path);
+            for (at, &row) in path.rows.iter().enumerate() {
+                let key = (small(at), row);
+                if had.get(at) == Some(&row) || seen.get(key).is_some() {
+                    continue;
+                }
+                seen.put(key, 0);
+                self.order[at].iter().for_each(|&var| each(var, vals[var as usize]));
+            }
+            had.clone_from(&path.rows);
+        }
     }
 
     /// Puts what is under the number `row`, the one at `at` in part `i` so many levels above the rows of values.
