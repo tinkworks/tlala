@@ -374,7 +374,7 @@ struct Said {
     of_states: Rows,
     of_steps: Rows,
     /// The bits of the formulas that are an `/\`.
-    ands: Vec<u64>,
+    flips: Vec<u64>,
     /// The number of the row of each state.
     states: Vec<u32>,
     /// The number of its own row, for each step of the graph.
@@ -384,9 +384,9 @@ struct Said {
 }
 
 impl Said {
-    /// What all threads were told, with one number for each row. The bits `ands` are as in [`Sides`].
-    fn new(all: Vec<Told>, ands: Vec<u64>) -> Self {
-        let words = ands.len();
+    /// What all threads were told, with one number for each row. The bits `flips` are as in [`Sides`].
+    fn new(all: Vec<Told>, flips: Vec<u64>) -> Self {
+        let words = flips.len();
         let (mut of_states, mut of_steps, mut parts) = (Rows::new(words), Rows::new(words), Vec::new());
         for told in all {
             let [states, steps] = [(&mut of_states, &told.rows[0]), (&mut of_steps, &told.rows[1])]
@@ -403,12 +403,12 @@ impl Said {
             steps.extend(part.steps);
             stays.extend(part.stays);
         }
-        Self { of_states, of_steps, ands, states, steps, stays }
+        Self { of_states, of_steps, flips, states, steps, stays }
     }
 
     /// Which of 64 formulas hold for a step.
     fn word(&self, (state, step): Row, i: usize) -> u64 {
-        (self.of_states.get(state)[i] | self.of_steps.get(step)[i]) ^ self.ands[i]
+        (self.of_states.get(state)[i] | self.of_steps.get(step)[i]) ^ self.flips[i]
     }
 
     /// Whether the formula with the bit `bit` holds for a step.
@@ -437,7 +437,7 @@ fn has(row: &[u64], bit: u32) -> bool {
 /// both say is then either, and of an `/\` the opposite of that.
 struct Sides {
     all: Vec<Side>,
-    ands: Vec<u64>,
+    flips: Vec<u64>,
 }
 
 struct Side {
@@ -449,7 +449,7 @@ struct Side {
 
 impl Sides {
     fn new(f: &Formulas, formulas: &[u32]) -> Self {
-        let mut ands = vec![0; formulas.len().div_ceil(64).max(1)];
+        let mut flips = vec![0; formulas.len().div_ceil(64).max(1)];
         let side = |(i, &formula): (usize, &u32)| {
             let (and, parts) = match &f.all[formula as usize] {
                 Formula::And(all) => (true, all.clone()),
@@ -459,11 +459,11 @@ impl Sides {
             if parts.iter().any(|&part| f.asks(part, false) && f.asks(part, true)) {
                 return Side { formula, and: false, parts: None };
             }
-            ands[i / 64] |= u64::from(and) << (i % 64);
+            flips[i / 64] |= u64::from(and) << (i % 64);
             let (of_step, of_state) = parts.into_iter().partition(|&part| f.asks(part, true));
             Side { formula, and, parts: Some([of_state, of_step]) }
         };
-        Self { all: formulas.iter().enumerate().map(side).collect(), ands }
+        Self { all: formulas.iter().enumerate().map(side).collect(), flips }
     }
 
     /// Whether what a step says depends on the state too.
@@ -592,7 +592,7 @@ impl Told {
 
     /// Has the rows be of the formulas and not of the literals: many are the same by these.
     fn say(&mut self, f: &Formulas, sides: &Sides) {
-        let words = sides.ands.len();
+        let words = sides.flips.len();
         let mut row = vec![0; words];
         let [of_states, of_steps] = &self.rows;
         let mut said = [Rows::new(words), Rows::new(words)];
@@ -785,7 +785,7 @@ fn ask(
     if let Some(fault) = all.iter_mut().filter_map(|told| told.fault.take()).min_by(|a, b| a.rank().cmp(&b.rank())) {
         return Err(fault);
     }
-    Ok(Said::new(all, sides.ands))
+    Ok(Said::new(all, sides.flips))
 }
 
 /// What the formulas that must hold become after a step: the ones that must hold next, and which of the
@@ -859,7 +859,7 @@ impl<'a> Search<'a> {
     ) -> Self {
         let mut followed = Vec::new();
         wanted.along.iter().for_each(|&n| f.plain_parts(n, &mut followed));
-        let followed = mask(followed.iter().map(|&f| bits[f as usize]), said.ands.len());
+        let followed = mask(followed.iter().map(|&f| bits[f as usize]), said.flips.len());
         let kinds = [&said.of_states, &said.of_steps].map(|rows| {
             let mut kinds = Rows::new(followed.len());
             let of = |n: u32| rows.get(n).iter().zip(&followed).map(|(row, followed)| row & followed).collect::<Vec<_>>();
@@ -1148,7 +1148,7 @@ impl<'a> Search<'a> {
         let bit = |f: u32| self.bits[f as usize];
         let (mut found, mut tarjan) = (Vec::new(), Tarjan::new(self.places.len()));
         let mut todo: Vec<Loop> = vec![((0..small(self.places.len())).collect(), Vec::new())];
-        let mut seen = vec![0; self.said.ands.len()];
+        let mut seen = vec![0; self.said.flips.len()];
         while let Some((places, never)) = todo.pop() {
             // Most often there are none.
             let words = if never.is_empty() { 0 } else { seen.len() };
@@ -1713,7 +1713,7 @@ mod tests {
 
     /// Draws which literals hold of each state and step, and says it as [`ask`] does: what is read back is what the literals say.
     fn said(draw: &mut Draw, f: &Formulas, sides: &Sides, graph: &Graph) -> Said {
-        let words = sides.ands.len();
+        let words = sides.flips.len();
         let (mut of_states, mut of_steps) = (Rows::new(words), Rows::new(words));
         let (mut states, mut steps, mut stays) = (Vec::new(), Vec::new(), Vec::new());
         let (mut row, mut all) = (vec![0; words], Vec::new());
@@ -1731,7 +1731,7 @@ mod tests {
                 all.push(((states[n - 1], own), literals));
             }
         }
-        let said = Said { of_states, of_steps, ands: sides.ands.clone(), states, steps, stays };
+        let said = Said { of_states, of_steps, flips: sides.flips.clone(), states, steps, stays };
         for (row, literals) in all {
             for (bit, side) in (0..).zip(&sides.all) {
                 assert_eq!(said.holds(bit, row), f.holds(side.formula, &[literals]), "formula {} of {literals:b}", side.formula);
