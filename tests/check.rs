@@ -2918,6 +2918,41 @@ fn an_operator_constant_given_to_an_instance_is_found_where_it_is_used() {
     run("operator-left-alone", "CONSTANT H <- HDef\nCONSTANT Foo <- FooDef", t, &more, Ok("<<<<<<1>>, 7>>, 2>>"));
 }
 
+/// What TLC 1.7.4 prints for each of these. `I!Op` is the instance's own copy, which has what the `WITH` says in itself and in
+/// what it goes through that has arguments; what it reads without arguments by its name TLC has worked out (#328).
+#[test]
+fn a_copy_has_what_its_instance_says_through_what_has_arguments() {
+    use nests::{module, run, spec};
+    let nested = "R(a) == c\nX == R(0)\nS(a) == R(a)\nXS == S(0)\nO == W0\nL == LET z == R(0) IN z\nFn[i \\in {1}] == R(i)\nP == c\nK == P\nXP == <<R(0), P>>";
+    let lib = ("A", format!("CONSTANT c\nW0 == c\n{}INSTANCE N", module("N", nested)));
+    let user = ("B", "EXTENDS A\nM0 == INSTANCE A WITH c <- 27".to_owned());
+    let through = ("C", "CONSTANT d1\nINSTANCE B WITH c <- d1".to_owned());
+    for (read, value) in
+        [("X", "27"), ("XS", "27"), ("O", "27"), ("L", "27"), ("Fn[1]", "27"), ("P", "27"), ("K", "1"), ("XP", "<<27, 1>>")]
+    {
+        let show = format!("<<M0!{read}, 2>>");
+        let value = format!("<<{value}, 2>>");
+        run("copy", "CONSTANT c = 1", spec("B", "", &show), &[lib.clone(), user.clone()], Ok(&value));
+        // The same through another instance; but there the order of TLC's modules counts for a mix of both (#301).
+        if read != "XP" {
+            let more = [lib.clone(), user.clone(), through.clone()];
+            run("copy-through", "CONSTANT c = 1\nCONSTANT d1 = 5", spec("A, C", "", &show), &more, Ok(&value));
+        }
+    }
+
+    // What the module `B` works out before the first state was read there, whatever instance of a module that extends `B`
+    // it is then read through, and whether or not that puts anything else in place.
+    let lib = ("A", format!("CONSTANT c\n{}LOCAL INSTANCE N\nE == Q\nF == <<c, Q>>", module("N", "P == c\nQ == P")));
+    let user = ("B", "EXTENDS A\nCONSTANT d0\nM0 == INSTANCE A WITH c <- d0\nU0 == M0!E\nU1 == M0!F".to_owned());
+    let more = [lib, user, ("C", "EXTENDS B".to_owned())];
+    for with in ["c <- c, d0 <- d0", "c <- 7, d0 <- 8"] {
+        for (read, value) in [("U0", "<<4, 2>>"), ("Z!U0", "<<4, 2>>"), ("Z!U1", "<<<<4, 4>>, 2>>"), ("Z!M0!E", "<<1, 2>>")] {
+            let t = spec("C", &format!("Z == INSTANCE C WITH {with}"), &format!("<<{read}, 2>>"));
+            run("copy-of-file", "CONSTANT c = 1\nCONSTANT d0 = 4", t, &more, Ok(value));
+        }
+    }
+}
+
 /// What TLC 1.7.4 prints for each of these, or a refusal where tlala can't have that (#259, #262).
 #[test]
 fn nested_modules_and_instances_are_read_as_tlc_reads_them_or_refused() {
