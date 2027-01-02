@@ -24,6 +24,8 @@ use crate::value::{Data, FALSE, Out, TRUE, UNSET, Val, Values};
 use crate::vars::{Vars, bit};
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// Stands in a next state for a variable that stays as it is, or that has [`Change`]s.
 pub(crate) const SAME: Val = Val(u32::MAX - 5);
@@ -151,6 +153,8 @@ struct Piece {
     moves: Vec<(u32, NodeId)>,
     /// The number of the first literal with these variables in `moves`.
     same_moves: u32,
+    /// The number of a literal, whose answers the other threads are told too.
+    literal: Option<u32>,
     /// For an action that is `\E x \in v : A` for a variable `v`: how it is remembered for each `x`.
     by: Option<By>,
     /// Whether it is: only once too few of its answers for whole values of `v` were known.
@@ -278,6 +282,40 @@ struct Left {
     moves: u32,
     /// For that one: whether the step changes one.
     moved: bool,
+}
+
+/// An answer that one thread worked out: what was read for a literal, and whether that holds.
+struct Answer {
+    literal: u32,
+    reads: Vec<(Place, Val)>,
+    holds: bool,
+}
+
+/// How threads that ask the same literals, each of its own states, tell each other what they work out: one that is told takes a
+/// small part of the time. The values that they have are the same.
+pub(crate) struct Talk {
+    told: Receiver<Arc<Answer>>,
+    others: Vec<Sender<Arc<Answer>>>,
+    /// How many answers this one was told.
+    heard: u64,
+    /// How many places it looked up itself, and [`Memory::walked`] as that was counted last.
+    walked: u64,
+    before: u32,
+}
+
+/// The most answers that a thread is told whatever it looks up itself: the first states ask much that is new.
+const TOLD: u64 = 1 << 16;
+/// After these, how many places it looks up for each. Where more than that is new, little may be asked again elsewhere, and being
+/// told all of it, by many threads, could take longer than it saves.
+const LOOKS: u64 = 32;
+
+impl Talk {
+    /// One for each of so many threads.
+    pub(crate) fn among(threads: usize) -> Vec<Self> {
+        let (to, told): (Vec<_>, Vec<_>) = (0..threads).map(|_| channel()).unzip();
+        let others = |i: usize| to.iter().enumerate().filter(|o| o.0 != i).map(|o| o.1.clone()).collect();
+        told.into_iter().enumerate().map(|(i, told)| Self { told, others: others(i), heard: 0, walked: 0, before: 0 }).collect()
+    }
 }
 
 /// No node has this number.
@@ -562,6 +600,9 @@ pub(crate) struct Memory {
     tests: [Tests; 4],
     /// What a temporal property asks of states and steps, one by one.
     literals: Vec<Piece>,
+    /// The roots of their trees.
+    roots: Vec<u32>,
+    talk: Option<Talk>,
     /// Those of steps that are still to ask for each step of a state ([`Memory::ahead`]).
     left: Vec<Left>,
     wholes: Vec<Whole>,
@@ -678,6 +719,8 @@ impl Memory {
             actions: Vec::new(),
             tests: Default::default(),
             literals: Vec::new(),
+            roots: Vec::new(),
+            talk: None,
             left: Vec::new(),
             wholes: Vec::new(),
             answers: Vec::new(),
@@ -766,6 +809,7 @@ impl Memory {
             rests: 0,
             moves: Vec::new(),
             same_moves: 0,
+            literal: None,
             by,
             by_element: false,
         }
@@ -998,9 +1042,9 @@ impl Memory {
         }
     }
 
-    /// Puts what the worker noted in [`Memory::way`], after what is there.
-    fn note_way(&mut self, w: &Worker) {
-        for &(place, v) in &w.notes.reads {
+    /// Puts what was read in [`Memory::way`], after what is there.
+    fn note_way(&mut self, reads: &[(Place, Val)]) {
+        for &(place, v) in reads {
             let spot = *self.spot_of.entry(place).or_insert_with(|| {
                 self.spots.push(Spot { place, outer: Slot::NEW, inner: Slot::NEW, whole: UNSET, stamp: 0, val: UNSET });
                 small(self.spots.len() - 1)
@@ -1110,6 +1154,8 @@ impl Memory {
         self.groups.clear();
         self.always.clear();
         self.grouped = false;
+        self.roots.clear();
+        self.roots.extend(self.literals.iter().map(|l| l.root));
     }
 
     /// Works out the action `i` for the worker's state and remembers it: where its steps are. What it read is
@@ -1162,7 +1208,7 @@ impl Memory {
         let leaf = (first, small(self.steps.len()));
         let root = one.map_or(piece.root, |o| o.1);
         let from = self.way.len();
-        self.note_way(w);
+        self.note_way(&w.notes.reads);
         if !self.learn(from, root, leaf) {
             self.actions[i as usize].plain = true;
         }
@@ -1606,6 +1652,12 @@ impl Memory {
         if let Some(leaf) = self.walk(&p.values, w, from) {
             return Ok(leaf == HOLDS);
         }
+        if t.literal.is_some()
+            && self.hear()
+            && let Some(leaf) = self.walk(&p.values, w, from)
+        {
+            return Ok(leaf == HOLDS);
+        }
         t.missed += 1;
         let is = p.note_test(w, self.frame, &t.slots, n, true)?;
         debug_assert!(
@@ -1613,21 +1665,61 @@ impl Memory {
             "reads what it was not known to"
         );
         self.way.clear();
-        self.note_way(w);
+        self.note_way(&w.notes.reads);
         t.plain |= !self.learn(0, root, if is { HOLDS } else { FAILS });
+        if let (Some(literal), Some(talk)) = (t.literal, &self.talk)
+            && !talk.others.is_empty()
+        {
+            let answer = Arc::new(Answer { literal, reads: w.notes.reads.clone(), holds: is });
+            // One that has no more states to ask about is gone.
+            talk.others.iter().for_each(|to| _ = to.send(answer.clone()));
+        }
         Ok(is)
+    }
+
+    /// Has the answers of other threads in the trees too, from here on.
+    pub(crate) fn listen(&mut self, talk: Talk) {
+        self.talk = Some(Talk { before: self.walked, ..talk });
+    }
+
+    /// Takes what the other threads have told since the last time; whether that was anything.
+    pub(crate) fn hear(&mut self) -> bool {
+        let Some(mut talk) = self.talk.take() else { return false };
+        talk.walked += u64::from(self.walked.wrapping_sub(talk.before));
+        talk.before = self.walked;
+        let mut any = false;
+        for answer in talk.told.try_iter() {
+            any = true;
+            talk.heard += 1;
+            self.way.clear();
+            self.note_way(&answer.reads);
+            let root = self.roots[answer.literal as usize];
+            // It may have been worked out here as well.
+            let known = self.way.iter().try_fold(root, |node, &(_, v)| self.after(node, v));
+            if known.is_none_or(|node| self.twigs[node as usize] == Twig::Bud) {
+                self.learn(0, root, if answer.holds { HOLDS } else { FAILS });
+            }
+        }
+        // Without it, this one is told nothing more, nor tells.
+        if talk.heard <= TOLD + talk.walked / LOOKS {
+            self.talk = Some(talk);
+        }
+        any
     }
 
     /// Takes what [`Memory::ask`] is to be asked.
     pub(crate) fn set_literals(&mut self, p: &Program, literals: &[(Root, bool)]) {
         self.frame = literals.iter().map(|l| l.0.frame).chain([self.frame]).max().unwrap_or(0);
         self.literals.clear();
+        self.roots.clear();
         for l in literals {
             let (node, moves) = angle(p, l.0.id).filter(|_| l.1).unwrap_or((l.0.id, Vec::new()));
             let mut piece = self.piece(p, Vec::new(), What::Test(node));
             let same = |l: &Piece| l.moves.iter().map(|m| m.0).eq(moves.iter().map(|m| m.0));
             piece.same_moves = small(self.literals.iter().position(same).unwrap_or(self.literals.len()));
             piece.moves = moves;
+            piece.literal = Some(small(self.literals.len()));
+            self.roots.push(piece.root);
             self.literals.push(piece);
         }
     }
@@ -2259,6 +2351,8 @@ pub(crate) mod tests {
         /// What a temporal property asks: how much was asked, of states and of steps, and how often that failed.
         asked: [usize; 2],
         unanswered: usize,
+        /// How many answers to that were told from one to the other.
+        heard: u64,
     }
 
     /// Asks what the fairness and the temporal properties ask of a state and of the steps from it, as `live` does and plainly.
@@ -2399,7 +2493,13 @@ pub(crate) mod tests {
             memory.actions.iter_mut().for_each(|a| a.by_element = a.by.is_some());
             memory.wholes.iter_mut().for_each(|w| w.off = true);
         }
-        let asking = &mut Memory::new(p, w, None, states.places());
+        // Two that take turns and tell each other what they work out, as threads do.
+        let mut asking = Talk::among(2).into_iter().map(|talk| {
+            let mut memory = Memory::new(p, w, None, states.places());
+            memory.listen(talk);
+            memory
+        });
+        let mut asking: Vec<Memory> = asking.by_ref().collect();
         let (mut state, mut near) = (Vec::new(), Path::default());
         let mut n = 0;
         // The search stops at a state that breaks an invariant: what holds after one is never asked.
@@ -2461,7 +2561,7 @@ pub(crate) mod tests {
             );
             if !p.temporal.is_empty() {
                 let to: Vec<Vec<Val>> = wrong_keys.iter().map(|k| k.1.clone()).collect();
-                compare_literals(p, w, asking, &state, &to, at, reached);
+                compare_literals(p, w, &mut asking[n as usize % 2], &state, &to, at, reached);
             }
             for (key, to, changed) in wrong_keys {
                 let changed_to = &to;
@@ -2501,6 +2601,7 @@ pub(crate) mod tests {
             n += 1;
         }
         reached.states += u64::from(n);
+        reached.heard += asking.iter().filter_map(|m| m.talk.as_ref()).map(|talk| talk.heard).sum::<u64>();
         reached.forgotten += limit::FORGOTTEN.get();
         reached.plain += memory.actions.iter().filter(|a| a.plain).count();
         reached.apart += memory.live.iter().filter(|l| l.apart && l.pieces.len() > 1).count();
@@ -2563,6 +2664,48 @@ pub(crate) mod tests {
         assert_eq!(memory.after(root, UNSET), None);
     }
 
+    /// What one thread has worked out the others needn't, until they are told more than they look up.
+    #[test]
+    fn what_is_told_is_not_worked_out_again() {
+        let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+        let p = load(&dir.join("Mail.tla"), &dir.join("Mail.fair.cfg"));
+        let w = &mut Worker::new(&p);
+        let mut first = Vec::new();
+        p.initial(w, p.init, &mut |w| {
+            first.push(w.state.clone());
+            Ok(false)
+        })
+        .expect("initial states");
+        let mut missed = |told: bool| {
+            let mut all = [(); 2].map(|()| Memory::new(&p, w, None, &vec![0; p.vars.len()]));
+            if told {
+                all.iter_mut().zip(Talk::among(2)).for_each(|(m, talk)| m.listen(talk));
+            }
+            all.map(|mut m| {
+                compare_literals(&p, w, &mut m, &first[0], &[], "told", &mut Reached::default());
+                let heard = m.talk.as_ref().map_or(0, |talk| talk.heard);
+                let missed = m.literals.iter().map(|l| u64::from(l.missed)).sum::<u64>();
+                // Kept, so that the other can still tell it.
+                (missed, heard, m)
+            })
+            .map(|(missed, heard, _)| (missed, heard))
+        };
+        let [(alone, 0), (again, 0)] = missed(false) else { panic!("none was told anything") };
+        assert!(alone > 0 && alone == again);
+        assert_eq!(missed(true), [(alone, 0), (0, alone)]);
+
+        let mut m = Memory::new(&p, w, None, &vec![0; p.vars.len()]);
+        m.set_literals(&p, &[(Root { id: 0, frame: 0 }, false)]);
+        let [mine, other] = <[Talk; 2]>::try_from(Talk::among(2)).ok().expect("two");
+        m.listen(mine);
+        let place = Place { var: 0, next: false, part: Part::Whole };
+        for n in 0..=small(usize::try_from(TOLD).expect("few")) {
+            let answer = Arc::new(Answer { literal: 0, reads: vec![(place, Val(n))], holds: true });
+            other.others[0].send(answer).expect("it listens");
+        }
+        assert!(m.hear() && m.talk.is_none());
+    }
+
     /// Choices that only checks follow are remembered way by way: a tick, and three things that each process does. Not
     /// after a test or a `LET`, nor before a check of the current state, nor into many ways.
     #[test]
@@ -2601,7 +2744,7 @@ pub(crate) mod tests {
         }
         limit::NOW.set(LIMITS);
         let all = [reached.plain, reached.apart, reached.off, reached.again];
-        assert!(reached.forgotten > 0 && all.iter().chain(&reached.asked).all(|&n| n > 0), "{reached:?}");
+        assert!(reached.heard > 1000 && reached.forgotten > 0 && all.iter().chain(&reached.asked).all(|&n| n > 0), "{reached:?}");
     }
 
     /// The same on every small spec that TLC finds no error of evaluation in, and on those of `Taking` and
