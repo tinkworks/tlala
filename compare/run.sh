@@ -40,10 +40,16 @@ setup() {
     fi
     echo "repo $name $(git -C "$dir" rev-parse HEAD)"
   done < <(awk -F'\t' '$1 == "repo"' "$here/pins.tsv")
-  while IFS=$'\t' read -r _ name url want; do
+  while IFS=$'\t' read -r _ name url want file; do
     jar=$work/tools/$name.jar
     if [[ ! -f "$jar" ]]; then
       curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$jar.part" "$url"
+      if [[ -n "$file" ]]; then
+        mv "$jar.part" "$jar.zip"
+        python3 -I -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+          "$jar.zip" "$file" >"$jar.part" || { echo "compare: $name: no $file in $url" >&2; exit 1; }
+        rm "$jar.zip"
+      fi
       mv "$jar.part" "$jar"
     fi
     got=$(sum "$jar" | cut -d' ' -f1)

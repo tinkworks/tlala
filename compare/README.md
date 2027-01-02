@@ -34,7 +34,10 @@ compare/run.sh run --repo mek    # a part: --repo NAME, --cfg SUBSTRING, --tools
 
 Everything lands in `target/compare` except the results in `compare/results/`. The script is by hand:
 CI has no Java. Pins: [pins.tsv](pins.tsv) (commits, jar and crate SHA-256). The jar is mek's pin,
-`ci/tools.sha256` there: `936a2620…`. The crates were installed with `cargo install --locked
+`ci/tools.sha256` there: `936a2620…`. The 1.8.0 jar is the build of 2026-12-16 from tlaplus
+[7c00e6c](https://github.com/tlaplus/tlaplus/commit/7c00e6c4f31e587b17fdd8a9a619ddd150d2bd6e): `b6cd3c35…`, which
+prints `2026.12.16`. Upstream replaces the jar of its `v1.8.0` release with each change, so `setup` takes this one out of
+version 2026.12.160236 of the TLA+ extension for VS Code on open-vsx.org, which has the same bytes. The crates were installed with `cargo install --locked
 --version =X` from crates.io, no install script was run, and the `.crate` SHA-256 is checked too.
 `compare.py` is the harness, `tables.py` writes RESULTS.md, `mutants.tsv` lists the broken specs,
 `cases/` the smallest cases below. `parse.sh` is apart from these: see [What tlala parses](#what-tlala-parses).
@@ -68,7 +71,7 @@ simee's `bazel/downloader.cfg`, is a Bazel file, not a TLC config.
 
 Two things the issue did not say. **mek runs TLC in CI too** (its `policy` job), and simee runs it in no
 workflow. **"TLC 1.8.0" is not one file**: the `v1.8.0` release is a moving tag. spectra pins its jar to
-`774754af…`, simee to `23fd7a13…`, and the file downloaded today is `b6cd3c35…` (it prints `2026.12.16`);
+`774754af…`, simee to `23fd7a13…`, and the file downloaded on 2026-12-20 is `b6cd3c35…` (it prints `2026.12.16`);
 waaagh says only "1.8.0 or later". The results below use 1.7.4 everywhere (the version mek pins), and
 run waaagh's configs with the `ALIAS` line removed because 1.7.4 can't read it (it only changes how a
 counterexample prints). `Alias` in 1.7.4 is read as an invariant name and stops TLC with an
