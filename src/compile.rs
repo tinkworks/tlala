@@ -91,6 +91,9 @@ enum Early {
 struct Reader {
     file: usize,
     nested: bool,
+    /// For what the spec's own module has by an `INSTANCE`, where that is among its units. What a file has that the spec
+    /// extends isn't told apart so: [`Compiler::comes_first`] takes that as the spec reads it.
+    unit: Option<usize>,
 }
 
 /// Whether TLC has worked a definition out by the time that something reads it, for [`Compiler::refuse_what_waits`].
@@ -127,6 +130,8 @@ struct Home {
     module: Option<ModuleAt>,
     /// Whether only that module has it: the `INSTANCE` there that leads to it is `LOCAL`.
     local: bool,
+    /// Where that `INSTANCE` is among the module's units.
+    unit: Option<usize>,
     /// Whether an unnamed `INSTANCE` on the way copied it.
     copied: bool,
     /// The unnamed `INSTANCE`s on the way that gave it itself, though their module has constants or variables, by that
@@ -2373,13 +2378,18 @@ impl<'t> Compiler<'t> {
 
     /// The module that the `INSTANCE` is written in, if it is a unit of one.
     fn module_with(&self, i: InstanceId, tree: usize) -> Option<ModuleAt> {
+        self.unit_with(i, tree).map(|(at, _)| at)
+    }
+
+    /// [`Compiler::module_with`], and where the `INSTANCE` is among the units of that module.
+    fn unit_with(&self, i: InstanceId, tree: usize) -> Option<(ModuleAt, usize)> {
         let t = self.tree(tree);
         let is_it = |u: &Unit| match *u {
             Unit::Instance { instance, .. } => instance == i,
             Unit::Def(d) => matches!(t[t[d].body], Expr::Instance(named) if named == i),
             _ => false,
         };
-        t.module_ids().find(|&m| t[m].units.iter().any(is_it)).map(|m| (tree, m.number().get()))
+        t.module_ids().find_map(|m| t[m].units.iter().position(is_it).map(|unit| ((tree, m.number().get()), unit)))
     }
 
     /// Whether the `INSTANCE` is a unit that is `LOCAL`, with a name or without.
@@ -2478,17 +2488,22 @@ impl<'t> Compiler<'t> {
         all
     }
 
-    /// Whether what `g` reads takes a constant that its context has something else for than `base` does: through what it
-    /// names, in instances too, and only what is named there.
-    fn reads_moved(&mut self, g: &Global, base: usize) -> Out<bool> {
-        let (has, there) = (self.sites(g.ctx), self.sites(base));
+    /// The constants and variables that `ctx` has something else for than `base` does, by where they are declared.
+    fn moved(&mut self, ctx: usize, base: usize) -> HashSet<(usize, u32)> {
+        let (has, there) = (self.sites(ctx), self.sites(base));
         // A constant that the config replaces is the same by either name: the line, or what it says.
         let stands = |a: &Bind<'t>| self.standing(a).unwrap_or_else(|| a.clone());
         let differs = |a: &Bind<'t>, b: &Bind<'t>| {
             let (a, b) = (stands(a), stands(b));
             !stand_for_same(&a, &b) && !self.is_same_literal(&a, &b)
         };
-        let moved: HashSet<_> = has.iter().filter(|(site, a)| there.get(site).is_some_and(|b| differs(a, b))).map(|(&s, _)| s).collect();
+        has.iter().filter(|(site, a)| there.get(site).is_some_and(|b| differs(a, b))).map(|(&s, _)| s).collect()
+    }
+
+    /// Whether what `g` reads takes a constant that its context has something else for than `base` does: through what it
+    /// names, in instances too, and only what is named there.
+    fn reads_moved(&mut self, g: &Global, base: usize) -> Out<bool> {
+        let moved = self.moved(g.ctx, base);
         if moved.is_empty() {
             return Ok(false);
         }
@@ -2790,9 +2805,15 @@ impl<'t> Compiler<'t> {
                 todo.extend(inside(d.ctx, reader));
                 continue;
             }
-            let (owner, Home { module: home, local, passed, .. }) = member.unwrap_or((d.owner, Home::default()));
-            if self.reads_what_is_passed(&d, root, &passed)? {
-                return Ok(Some(self.has_the_specs(&d)));
+            let (owner, Home { module: home, local, unit, passed, .. }) = member.unwrap_or((d.owner, Home::default()));
+            let around = self.around_what_passed(&d, root, &passed)?;
+            if !around.is_empty() {
+                let here = self.def_here(&Global { owner, ..(*d).clone() }, ctx)?;
+                let Some(all) = self.reads_as_around(here, &around)? else { return Ok(Some(self.has_the_specs(&d))) };
+                for g in all {
+                    todo.extend(self.tree(g.tree).inside(g.def).map(|e| (((g.ctx, g.tree, e), None), reader)));
+                }
+                continue;
             }
             // A copy is a definition of its own, which has what the instance says.
             let read = if copy {
@@ -2813,7 +2834,7 @@ impl<'t> Compiler<'t> {
             }
             // Of a file's own module, one read by its name is the spec's too, and another is worked out with that.
             let of_file = at.1 == self.tree(at.0).main_module().number().get();
-            let there = if by_name { None } else { self.worked_out_with(&d, at, local)? };
+            let there = if by_name { None } else { self.worked_out_with(&d, at, local, unit)? };
             if of_file && there.is_none() {
                 if !by_name {
                     todo.extend(inside(read, reader));
@@ -2858,22 +2879,58 @@ impl<'t> Compiler<'t> {
         )
     }
 
-    /// Whether `d`, as in `I!Op`, reads a constant that an unnamed `INSTANCE` puts something else for, where that doesn't
-    /// reach it ([`Home::passed`]): TLC has there what is around the `INSTANCE`, or else what the spec has.
-    fn reads_what_is_passed(&mut self, d: &Global, root: usize, passed: &[(ModuleAt, usize)]) -> Out<bool> {
+    /// The contexts that TLC reads `d` in, as in `I!Op`, where it reads a constant that an unnamed `INSTANCE` puts something
+    /// else for and that doesn't reach it ([`Home::passed`]): what is around the `INSTANCE`, or else what the spec has.
+    fn around_what_passed(&mut self, d: &Global, root: usize, passed: &[(ModuleAt, usize)]) -> Out<Vec<usize>> {
+        let mut all = Vec::new();
         for &(of, around) in passed {
             let base = self.under(d.ctx, root, Some(of))?;
             let base = self.under(base, around, Some(of))?;
             if base != d.ctx && self.reads_moved(d, base)? {
-                return Ok(true);
+                all.push(base);
             }
         }
-        Ok(false)
+        Ok(all)
+    }
+
+    /// Whether `g` has what it has in each of `around`, though its own context has something else for a constant: it then
+    /// names none of those itself, only definitions that are worked out with what the spec has ([`Compiler::def_here`]).
+    /// Gives the definitions to go on from, which read nothing else than in `around`, or nothing if that isn't sure.
+    fn reads_as_around(&mut self, g: Rc<Global>, around: &[usize]) -> Out<Option<Vec<Rc<Global>>>> {
+        let (mut todo, mut seen, mut same) = (vec![g], HashSet::new(), Vec::new());
+        while let Some(g) = todo.pop() {
+            if !seen.insert(key(&g)) {
+                continue;
+            }
+            // If it can't be worked out before the first state, it is read where it is used.
+            if g.otherwise.is_some() && !matches!(self.worked_out_early(&g)?, Early::Works) {
+                return Ok(None);
+            }
+            let (mut moved, mut is_moved) = (HashSet::new(), false);
+            for &base in around {
+                moved.extend(self.moved(g.ctx, base));
+                is_moved |= self.reads_moved(&g, base)?;
+            }
+            if !is_moved {
+                same.push(g);
+                continue;
+            }
+            let mut parts: Vec<Reading> = self.tree(g.tree).inside(g.def).map(|e| ((g.ctx, g.tree, e), None)).collect();
+            while let Some(at) = parts.pop() {
+                match self.what_is_read_in(at, g.ctx, &mut parts)? {
+                    (Read::Nothing, false) => {}
+                    (Read::Declared { site, put_there: false, stopped: false }, false) if !moved.contains(&site) => {}
+                    (Read::Def(d, _, _, None), false) => todo.push(self.def_here(&d, g.ctx)?),
+                    _ => return Ok(None),
+                }
+            }
+        }
+        Ok(Some(same))
     }
 
     /// When TLC works out `I!Op`, which is `d`, before the first state, if that is sure: SANY has it of `home`,
-    /// and only that module has it if it is `local`.
-    fn worked_out_with(&mut self, d: &Global, home: ModuleAt, local: bool) -> Out<Option<Reader>> {
+    /// by the unit `unit`, and only that module has it if it is `local`.
+    fn worked_out_with(&mut self, d: &Global, home: ModuleAt, local: bool, unit: Option<usize>) -> Out<Option<Reader>> {
         // Where an unnamed instance has something else for a constant, TLC has the spec's in what that gives of a nested
         // module (#264).
         let is_copy = self.home_by_name(d).is_some_and(|at| Some(at) == d.owner);
@@ -2895,7 +2952,7 @@ impl<'t> Compiler<'t> {
         // give what is `LOCAL` there.
         let is_given =
             |file| !local && self.is_free_nested(home) && self.has_unnamed((file, self.tree(file).main_module().number().get()), home);
-        Ok(file.map(|file| Reader { file, nested: nested && !is_given(file) }))
+        Ok(file.map(|file| Reader { file, nested: nested && !is_given(file), unit: unit.filter(|_| !nested && file == 0) }))
     }
 
     /// Whether TLC goes through the definitions of the file's module: not if it is instanced, and has constants or variables.
@@ -2911,22 +2968,27 @@ impl<'t> Compiler<'t> {
         if before.iter().any(|&f| self.comes_through(f, of.0)) || reader.is_some_and(|r| self.is_given(r.file, of)) {
             return Had::Yes;
         }
-        // Of two nested modules, either may come first, and so may what an unnamed `INSTANCE` gives and what reads it.
-        let may = reader.is_some_and(|r| r.nested && self.comes_through(r.file, of.0) || self.leads_to(r.file, of));
-        if may || before.iter().any(|&f| self.leads_to(f, of)) { Had::Maybe } else { Had::No }
+        // Of two nested modules, either may come first, and so may what an unnamed `INSTANCE` gives and what reads it. But TLC
+        // takes the definitions of the spec's own module in the order that they are written in, before those of its nested ones.
+        let may = reader.is_some_and(|r| r.nested && self.comes_through(r.file, of.0) || self.leads_to(r.file, of, r.unit));
+        if may || before.iter().any(|&f| self.leads_to(f, of, None)) { Had::Maybe } else { Had::No }
     }
 
     /// Whether an unnamed `INSTANCE` in the file, or in what it goes on to, leads to the module `of`: SANY then may have what
-    /// that one defines among what the file does.
-    fn leads_to(&self, file: usize, of: ModuleAt) -> bool {
-        let mut todo: Vec<_> = self.tree(file).module_ids().map(|m| (file, m)).filter(|&(_, m)| (file, m.number().get()) != of).collect();
+    /// that one defines among what the file does. With `until`, only by what the file's own module extends and its units before
+    /// that one.
+    fn leads_to(&self, file: usize, of: ModuleAt, until: Option<usize>) -> bool {
+        let main = (file, self.tree(file).main_module());
+        let is_asked = |m: ModuleId| (file, m.number().get()) != of && (until.is_none() || m == main.1);
+        let mut todo: Vec<_> = self.tree(file).module_ids().filter(|&m| is_asked(m)).map(|m| (file, m)).collect();
         let mut seen = HashSet::new();
         while let Some((tree, module)) = todo.pop() {
             if !seen.insert((tree, module.number().get())) {
                 continue;
             }
             let t = self.tree(tree);
-            let given = t[module].units.iter().filter_map(|u| match *u {
+            let units = until.filter(|_| (tree, module) == main).unwrap_or(t[module].units.len());
+            let given = t[module].units.iter().take(units).filter_map(|u| match *u {
                 Unit::Instance { instance, .. } => Some(t[instance].module),
                 _ => None,
             });
@@ -2994,8 +3056,10 @@ impl<'t> Compiler<'t> {
     /// a named one always has definitions of its own, and an unnamed one copies those of a module with constants or
     /// variables, and gives others themselves.
     fn home(&self, part: &Part<'t>) -> Home {
-        let local = matches!(part.of.body, Body::Instance(i) if self.is_local(i, part.of.scope.tree));
-        let mut home = Home { module: self.written_instance(&part.of), local, ..Home::default() };
+        let mut home = Home::default();
+        if let Body::Instance(i) = part.of.body {
+            self.set_home(&mut home, i, part.of.scope.tree);
+        }
         let Some(owner) = part.owner else { return home };
         let mut ctx = part.of.scope.ctx;
         while !self.is_within(ctx, owner)
@@ -3003,8 +3067,7 @@ impl<'t> Compiler<'t> {
         {
             let unnamed = self.is_unnamed(*i, around.tree);
             if !unnamed || home.module.is_some_and(|at| self.declares_at(at)) {
-                home.module = self.module_with(*i, around.tree);
-                home.local = self.is_local(*i, around.tree);
+                self.set_home(&mut home, *i, around.tree);
                 home.copied |= self.copies(*i, around.tree);
             } else if self.copies(*i, around.tree)
                 && let Some((tree, module)) = self.module(self.tree(around.tree)[*i].module, around.tree)
@@ -3014,6 +3077,12 @@ impl<'t> Compiler<'t> {
             ctx = around.ctx;
         }
         home
+    }
+
+    /// Makes the home that of what the `INSTANCE` makes.
+    fn set_home(&self, home: &mut Home, i: InstanceId, tree: usize) {
+        (home.module, home.unit) = self.unit_with(i, tree).unzip();
+        home.local = self.is_local(i, tree);
     }
 
     /// Whether the module has constants or variables.

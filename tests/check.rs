@@ -3080,6 +3080,49 @@ fn what_an_unnamed_instance_gives_the_file_is_worked_out_first() {
     }
 }
 
+/// What TLC 1.7.4 has where several instances lead to a nested module that declares nothing (#283). Without a value, TLC has
+/// the one in the comment and that is refused.
+#[test]
+fn what_several_instances_lead_to_is_as_in_tlc_or_refused() {
+    let module = |name: &str, units: &str| format!("---- MODULE {name} ----\n{units}\n====\n");
+    let nested = module("N", "P == c\nQ == P\nS == Q\nR(a) == <<a, P>>\nV == <<Q, c>>");
+    let holder = module("M", "I == INSTANCE N");
+    let only = format!("CONSTANT c\n{nested}");
+    let given = format!("{only}{holder}INSTANCE M");
+    let holds = format!("EXTENDS A\n{holder}INSTANCE M");
+    let by_name = "INSTANCE B WITH c <- 25";
+    let instance = "J == INSTANCE A WITH c <- 25";
+    let inner = module("O", "INSTANCE N");
+    for (test, a, b, head, units, show, want) in [
+        // The unnamed instance gives `I!Q` itself, and what it puts for `c` doesn't reach that. `P` is read by its name.
+        ("passed-on", &only, &holds, "A", by_name.to_owned(), "I!Q", Some("7")),
+        ("passed-on-through-two", &only, &holds, "A", by_name.to_owned(), "I!S", Some("7")),
+        ("passed-on-with-arguments", &only, &holds, "A", by_name.to_owned(), "I!R(3)", Some("<<3, 7>>")),
+        // 7 and <<7, 7>>: these name `c` themselves.
+        ("passed-on-and-read", &only, &holds, "A", by_name.to_owned(), "I!P", None),
+        ("passed-on-and-read-too", &only, &holds, "A", by_name.to_owned(), "I!V", None),
+        // TLC goes through the spec's own definitions as they are written, and then through its nested modules.
+        ("given-below", &given, &holds, "A", format!("{instance}\nINSTANCE N"), "J!I!Q", Some("25")),
+        ("given-to-a-nested-one", &given, &holds, "A", format!("{inner}{instance}"), "J!I!Q", Some("25")),
+        ("given-by-a-nested-one-below", &given, &holds, "A", format!("{inner}{instance}\nINSTANCE O"), "J!I!Q", Some("25")),
+        // 7, 7 and 25: the last is of a file that the spec extends.
+        ("given-above", &given, &holds, "A", format!("INSTANCE N\n{instance}"), "J!I!Q", None),
+        ("given-by-a-nested-one-above", &given, &holds, "A", format!("{inner}INSTANCE O\n{instance}"), "J!I!Q", None),
+        ("given-below-in-a-file", &given, &format!("EXTENDS A\n{instance}\nINSTANCE N"), "A, B", String::new(), "J!I!Q", None),
+    ] {
+        let units = format!("EXTENDS TLC, {head}\nVARIABLE x\n{units}\nInit == x = 2\nNext == UNCHANGED x\nShow == PrintT(<<{show}, x>>)");
+        let more = [("A", module("A", a)), ("B", module("B", b))];
+        let more: Vec<_> = more.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let out = check_texts(test, &module("T", &units), "CONSTANT c = 7\nINIT Init\nNEXT Next\nINVARIANT Show\n", &more);
+        let said = text(&out);
+        if let Some(want) = want {
+            assert!(out.status.success() && said.lines().any(|l| l == format!("<<{want}, 2>>")), "{test}: {said}");
+        } else {
+            assert!(out.status.code() == Some(5) && said.contains(", of a nested module, is read by what has"), "{test}: {said}");
+        }
+    }
+}
+
 /// What TLC 1.7.4 prints for each of these: a definition of a nested module that declares nothing is shared through an
 /// unnamed `INSTANCE`, whose `WITH` isn't put in place in it (#264).
 #[test]
