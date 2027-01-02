@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-const CONSTANT: u8 = 0;
+pub(crate) const CONSTANT: u8 = 0;
 pub(crate) const STATE: u8 = 1;
 const STEP: u8 = 2;
 pub(crate) const TEMPORAL: u8 = 3;
@@ -247,14 +247,18 @@ pub(crate) fn check(sources: &[Source], by_name: &HashMap<String, usize>) -> Out
     checked(sources, by_name, |_| ())
 }
 
-/// The names that the spec has in the end, its own and those of other modules, and the level of each that is an operator without
-/// arguments. Of an operator of a module that is known only by name nothing is said.
-pub(crate) fn names(sources: &[Source], by_name: &HashMap<String, usize>) -> Out<Vec<(String, Option<u8>)>> {
+/// A name, and if it is an operator how many arguments it takes and its level without them. Of one that takes an operator, or is of a
+/// module that is known only by name, nothing is said.
+pub(crate) type Named = (String, Option<(usize, u8)>);
+
+/// The names that the spec has in the end, its own and those of other modules.
+pub(crate) fn names(sources: &[Source], by_name: &HashMap<String, usize>) -> Out<Vec<Named>> {
     checked(sources, by_name, |c| {
         let has = &c.modules[&(0, c.trees[0].main_module().number().get())];
         let defined = has.names.iter().map(|(name, s)| {
-            let level = if let Symbol::Op(op) = &c.symbols[*s as usize] { op.params.is_empty().then_some(op.body.level) } else { None };
-            (name.to_string(), level)
+            let op = if let Symbol::Op(op) = &c.symbols[*s as usize] { Some(op) } else { None };
+            let op = op.filter(|op| op.params.iter().all(|p| p.1 == 0));
+            (name.to_string(), op.map(|op| (op.params.len(), op.info.level)))
         });
         defined.chain(has.declared.iter().map(|d| (d.0.to_string(), None))).collect()
     })

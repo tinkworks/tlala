@@ -18,6 +18,7 @@ use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault, fault_in_config};
 use crate::vars::Vars;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
@@ -1327,7 +1328,7 @@ impl<'t> Compiler<'t> {
                 return wrong(&format!("and another line has something in place of `{other}`"));
             }
             let Some(by) = self.ctxs[root].get(other.as_str()).filter(|n| !n.of.is_around()).cloned() else {
-                return wrong("and the spec's module has nothing of that name");
+                return fault_in_config(*line, undefined_in_place(other, name));
             };
             let takes = match self.written(other) {
                 Some(Bind::Def(g)) => Some(self.tree(g.tree)[g.def].params.len()),
@@ -2917,18 +2918,23 @@ impl<'t> Compiler<'t> {
             // Of a file's own module, one read by its name is the spec's too, and another is worked out with that.
             let of_file = at.1 == self.tree(at.0).main_module().number().get();
             let there = if by_name { None } else { self.worked_out_with(&d, at, local, unit)? };
-            if of_file && there.is_none() {
-                if !by_name {
-                    todo.extend(inside(read, reader));
-                }
+            if of_file && !by_name && there.is_none() {
+                todo.extend(inside(read, reader));
                 continue;
             }
             // Whether TLC has worked it out by then, and whether this takes it for one that is still to come.
             let had = if of_file { Had::Yes } else { self.had(reader, at) };
             let held = if by_name { d.owner.filter(|_| !self.is_not_copied(&d)).unwrap_or(at) } else { owner.unwrap_or(at) };
             let waits = self.is_instanced(held) || self.comes_first(held, ctx, !self.is_through_unnamed(d.ctx));
+            let made_by = (!by_name || d.owner == Some(at)).then_some(at);
+            let base = self.under(d.ctx, root, made_by)?;
+            // What one that is worked out by then reads was read when TLC came to it, not where this names it (#321).
+            if by_name && (of_file || matches!((&had, waits), (Had::Yes, false))) {
+                let own = self.worked_out_by_name(&d, held)?;
+                todo.extend(self.first_of(reader, own).into_iter().flat_map(|reader| inside(base, reader)));
+                continue;
+            }
             let read = match (had, waits) {
-                (Had::Yes, false) if by_name => continue,
                 // This has it with the spec's constants around it too: see [`Compiler::def_here`].
                 (Had::Yes, false) if there.is_some() => self.under(d.ctx, root, owner)?,
                 // One that TLC has not come to there is worked out with what reads it.
@@ -2938,16 +2944,13 @@ impl<'t> Compiler<'t> {
                 }
                 _ => read,
             };
-            let made_by = (!by_name || d.owner == Some(at)).then_some(at);
-            let base = self.under(d.ctx, root, made_by)?;
             let read = Global { ctx: read, ..(*d).clone() };
             if read.ctx != base && self.reads_moved(&read, base)? {
                 return Ok(Some(self.has_the_specs(&d)));
             }
             // What an instance in a nested module has of another is worked out with what TLC has by then.
-            if !by_name {
-                todo.extend(inside(read.ctx, there));
-            }
+            let own = if by_name { self.worked_out_by_name(&d, held)? } else { there };
+            todo.extend(self.first_of(reader, own).into_iter().flat_map(|reader| inside(read.ctx, reader)));
         }
         Ok(None)
     }
@@ -3054,6 +3057,41 @@ impl<'t> Compiler<'t> {
             };
             Reader { file, nested: nested && !is_given, unit }
         }))
+    }
+
+    /// [`Compiler::worked_out_with`] of `d` where it is read by its name, as a definition of the module `held`: the one it is
+    /// written in, or one that has a copy of it by an unnamed `INSTANCE`.
+    fn worked_out_by_name(&mut self, d: &Global, held: ModuleAt) -> Out<Option<Reader>> {
+        let t = self.tree(d.tree);
+        let unit = if let Some(at) = self.written_in_module(d.tree, d.def).filter(|&at| (d.tree, at) != held) {
+            let t = self.tree(held.0);
+            let gives = |u: &Unit| {
+                let Unit::Instance { instance, .. } = *u else { return false };
+                let Some((tree, m)) = self.module(t[instance].module, held.0) else { return false };
+                let (by, of) = ((tree, m.number().get()), (d.tree, at));
+                by == of || self.has_unnamed(by, of)
+            };
+            let module = t.module_ids().find(|m| m.number().get() == held.1);
+            module.and_then(|m| t[m].units.iter().position(gives)).map(|unit| unit + 1)
+        } else {
+            let is_it = |u: &Unit| matches!(u, Unit::Def(def) if *def == d.def);
+            t.module_ids().find_map(|m| t[m].units.iter().position(is_it))
+        };
+        self.worked_out_with(d, held, t[d.def].local, unit)
+    }
+
+    /// Where TLC comes to a definition first, if it comes to what reads it at `reader` and to the definition itself at `own`:
+    /// it works out there what it has no value for yet. Both, if it isn't sure which is first.
+    fn first_of(&self, reader: Option<Reader>, own: Option<Reader>) -> Vec<Option<Reader>> {
+        let (Some(by), Some(at)) = (reader, own) else { return vec![own] };
+        let place = |r: Reader| (self.file_order.iter().position(|&f| f == r.file), r.nested);
+        let units = || by.unit.zip(at.unit).map_or(Ordering::Equal, |(by, at)| by.cmp(&at));
+        match place(by).cmp(&place(at)).then_with(units) {
+            Ordering::Less => vec![reader],
+            Ordering::Greater => vec![own],
+            Ordering::Equal if by == at => vec![own],
+            Ordering::Equal => vec![reader, own],
+        }
     }
 
     /// Whether TLC goes through the definitions of the file's module: not if it is instanced, and has constants or variables.
@@ -7492,6 +7530,11 @@ enum Of {
     Kept,
 }
 
+/// What is said of a line `name <- other` where the spec has no `other`.
+pub(crate) fn undefined_in_place(other: &str, name: &str) -> String {
+    format!("this has `{other}`, which the spec doesn't define, in place of `{name}`")
+}
+
 impl Of {
     fn is_around(self) -> bool {
         matches!(self, Of::Around | Of::Kept)
@@ -7567,7 +7610,7 @@ fn params<'t>(t: &'t Tree, def: &Def) -> Vec<(&'t str, u32)> {
 }
 
 /// The name of the operator that `e` uses by its symbol: a spec may define it. The `-` of `-a` is `-.`.
-fn symbol(e: &Expr) -> Option<&'static str> {
+pub(crate) fn symbol(e: &Expr) -> Option<&'static str> {
     match e {
         Expr::Prefix(Tok::Minus, _) => Some(Tok::NegDot.text()),
         Expr::Infix(op, ..) | Expr::Prefix(op, _) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
