@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use clap::error::{Error, ErrorKind};
 
 use crate::ast::{Decl, Expr, Tree};
-use crate::config::Config;
-use crate::levels::{self, STATE, TEMPORAL};
+use crate::compile::{symbol, undefined_in_place};
+use crate::config::{Config, Constant};
+use crate::levels::{self, CONSTANT, Named, STATE, TEMPORAL};
 use crate::lexer::Tok;
 use crate::modules::Source;
 use crate::value::Fault;
@@ -142,8 +143,12 @@ fn extended<'a>(sources: &'a [Source], by_name: &HashMap<String, usize>) -> Vec<
     while i < all.len() {
         let tree = &sources[all[i]].tree;
         let names = tree.module().extends.iter().map(|&m| tree.text(m)).filter(|m| !OWN.contains(m));
-        let more: HashSet<usize> = names.filter_map(|m| by_name.get(m).copied()).filter(|at| !all.contains(at)).collect();
-        all.extend(more);
+        // In the order that they are written in, for the same words on each run.
+        for at in names.filter_map(|m| by_name.get(m).copied()) {
+            if !all.contains(&at) {
+                all.push(at);
+            }
+        }
         i += 1;
     }
     all.into_iter().map(|at| &sources[at].tree).collect()
@@ -188,6 +193,16 @@ pub(crate) fn unfit(why: &Fault, config: &Config, file: &Path, sources: &[Source
         return Some(format!("give a value to {} in {}, such as {how}", listed(&names), file.display()));
     }
 
+    let replaces = config.constants.iter().find_map(|(name, c, line)| match c {
+        Constant::Is { module: None, name: other } if why.line == Some(*line) && msg == undefined_in_place(other, name) => {
+            Some((name, other))
+        }
+        _ => None,
+    });
+    if let Some((name, other)) = replaces {
+        return in_place(name, other, config, &trees, &known);
+    }
+
     // Only for a check, which can't make a run pass that fails without it, as a wrong constraint or another behavior can.
     let invariants = config.invariants.iter().map(|a| (&a.0, a.1, STATE));
     let checks: Vec<(&String, usize, u8)> = invariants.chain(config.properties.iter().map(|a| (&a.0, a.1, TEMPORAL))).collect();
@@ -209,8 +224,74 @@ pub(crate) fn unfit(why: &Fault, config: &Config, file: &Path, sources: &[Source
         }
         _ => false,
     };
-    let fits = is_boolean && def.fn_bounds.is_empty() && known.iter().any(|k| k.0 == near && k.1 == Some(level));
+    let fits = is_boolean && def.fn_bounds.is_empty() && known.iter().any(|k| k.0 == near && k.1 == Some((0, level)));
     (fits && !is_used && !is_replaced).then(|| format!("did you mean `{near}`? The check then uses `{near}`, not `{name}`."))
+}
+
+/// For a line `name <- other` of the config where the spec has no `other`: the definition that was meant, or else those that can be there.
+fn in_place(name: &str, other: &str, config: &Config, trees: &[&Tree], known: &[Named]) -> Option<String> {
+    let op_of = |name: &str| known.iter().find(|k| k.0 == name).and_then(|k| k.1);
+    let mut declared = trees.iter().flat_map(|t| t.constants().map(move |c| (t.name(c.name), c.arity as usize)));
+    let (arity, most) = declared.find(|c| c.0 == name).map(|c| (c.1, CONSTANT)).or_else(|| op_of(name))?;
+    let readers = readers(name, config, trees);
+    let fits = |other: &str| {
+        // A config can't name a symbol, and a line for what another line replaces is an error.
+        other.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && op_of(other).is_some_and(|(takes, level)| takes == arity && level <= most)
+            && !config.constants.iter().any(|c| c.0 == other)
+            && !readers.contains(other)
+    };
+    let defined: Vec<&str> = trees.iter().flat_map(|t| t.defs().map(|d| t.name(d.name))).filter(|n| fits(n)).collect();
+    // One that the config names already is there for something else.
+    let is_used = |near: &str| {
+        let one = [&config.specification, &config.init, &config.next, &config.symmetry, &config.view, &config.alias].into_iter().flatten();
+        let lists = [&config.invariants, &config.properties, &config.constraints, &config.action_constraints].into_iter().flatten();
+        one.chain(lists).any(|n| n.0 == near) || config.constants.iter().any(|c| matches!(&c.1, Constant::Is { name, .. } if name == near))
+    };
+    let near = slipped(other, known.iter().map(|k| k.0.as_str())).filter(|near| defined.contains(near) && !is_used(near));
+    if let Some(near) = near {
+        return Some(format!("did you mean `{near}`? The check then has `{near}` in place of `{name}`."));
+    }
+    (!defined.is_empty()).then(|| format!("the spec defines {}, which can be in place of `{name}`", listed(&defined)))
+}
+
+/// `name` and the definitions that may read it, by the names in them and in what they use: none can be in place of it. What is in an
+/// instance isn't looked at, and may.
+fn readers<'a>(name: &'a str, config: &'a Config, trees: &[&'a Tree]) -> HashSet<&'a str> {
+    let mut read_by: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (of, c, _) in &config.constants {
+        if let Constant::Is { name: other, .. } = c {
+            read_by.entry(other).or_default().push(of);
+        }
+    }
+    let mut todo = vec![name];
+    for &t in trees {
+        for def in t.defs() {
+            let of = t.name(def.name);
+            let mut parts: Vec<_> = t.list(def.fn_bounds).filter_map(|b| t[b].set).chain([def.body]).collect();
+            while let Some(e) = parts.pop() {
+                t.parts(e, &mut |p| parts.push(p));
+                match t[e] {
+                    Expr::Member(..) | Expr::Instance(_) => todo.push(of),
+                    Expr::Name(_) => read_by.entry(t.word(e)).or_default().push(of),
+                    Expr::Call(head, _) => parts.push(head),
+                    Expr::Let(defs, _) => parts.extend(t.let_defs(defs).flat_map(|d| t.inside(d))),
+                    ref e => {
+                        if let Some(op) = symbol(e) {
+                            read_by.entry(op).or_default().push(of);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut all = HashSet::new();
+    while let Some(of) = todo.pop() {
+        if all.insert(of) {
+            todo.extend(read_by.get(of).into_iter().flatten());
+        }
+    }
+    all
 }
 
 /// The modules of TLA+'s `CommunityModules`, but for `ShiViz`, which needs one that isn't there.

@@ -947,7 +947,7 @@ fn what_is_wrong_in_a_config_is_said_at_its_line() {
         ("symmetry", "SPECIFICATION Spec\nSYMMETRY One", "3: `One` holds 1, which isn't a function"),
         ("view", "SPECIFICATION Spec\nVIEW One", "3: the `VIEW` `One` has no variable in it"),
         ("replaces", "SPECIFICATION Spec\nCONSTANT Foo <- Id", "3: this replaces `Foo`, which the spec's module doesn't have"),
-        ("by", "SPECIFICATION Spec\nCONSTANT Nat <- Foo", "3: this has `Foo` in place of `Nat`, and the spec's module has nothing"),
+        ("by", "SPECIFICATION Spec\nCONSTANT Nat <- Foo", "3: this has `Foo`, which the spec doesn't define, in place of `Nat`\n"),
         ("after", "POSTCONDITION No", "2: this has the `POSTCONDITION` `No`, and no behavior to check it after"),
     ] {
         let (exit, said) = newcomer(&format!("place-{test}"), &spec, Some(&format!("{GIVEN}{lines}\n")), &["check", "Up.tla"]);
@@ -1088,6 +1088,73 @@ fn what_is_suggested_fits_the_key() {
         let (exit, said) = run(&config);
         assert!(exit == Some(5) && said.ends_with("which the spec doesn't define\n"), "{config}: {exit:?} {said}");
     }
+}
+
+/// #305: for a name that the config has in place of another and the spec doesn't define, the definition that is sure to be meant, or
+/// else those that can be there. With any of those in its place, the error is gone.
+#[test]
+fn what_is_suggested_in_place_of_a_name_is_right() {
+    let base = "---- MODULE Base ----\nFromBase == 4\nLOCAL Hidden == 5\n====\n";
+    let spec = UP.replace("EXTENDS Naturals", "EXTENDS Naturals, Base").replace(
+        "Id(a)",
+        "Small == 2\nAlso == Max + 1\nOver == LET y == Also IN y\nLater == x + 1\nNats == 0..3\nMore == Nat \\cup {1}\nTwice(a) == a + a\n\
+         Both(a, b) == a\nAp(f(_)) == f(1)\na ++ b == a\nI == INSTANCE Base\nOf == I!FromBase\nId(a)",
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("newcomer-in-place");
+    std::fs::create_dir_all(&dir).expect("make the test directory");
+    std::fs::write(dir.join("Base.tla"), base).expect("write the module");
+    std::fs::write(dir.join("Up.tla"), &spec).expect("write the spec");
+    let run = |constants: &str| {
+        let config = format!("SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\nCONSTANTS\n{constants}\n");
+        std::fs::write(dir.join("Up.cfg"), config).expect("write the config");
+        let out = Command::new(env!("CARGO_BIN_EXE_tlala")).args(["check", "Up.tla"]).current_dir(&dir).output().expect("run tlala");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for (name, wrong, rest, help, fit) in [
+        ("Max", "Smalll", "Step = 1 Op <- Id", "did you mean `Small`? The check then has `Small` in place of `Max`.", &["Small"][..]),
+        ("Op", "Twcie", "Max = 3 Step = 1", "did you mean `Twice`? The check then has `Twice` in place of `Op`.", &["Twice"]),
+        (
+            "Max",
+            "Limit",
+            "Step = 1 Op <- Id",
+            "the spec defines `Small`, `Nats`, `More`, `FromBase`, which can be in place of `Max`",
+            &["Small", "FromBase"],
+        ),
+        // It is there for another one already.
+        (
+            "Max",
+            "Smalll",
+            "Step <- Small Op <- Id",
+            "the spec defines `Small`, `Nats`, `More`, `FromBase`, which can be in place of `Max`",
+            &["Small", "FromBase"],
+        ),
+        // Near to one that takes another number of arguments, or reads what it would be in place of.
+        ("Op", "Smalll", "Max = 3 Step = 1", "the spec defines `Twice`, `Id`, which can be in place of `Op`", &["Twice", "Id"]),
+        (
+            "Max",
+            "Allso",
+            "Step = 1 Op <- Id",
+            "the spec defines `Small`, `Nats`, `More`, `FromBase`, which can be in place of `Max`",
+            &["Small", "FromBase"],
+        ),
+    ] {
+        let (exit, said) = run(&format!("{rest}\n{name} <- {wrong}"));
+        let says = format!("Up.cfg:5: this has `{wrong}`, which the spec doesn't define, in place of `{name}`\nhelp: {help}\n");
+        assert_eq!((exit, said), (Some(5), says), "{name} <- {wrong}");
+        for right in fit {
+            let (exit, said) = run(&format!("{rest}\n{name} <- {right}"));
+            assert!(exit == Some(0) && !said.contains("help: "), "{name} <- {right}: {exit:?} {said}");
+        }
+    }
+    // A definition has others in its place too, but for those that are made of it.
+    let (exit, said) = run("Max = 3 Step = 1 Op <- Id\nNat <- Finite");
+    assert!(exit == Some(5) && said.contains("help: the spec defines `") && said.contains("`Nats`") && !said.contains("`More`"), "{said}");
+    std::fs::remove_dir_all(&dir).expect("remove the test directory");
+
+    // Nothing that it takes.
+    let (exit, said) =
+        newcomer("in-place-none", UP, Some("SPECIFICATION Spec\nCONSTANTS Step = 1 Op <- Id\nMax <- Limit\n"), &["check", "Up.tla"]);
+    assert_eq!((exit, said), (Some(5), "Up.cfg:3: this has `Limit`, which the spec doesn't define, in place of `Max`\n".to_owned()));
 }
 
 /// A constant that is a set has an example too, and what a config can't give, or what isn't misspelled, has none.
