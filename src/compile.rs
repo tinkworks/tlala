@@ -1328,7 +1328,7 @@ impl<'t> Compiler<'t> {
                 return wrong(&format!("and another line has something in place of `{other}`"));
             }
             let Some(by) = self.ctxs[root].get(other.as_str()).filter(|n| !n.of.is_around()).cloned() else {
-                return wrong("and the spec's module has nothing of that name");
+                return fault_in_config(*line, undefined_in_place(other, name));
             };
             let takes = match self.written(other) {
                 Some(Bind::Def(g)) => Some(self.tree(g.tree)[g.def].params.len()),
@@ -7530,6 +7530,11 @@ enum Of {
     Kept,
 }
 
+/// What is said of a line `name <- other` where the spec has no `other`.
+pub(crate) fn undefined_in_place(other: &str, name: &str) -> String {
+    format!("this has `{other}`, which the spec doesn't define, in place of `{name}`")
+}
+
 impl Of {
     fn is_around(self) -> bool {
         matches!(self, Of::Around | Of::Kept)
@@ -7605,7 +7610,7 @@ fn params<'t>(t: &'t Tree, def: &Def) -> Vec<(&'t str, u32)> {
 }
 
 /// The name of the operator that `e` uses by its symbol: a spec may define it. The `-` of `-a` is `-.`.
-fn symbol(e: &Expr) -> Option<&'static str> {
+pub(crate) fn symbol(e: &Expr) -> Option<&'static str> {
     match e {
         Expr::Prefix(Tok::Minus, _) => Some(Tok::NegDot.text()),
         Expr::Infix(op, ..) | Expr::Prefix(op, _) | Expr::Postfix(op, _) | Expr::Op(op) => Some(op.text()),
