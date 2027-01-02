@@ -46,6 +46,11 @@ def is_a(ty, kind):
     return isinstance(ty, tuple) and ty[0] == kind
 
 
+def fields(ty, sign):
+    """A record of type `ty`, or with ` : ` a set of them, with `$0` for its first field."""
+    return "[" + ", ".join(f"{n}{sign}${i}" for i, (n, _) in enumerate(ty[1])) + "]"
+
+
 class Gen:
     """Makes expressions of a given type; now and then, with `wrong`, one of another."""
 
@@ -88,7 +93,7 @@ class Gen:
         if ty[0] == "fun":
             return Node(ty, f"[{self.fresh()} \\in $0 |-> $1]", self.domain(ty[1]), self.literal(ty[2]))
         if ty[0] == "rec":
-            return Node(ty, "[a |-> $0, b |-> $1]", *(self.literal(t) for _, t in ty[1]))
+            return Node(ty, fields(ty, " |-> "), *(self.literal(t) for _, t in ty[1]))
         return Node(ty, "<<$0, $1>>", *(self.literal(t) for t in ty[1]))
 
     def domain(self, key):
@@ -222,7 +227,7 @@ class Gen:
         if is_a(t, "fun"):
             ways += [lambda: Node(ty, "[$0 -> $1]", self.domain(t[1]), big(t[2]))] * 3
         if is_a(t, "rec"):
-            ways += [lambda: Node(ty, "[a : $0, b : $1]", big(t[1][0][1]), big(t[1][1][1]))] * 3
+            ways += [lambda: Node(ty, fields(t, " : "), *(big(u) for _, u in t[1]))] * 3
         if is_a(t, "tup"):
             ways += [lambda: Node(ty, "($0 \\X $1)", big(t[1][0]), big(t[1][1]))] * 3
         return r.choice(ways)()
@@ -253,7 +258,7 @@ class Gen:
         if is_a(t, "fun"):
             ways += [lambda: Node(ty, "[$0 -> $1]", self.domain(t[1]), small(t[2]))] * 2
         if is_a(t, "rec"):
-            ways += [lambda: Node(ty, "[a : $0, b : $1]", small(t[1][0][1]), small(t[1][1][1]))] * 2
+            ways += [lambda: Node(ty, fields(t, " : "), *(small(u) for _, u in t[1]))] * 2
         if is_a(t, "tup"):
             ways += [lambda: Node(ty, "($0 \\X $1)", small(t[1][0]), small(t[1][1]))] * 2
         return ways
@@ -313,9 +318,9 @@ CONSTANTS = "CONSTANTS m1, m2\n"
 MODELS = "CONSTANTS\n    m1 = m1\n    m2 = m2\n"
 
 
-def module(exprs):
+def module(exprs, head=HEAD):
     lines = "".join(f'ASSUME PrintT(<<"@", {i}, ToString({e}), "@">>)\n' for i, e in enumerate(exprs))
-    return f"---- MODULE T ----\n{HEAD}{CONSTANTS}{lines}====\n"
+    return f"---- MODULE T ----\n{head}{CONSTANTS}{lines}====\n"
 
 
 class Tlc:
@@ -396,6 +401,9 @@ class Run:
             while n in got:
                 out.append((got[n], ""))
                 n += 1
+            if code == 1 and len(todo) > 1:
+                # Nothing of the module is worked out then, whichever of them is at fault.
+                return [*out, *(self.tlala_values([e])[0] for e in todo[n:])]
             if n < len(todo):
                 why = " | ".join(ln for ln in text.splitlines() if ln.startswith(("Error", "T.tla", "thread")))[:300]
                 out.append(({"slow": "slow", 1: "syntax", 5: "error"}.get(code, f"exit {code}"), why))
@@ -464,9 +472,9 @@ def shrink(node, still, rounds=60, width=24):
 # --- values
 
 
-def disagree(run, nodes):
+def disagree(run, nodes, theirs=None):
     texts = [str(n) for n in nodes]
-    out = [[m, t, w, u] for (m, w), (t, u) in zip(run.tlala_values(texts), run.tlc_values(texts))]
+    out = [[m, t, w, u] for (m, w), (t, u) in zip(run.tlala_values(texts), theirs or run.tlc_values(texts))]
     # The same value may be written in two ways (`0..1`, `{0, 1}`), so tlala is asked whether TLC's is its own.
     ask = [i for i, (m, t, _, _) in enumerate(out) if kind(m, t) == "other"]
     if ask:
@@ -528,7 +536,7 @@ SETS += ["{} \\X {}", "{1} \\X {2}", "{1} \\X {}", "Nat \\X Nat", "{1} \\X {2} \
 SETS += ["{n \\in Nat : n > 1}", "UNION {{1}, {2}}", "UNION {Nat}", "0..1", "2..1"]
 
 
-def pairs(run, args):
+def every_pair():
     """Every two kinds of value against each other, and each against every kind of set."""
     texts = [f"({a}) = ({b})" for a in KINDS for b in KINDS]
     texts += [f"Cardinality({{{a}, {b}}})" for a in KINDS for b in KINDS]
@@ -541,7 +549,11 @@ def pairs(run, args):
     texts += [f"{f}({a})" for a in KINDS + SETS for f in ("DOMAIN ", "Len", "Head", "Tail", "Cardinality", "IsFiniteSet", "UNION ")]
     texts += [f"({a}) {o} ({b})" for a in KINDS for b in KINDS for o in ("\\cup", "\\cap", "\\", "\\o", "@@", "+", "/\\")]
     texts += [f"{{x \\in {{{a}}} : TRUE}} = {{y : y \\in {{{b}}}}}" for a in KINDS for b in KINDS]
-    nodes = [Node(B, t) for t in texts]
+    return [Node(B, t) for t in texts]
+
+
+def pairs(run, args):
+    nodes = every_pair()
     with ThreadPoolExecutor(args.jobs) as pool:
         parts = [nodes[i : i + 100] for i in range(0, len(nodes), 100)]
         found = [(kind(m, t), n, m, t, w, u) for part, out in zip(parts, pool.map(lambda p: disagree(run, p), parts)) for n, (m, t, w, u) in zip(part, out)]
@@ -729,7 +741,7 @@ class Machine(Gen):
 
 
 VERDICTS = {0: "fine", 10: "assumption", 11: "deadlock", 12: "invariant", 13: "property", 1: "syntax", 150: "syntax"}
-VERDICTS |= {5: "error", 75: "error", 151: "error", 255: "error"}
+VERDICTS |= {5: "error", 75: "error", 76: "error", 77: "error", 151: "error", 255: "error"}
 
 
 def answer(text, code):

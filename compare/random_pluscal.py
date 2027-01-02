@@ -258,6 +258,7 @@ class Algorithm:
 
 
 def compare(args):
+    """What `pcal.trans` and tlala make of the algorithm of a seed. Instead of a jar it takes what runs `pcal.trans` on a file."""
     jar, tlala, seed = args
     text = f"---- MODULE T ----\nEXTENDS Naturals, Sequences, TLC\n{Algorithm(random.Random(seed)).text}\n====\n"
     env = {k: v for k, v in os.environ.items() if k not in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS")}
@@ -271,8 +272,11 @@ def compare(args):
         spec.write_text(text)
         code, ours = run(tlala, "translate", "T.tla")
         spec.write_text(text)
-        java = ["java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xss8m", "-cp", jar]
-        _, theirs = run(*java, "pcal.trans", "-nocfg", "T.tla")
+        if callable(jar):
+            theirs = jar(spec)
+        else:
+            java = ["java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xss8m", "-cp", jar]
+            _, theirs = run(*java, "pcal.trans", "-nocfg", "T.tla")
         translated = "Translation completed." in theirs
         # A macro that assigns to `x + 1`: `pcal.trans` writes `[x EXCEPT !+ 1 = 0]`, which isn't TLA+.
         translated = translated and "so its argument must be a variable" not in ours

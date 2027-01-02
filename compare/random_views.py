@@ -118,13 +118,17 @@ def symmetry(out, n, rng):
             "pairs": f"Cardinality({g}) < 3",
             "int": f"{g} < 2",
         }[kinds[g]]
+        # Python before 3.12 takes no backslash in the braces of an f-string.
+        first = " /\\ ".join(v + " " + init(kinds[v]) for v in pool)
+        step = " \\/ ".join(f"A{a}(p, q)" for a in range(len(acts)))
+        actions = "\n".join(acts)
         (out / f"T{i}.tla").write_text(f"""---- MODULE T{i} ----
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 CONSTANTS P, None
 {pad}VARIABLES {", ".join(pool)}
-Init == {" /\\ ".join(v + " " + init(kinds[v]) for v in pool)}
-{chr(10).join(acts)}
-Next == \\E p, q \\in P : {" \\/ ".join(f"A{a}(p, q)" for a in range(len(acts)))}
+Init == {first}
+{actions}
+Next == \\E p, q \\in P : {step}
 View == <<{", ".join(vv)}>>
 Perms == Permutations(P)
 Inv == {inv}
@@ -177,6 +181,7 @@ def hidden(out, n, rng, along):
         view = r.choice(["x", "y", "<<x, y>>", "<<x, z>>", "<<y, z>>", "x + y", "x = y", "0", "<<x = 1, y>>"])
         ini = r.choice(["x = 0 /\\ y = 0 /\\ z = FALSE", "x \\in 0..1 /\\ y = 0 /\\ z \\in BOOLEAN", "x = 0 /\\ y \\in 0..2 /\\ z = TRUE"])
         ps = [prop() for _ in range(r.choice([1, 1, 2]))]
+        fair = " /\\ " + fair if fair else ""
         (out / f"T{i}.tla").write_text(
             f"""---- MODULE T{i} ----
 EXTENDS Naturals
@@ -186,7 +191,7 @@ Init == {ini}
 {chr(10).join(acts)}
 Next == A0 \\/ A1
 View == {view}
-Spec == Init /\\ [][Next]_vars{" /\\ " + fair if fair else ""}
+Spec == Init /\\ [][Next]_vars{fair}
 """
             + "".join(f"P{j} == {p}\n" for j, p in enumerate(ps))
             + "====\n"
