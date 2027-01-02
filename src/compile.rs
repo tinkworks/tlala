@@ -826,12 +826,19 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         assumes: Vec::new(),
         put_in: Vec::new(),
     };
-    let done = c.all().map_err(|mut e| {
+    let placed = |at: (u32, u32), mut e: Box<Fault>| {
         if e.line.is_none() {
-            e.at.get_or_insert(c.at);
+            e.at.get_or_insert(at);
         }
         e
-    });
+    };
+    let mut done = c.all().map_err(|e| placed(c.at, e));
+    // An error may come of a value that TLC doesn't have there: that is refused first.
+    if done.is_err()
+        && let Err(e) = c.settled_have_values()
+    {
+        done = Err(placed(c.at, e));
+    }
     (done, c.p)
 }
 
@@ -1463,15 +1470,18 @@ impl<'t> Compiler<'t> {
         }
     }
 
-    /// The unit of the spec's module that has the `INSTANCE` which `ctx` is of, or the outermost one around it.
+    /// The unit of the spec's module that has the `INSTANCE` which `ctx` is of, or the outermost one around it. None where one
+    /// of them is written in another file: TLC may work out what uses it with that file, before it comes to the spec's module.
     fn unit_around(&self, mut ctx: usize) -> Option<usize> {
         let mut outermost = None;
         while let Some((i, scope)) = self.origins.get(&self.made_of(self.instance_of(ctx))) {
-            outermost = Some((*i, scope.tree));
+            if scope.tree != 0 {
+                return None;
+            }
+            outermost = Some(*i);
             ctx = scope.ctx;
         }
-        let (i, tree) = outermost?;
-        let (of, unit) = self.unit_with(i, tree)?;
+        let (of, unit) = self.unit_with(outermost?, 0)?;
         (of == (0, self.tree(0).main_module().number().get())).then_some(unit)
     }
 
@@ -1491,9 +1501,38 @@ impl<'t> Compiler<'t> {
         (g.tree != 0 || own < unit) && self.early_level(g).is_ok_and(|level| level == 0)
     }
 
-    /// Fails where a definition of [`Compiler::settled`] has no value: TLC then has it as it is where it is used. It is
-    /// asked only when all is compiled, as evaluating it takes whole functions.
+    /// Whether a line `A <- B` of the config has a `B` that reads a part of an instance. TLC works `B` out where it comes to
+    /// `A`, which may be before what the instance was taken to come after.
+    fn a_line_reads_an_instance(&mut self) -> bool {
+        let config = self.config;
+        config.constants.iter().any(|(_, c, _)| {
+            let Constant::Is { name, .. } = c else { return false };
+            match self.stands_for(name).cloned() {
+                Some(Bind::Def(g)) => {
+                    let mut walk = Reads::default();
+                    for e in self.tree(g.tree).inside(g.def) {
+                        self.reads(e, g.tree, g.ctx, &mut walk);
+                    }
+                    // What an unnamed one gives is a definition like any other, but of the instance's context.
+                    let of_instance = |&(ctx, ..): &(usize, usize, u32)| self.origins.contains_key(&self.made_of(self.instance_of(ctx)));
+                    walk.all.contains_key("!") || walk.seen.iter().any(of_instance)
+                }
+                Some(Bind::Instance(_)) => true,
+                _ => false,
+            }
+        })
+    }
+
+    /// Fails where a definition of [`Compiler::settled`] has no value: TLC then has it as it is where it is used. So it does
+    /// where TLC may come to the instance first, through the config. It is asked only when all is compiled, as evaluating it
+    /// takes whole functions.
     fn settled_have_values(&mut self) -> Out<()> {
+        if let Some(&(_, other, at)) = self.settled.first()
+            && self.a_line_reads_an_instance()
+        {
+            self.at = at;
+            return reads_another(other);
+        }
         let mut had = HashSet::new();
         for (g, other, at) in std::mem::take(&mut self.settled) {
             if !had.insert(key(&g)) {

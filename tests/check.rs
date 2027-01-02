@@ -2244,10 +2244,14 @@ fn a_replaced_definition_that_reads_a_constant_by_another_name_is_refused_where_
 fn a_replaced_definition_that_reads_a_constant_through_what_is_worked_out_has_the_specs_value() {
     let constants = "---- MODULE Ch ----\nCONSTANT H(_), N\nFoo == 1\n====\n";
     let lib = "---- MODULE Lib ----\nEXTENDS Ch\nOne == <<Foo>>\n====\n";
-    let ext = "---- MODULE Ext ----\nEXTENDS Ch\nE == <<H(3), N>>\n====\n";
+    let inside = "GM(a) == <<a, a>>\nL == INSTANCE Lib WITH H <- GM, N <- 9\nZ == L!One\nY == <<Z>>\n====\n";
+    let mid = format!("---- MODULE Mid ----\n{inside}");
+    let ext = format!("---- MODULE Ext ----\nEXTENDS Ch\nE == <<H(3), N>>\nBar == 0\n---- MODULE Inner ----\n{inside}====\n");
     let head = "VARIABLE x\nHDef(a) == <<a>>\nG(a) == <<a, a>>\nNDef == 5\n";
     let i = "I == INSTANCE Lib WITH H <- G, N <- 9\n";
+    let unnamed = &i["I == ".len()..];
     let k = "K == <<H(3), N>>\n";
+    let files = [("Ch", constants), ("Lib", lib), ("Ext", &ext), ("Mid", &mid)];
     let (refused, holds) = ((5, "in an instance that has something else for what it reads"), (0, "No error has been found"));
     let (specs, instances) = ("<<<<3>>, 5>>", "<<<<3, 3>>, 9>>");
     for (test, units, foo, (code, said)) in [
@@ -2268,14 +2272,26 @@ fn a_replaced_definition_that_reads_a_constant_through_what_is_worked_out_has_th
         ("arguments", format!("K(a) == <<H(a), N>>\nFooDef == K(3)\n{i}"), instances, refused),
         ("let", format!("FooDef == LET K == <<H(3), N>> IN K\n{i}"), instances, refused),
         ("itself", format!("K == N\nFooDef == <<K, H(3)>>\n{i}"), "<<5, <<3, 3>>>>", refused),
+        // It works `Z` out with the file that it is in, which it comes to before the spec's module.
+        ("file", format!("{k}FooDef == K\nINSTANCE Mid\nRead == Z\n"), instances, refused),
+        ("file-named", format!("{k}FooDef == K\nM == INSTANCE Mid\nRead == M!Y[1]\n"), instances, refused),
+        ("nested-in-file", format!("{k}FooDef == K\nINSTANCE Inner\nRead == Z\n"), instances, refused),
+        // It comes to a module that is nested in the spec's after `K`.
+        ("nested", format!("{k}FooDef == K\n---- MODULE In ----\n{inside}INSTANCE In\nRead == Z\n"), specs, holds),
+        // For a line of the config it works the instance out where it comes to `Bar`, or to a constant.
+        ("line", format!("{k}FooDef == K\n{i}Read == I!One\n\\* Bar <- Read\n"), instances, refused),
+        ("line-unnamed", format!("{k}FooDef == K\n{unnamed}Read == One\n\\* Bar <- Read\n"), instances, refused),
+        ("line-constant", format!("CONSTANT C\n{k}FooDef == K\n{i}Read == I!One\n\\* C <- Read\n"), instances, refused),
+        ("line-of-none", format!("{k}FooDef == K\n{i}BarDef == 7\n\\* Bar <- BarDef\n"), specs, holds),
     ] {
+        let one = if units.contains("Read ==") { "Read" } else { "I!One" };
+        let line = units.split_once("\\* ").map_or(String::new(), |(_, line)| format!("CONSTANT {line}"));
         let spec = format!(
-            "---- MODULE T ----\nEXTENDS Ext, Naturals\n{head}{units}Inv == I!One = <<{foo}>>\nInit == x = 2\nNext == UNCHANGED x\n====\n"
+            "---- MODULE T ----\nEXTENDS Ext, Naturals\n{head}{units}Inv == {one} = <<{foo}>>\nInit == x = 2\nNext == UNCHANGED x\n====\n"
         );
         for (kind, n) in [("plain", "N = 5"), ("defined", "N <- NDef")] {
-            let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT H <- HDef\nCONSTANT {n}\nCONSTANT Foo <- FooDef\n");
-            let out =
-                check_texts(&format!("settled-constant-{test}-{kind}"), &spec, &config, &[("Ch", constants), ("Lib", lib), ("Ext", ext)]);
+            let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT H <- HDef\nCONSTANT {n}\nCONSTANT Foo <- FooDef\n{line}");
+            let out = check_texts(&format!("settled-constant-{test}-{kind}"), &spec, &config, &files);
             let all = text(&out);
             assert_eq!(out.status.code(), Some(code), "{test}, {kind}: {all}");
             assert!(all.contains(said), "{test}, {kind}: {all}");
