@@ -238,7 +238,10 @@ Refused by name, as TLC's answer there isn't what the spec says:
   those definitions as `M` has them, with nothing of the `WITH`, as in TLC.
   The same goes for a `Z` without arguments in a nested module that reads such a `P` through an instance, as `J!P`, where TLC
   may have worked `P` out before it comes to `Z`.
-- A definition that the config puts in place of another, used in an instance that has something else for what it reads.
+- A definition that the config puts in place of another, used in an instance that has something else for what it reads. But what it
+  reads only through a constant definition without arguments, of the spec before the instance or of a module that it extends, is the
+  spec's value there, as TLC has worked that out by then. That is for an `INSTANCE` in the spec's own file, and a config in which no
+  `A <- B` has a `B` that reads an instance: TLC may work the instance out first otherwise.
 - `LET L == INSTANCE M IN L!Op` where `Op` is of a standard module or the config replaces it with an `[M]` line: TLC has
   what the module's text says.
 - `A <- B` or `A <- [M]B` with a line `[N]` for `B`: `A` is `B` as it is written, as in TLC. But where `B` is a constant without

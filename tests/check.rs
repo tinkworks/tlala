@@ -2238,6 +2238,67 @@ fn a_replaced_definition_that_reads_a_constant_by_another_name_is_refused_where_
     }
 }
 
+/// #313: where the replacement reads the constant only through a constant definition that TLC has worked out before it comes
+/// to the instance, that has the spec's value there. What each `Inv` says holds in TLC 1.7.4.
+#[test]
+fn a_replaced_definition_that_reads_a_constant_through_what_is_worked_out_has_the_specs_value() {
+    let constants = "---- MODULE Ch ----\nCONSTANT H(_), N\nFoo == 1\n====\n";
+    let lib = "---- MODULE Lib ----\nEXTENDS Ch\nOne == <<Foo>>\n====\n";
+    let inside = "GM(a) == <<a, a>>\nL == INSTANCE Lib WITH H <- GM, N <- 9\nZ == L!One\nY == <<Z>>\n====\n";
+    let mid = format!("---- MODULE Mid ----\n{inside}");
+    let ext = format!("---- MODULE Ext ----\nEXTENDS Ch\nE == <<H(3), N>>\nBar == 0\n---- MODULE Inner ----\n{inside}====\n");
+    let head = "VARIABLE x\nHDef(a) == <<a>>\nG(a) == <<a, a>>\nNDef == 5\n";
+    let i = "I == INSTANCE Lib WITH H <- G, N <- 9\n";
+    let unnamed = &i["I == ".len()..];
+    let k = "K == <<H(3), N>>\n";
+    let files = [("Ch", constants), ("Lib", lib), ("Ext", &ext), ("Mid", &mid)];
+    let (refused, holds) = ((5, "in an instance that has something else for what it reads"), (0, "No error has been found"));
+    let (specs, instances) = ("<<<<3>>, 5>>", "<<<<3, 3>>, 9>>");
+    for (test, units, foo, (code, said)) in [
+        ("before", format!("{k}FooDef == K\n{i}"), specs, holds),
+        ("between", format!("{k}{i}FooDef == K\n"), specs, holds),
+        ("through-another", format!("K0 == <<H(3), N>>\nK == K0\nFooDef == K\n{i}"), specs, holds),
+        ("through-arguments", format!("{k}A(a) == <<a, K>>\nFooDef == A(2)\n{i}"), "<<2, <<<<3>>, 5>>>>", holds),
+        ("extended", format!("FooDef == E\n{i}"), specs, holds),
+        ("function", format!("K[j \\in {{1}}] == <<H(3), N>>\nFooDef == K[1]\n{i}"), specs, holds),
+        // What has no value, and reads nothing that the instance changes, is no matter where it isn't asked for.
+        ("unread", format!("K == 12 \\div 0\nFooDef == IF x = 2 THEN 1 ELSE K\n{i}"), "1", holds),
+        // TLC comes to `I!One` before `K`, and has the instance's there.
+        ("after", format!("{i}{k}FooDef == K\n"), instances, refused),
+        // It fails at these with the spec's constant, and then works them out where they are used.
+        ("fails", format!("K == 12 \\div (N - 5)\nFooDef == K\n{i}"), "3", refused),
+        ("fails-in-part", format!("K == [j \\in 1..N |-> 12 \\div (N - 5)]\nFooDef == DOMAIN K\n{i}"), "1..9", refused),
+        // These aren't worked out before.
+        ("arguments", format!("K(a) == <<H(a), N>>\nFooDef == K(3)\n{i}"), instances, refused),
+        ("let", format!("FooDef == LET K == <<H(3), N>> IN K\n{i}"), instances, refused),
+        ("itself", format!("K == N\nFooDef == <<K, H(3)>>\n{i}"), "<<5, <<3, 3>>>>", refused),
+        // It works `Z` out with the file that it is in, which it comes to before the spec's module.
+        ("file", format!("{k}FooDef == K\nINSTANCE Mid\nRead == Z\n"), instances, refused),
+        ("file-named", format!("{k}FooDef == K\nM == INSTANCE Mid\nRead == M!Y[1]\n"), instances, refused),
+        ("nested-in-file", format!("{k}FooDef == K\nINSTANCE Inner\nRead == Z\n"), instances, refused),
+        // It comes to a module that is nested in the spec's after `K`.
+        ("nested", format!("{k}FooDef == K\n---- MODULE In ----\n{inside}INSTANCE In\nRead == Z\n"), specs, holds),
+        // For a line of the config it works the instance out where it comes to `Bar`, or to a constant.
+        ("line", format!("{k}FooDef == K\n{i}Read == I!One\n\\* Bar <- Read\n"), instances, refused),
+        ("line-unnamed", format!("{k}FooDef == K\n{unnamed}Read == One\n\\* Bar <- Read\n"), instances, refused),
+        ("line-constant", format!("CONSTANT C\n{k}FooDef == K\n{i}Read == I!One\n\\* C <- Read\n"), instances, refused),
+        ("line-of-none", format!("{k}FooDef == K\n{i}BarDef == 7\n\\* Bar <- BarDef\n"), specs, holds),
+    ] {
+        let one = if units.contains("Read ==") { "Read" } else { "I!One" };
+        let line = units.split_once("\\* ").map_or(String::new(), |(_, line)| format!("CONSTANT {line}"));
+        let spec = format!(
+            "---- MODULE T ----\nEXTENDS Ext, Naturals\n{head}{units}Inv == {one} = <<{foo}>>\nInit == x = 2\nNext == UNCHANGED x\n====\n"
+        );
+        for (kind, n) in [("plain", "N = 5"), ("defined", "N <- NDef")] {
+            let config = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT H <- HDef\nCONSTANT {n}\nCONSTANT Foo <- FooDef\n{line}");
+            let out = check_texts(&format!("settled-constant-{test}-{kind}"), &spec, &config, &files);
+            let all = text(&out);
+            assert_eq!(out.status.code(), Some(code), "{test}, {kind}: {all}");
+            assert!(all.contains(said), "{test}, {kind}: {all}");
+        }
+    }
+}
+
 #[test]
 fn a_file_that_is_not_utf_8_is_an_error() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-utf-8.json");
