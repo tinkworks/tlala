@@ -1132,7 +1132,7 @@ fn what_is_suggested_in_place_of_a_name_is_right() {
         ("Op", "Smalll", "Max = 3 Step = 1", "the spec defines `Twice`, `Id`, which can be in place of `Op`", &["Twice", "Id"]),
         (
             "Max",
-            "Allso",
+            "ALSO",
             "Step = 1 Op <- Id",
             "the spec defines `Small`, `Nats`, `More`, `FromBase`, which can be in place of `Max`",
             &["Small", "FromBase"],
