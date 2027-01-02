@@ -1006,6 +1006,17 @@ struct Cursor {
     way: u32,
     /// Whether one was to the same state.
     stayed: bool,
+    /// If one way is all there is from the place, whatever the step: what [`Search::only`] found.
+    only: Option<Only>,
+}
+
+/// The one way from a place by any step: the steps of its state, the set that it leads to, and what it puts off.
+#[derive(Clone, Copy)]
+struct Only {
+    state: u32,
+    end: usize,
+    set: u32,
+    put_off: u64,
 }
 
 /// A step between two places of the search.
@@ -1031,6 +1042,8 @@ struct Search<'a> {
     eventual: Vec<u32>,
     /// The kind of each row of a state, and of a step: rows of one kind say the same of the formulas that are followed.
     kinds: [Vec<u32>; 2],
+    /// Whether no formula that is followed asks anything of a step: then all steps from a place lead to the same sets.
+    same: bool,
     /// The ways from a set, by the kind of the state and then by that of the step: a range of `ways`.
     after: Vec<Vec<Ways>>,
     ways: After,
@@ -1066,7 +1079,7 @@ impl<'a> Search<'a> {
         let mut followed = Vec::new();
         wanted.along.iter().for_each(|&n| f.plain_parts(n, &mut followed));
         let followed = mask(followed.iter().map(|&f| bits[f as usize]), said.flips.len());
-        let kinds = [&said.of_states, &said.of_steps].map(|rows| {
+        let kinds: [Vec<u32>; 2] = [&said.of_states, &said.of_steps].map(|rows| {
             let mut kinds = Rows::new(followed.len());
             let of = |n: u32| rows.get(n).iter().zip(&followed).map(|(row, followed)| row & followed).collect::<Vec<_>>();
             (0..rows.len).map(|n| kinds.number(&of(n))).collect()
@@ -1083,6 +1096,7 @@ impl<'a> Search<'a> {
             set_numbers: HashMap::new(),
             eventual: Vec::new(),
             after: Vec::new(),
+            same: kinds[1].iter().all(|&kind| kind == 0),
             kinds,
             ways: Vec::new(),
             bits,
@@ -1249,7 +1263,59 @@ impl<'a> Search<'a> {
 
     /// The next step from a place for which no formula with a bit in `never` holds, once all places are known. In the order of
     /// the states' numbers.
+    #[inline]
     fn next(&self, place: u32, at: &mut Cursor, never: &[u64]) -> Option<Step> {
+        if self.same && at.only.is_none() && at.step == 0 && at.way == 0 {
+            at.only = self.only(place);
+            if let Some(only) = at.only {
+                at.step = self.graph.at[only.state as usize];
+            }
+        }
+        match at.only {
+            Some(only) => self.next_of(only, at, never),
+            None => self.next_way(place, at, never),
+        }
+    }
+
+    /// The one way there is from a place to others that are known, if all steps lead to the same sets. None if there are more.
+    fn only(&self, place: u32) -> Option<Only> {
+        let (state, set) = self.places[place as usize];
+        if !self.looked.at(state) {
+            return None;
+        }
+        let kind = self.kinds[0][self.said.states[state as usize] as usize];
+        let &(from, to) = self.after.get(set as usize)?[kind as usize].first()?.as_ref()?;
+        let mut known = self.ways[from as usize..to as usize].iter().filter(|way| !self.numbers[way.0 as usize].is_empty());
+        let (&(set, put_off), None) = (known.next()?, known.next()) else { return None };
+        Some(Only { state, end: self.graph.at[state as usize + 1], set, put_off })
+    }
+
+    /// The next step by the one way.
+    fn next_of(&self, Only { state, end, set, put_off }: Only, at: &mut Cursor, never: &[u64]) -> Option<Step> {
+        let (numbers, of) = (&self.numbers[set as usize], self.said.states[state as usize]);
+        while at.step <= end {
+            let step = at.step;
+            at.step += 1;
+            let (next, own) = if step == end {
+                // As in `steps`: of two that stay only the first.
+                if at.stayed {
+                    return None;
+                }
+                (state, &self.said.stays[state as usize])
+            } else {
+                (self.graph.to[step], &self.said.steps[step])
+            };
+            at.stayed |= next == state;
+            let to = numbers[next as usize];
+            if to != NONE && (never.is_empty() || !self.said.any(never, (of, *own))) {
+                return Some(Step { to, said: (of, *own), put_off });
+            }
+        }
+        None
+    }
+
+    /// The same where there may be several ways by a step.
+    fn next_way(&self, place: u32, at: &mut Cursor, never: &[u64]) -> Option<Step> {
         let (state, set) = self.places[place as usize];
         let all = &self.graph.to[self.graph.at[state as usize]..self.graph.at[state as usize + 1]];
         let numbers = |set: u32, state: u32| self.numbers[set as usize].get(state as usize).copied().unwrap_or(NONE);
@@ -1346,8 +1412,6 @@ impl<'a> Search<'a> {
             self.place(state, set);
         }
         self.wait_everywhere(set, initial)?;
-        // If no formula that is followed asks anything of a step, all steps from a place lead to the same sets: most often to none.
-        let same = self.kinds[1].iter().all(|&kind| kind == 0);
         let mut at = 0;
         while let Some(&(state, set)) = self.places.get(at) {
             at += 1;
@@ -1356,7 +1420,8 @@ impl<'a> Search<'a> {
             }
             let steps = self.graph.at[state as usize]..self.graph.at[state as usize + 1];
             let (of, mut stayed) = (self.said.states[state as usize], false);
-            if same {
+            // Most often they lead to none.
+            if self.same {
                 let (from, to) = self.ways(set, (of, self.said.stays[state as usize]))?;
                 for way in from..to {
                     let set = self.ways[way as usize].0;
@@ -2050,7 +2115,7 @@ mod tests {
         let dir = File::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs");
         let p = crate::recall::tests::load(&dir.join("JobLease.tla"), &dir.join("JobLease.cfg"));
         let states = States::new(&[], false, 1);
-        let (mut with, mut without, mut dropped, mut many, mut mixed, mut waits) = (0, 0, 0, 0, 0, 0);
+        let (mut with, mut without, mut dropped, mut many, mut mixed, mut waits, mut short) = (0, 0, 0, 0, 0, 0, 0);
         for seed in 0..40_000 {
             let draw = &mut Draw(seed);
             let count = 1 + draw.below(4);
@@ -2100,6 +2165,7 @@ mod tests {
             let mut s = search();
             let set = s.set(wanted.along.clone());
             s.explore(set, 1).expect("few formulas");
+            short += usize::from(steps_by_either_path(&s, draw));
             let loops = s.fair();
             let found: Vec<_> = loops.iter().flat_map(|l| &l.0).map(|&n| s.places[n as usize]).collect();
             let found: HashSet<_> = found.into_iter().map(|(state, set)| (state, s.sets[set as usize].clone())).collect();
@@ -2110,9 +2176,28 @@ mod tests {
             many += usize::from(loops.len() > 1 || loops.iter().any(|l| !l.1.is_empty()));
         }
         assert!(
-            [with, without, dropped, many, mixed, waits].iter().all(|&n| n > 1000),
-            "{with} {without} {dropped} {many} {mixed} {waits}"
+            [with, without, dropped, many, mixed, waits, short].iter().all(|&n| n > 1000),
+            "{with} {without} {dropped} {many} {mixed} {waits} {short}"
         );
+    }
+
+    /// Holds the short path of [`Search::next`] to the one for any number of ways: the same steps in the same order. Says whether some
+    /// place has steps by it.
+    fn steps_by_either_path(s: &Search, draw: &mut Draw) -> bool {
+        let mut any = false;
+        for never in [Vec::new(), s.said.flips.iter().map(|_| 1 << draw.below(8)).collect()] {
+            for place in 0..small(s.places.len()) {
+                let all = |next: &dyn Fn(&mut Cursor) -> Option<Step>| {
+                    let mut at = Cursor::default();
+                    let steps = std::iter::from_fn(|| next(&mut at)).map(|step| (step.to, step.said, step.put_off)).collect::<Vec<_>>();
+                    (steps, at.only.is_some())
+                };
+                let (steps, is_short) = all(&|at| s.next(place, at, &never));
+                assert_eq!(steps, all(&|at| s.next_way(place, at, &never)).0, "place {place} with {never:?}");
+                any |= is_short && !steps.is_empty();
+            }
+        }
+        any
     }
 
     /// Whether a behavior may go around in just the places of `part` for ever, by steps that the first of an `unless` holds of
