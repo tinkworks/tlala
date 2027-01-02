@@ -166,6 +166,8 @@ struct Batch {
     parents: Vec<Val>,
     /// The rows that steps make anew, each with its place.
     rows: Vec<(u32, u32)>,
+    /// The states that one of them leads to, each with the tags of the step.
+    tagged: Vec<(u32, u64)>,
     /// The numbers for this thread's new states.
     block: crate::states::Block,
 }
@@ -181,6 +183,8 @@ struct Step {
     vals: u32,
     /// Which of the batch's rows are new in its state.
     rows: (u32, u32),
+    /// See [`Next::tags`]. A step that changes nothing has none.
+    tags: u64,
 }
 
 impl Batch {
@@ -214,6 +218,7 @@ impl Batch {
             view: None,
             vals,
             rows: (from, small(self.rows.len())),
+            tags: if next.rows.is_empty() { 0 } else { next.tags },
         });
     }
 }
@@ -411,7 +416,7 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         if let Some(progress) = s.progress {
             progress.properties();
         }
-        let live = live::check(p, &s.states, (initial, merged), &steps, &looked, &mut workers);
+        let live = live::check(p, &s.states, (initial, merged), steps, &looked, &mut workers);
         workers[0].registers = registers;
         if let Some(progress) = s.progress {
             progress.ending();
@@ -1046,6 +1051,7 @@ impl Search<'_> {
             batch.vals.truncate(first_val);
             batch.steps.truncate(first);
             batch.keys.truncate(first);
+            memory.lose_tags();
             w.state.clear();
             w.state.extend_from_slice(state);
             let mut found = |w: &mut Worker, next: &Next| {
@@ -1127,6 +1133,7 @@ impl Search<'_> {
         *generated += batch.keys.len() as u64;
         let vars = self.p.vars.len();
         let matters = memory.matters(&[Kind::Invariant]);
+        let has_tags = self.steps.is_some() && memory.has_tags();
         let keys = self.states.room(batch.keys.len());
         std::hint::black_box(self.states.touch(&keys, &batch.keys, &mut batch.hashes));
         let mut known = 0;
@@ -1143,7 +1150,9 @@ impl Search<'_> {
                         None => self.states.add_hashed(&keys, (key, batch.hashes[i]), n, None, block),
                         view => self.states.add(&keys, key, n, view, block),
                     };
-                    if self.steps.is_some() {
+                    if has_tags {
+                        batch.tagged.push((at, step.tags));
+                    } else if self.steps.is_some() {
                         steps.to.push(at);
                     }
                     known += usize::from(!new);
@@ -1182,7 +1191,12 @@ impl Search<'_> {
                     }
                 }
             }
-            if self.steps.is_some() {
+            if has_tags {
+                // One that leads out of the model can be taken too.
+                let can = batch.steps[first..last].iter().fold(0, |can, step| can | step.tags);
+                steps.add(n, &mut batch.tagged, can);
+                batch.tagged.clear();
+            } else if self.steps.is_some() {
                 // A state may be reached in several ways, one after the other or not.
                 let to = &mut steps.to[before..];
                 to.sort_unstable();

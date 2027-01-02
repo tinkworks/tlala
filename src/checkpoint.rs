@@ -204,7 +204,7 @@ impl Log {
         let name = folder.join("steps");
         let steps_file = disk::open(&name, Some(steps_end))?;
         let mut from = From(BufReader::new(&steps_file));
-        let steps: std::io::Result<Vec<Steps>> = (0..lists).map(|_| Ok(Steps { from: from.pairs()?, to: from.nums()? })).collect();
+        let steps: std::io::Result<Vec<Steps>> = (0..lists).map(|_| Ok(Steps::untagged(from.pairs()?, from.nums()?))).collect();
         let steps = at(&name, steps)?;
         Ok((Self { values: file, steps: steps_file, written: (count, steps.len()) }, saved, steps))
     }

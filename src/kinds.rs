@@ -154,10 +154,10 @@ impl Kinds {
 
     /// Whether the changes can be made to any value of their variables, and what they make of it can be compared with each of its
     /// values. A change is noted before it is made: where the action can't be taken, it never is.
-    pub(crate) fn fit(&self, vals: &Values, given: &[Change]) -> bool {
+    pub(crate) fn fit(&self, vals: &Values, given: impl IntoIterator<Item = Change>) -> bool {
         // What is added to a set or taken from it is compared with what was added before too, which an empty set says nothing of.
         let mut sets: BTreeMap<u32, Kind> = BTreeMap::new();
-        given.iter().all(|&Change { var, how }| {
+        given.into_iter().all(|Change { var, how }| {
             let (How::Add(v) | How::Drop(v)) = how else { return self.fits(vals, var, how) };
             let Some(All { kind: Kind::Set(of_states), form: Some(Form::Set) }) = &self.0[var as usize] else { return false };
             let known = sets.remove(&var).unwrap_or_else(|| (**of_states).clone());
@@ -256,7 +256,7 @@ mod tests {
                 Some(Change { var: 0, how })
             });
             let Some(given) = given.collect::<Option<Vec<_>>>() else { continue };
-            if !Kinds(vec![Some(known)]).fit(&vals, &given) {
+            if !Kinds(vec![Some(known)]).fit(&vals, given.iter().copied()) {
                 not += 1;
                 continue;
             }

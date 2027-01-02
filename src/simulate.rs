@@ -388,7 +388,7 @@ impl Simulation<'_> {
             found.from.push((n, small(found.to.len() - before)));
         }
         let looked = Looked { is_behavior: true, ..Looked::default() };
-        let broken = live::check(self.p, &states, (1, Vec::new()), &[found], &looked, std::slice::from_mut(w))?;
+        let broken = live::check(self.p, &states, (1, Vec::new()), vec![found], &looked, std::slice::from_mut(w))?;
         let Some((name, numbers, lasso)) = broken else { return Ok(()) };
         *behavior = numbers.into_iter().map(|n| states.state(n)).collect();
         Err(End::Temporal(name, lasso))

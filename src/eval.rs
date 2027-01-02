@@ -1268,6 +1268,13 @@ impl Program {
         self.values.elems(set).ok().map(<[Val]>::to_vec)
     }
 
+    /// The value of an expression that doesn't depend on the state.
+    pub(crate) fn constant_value(&self, w: &mut Worker, frame: u32, slots: &[(u32, Val)], n: NodeId) -> Out<Val> {
+        Self::ready(w, frame, slots, false);
+        let v = self.eval(w, n)?;
+        self.values.full(v)
+    }
+
     fn push_all(&self, w: &mut Worker, kids: &[NodeId]) -> Out<usize> {
         let from = w.stack.len();
         for &k in kids {

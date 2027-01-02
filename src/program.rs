@@ -371,6 +371,14 @@ pub(crate) struct Root {
     pub(crate) frame: u32,
 }
 
+/// What the `A` of a fairness condition is: a definition, by its number in [`Program::uses`], with its arguments. With a guard it
+/// is `guard /\ A`, where the guard reads no next value.
+pub(crate) struct FairUse {
+    pub(crate) of: u32,
+    pub(crate) args: Vec<Root>,
+    pub(crate) guard: Option<Root>,
+}
+
 /// A definition the config asks to check, with its name.
 pub(crate) type Named = (String, Root);
 
@@ -467,6 +475,11 @@ pub(crate) struct Program {
     pub(crate) fairness: Vec<Temporal>,
     /// For the node that asks `<<A>>_v` of a step in each fairness condition, the one that asks `ENABLED <<A>>_v`.
     pub(crate) fair: HashMap<NodeId, NodeId>,
+    /// For those of the same nodes whose `A` is a use of a definition, perhaps after a condition on the state: that use.
+    pub(crate) fair_uses: HashMap<NodeId, FairUse>,
+    /// For each [`Act::Named`] the number of its definition, which is another one in another instance: two uses of one number with the
+    /// same arguments are the same action.
+    pub(crate) uses: HashMap<ActId, u32>,
     pub(crate) temporal: Vec<(String, Temporal)>,
 }
 
