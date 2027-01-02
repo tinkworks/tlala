@@ -441,6 +441,24 @@ type Key = (usize, usize, u32);
 /// A module, by its tree and number.
 type ModuleAt = (usize, u32);
 
+/// What [`Compiler::reads`] has found so far.
+#[derive(Default)]
+struct Reads<'t> {
+    seen: HashSet<(usize, usize, u32)>,
+    all: HashMap<&'t str, bool>,
+    /// The unit of the spec's module that it is asked for, if there is one.
+    before: Option<usize>,
+    /// The definitions that TLC has worked out before that, if they have a value.
+    settled: Vec<Rc<Global>>,
+}
+
+/// Fails for `other` as [`Compiler::stands_here`] says.
+fn reads_another<T>(other: &str) -> Out<T> {
+    fault(format!(
+        "`{other}`, which the config has in place of a definition, is used in an instance that has something else for what it reads: that can't be checked yet"
+    ))
+}
+
 /// A module that a context sees, and the context that it has of it.
 #[derive(Clone, Copy)]
 struct Seen {
@@ -532,6 +550,9 @@ struct Compiler<'t> {
     moved: HashMap<usize, HashSet<&'t str>>,
     /// The definitions that the config puts in place of others, by the instance where that was found to be right.
     right: HashSet<(usize, &'t str)>,
+    /// The constant definitions that were passed over for that, as TLC has worked them out ([`Compiler::is_settled`]), with
+    /// what reads each and where.
+    settled: Vec<(Rc<Global>, &'t str, (u32, u32))>,
     /// The instances that aren't in a LET, by tree and number.
     outside: HashSet<(usize, u32)>,
     /// Contexts with names of a `LET` or arguments in them, which can't be used from another frame.
@@ -753,6 +774,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         instanced: HashSet::new(),
         moved: HashMap::new(),
         right: HashSet::new(),
+        settled: Vec::new(),
         outside: HashSet::new(),
         inner: HashSet::new(),
         enabled: Own::default(),
@@ -964,6 +986,7 @@ impl<'t> Compiler<'t> {
         self.p.alias = one(self, &config.alias)?;
         self.order_variables()?;
         self.postconditions(&scope)?;
+        self.settled_have_values()?;
         self.refuse_what_waits()
     }
 
@@ -1377,12 +1400,12 @@ impl<'t> Compiler<'t> {
     }
 
     /// The constants and variables that `e` may read, by name, and whether each is a variable; `!` for what isn't
-    /// followed, a part of an instance.
-    fn reads(&self, e: ExprId, tree: usize, ctx: usize, seen: &mut HashSet<(usize, usize, u32)>, all: &mut HashMap<&'t str, bool>) {
+    /// followed, a part of an instance. What is in `walk.settled` is not gone into.
+    fn reads(&mut self, e: ExprId, tree: usize, ctx: usize, walk: &mut Reads<'t>) {
         let t = self.tree(tree);
         let mut todo = vec![e];
         while let Some(e) = todo.pop() {
-            if !seen.insert((ctx, tree, e.number().get())) {
+            if !walk.seen.insert((ctx, tree, e.number().get())) {
                 continue;
             }
             t.parts(e, &mut |p| todo.push(p));
@@ -1393,7 +1416,7 @@ impl<'t> Compiler<'t> {
                     continue;
                 }
                 Expr::Member(..) | Expr::Instance(_) => {
-                    all.insert("!", true);
+                    walk.all.insert("!", true);
                     continue;
                 }
                 Expr::Let(parts, _) => {
@@ -1407,30 +1430,83 @@ impl<'t> Compiler<'t> {
             };
             let from = match self.given(name, ctx) {
                 Said::With(e, tree, ctx) => {
-                    self.reads(e, tree, ctx, seen, all);
+                    self.reads(e, tree, ctx, walk);
                     continue;
                 }
                 Said::Name(from) => from,
             };
-            let bind = self.within(from, name);
-            match bind.and_then(|b| self.standing(b)).as_ref() {
+            let bind = self.within(from, name).cloned();
+            match bind.as_ref().and_then(|b| self.standing(b)).as_ref() {
                 Some(Bind::Def(g)) => {
+                    if matches!(bind, Some(Bind::Def(_)))
+                        && self.ctxs[from].get(name).is_some_and(|n| n.site.is_none() && !n.undone)
+                        && walk.before.is_some_and(|unit| self.is_settled(g, unit))
+                    {
+                        walk.settled.push(g.clone());
+                        continue;
+                    }
                     // A constant that the config has a definition for: an instance may have something else for it.
                     let declared = self.ctxs[from].get(name).is_some_and(|n| n.site.is_some());
-                    if declared && bind.is_some_and(|b| self.is_same(name, b)) {
-                        all.entry(name).or_insert(false);
+                    if declared && bind.as_ref().is_some_and(|b| self.is_same(name, b)) {
+                        walk.all.entry(name).or_insert(false);
                     }
                     let t = self.tree(g.tree);
                     for e in t.inside(g.def) {
-                        self.reads(e, g.tree, g.ctx, seen, all);
+                        self.reads(e, g.tree, g.ctx, walk);
                     }
                 }
-                Some(Bind::Var(_) | Bind::Mapped(..)) => _ = all.insert(name, true),
-                Some(Bind::Instance(_) | Bind::Other(_)) => _ = all.insert("!", true),
+                Some(Bind::Var(_) | Bind::Mapped(..)) => _ = walk.all.insert(name, true),
+                Some(Bind::Instance(_) | Bind::Other(_)) => _ = walk.all.insert("!", true),
                 None | Some(Bind::Builtin(_)) => {}
-                Some(_) => _ = all.entry(name).or_insert(false),
+                Some(_) => _ = walk.all.entry(name).or_insert(false),
             }
         }
+    }
+
+    /// The unit of the spec's module that has the `INSTANCE` which `ctx` is of, or the outermost one around it.
+    fn unit_around(&self, mut ctx: usize) -> Option<usize> {
+        let mut outermost = None;
+        while let Some((i, scope)) = self.origins.get(&self.made_of(self.instance_of(ctx))) {
+            outermost = Some((*i, scope.tree));
+            ctx = scope.ctx;
+        }
+        let (i, tree) = outermost?;
+        let (of, unit) = self.unit_with(i, tree)?;
+        (of == (0, self.tree(0).main_module().number().get())).then_some(unit)
+    }
+
+    /// Whether TLC has worked `g` out, with what the spec has, before it comes to the unit `unit` of the spec's module: a
+    /// constant definition without arguments of a module that the spec extends, or of the spec's own before that unit. It
+    /// fails at one without a value: [`Compiler::settled_have_values`].
+    fn is_settled(&mut self, g: &Global, unit: usize) -> bool {
+        let t = self.tree(g.tree);
+        let main = t.main_module();
+        let at = (g.tree, main.number().get());
+        let here = g.owner.is_none() && !self.origins.contains_key(&self.made_of(self.instance_of(g.ctx)));
+        if !here || !t[g.def].params.is_empty() || !self.root.contains(&at) || self.is_instanced(at) {
+            return false;
+        }
+        let Some(own) = t[main].units.iter().position(|u| matches!(u, Unit::Def(d) if *d == g.def)) else { return false };
+        // What may say something else each time isn't worked out here.
+        (g.tree != 0 || own < unit) && self.early_level(g).is_ok_and(|level| level == 0)
+    }
+
+    /// Fails where a definition of [`Compiler::settled`] has no value: TLC then has it as it is where it is used. It is
+    /// asked only when all is compiled, as evaluating it takes whole functions.
+    fn settled_have_values(&mut self) -> Out<()> {
+        let mut had = HashSet::new();
+        for (g, other, at) in std::mem::take(&mut self.settled) {
+            if !had.insert(key(&g)) {
+                continue;
+            }
+            let scope = Scope { names: None, ctx: g.ctx, tree: g.tree, primed: false };
+            let value = self.root(|c| c.def_used(&g, &[], &scope)).and_then(|root| self.p.value(&mut self.worker(), root));
+            if value.is_err() {
+                self.at = at;
+                return reads_another(other);
+            }
+        }
+        Ok(())
     }
 
     /// Where what `name` is in `ctx` comes from: for a constant or a variable of an instance, what its `WITH` says, or else
@@ -1482,21 +1558,24 @@ impl<'t> Compiler<'t> {
     fn stands_here(&mut self, bind: &Bind<'t>, ctx: usize) -> Out<()> {
         let Bind::Other(other) = *bind else { return Ok(()) };
         let at = self.instance_of(ctx);
-        let Some(moved) = self.moved.get(&at) else { return Ok(()) };
-        if self.right.contains(&(at, other)) {
+        if !self.moved.contains_key(&at) || self.right.contains(&(at, other)) {
             return Ok(());
         }
         if let Some(Bind::Def(g)) = self.stands_for(other).cloned() {
-            let mut reads = HashMap::new();
-            let mut seen = HashSet::new();
-            for e in self.tree(g.tree).inside(g.def) {
-                self.reads(e, g.tree, g.ctx, &mut seen, &mut reads);
+            // First all that it reads: what TLC has worked out matters only where the instance changes that.
+            for before in [None, self.unit_around(at)] {
+                let mut walk = Reads { before, ..Reads::default() };
+                for e in self.tree(g.tree).inside(g.def) {
+                    self.reads(e, g.tree, g.ctx, &mut walk);
+                }
+                let moved = &self.moved[&at];
+                if !walk.all.contains_key("!") && !walk.all.keys().any(|n| moved.contains(n)) {
+                    self.settled.extend(walk.settled.into_iter().map(|g| (g, other, self.at)));
+                    self.right.insert((at, other));
+                    return Ok(());
+                }
             }
-            if reads.contains_key("!") || reads.keys().any(|n| moved.contains(n)) {
-                return fault(format!(
-                    "`{other}`, which the config has in place of a definition, is used in an instance that has something else for what it reads: that can't be checked yet"
-                ));
-            }
+            return reads_another(other);
         }
         self.right.insert((at, other));
         Ok(())
@@ -3302,12 +3381,17 @@ impl<'t> Compiler<'t> {
     /// Whether `g` is of constant level, as TLC has it before the first state: there a variable for which the copy that
     /// leads to it puts a constant is one.
     fn is_constant_level(&mut self, g: &Global) -> Out<bool> {
+        Ok(self.early_level(g)? & STEADY == 0)
+    }
+
+    /// The level of `g` as TLC has it before the first state.
+    fn early_level(&mut self, g: &Global) -> Out<u8> {
         let round = std::mem::take(&mut self.leveled);
         let before = self.precomputing.replace(self.precomputing == Some(true) || g.owner.is_some());
         let level = self.global_level(g);
         self.precomputing = before;
         self.leveled = round;
-        Ok(level? & STEADY == 0)
+        level
     }
 
     /// Whether an `INSTANCE` names the module, and it has constants or variables.
