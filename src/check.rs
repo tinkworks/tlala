@@ -66,6 +66,8 @@ pub(crate) struct Report {
     /// With [`Options::goes_on`], what was wrong and didn't stop the search.
     pub(crate) passed_over: Vec<Wrong>,
     pub(crate) coverage: Option<Coverage>,
+    /// The actions that no step was of, if all states were found and gone on from.
+    pub(crate) never: Vec<String>,
     /// Whether all states were found and gone on from.
     pub(crate) is_whole: bool,
     /// The file that couldn't be written, which stopped the search.
@@ -285,6 +287,7 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
     let worker = || {
         let mut w = Worker::new(p);
         (w.registers.counts, w.registers.pauses) = (Some(Counts::new(started)), true);
+        w.taken = vec![false; p.acts.len()];
         w
     };
     // Each thread has registers of its own, and what they hold depends on the order in which all is worked out, as does what is
@@ -381,9 +384,14 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         left,
         passed_over: Vec::new(),
         coverage: s.coverage.take().map(|c| c.0),
+        never: Vec::new(),
         is_whole: found.is_none() && left.is_none(),
         unwritten: s.failed.take().or_else(|| s.dump.and_then(|dump| lock(dump).end(s.states.len()).err())),
     };
+    if report.is_whole {
+        note_taken(&mut had.taken, &workers);
+        report.never = crate::coverage::never_taken(p, &had.taken);
+    }
     if report.unwritten.is_some() {
         // Without a checkpoint nothing goes on from the files, and the disk may be full.
         if let Some(store) = s.store.as_ref().filter(|s| !s.folder.has_checkpoint()) {
@@ -446,6 +454,15 @@ fn run(p: &Program, options: &Options, mut store: Option<Store>, tell: &mut Tell
         eprintln!("{}: warning: it can't be removed: {e}", path.display());
     }
     report
+}
+
+/// Adds the actions that the workers took to `taken`, which stays sorted.
+fn note_taken(taken: &mut Vec<ActId>, workers: &[Worker]) {
+    for w in workers {
+        taken.extend(w.taken.iter().enumerate().filter(|t| *t.1).map(|t| small(t.0)));
+    }
+    taken.sort_unstable();
+    taken.dedup();
 }
 
 /// Notes how much of the check is done, for `TLCGet`.
@@ -726,7 +743,7 @@ impl Search<'_> {
     }
 
     /// Frees memory if it is full, and makes a checkpoint if one is due, while no thread is at work.
-    fn pause(&mut self, looked: &Looked, had: &mut Saved) -> Result<(), Failure> {
+    fn pause(&mut self, workers: &[Worker], looked: &Looked, had: &mut Saved) -> Result<(), Failure> {
         *self.pausing.get_mut() = false;
         if self.states.is_full() {
             self.states.spill()?;
@@ -740,6 +757,7 @@ impl Search<'_> {
         had.generated = *self.generated.get_mut();
         had.levels.clone_from(&looked.levels);
         had.merged.clone_from(&lock(&self.merged));
+        note_taken(&mut had.taken, workers);
         let steps = self.steps.as_mut().map(|s| s.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
         let steps = steps.map_or(&[][..], |s| s);
         to.log.save(&folder.path, &to.inputs, had, (&self.p.values, &mut self.states, steps))?;
@@ -813,6 +831,7 @@ impl Search<'_> {
             put(&mut w.state, &state);
             let mut found = |choice: usize, w: &mut Worker| {
                 any = true;
+                w.took();
                 self.generated.fetch_add(1, Ordering::Relaxed);
                 count(w, |c| c.generated += 1);
                 std::mem::swap(&mut w.registers, &mut other.registers);
@@ -931,7 +950,7 @@ impl Search<'_> {
             if !self.has_numbers() {
                 return had.place.depth;
             }
-            if let Err(e) = self.pause(looked, had) {
+            if let Err(e) = self.pause(workers, looked, had) {
                 self.failed = Some(e);
                 return had.place.depth;
             }
@@ -1058,7 +1077,10 @@ impl Search<'_> {
                 batch.add(w, &self.states, next, matters);
                 Ok(())
             };
-            if let Err(e) = p.steps(w, next, &mut |w| here.give(w, &mut found).map(|()| false)) {
+            if let Err(e) = p.steps(w, next, &mut |w| {
+                w.took();
+                here.give(w, &mut found).map(|()| false)
+            }) {
                 batch.steps.truncate(first);
                 batch.keys.truncate(first);
                 return Err((Err(e), None));
@@ -1364,7 +1386,7 @@ mod tests {
     fn told(r: &Report) -> String {
         let fault = r.fault.as_ref().map(|f| f.msg.clone());
         let counts = r.is_whole.then_some((r.generated, r.distinct, r.depth));
-        format!("{:?} {fault:?} {} {} {counts:?}", r.wrong, r.trace.len(), r.lasso.is_some())
+        format!("{:?} {fault:?} {} {} {counts:?} {:?}", r.wrong, r.trace.len(), r.lasso.is_some(), r.never)
     }
 
     /// A check that is stopped at every checkpoint, and goes on from it with another number of threads each time, until it ends.
@@ -1460,6 +1482,43 @@ mod tests {
         }
         assert!(ends.contains(&false) && ends.contains(&true), "{ends:?}");
         std::fs::remove_dir_all(dir).expect("remove the test directory");
+    }
+
+    /// The actions that were never taken are those that `--coverage` counts no step of, with what is remembered of actions, with
+    /// several threads and in TLC's order.
+    #[test]
+    fn what_was_never_taken_is_what_has_no_step() {
+        let checks = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+        let table = std::fs::read_to_string(checks.join("expected.tsv")).expect("read the answers");
+        let (mut some, mut compared) = (0, 0);
+        for config in table.lines().skip(1).filter_map(|l| l.split('\t').next()) {
+            let spec = checks.join(format!("{}.tla", config.split('.').next().unwrap_or("")));
+            // It may have an error that is found before the search.
+            let Ok(mut p) = std::panic::catch_unwind(|| load(&spec, &checks.join(config))) else { continue };
+            // So that the names inside an action are counted too. A large one runs out of numbers, and isn't whole.
+            p.coverage = true;
+            let counted = check(&p, &Options { coverage: true, deadlock: false, numbers: 5000, ..options(1) }, None, &mut |_, _| {});
+            let mut rows: Vec<&crate::coverage::Row> = counted.coverage.iter().flat_map(Coverage::never).collect();
+            // A definition has a row for each place that it is used in.
+            let taken = |row: &crate::coverage::Row| {
+                counted.coverage.iter().flat_map(|c| &c.rows).any(|r| (&r.name, r.at) == (&row.name, row.at) && r.taken() > 0)
+            };
+            rows.retain(|row| !taken(row));
+            rows.dedup_by_key(|row| (&row.name, row.at));
+            // A part of a definition has no name of its own.
+            if !counted.is_whole || rows.iter().any(|r| r.is_part) {
+                continue;
+            }
+            let names: Vec<&String> = rows.into_iter().map(|r| &r.name).collect();
+            assert_eq!(counted.never.iter().collect::<Vec<_>>(), names, "{config} in order");
+            for workers in [1, 3] {
+                let found = check(&p, &Options { deadlock: false, ..options(workers) }, None, &mut |_, _| {});
+                assert_eq!(found.never, counted.never, "{config} with {workers} workers");
+            }
+            some += usize::from(!names.is_empty());
+            compared += 1;
+        }
+        assert!(some > 10 && compared > 300, "{compared} compared, {some} with an action that was never taken");
     }
 
     /// Every small spec that can have a checkpoint has the same answer when the search is stopped over and over.

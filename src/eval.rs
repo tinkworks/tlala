@@ -135,6 +135,8 @@ pub(crate) struct Worker {
     kept: HashMap<u32, Option<Held>>,
     /// The innermost named action being tried.
     pub(crate) named: ActId,
+    /// Whether a step was of each action, by its number, as [`Worker::took`] notes it. Empty but in a search.
+    pub(crate) taken: Vec<bool>,
     /// The [`Act::Named`]s and [`Act::Inside`]s that are gone through, with [`Program::coverage`].
     pub(crate) inside_of: Vec<ActId>,
     pub(crate) registers: Registers,
@@ -270,6 +272,14 @@ enum Todo<'a> {
 type Found<'a> = dyn FnMut(&mut Worker) -> Out<bool> + 'a;
 
 impl Worker {
+    /// Notes that there is a step of the action that was tried last.
+    #[inline]
+    pub(crate) fn took(&mut self) {
+        if let Some(taken) = self.taken.get_mut(self.named as usize) {
+            *taken = true;
+        }
+    }
+
     /// Has what is picked at random follow from `seed`.
     pub(crate) fn seed(&mut self, seed: i64) {
         // It must not be 0.
@@ -295,6 +305,7 @@ impl Worker {
             constants: HashMap::new(),
             kept: HashMap::new(),
             named: ActId::MAX,
+            taken: Vec::new(),
             inside_of: Vec::new(),
             registers: Registers::default(),
             random: 0x9E37_79B9_7F4A_7C15,

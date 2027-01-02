@@ -131,6 +131,8 @@ struct Piece {
     slots: Vec<(u32, Val)>,
     /// The parts of an action, all of them to do; or one node.
     what: What,
+    /// For an action: the innermost [`Act::Named`] that it was split out of, if any.
+    named: ActId,
     /// The variables it can read, now and next.
     vars: Vars,
     nexts: Vars,
@@ -326,7 +328,8 @@ pub(crate) fn tags(p: &Program, w: &mut Worker) -> Vec<Tag> {
 /// The pieces that an action is split into.
 #[derive(Default)]
 struct Split {
-    pieces: Vec<(Slots, Vec<ActId>)>,
+    /// Each with the innermost [`Act::Named`] that it is out of, or [`ActId::MAX`].
+    pieces: Vec<(Slots, Vec<ActId>, ActId)>,
     /// Each [`Act::Named`] that is some of these and nothing else, with the values around it, and the first and the end of them.
     named: Vec<(ActId, Slots, usize, usize)>,
 }
@@ -824,14 +827,14 @@ impl Memory {
         };
         let mut found = Split::default();
         if let Some(next) = next {
-            m.split(p, w, vec![next.id], &mut Vec::new(), true, &mut found);
+            m.split(p, w, (vec![next.id], ActId::MAX), &mut Vec::new(), true, &mut found);
             // Each way is looked up in every state, which many ways don't make up for.
             if found.pieces.len() > WAYS {
                 found = Split::default();
-                m.split(p, w, vec![next.id], &mut Vec::new(), false, &mut found);
+                m.split(p, w, (vec![next.id], ActId::MAX), &mut Vec::new(), false, &mut found);
             }
         }
-        m.actions = found.pieces.into_iter().map(|(slots, acts)| m.piece(p, slots, What::Act(acts))).collect();
+        m.actions = found.pieces.into_iter().map(|(slots, acts, named)| Piece { named, ..m.piece(p, slots, What::Act(acts)) }).collect();
         m.of_next = m.actions.len();
         if next.is_some() {
             m.tag(p, w, &found.named);
@@ -886,6 +889,7 @@ impl Memory {
         Piece {
             slots,
             what,
+            named: ActId::MAX,
             when: vars.bits(),
             vars,
             sets: reach.set,
@@ -993,9 +997,9 @@ impl Memory {
         Some(all)
     }
 
-    /// Splits the action that does all of `acts` into its ways, as far as they are the same in every state. `checks` says
-    /// whether to split a choice that checks follow.
-    fn split(&self, p: &Program, w: &mut Worker, acts: Vec<ActId>, slots: &mut Slots, checks: bool, out: &mut Split) {
+    /// Splits the action that does all of `acts`, which are out of the [`Act::Named`] that is given with them, into its ways, as far as
+    /// they are the same in every state. `checks` says whether to split a choice that checks follow.
+    fn split(&self, p: &Program, w: &mut Worker, acts: (Vec<ActId>, ActId), slots: &mut Slots, checks: bool, out: &mut Split) {
         let (from, mut named) = (out.pieces.len(), Vec::new());
         self.split_on(p, w, acts, slots, checks, &mut named, out);
         let to = out.pieces.len();
@@ -1008,7 +1012,7 @@ impl Memory {
         &self,
         p: &Program,
         w: &mut Worker,
-        mut acts: Vec<ActId>,
+        (mut acts, mut of): (Vec<ActId>, ActId),
         slots: &mut Slots,
         checks: bool,
         named: &mut Vec<ActId>,
@@ -1045,6 +1049,9 @@ impl Memory {
                     if acts.len() == 1 {
                         named.push(acts[at]);
                     }
+                    if matches!(p.acts[acts[at] as usize], Act::Named(..)) {
+                        of = acts[at];
+                    }
                     acts[at] = *a;
                 }
                 Act::Let(slot, a) => {
@@ -1056,7 +1063,7 @@ impl Memory {
                 Act::Any(any) if any.is_empty() && at > 0 => break,
                 Act::Any(any) if apart && out.pieces.len() + any.len() <= PIECES => {
                     for &a in any {
-                        self.split(p, w, way(&[a]), slots, checks, out);
+                        self.split(p, w, (way(&[a]), of), slots, checks, out);
                     }
                     return;
                 }
@@ -1066,8 +1073,8 @@ impl Memory {
                     if !steady(p, &[yes]) {
                         break;
                     }
-                    self.split(p, w, way(&[yes, a]), slots, checks, out);
-                    self.split(p, w, way(&[no, b]), slots, checks, out);
+                    self.split(p, w, (way(&[yes, a]), of), slots, checks, out);
+                    self.split(p, w, (way(&[no, b]), of), slots, checks, out);
                     return;
                 }
                 Act::Exists(first, sets, body) if apart => {
@@ -1078,7 +1085,7 @@ impl Memory {
                     let n = slots.len();
                     for choice in all {
                         slots.extend(choice);
-                        self.split(p, w, way(&[*body]), slots, checks, out);
+                        self.split(p, w, (way(&[*body]), of), slots, checks, out);
                         slots.truncate(n);
                     }
                     return;
@@ -1086,7 +1093,7 @@ impl Memory {
                 _ => break,
             }
         }
-        out.pieces.push((slots.clone(), acts));
+        out.pieces.push((slots.clone(), acts, of));
     }
 
     /// Splits a condition into those that must all hold.
@@ -1355,7 +1362,10 @@ impl Memory {
         let is_own = i as usize >= self.of_next;
         let tags = piece.tags;
         w.notes.given = (is_own || tags != 0).then(Vec::new);
+        w.named = piece.named;
         let done = p.note_steps(w, self.frame, &slots, acts, &mut |w| {
+            // What is remembered of it is taken again without a note.
+            w.took();
             all.clear();
             for var in 0..vars {
                 let to = w.next[var];
@@ -1586,7 +1596,11 @@ impl Memory {
             // What it gives a variable isn't noted then.
             self.lost |= piece.tags;
             let What::Act(acts) = &piece.what else { return Ok(()) };
-            return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
+            w.named = piece.named;
+            return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| {
+                w.took();
+                here.give(w, found).map(|()| false)
+            });
         }
         if piece.asked >= limit::piece() {
             let few = piece.missed > piece.asked / 3;
@@ -1618,7 +1632,9 @@ impl Memory {
         let set = w.state[*var as usize];
         let all = p.values.elems(set).unwrap_or_default();
         if all.is_empty() {
+            w.named = piece.named;
             return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| {
+                w.took();
                 self.lost |= piece.tags;
                 here.give(w, found).map(|()| false)
             });
