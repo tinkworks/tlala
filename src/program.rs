@@ -445,6 +445,9 @@ pub(crate) struct Program {
     pub(crate) assumes: Vec<Root>,
     pub(crate) init: Root,
     pub(crate) next: Option<Root>,
+    /// What an error calls `Init`, and a step that is of no [`Act::Named`], each with its place.
+    pub(crate) init_is: (String, (u32, u32)),
+    pub(crate) next_is: (String, (u32, u32)),
     pub(crate) invariants: Vec<Named>,
     /// Properties of the first state.
     pub(crate) first: Vec<Named>,

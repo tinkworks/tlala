@@ -482,7 +482,7 @@ fn a_composition_that_is_not_checked_is_an_error() {
         ("(x' = 1) \\cdot (x' = 2 /\\ y' = 0)", ""),
         ("(x' = 1) \\cdot B", "the variable `y` has no value yet"),
         ("(x' = 1) \\cdot (x' = 2 /\\ UNCHANGED y)", "the variable `y` has no value yet"),
-        ("A \\cdot (x' = 1)", "a step of Next says nothing about the variable `y`"),
+        ("A \\cdot (x' = 1)", "T.tla:13:1: Next says nothing about the variable `y`"),
         ("~(A \\cdot B) /\\ B", "the step gives a variable no value before it"),
         ("Do(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1, 2)", ""),
         ("Do(LAMBDA n : A \\cdot (x' = n % 3 /\\ y' = y), 1, x)", "can't be given yet to an operator with a `\\cdot`"),
@@ -971,6 +971,39 @@ fn an_error_is_the_same_by_any_threads() {
     let config = "SPECIFICATION Spec\nPROPERTY Ends\nCHECK_DEADLOCK FALSE\n";
     let said = same_by_any_threads("error-temporal", &spec("1", two), config);
     assert!(said.contains("\"late\""), "{said}");
+}
+
+/// What gives a variable no value is named with its place, and what to write if the variable stays as it is.
+#[test]
+fn what_says_nothing_about_a_variable_is_named() {
+    let spec = "---- MODULE T ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+                Inc == x < 3 /\\ x' = x + 1 /\\ UNCHANGED y\nReset == x = 3 /\\ x' = 0\nNext == Inc \\/ Reset\n\
+                Part == x = 0\nMove(i) == x' = i\nMoves == \\E i \\in 1..2 : Move(i)\nBoth == (Inc \\/ Reset) /\\ x < 9\n\
+                Spec == Init /\\ [][Next]_<<x, y>>\nFirst == Part /\\ [][Next]_<<x, y>>\n\
+                Halves == Part /\\ x < 9 /\\ [][Next]_<<x, y>>\nBare == Init /\\ [][x' = 1]_<<x, y>>\n\
+                Whole(i) == x' = i /\\ y' = y\nMixed == \\E i \\in 1..2 : (i = 2 /\\ x' = 0) \\/ Whole(i)\n\
+                Named == \\E i \\in 1..2 : (i = 2 /\\ x' = 5 /\\ y' = y) \\/ Whole(i)\nSmall == x < 5\n====\n";
+    let step = "says nothing about the variable `y`: if it stays as it is, say `UNCHANGED y`";
+    let first = "says nothing about the variable `y`: a first state has a value for each";
+    for (config, says) in [
+        ("SPECIFICATION Spec\n", format!("T.tla:6:1: Reset {step}\n")),
+        ("INIT Init\nNEXT Next\n", format!("T.tla:6:1: Reset {step}\n")),
+        ("INIT Init\nNEXT Moves\n", format!("T.tla:9:1: Move {step}\n")),
+        ("INIT Init\nNEXT Both\n", format!("T.tla:11:1: Both {step}\n")),
+        // What is done for 1 leaves no name for what is done for 2.
+        ("INIT Init\nNEXT Mixed\n", format!("T.tla:17:1: Mixed {step}\n")),
+        ("SPECIFICATION Bare\n", format!("T.tla:15:20: a step of Next {step}\n")),
+        ("INIT Part\nNEXT Next\n", format!("T.tla:8:1: Part {first}\n")),
+        ("SPECIFICATION First\n", format!("T.tla:8:1: Part {first}\n")),
+        ("SPECIFICATION Halves\n", format!("T.tla:14:11: the initial predicate {first}\n")),
+    ] {
+        let out = check_text("says-nothing", spec, config);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(5), "{config}: {said}");
+        assert!(said.contains(&says), "{config}: {said}");
+    }
+    let said = text(&check_text("says-nothing", spec, "INIT Init\nNEXT Named\nINVARIANT Small\n"));
+    assert!(said.contains("State 2: <Named>") && !said.contains("<Whole"), "{said}");
 }
 
 /// Two loops as near as each other, of 2 and of 3 states, that different threads come to first: the same one is
