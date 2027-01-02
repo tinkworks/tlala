@@ -13,7 +13,7 @@ use crate::config::{Config, Constant, Given};
 use crate::eval::Worker;
 use crate::lexer::{Span, Tok, small};
 use crate::modules::{Builtin, Source, coded, find, in_code, in_order, names_changers, standard};
-use crate::program::{Act, ActId, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
+use crate::program::{Act, ActId, FairUse, Func, Lib, MAPPED, Named, Node, NodeId, Op, PassedOp, Program, Root, Start, StepFunc, Temporal};
 use crate::recall;
 use crate::value::{FALSE, Fault, Out, Sym, TRUE, Val, Values, fault, fault_in_config};
 use crate::vars::Vars;
@@ -614,6 +614,8 @@ struct Compiler<'t> {
     in_specification: bool,
     /// The `w` of the specification's `[][N]_w`.
     subscripts: Vec<(ExprId, Scope<'t>)>,
+    /// The numbers of definitions in [`Program::uses`].
+    numbers: HashMap<Key, u32>,
     /// The body of `Next`, to know it where a fairness condition is of it.
     next: Option<(ExprId, usize, usize)>,
     /// Those that use themselves, of a context in `inner`.
@@ -742,6 +744,8 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         alias: None,
         fairness: Vec::new(),
         fair: HashMap::new(),
+        fair_uses: HashMap::new(),
+        uses: HashMap::new(),
         temporal: Vec::new(),
     };
     let mut c = Compiler {
@@ -784,6 +788,7 @@ fn compiled(sources: &[Source], by_name: &HashMap<String, usize>, config: &Confi
         place: Place::Whole,
         in_specification: false,
         subscripts: Vec::new(),
+        numbers: HashMap::new(),
         composing: Vec::new(),
         in_instance: HashSet::new(),
         origins: HashMap::new(),
@@ -6181,10 +6186,56 @@ impl<'t> Compiler<'t> {
         let places = ((crate::lexer::small(g.tree), def.at), self.start(def.body, g.tree));
         let act = self.add_act(Act::Named(t.name(def.name).to_owned(), shown, body));
         self.p.defined.insert(act, places);
+        let number = self.number_of(g);
+        self.p.uses.insert(act, number);
         if is_apart {
             self.p.apart.insert(act);
         }
         act
+    }
+
+    /// The number of the definition `g` in [`Program::uses`].
+    fn number_of(&mut self, g: &Global) -> u32 {
+        let next = crate::lexer::small(self.numbers.len());
+        *self.numbers.entry(key(g)).or_insert(next)
+    }
+
+    /// What the action `e` of a fairness condition is a use of, for [`Program::fair_uses`]. Only for what was compiled already.
+    fn fair_use(&mut self, e: ExprId, scope: &Scope<'t>) -> Out<Option<FairUse>> {
+        let t = self.tree(scope.tree);
+        let mut guards = match t[e] {
+            Expr::And(_) | Expr::Infix(Tok::And, ..) => self.chain(Tok::And, e, scope.tree),
+            _ => vec![e],
+        };
+        let Some(last) = guards.pop() else { return Ok(None) };
+        let (head, args) = match t[last] {
+            Expr::Name(_) | Expr::Member(..) => (last, Vec::new()),
+            Expr::Call(head, args) => (head, t.list(args).collect()),
+            _ => return Ok(None),
+        };
+        let Bind::Def(g) = self.resolve(head, scope)? else { return Ok(None) };
+        let def = &self.tree(g.tree)[g.def];
+        let is_plain = def.fn_bounds.is_empty() && def.params.len() == args.len() && def.params.iter().all(|p| p.arity == 0);
+        // One that is read where it is used may be another there.
+        if !is_plain || g.otherwise.is_some() {
+            return Ok(None);
+        }
+        for &guard in &guards {
+            if self.level(guard, scope)? & (PRIMES | TEMPORAL) != 0 {
+                return Ok(None);
+            }
+        }
+        let of = self.number_of(&g);
+        let args = args.into_iter().map(|e| self.root(|c| c.expr(e, scope))).collect::<Out<_>>()?;
+        let guard = if guards.is_empty() {
+            None
+        } else {
+            Some(self.root(|c| {
+                let all = c.exprs(guards.iter().copied(), scope)?;
+                Ok(c.node(Op::And, &all))
+            })?)
+        };
+        Ok(Some(FairUse { of, args, guard }))
     }
 
     /// `body` as one that is counted for the definition `g`, if steps are. What only tests is no action.
@@ -7488,6 +7539,10 @@ impl<'t> Compiler<'t> {
                     Ok(c.node(Op::And, &[changed, a]))
                 })?;
                 self.p.fair.insert(taken.id, enabled.id);
+                // An argument that can't be worked out, and isn't used, is no error.
+                if let Ok(Some(used)) = self.fair_use(a, scope) {
+                    self.p.fair_uses.insert(taken.id, used);
+                }
                 let off = not(Temporal::Holds(enabled, false));
                 let off = if strong { eventually(always(off)) } else { always(eventually(off)) };
                 Temporal::Or(vec![always(eventually(Temporal::Holds(taken, true))), off])

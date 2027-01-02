@@ -17,7 +17,7 @@
 use crate::eval::Worker;
 use crate::kinds::Kinds;
 use crate::lexer::small;
-use crate::program::{Act, ActId, Lib, NodeId, Op, Program, Root, Temporal};
+use crate::program::{Act, ActId, FairUse, Lib, NodeId, Op, Program, Root, Temporal};
 use crate::states::{Key, Lately, Path, States};
 use crate::table::Pairs;
 use crate::table::hash;
@@ -162,6 +162,10 @@ struct Piece {
     by: Option<By>,
     /// Whether it is: only once too few of its answers for whole values of `v` were known.
     by_element: bool,
+    /// A bit for each [`Tag`] whose action this is a part of.
+    tags: u64,
+    /// For one with tags: every value or change that it gave a variable.
+    given: HashSet<Change>,
 }
 
 /// An action for one element of a variable's value.
@@ -283,6 +287,48 @@ struct Own {
     /// The literals that ask whether it can be taken, and whether a step is one of it.
     enabled: Option<u32>,
     taken: u32,
+}
+
+/// A fairness condition whose action is a part of `Next`, so that the search itself can say which steps are of it. It finds all steps
+/// of each state, and an error of evaluation ends it: what is left to know is that no comparison with a step of another action can
+/// fail, which [`Kinds::fit`] says once the states are known.
+pub(crate) struct Tag {
+    /// The node that asks `<<A>>_v` of a step.
+    pub(crate) taken: NodeId,
+    /// The number of `A` in [`Program::uses`], and its arguments.
+    of: u32,
+    args: Vec<Val>,
+    /// What must hold of the state too.
+    guard: Option<Root>,
+}
+
+/// The most of those: each has a bit.
+const TAGS: usize = 64;
+
+/// The fairness conditions that may be such, in the same order each time.
+pub(crate) fn tags(p: &Program, w: &mut Worker) -> Vec<Tag> {
+    let mut all: Vec<_> = p.fair_uses.iter().collect();
+    all.sort_unstable_by_key(|u| u.0);
+    let tag = |(&taken, used): (&NodeId, &FairUse)| {
+        own(p, &(Root { id: taken, frame: 0 }, true))?;
+        // Another state is then a change of `v`.
+        let (_, moves) = angle(p, taken)?;
+        if !(0..small(p.vars.len())).all(|v| moves.iter().any(|m| m.0 == v)) {
+            return None;
+        }
+        let mut value = |root: &Root| is_constant(p, root.id).then(|| p.constant_value(w, root.frame, &[], root.id).ok()).flatten();
+        let args = used.args.iter().map(&mut value).collect::<Option<Vec<_>>>()?;
+        Some(Tag { taken, of: used.of, args, guard: used.guard })
+    };
+    all.into_iter().filter_map(tag).take(TAGS).collect()
+}
+
+/// The pieces that an action is split into.
+#[derive(Default)]
+struct Split {
+    pieces: Vec<(Slots, Vec<ActId>)>,
+    /// Each [`Act::Named`] that is some of these and nothing else, with the values around it, and the first and the end of them.
+    named: Vec<(ActId, Slots, usize, usize)>,
 }
 
 /// What is left to ask of each step from a state about a literal.
@@ -524,6 +570,8 @@ struct Step {
     from: u32,
     to: u32,
     changed: u128,
+    /// See [`Piece::tags`].
+    tags: u64,
 }
 
 /// The state that steps are asked of, in the store.
@@ -539,6 +587,8 @@ pub(crate) struct Next<'a> {
     pub(crate) key: Key,
     pub(crate) rows: &'a [(u32, u32)],
     pub(crate) changed: u128,
+    /// A bit for each [`Tag`] whose action it is a step of, but for those in [`Memory::lost`].
+    pub(crate) tags: u64,
 }
 
 /// The values of some slots.
@@ -619,6 +669,10 @@ pub(crate) struct Memory {
     /// Those of them that are answered by [`Memory::take_own`], and how many of the actions are `Next`'s.
     own: Vec<Own>,
     of_next: usize,
+    /// The tags of which not all steps were noted, or that no part of `Next` is found to be.
+    lost: u64,
+    /// What the tags ask of the state, each with its bit.
+    guards: Vec<(u64, Piece)>,
     kinds: Option<Arc<Kinds>>,
     talk: Option<Talk>,
     /// Those of steps that are still to ask for each step of a state ([`Memory::ahead`]).
@@ -740,6 +794,8 @@ impl Memory {
             roots: Vec::new(),
             own: Vec::new(),
             of_next: 0,
+            lost: 0,
+            guards: Vec::new(),
             kinds: None,
             talk: None,
             left: Vec::new(),
@@ -766,17 +822,20 @@ impl Memory {
             new_rows: Vec::new(),
             frame: conditions.iter().flat_map(|c| c.iter()).map(|c| c.1.frame).chain(next.map(|r| r.frame)).max().unwrap_or(0),
         };
-        let mut found = Vec::new();
+        let mut found = Split::default();
         if let Some(next) = next {
             m.split(p, w, vec![next.id], &mut Vec::new(), true, &mut found);
             // Each way is looked up in every state, which many ways don't make up for.
-            if found.len() > WAYS {
-                found.clear();
+            if found.pieces.len() > WAYS {
+                found = Split::default();
                 m.split(p, w, vec![next.id], &mut Vec::new(), false, &mut found);
             }
         }
-        m.actions = found.into_iter().map(|(slots, acts)| m.piece(p, slots, What::Act(acts))).collect();
+        m.actions = found.pieces.into_iter().map(|(slots, acts)| m.piece(p, slots, What::Act(acts))).collect();
         m.of_next = m.actions.len();
+        if next.is_some() {
+            m.tag(p, w, &found.named);
+        }
         m.wholes = Whole::all(&m.actions);
         for (i, all) in conditions.into_iter().enumerate() {
             let mut tests: Vec<(Vec<(u32, Val)>, What)> = Vec::new();
@@ -834,7 +893,73 @@ impl Memory {
             literal: None,
             by,
             by_element: false,
+            tags: 0,
+            given: HashSet::new(),
         }
+    }
+
+    /// Gives the actions that the fairness conditions are of their tags.
+    fn tag(&mut self, p: &Program, w: &mut Worker, named: &[(ActId, Slots, usize, usize)]) {
+        for (i, tag) in tags(p, w).iter().enumerate() {
+            let is_it = |&&(act, ref slots, ..): &&(ActId, Slots, usize, usize)| {
+                let (Act::Named(_, args, _), Some(&of)) = (&p.acts[act as usize], p.uses.get(&act)) else { return false };
+                let mut is = |(&(_, n), &v): (&(String, NodeId), &Val)| {
+                    is_constant(p, n) && p.constant_value(w, self.frame, slots, n).is_ok_and(|value| value == v)
+                };
+                of == tag.of && args.len() == tag.args.len() && args.iter().zip(&tag.args).all(&mut is)
+            };
+            match named.iter().find(is_it) {
+                Some(&(_, _, from, to)) => self.actions[from..to].iter_mut().for_each(|piece| piece.tags |= 1 << i),
+                None => self.lost |= 1 << i,
+            }
+        }
+    }
+
+    /// Whether the steps of some fairness condition are noted.
+    pub(crate) fn has_tags(&self) -> bool {
+        self.actions.iter().any(|piece| piece.tags != 0)
+    }
+
+    /// Notes that the steps of a state weren't all found by what is remembered.
+    pub(crate) fn lose_tags(&mut self) {
+        self.lost = u64::MAX;
+    }
+
+    /// The tags whose steps this one can't say, where the values of each variable in all states are of these `kinds`.
+    pub(crate) fn lost(&self, p: &Program, kinds: &Kinds) -> u64 {
+        let odd = |piece: &&Piece| piece.tags != 0 && !kinds.fit(&p.values, piece.given.iter().copied());
+        self.actions.iter().filter(odd).fold(self.lost, |lost, piece| lost | piece.tags)
+    }
+
+    /// Takes the tags whose steps are known, and their bits.
+    pub(crate) fn set_tags(&mut self, p: &Program, tags: &[Tag], known: u64) {
+        self.guards.clear();
+        for (i, tag) in tags.iter().enumerate().filter(|t| known >> t.0 & 1 == 1) {
+            if let Some(guard) = tag.guard {
+                self.frame = self.frame.max(guard.frame);
+                let piece = self.piece(p, Vec::new(), What::Test(guard.id));
+                self.guards.push((1 << i, piece));
+            }
+        }
+    }
+
+    /// The tags whose condition on the state doesn't hold in the worker's, and those where it can't be worked out.
+    pub(crate) fn guarded(&mut self, p: &Program, w: &mut Worker) -> (u64, u64) {
+        if self.guards.is_empty() {
+            return (0, 0);
+        }
+        self.another();
+        let mut guards = std::mem::take(&mut self.guards);
+        let (mut fails, mut unknown) = (0, 0);
+        for (bit, piece) in &mut guards {
+            match self.holds(p, w, piece, piece.root) {
+                Ok(true) => {}
+                Ok(false) => fails |= *bit,
+                Err(_) => unknown |= *bit,
+            }
+        }
+        self.guards = guards;
+        (fails, unknown)
     }
 
     /// The values that the slots of a bound have, if they are the same in every state.
@@ -861,14 +986,24 @@ impl Memory {
 
     /// Splits the action that does all of `acts` into its ways, as far as they are the same in every state. `checks` says
     /// whether to split a choice that checks follow.
-    fn split(
+    fn split(&self, p: &Program, w: &mut Worker, acts: Vec<ActId>, slots: &mut Slots, checks: bool, out: &mut Split) {
+        let (from, mut named) = (out.pieces.len(), Vec::new());
+        self.split_on(p, w, acts, slots, checks, &mut named, out);
+        let to = out.pieces.len();
+        out.named.extend(named.into_iter().map(|act| (act, slots.clone(), from, to)));
+    }
+
+    /// The same, with the names of the action as a whole put in `named`.
+    #[expect(clippy::too_many_arguments, reason = "only for `split`")]
+    fn split_on(
         &self,
         p: &Program,
         w: &mut Worker,
         mut acts: Vec<ActId>,
-        slots: &mut Vec<(u32, Val)>,
+        slots: &mut Slots,
         checks: bool,
-        out: &mut Vec<(Slots, Vec<ActId>)>,
+        named: &mut Vec<ActId>,
+        out: &mut Split,
     ) {
         // What only tests, before the part that branches, goes to each of its ways, and so does what follows.
         // An `IF`, or a part that more than tests follow, is split only if one of its ways goes through a variable's
@@ -897,7 +1032,12 @@ impl Memory {
                 && acts[at + 1..].iter().all(of_step);
             let apart = last && (end || checked || goes_through(p, acts[at])) && same();
             match &p.acts[acts[at] as usize] {
-                Act::Named(_, _, a) | Act::Inside(_, _, a) => acts[at] = *a,
+                Act::Named(_, _, a) | Act::Inside(_, _, a) => {
+                    if acts.len() == 1 {
+                        named.push(acts[at]);
+                    }
+                    acts[at] = *a;
+                }
                 Act::Let(slot, a) => {
                     lets.push(*slot);
                     acts[at] = *a;
@@ -905,13 +1045,13 @@ impl Memory {
                 Act::All(all) => acts = way(all),
                 // With no ways, what comes before would no longer be asked, and it may fail.
                 Act::Any(any) if any.is_empty() && at > 0 => break,
-                Act::Any(any) if apart && out.len() + any.len() <= PIECES => {
+                Act::Any(any) if apart && out.pieces.len() + any.len() <= PIECES => {
                     for &a in any {
                         self.split(p, w, way(&[a]), slots, checks, out);
                     }
                     return;
                 }
-                &Act::If(_, a, b) if apart && goes_through(p, acts[at]) && out.len() + 2 <= PIECES => {
+                &Act::If(_, a, b) if apart && goes_through(p, acts[at]) && out.pieces.len() + 2 <= PIECES => {
                     let Some(&[yes, no]) = p.tests.get(&acts[at]) else { break };
                     // The condition is asked in both ways.
                     if !steady(p, &[yes]) {
@@ -923,7 +1063,7 @@ impl Memory {
                 }
                 Act::Exists(first, sets, body) if apart => {
                     let Some(all) = Self::choices(p, w, self.frame, slots, *first, sets) else { break };
-                    if out.len() + all.len() > PIECES || (all.is_empty() && at > 0) {
+                    if out.pieces.len() + all.len() > PIECES || (all.is_empty() && at > 0) {
                         break;
                     }
                     let n = slots.len();
@@ -937,7 +1077,7 @@ impl Memory {
                 _ => break,
             }
         }
-        out.push((slots.clone(), acts));
+        out.pieces.push((slots.clone(), acts));
     }
 
     /// Splits a condition into those that must all hold.
@@ -1162,7 +1302,10 @@ impl Memory {
             whole.found = Tuples::new(whole.vars.len());
         }
         self.made.fill((0, u32::MAX, 0));
-        for piece in self.actions.iter_mut().chain(self.tests.iter_mut().flat_map(|t| &mut t.pieces)).chain(&mut self.literals) {
+        let guards = self.guards.iter_mut().map(|g| &mut g.1);
+        for piece in
+            self.actions.iter_mut().chain(self.tests.iter_mut().flat_map(|t| &mut t.pieces)).chain(&mut self.literals).chain(guards)
+        {
             self.twigs.push(Twig::Bud);
             piece.root = small(self.twigs.len() - 1);
             if let Some(by) = &mut piece.by {
@@ -1201,7 +1344,8 @@ impl Memory {
         let vars = p.vars.len();
         let mut all: Vec<Change> = Vec::new();
         let is_own = i as usize >= self.of_next;
-        w.notes.given = is_own.then(Vec::new);
+        let tags = piece.tags;
+        w.notes.given = (is_own || tags != 0).then(Vec::new);
         let done = p.note_steps(w, self.frame, &slots, acts, &mut |w| {
             all.clear();
             for var in 0..vars {
@@ -1225,19 +1369,21 @@ impl Memory {
                 self.rows.push((row(&changes[0]), n));
             }
             let changed = all.iter().fold(0, |all, c| all | bit(c.var));
-            self.steps.push(Step { from, to: small(self.rows.len()), changed });
+            self.steps.push(Step { from, to: small(self.rows.len()), changed, tags });
             Ok(false)
         });
         let given = w.notes.given.take().unwrap_or_default();
         done?;
         debug_assert!(w.notes.reads.iter().all(|r| piece.vars.has(r.0.var)), "reads what it was not known to");
+        let root = one.map_or(piece.root, |o| o.1);
         let mut leaf = (first, small(self.steps.len()));
-        if is_own && !self.kinds.as_ref().is_some_and(|kinds| kinds.fit(&p.values, &given)) {
+        if !is_own {
+            self.actions[i as usize].given.extend(given);
+        } else if !self.kinds.as_ref().is_some_and(|kinds| kinds.fit(&p.values, given)) {
             leaf = ODD;
-        } else if is_own && leaf.0 == leaf.1 {
+        } else if leaf.0 == leaf.1 {
             leaf = FAILS;
         }
-        let root = one.map_or(piece.root, |o| o.1);
         let from = self.way.len();
         self.note_way(&w.notes.reads);
         if !self.learn(from, root, leaf) {
@@ -1428,6 +1574,8 @@ impl Memory {
         let piece = &mut self.actions[i as usize];
         if piece.plain {
             piece.rested();
+            // What it gives a variable isn't noted then.
+            self.lost |= piece.tags;
             let What::Act(acts) = &piece.what else { return Ok(()) };
             return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
         }
@@ -1461,7 +1609,10 @@ impl Memory {
         let set = w.state[*var as usize];
         let all = p.values.elems(set).unwrap_or_default();
         if all.is_empty() {
-            return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| here.give(w, found).map(|()| false));
+            return p.piece_steps(w, self.frame, &piece.slots, acts, &mut |w| {
+                self.lost |= piece.tags;
+                here.give(w, found).map(|()| false)
+            });
         }
         #[cfg(test)]
         limit::BY_ELEMENT.set(limit::BY_ELEMENT.get() + 1);
@@ -1566,7 +1717,7 @@ impl Memory {
                 break;
             }
             let key = if rows.is_empty() { here.near.key } else { here.states.key_near(here.lately, here.near, &rows) };
-            done = found(w, &Next { key, rows: &rows, changed: step.changed });
+            done = found(w, &Next { key, rows: &rows, changed: step.changed, tags: step.tags });
             if done.is_err() {
                 break;
             }
@@ -1739,8 +1890,8 @@ impl Memory {
     }
 
     /// Takes what [`Memory::ask`] is to be asked. With the `kinds` of the variables in all states that will be asked about,
-    /// [`Memory::take_own`] answers what it can of it.
-    pub(crate) fn set_literals(&mut self, p: &Program, literals: &[(Root, bool)], kinds: Option<Arc<Kinds>>) {
+    /// [`Memory::take_own`] answers what it can of it, but for the steps that are `tagged`.
+    pub(crate) fn set_literals(&mut self, p: &Program, literals: &[(Root, bool)], kinds: Option<Arc<Kinds>>, tagged: &[NodeId]) {
         self.frame = literals.iter().map(|l| l.0.frame).chain([self.frame]).max().unwrap_or(0);
         self.literals.clear();
         self.roots.clear();
@@ -1762,7 +1913,7 @@ impl Memory {
             return;
         }
         for (i, l) in literals.iter().enumerate() {
-            let Some((enabled, act)) = own(p, l) else { continue };
+            let Some((enabled, act)) = own(p, l).filter(|_| !tagged.contains(&l.0.id)) else { continue };
             let enabled = literals.iter().position(|l| l.0.id == enabled && !l.1).map(small);
             let piece = self.piece(p, Vec::new(), What::Act(vec![act]));
             self.actions.push(piece);
@@ -1963,7 +2114,7 @@ impl Here<'_> {
             }
         }
         let key = if rows.is_empty() { self.near.key } else { self.states.key_near(self.lately, self.near, &rows) };
-        found(w, &Next { key, rows: &rows, changed })
+        found(w, &Next { key, rows: &rows, changed, tags: 0 })
     }
 }
 
@@ -2500,6 +2651,9 @@ pub(crate) mod tests {
         /// How often the steps of a fairness condition were found from a state, those of them that led to one that is known, and how
         /// often a condition had to be asked of steps after all.
         own: [usize; 3],
+        /// How often the search said of a step which fairness conditions it is one of, those of them that it was, and how many
+        /// conditions it couldn't say that of after all.
+        tagged: [usize; 3],
     }
 
     /// What the fairness and the temporal properties ask, and whether of a step.
@@ -2524,7 +2678,7 @@ pub(crate) mod tests {
             return;
         }
         let mut memory = Memory::new(p, w, None, states.places());
-        memory.set_literals(p, &all, Some(Arc::new(Kinds::new(&p.values, states))));
+        memory.set_literals(p, &all, Some(Arc::new(Kinds::new(&p.values, states))), &[]);
         let has = |row: &[u64], i: usize| row[i / 64] >> (i % 64) & 1 == 1;
         let lately = &mut Lately::new();
         let (mut state, mut near, mut found) = (Vec::new(), Path::default(), Vec::new());
@@ -2564,7 +2718,7 @@ pub(crate) mod tests {
     fn compare_literals(p: &Program, w: &mut Worker, memory: &mut Memory, state: &[Val], to: &[Vec<Val>], at: &str, reached: &mut Reached) {
         let all = literals(p);
         if memory.literals.len() != all.len() {
-            memory.set_literals(p, &all, None);
+            memory.set_literals(p, &all, None, &[]);
         }
         let mut same = |w: &mut Worker, step: bool, said: Out<()>, row: &[u64]| {
             let is: Out<Vec<(usize, bool)>> =
@@ -2697,6 +2851,9 @@ pub(crate) mod tests {
             memory
         });
         let mut asking: Vec<Memory> = asking.by_ref().collect();
+        let (tags, roots) = (tags(p, w), literals(p));
+        // What plain evaluation says that the search said wrongly: an error counts only for the conditions that it can answer.
+        let mut said: Vec<(usize, Out<bool>, bool)> = Vec::new();
         let (mut state, mut near) = (Vec::new(), Path::default());
         let mut n = 0;
         // The search stops at a state that breaks an invariant: what holds after one is never asked.
@@ -2716,7 +2873,7 @@ pub(crate) mod tests {
             w.state.clone_from(&state);
             let mut remembered: Vec<Vec<Val>> = Vec::new();
             let mut here = Here { states: &states, lately, near: &near };
-            let mut wrong_keys = Vec::new();
+            let (mut wrong_keys, mut steps_tags) = (Vec::new(), Vec::new());
             let done = memory.steps(p, w, &mut here, &mut |w, step| {
                 assert_eq!(w.state, state, "{at}: the state is another one after a step");
                 let mut to = w.state.clone();
@@ -2727,6 +2884,7 @@ pub(crate) mod tests {
                     assert!(a == b || step.changed & bit(small(i)) != 0, "{at}: `{}` changed and isn't said to", p.vars[i]);
                 }
                 wrong_keys.push((step.key, to.clone(), step.changed));
+                steps_tags.push(step.tags);
                 remembered.push(to);
                 Ok(())
             });
@@ -2756,6 +2914,26 @@ pub(crate) mod tests {
                 show(&remembered),
                 show(&plain)
             );
+            if done.is_err() {
+                memory.lose_tags();
+            }
+            for (i, tag) in tags.iter().enumerate() {
+                // A step that stays is none that changes a variable, and two may lead to one state.
+                let by =
+                    |to: &Vec<Val>| wrong_keys.iter().zip(&steps_tags).any(|(k, tags)| k.1 == *to && *to != state && tags >> i & 1 == 1);
+                w.state.clone_from(&state);
+                let guard = tag.guard.map_or(Ok(true), |guard| p.holds(w, guard));
+                let can = wrong_keys.iter().any(|k| by(&k.1));
+                if let Ok(guard) = guard {
+                    let root = |id: NodeId| roots.iter().find(|l| l.0.id == id).expect("it is asked").0;
+                    said.push((i, p.holds(w, root(p.fair[&tag.taken])), guard && can));
+                    for (_, to, _) in &wrong_keys {
+                        w.state.clone_from(&state);
+                        w.next.clone_from(to);
+                        said.push((i, p.holds(w, root(tag.taken)), guard && by(to)));
+                    }
+                }
+            }
             if !p.temporal.is_empty() {
                 let to: Vec<Vec<Val>> = wrong_keys.iter().map(|k| k.1.clone()).collect();
                 compare_literals(p, w, &mut asking[n as usize % 2], &state, &to, at, reached);
@@ -2802,6 +2980,17 @@ pub(crate) mod tests {
         if !by_element {
             compare_own(p, w, &states, &numbers, at, reached);
         }
+        let lost = memory.lost(p, &Kinds::new(&p.values, &states));
+        let has_kinds = Kinds::new(&p.values, &states).are_known();
+        for (i, is, said) in said {
+            if !has_kinds || lost >> i & 1 == 1 {
+                continue;
+            }
+            assert_eq!(is.map_err(|e| e.msg).expect("asking it is no error"), said, "{at}: what the search says of condition {i}");
+            reached.tagged[0] += 1;
+            reached.tagged[1] += usize::from(said);
+        }
+        reached.tagged[2] += (0..tags.len()).filter(|i| lost >> i & 1 == 1).count();
         reached.states += u64::from(n);
         reached.heard += asking.iter().filter_map(|m| m.talk.as_ref()).map(|talk| talk.heard).sum::<u64>();
         reached.forgotten += limit::FORGOTTEN.get();
@@ -2897,7 +3086,7 @@ pub(crate) mod tests {
         assert_eq!(missed(true), [(alone, 0), (0, alone)]);
 
         let mut m = Memory::new(&p, w, None, &vec![0; p.vars.len()]);
-        m.set_literals(&p, &[(Root { id: 0, frame: 0 }, false)], None);
+        m.set_literals(&p, &[(Root { id: 0, frame: 0 }, false)], None, &[]);
         let [mine, other] = <[Talk; 2]>::try_from(Talk::among(2)).ok().expect("two");
         m.listen(mine);
         let place = Place { var: 0, next: false, part: Part::Whole };
@@ -2983,6 +3172,7 @@ pub(crate) mod tests {
         assert!(specs > 80, "{specs}");
         assert!(reached.by_element > 0 && reached.passed_over > 0 && reached.asked[1] > 1000, "{reached:?}");
         assert!(reached.own[0] > 1000 && reached.own[1] > 1000 && reached.own[2] > 100, "{reached:?}");
+        assert!(reached.tagged[0] > 1000 && reached.tagged[1] > 100 && reached.tagged[2] > 10, "{reached:?}");
         assert!(forced.by_element > reached.by_element && forced.failed > 0 && forced.forgotten > 0, "{forced:?}");
     }
 

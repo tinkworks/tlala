@@ -11,7 +11,7 @@ use crate::eval::{Registers, Worker};
 use crate::kinds::Kinds;
 use crate::lexer::small;
 use crate::program::{Program, Root, Temporal};
-use crate::recall::{self, Here, Memory, Talk};
+use crate::recall::{self, Here, Memory, Tag, Talk};
 use crate::states::{Lately, Path, States};
 use crate::table::Pairs;
 use crate::value::{Fault, Out, Val, fault};
@@ -25,6 +25,55 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub(crate) struct Steps {
     pub(crate) from: Vec<(u32, u32)>,
     pub(crate) to: Vec<u32>,
+    /// If the search notes that ([`recall::tags`]), which fairness conditions each of the steps is one of, by its number in `sets`, and
+    /// those that can be taken in each of the states. A checkpoint doesn't have it: there are fewer then than steps and states.
+    of: Vec<u8>,
+    sets: Vec<u64>,
+    can: Vec<u64>,
+}
+
+impl Steps {
+    /// Those of which nothing is said.
+    pub(crate) fn untagged(from: Vec<(u32, u32)>, to: Vec<u32>) -> Self {
+        Self { from, to, ..Self::default() }
+    }
+
+    /// Adds the steps from the state `n`, some of which may be to the same state, each with its tags, and the tags of all that can be
+    /// taken there.
+    pub(crate) fn add(&mut self, n: u32, steps: &mut Vec<(u32, u64)>, can: u64) {
+        steps.sort_unstable_by_key(|s| s.0);
+        steps.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            kept.1 |= if same { next.1 } else { 0 };
+            same
+        });
+        self.from.push((n, small(steps.len())));
+        self.can.push(can);
+        for &(to, tags) in &*steps {
+            self.to.push(to);
+            // Few are told apart. Past the last number nothing is added, and so nothing is said of any.
+            if let Some(set) = number(&mut self.sets, tags) {
+                self.of.push(set);
+            }
+        }
+    }
+}
+
+/// The number of a set of tags among `sets`, where it is put if there is room.
+fn number(sets: &mut Vec<u64>, tags: u64) -> Option<u8> {
+    let known = sets.iter().position(|&set| set == tags).unwrap_or(sets.len());
+    let number = u8::try_from(known).ok()?;
+    if known == sets.len() {
+        sets.push(tags);
+    }
+    Some(number)
+}
+
+/// What [`Steps`] has of the fairness conditions, for the steps and the states of a [`Graph`].
+struct Tagged {
+    of: Vec<u8>,
+    sets: Vec<u64>,
+    can: Vec<u64>,
 }
 
 /// When the search looked at the states: TLC asks what a property says of a state and of the steps from it once these
@@ -65,14 +114,15 @@ impl Looked {
 struct Graph {
     at: Vec<usize>,
     to: Vec<u32>,
+    tagged: Option<Tagged>,
     /// See [`Graph::reached`].
     reached: OnceLock<Vec<u32>>,
 }
 
 impl Graph {
-    fn new(states: u32, found: &[Steps]) -> Self {
+    fn new(states: u32, found: Vec<Steps>) -> Self {
         let mut at = vec![0; states as usize + 1];
-        for s in found {
+        for s in &found {
             for &(n, count) in &s.from {
                 at[n as usize + 1] = count as usize;
             }
@@ -81,15 +131,25 @@ impl Graph {
             at[i] += at[i - 1];
         }
         let mut to = vec![0; at[states as usize]];
+        let is_whole = found.iter().all(|s| s.of.len() == s.to.len() && s.can.len() == s.from.len());
+        let mut tagged = is_whole.then(|| Tagged { of: vec![0; to.len()], sets: Vec::new(), can: vec![0; states as usize] });
         for s in found {
+            let numbers: Option<Vec<u8>> = tagged.as_mut().and_then(|t| s.sets.iter().map(|&set| number(&mut t.sets, set)).collect());
+            tagged = tagged.filter(|_| numbers.is_some());
             let mut taken = 0;
-            for &(n, count) in &s.from {
+            for (i, &(n, count)) in s.from.iter().enumerate() {
                 let (from, count) = (at[n as usize], count as usize);
                 to[from..from + count].copy_from_slice(&s.to[taken..taken + count]);
+                if let (Some(tagged), Some(numbers)) = (&mut tagged, &numbers) {
+                    tagged.can[n as usize] = s.can[i];
+                    for (to, &set) in tagged.of[from..from + count].iter_mut().zip(&s.of[taken..taken + count]) {
+                        *to = numbers[set as usize];
+                    }
+                }
                 taken += count;
             }
         }
-        Self { at, to, reached: OnceLock::new() }
+        Self { at, to, tagged, reached: OnceLock::new() }
     }
 
     /// The states that the first `initial` ones lead to, in order, if the steps of each were looked at.
@@ -574,6 +634,8 @@ struct Told {
     /// If a formula is mixed, what is said of a step: the row of its state, and its own.
     pairs: Option<(Vec<Row>, Pairs)>,
     parts: Vec<Part>,
+    /// The numbers of the rows that some tags make: most steps have those of one of a few actions.
+    by_tags: [(u64, u32); 61],
     /// The least of what couldn't be worked out.
     fault: Option<Box<Fault>>,
 }
@@ -598,12 +660,31 @@ impl Part {
 impl Told {
     fn new(words: usize, mixed: bool) -> Self {
         let pairs = mixed.then(|| (Vec::new(), Pairs::new()));
-        Self { rows: [Rows::new(words), Rows::new(words)], pairs, parts: Vec::new(), fault: None }
+        Self { rows: [Rows::new(words), Rows::new(words)], pairs, parts: Vec::new(), by_tags: [(0, NONE); 61], fault: None }
     }
 
-    /// The number of what is said of a step with this row, from a state with the row `state`.
-    fn step(&mut self, state: u32, step: &[u64]) -> u32 {
+    /// The number of what is said of a step with this row, from a state with the row `state`. The row may be all that some tags
+    /// say.
+    fn step(&mut self, state: u32, step: &[u64], tags: Option<u64>) -> u32 {
         let own = self.rows[1].number(step);
+        if let Some(tags) = tags {
+            self.by_tags[Self::place(tags)] = (tags, own);
+        }
+        self.pair(state, own)
+    }
+
+    /// The same for a step of which only its tags say anything, if their row is at hand.
+    fn tagged(&mut self, state: u32, tags: u64) -> Option<u32> {
+        let (known, own) = self.by_tags[Self::place(tags)];
+        (known == tags && own != NONE).then(|| self.pair(state, own))
+    }
+
+    fn place(tags: u64) -> usize {
+        (tags % 61).try_into().unwrap_or(0)
+    }
+
+    /// The number of what is said of a step whose own row has the number `own`.
+    fn pair(&mut self, state: u32, own: u32) -> u32 {
         let Some((all, numbers)) = &mut self.pairs else { return own };
         numbers.get((state, own)).unwrap_or_else(|| {
             let n = small(all.len());
@@ -713,8 +794,74 @@ impl Real<'_> {
     }
 }
 
+/// The literals that the search has answered: of fairness conditions whose actions are parts of `Next`.
+struct Answered<'a> {
+    tagged: &'a Tagged,
+    tags: Vec<Tag>,
+    /// The bits of the tags that are known, each with the numbers of the literals that ask whether it can be taken, and whether a step
+    /// is one of it.
+    known: u64,
+    literals: Vec<(u32, [Option<u32>; 2])>,
+    /// A row with all these literals.
+    row: Vec<u64>,
+}
+
+impl<'a> Answered<'a> {
+    fn new(p: &Program, graph: &'a Graph, literals: &[(Root, bool)], kinds: Option<&Kinds>, workers: &mut [Worker]) -> Option<Self> {
+        let (tagged, kinds) = (graph.tagged.as_ref()?, kinds.filter(|kinds| kinds.are_known())?);
+        let lost = workers.iter().filter_map(|w| w.memory.as_ref()).fold(0, |lost, memory| lost | memory.lost(p, kinds));
+        let tags = recall::tags(p, &mut workers[0]);
+        let number_of_words = literals.len().div_ceil(64).max(1);
+        let number = |id: u32, step: bool| literals.iter().position(|l| l.0.id == id && l.1 == step).map(small);
+        let is_known = |&i: &u32| lost >> i & 1 == 0;
+        let literals: Vec<_> = (0..small(tags.len()))
+            .filter(is_known)
+            .map(|i| {
+                let taken = tags[i as usize].taken;
+                (i, [p.fair.get(&taken).and_then(|&enabled| number(enabled, false)), number(taken, true)])
+            })
+            .collect();
+        let known = literals.iter().fold(0, |known, l| known | 1 << l.0);
+        let all = literals.iter().flat_map(|l| l.1).flatten();
+        let row = mask(all, number_of_words);
+        (known != 0).then_some(Self { tagged, tags, known, literals, row })
+    }
+
+    /// The nodes of the steps that it answers.
+    fn taken(&self) -> Vec<u32> {
+        self.literals.iter().map(|l| self.tags[l.0 as usize].taken).collect()
+    }
+
+    /// Notes what the state `n`, which is the worker's, says: in `row` which conditions can be taken, and in `known` the literals that
+    /// are answered. Gives the tags whose steps are ones of the condition.
+    fn state(&self, p: &Program, w: &mut Worker, memory: &mut Memory, n: u32, (row, known): (&mut [u64], &mut [u64])) -> u64 {
+        let (fails, unknown) = memory.guarded(p, w);
+        let answered = self.known & !unknown;
+        let can = self.tagged.can[n as usize] & answered & !fails;
+        if unknown == 0 {
+            known.iter_mut().zip(&self.row).for_each(|(known, all)| *known |= all);
+        } else {
+            let all = self.literals.iter().filter(|l| answered >> l.0 & 1 == 1).flat_map(|l| l.1).flatten();
+            all.for_each(|l| known[l as usize / 64] |= 1 << (l % 64));
+        }
+        if can != 0 {
+            let all = self.literals.iter().filter(|l| can >> l.0 & 1 == 1).filter_map(|l| l.1[0]);
+            all.for_each(|l| row[l as usize / 64] |= 1 << (l % 64));
+        }
+        answered & !fails
+    }
+
+    /// Notes in `row` the literals that hold of a step with these tags.
+    fn step(&self, tags: u64, row: &mut [u64]) {
+        for &(_, all) in self.literals.iter().filter(|l| tags >> l.0 & 1 == 1) {
+            all[1].into_iter().for_each(|l| row[l as usize / 64] |= 1 << (l % 64));
+        }
+    }
+}
+
 /// Asks every literal of every step. After one that fails the others are asked too: the fault that is reported
 /// is then the same however the threads took turns.
+#[expect(clippy::too_many_lines, reason = "one state after the other, each asked all")]
 fn ask(
     p: &Program,
     states: &States,
@@ -731,7 +878,9 @@ fn ask(
     let all: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     let (of_state, of_step) = (|i: usize| !literals[i].1, |i: usize| literals[i].1);
     let sides = Sides::new(f, formulas);
+    let of_steps = mask((0..small(literals.len())).filter(|&i| literals[i as usize].1), words);
     let kinds = (!looked.is_behavior && recall::any_own(p, literals)).then(|| Arc::new(Kinds::new(&p.values, states)));
+    let answered = Answered::new(p, graph, literals, kinds.as_deref(), workers);
     let real = states.by_view().map(|numbers| Real { p, states, numbers, merged });
     let some = |w: &mut Worker, memory: &mut Memory, mut lately: Option<&mut Lately>, told: &mut Told, from: u32| {
         let (mut state, mut path, mut next, mut other) = (Vec::new(), Path::default(), Vec::new(), Path::default());
@@ -744,7 +893,7 @@ fn ask(
                 row.fill(0);
                 let of = told.rows[0].number(&row);
                 part.states.push(of);
-                part.stays.push(told.step(of, &row));
+                part.stays.push(told.step(of, &row, None));
                 continue;
             }
             looked.set(w, n);
@@ -754,6 +903,7 @@ fn ask(
             if let Some(lately) = lately.as_deref_mut() {
                 memory.take_own(p, w, &mut Here { states, lately, near: &path }, (&mut row, &mut known), &mut own);
             }
+            let holding = answered.as_ref().map_or(0, |a| a.state(p, w, memory, n, (&mut row, &mut known)));
             w.next.clone_from(&state);
             if let Err(e) = memory.ask(p, w, &|i| of_state(i) && !has(&known, small(i)), &mut row) {
                 told.failed(e);
@@ -767,14 +917,26 @@ fn ask(
                 w.quiet = false;
                 w.state.clone_from(&state);
             }
-            let any_step = (0..literals.len()).any(|i| of_step(i) && !has(&known, small(i)));
+            let any_step = of_steps.iter().zip(&known).any(|(steps, known)| steps & !known != 0);
             if any_step {
                 memory.ahead(p, w, &|i| of_step(i) && !has(&known, small(i)));
             }
             let of = told.rows[0].number(&row);
             part.states.push(of);
+            let first = graph.at[n as usize];
             for (i, &to) in to.iter().chain([&n]).enumerate() {
+                let is_stay = i == graph.at[n as usize + 1] - first;
+                // The step that stays is none that changes a variable.
+                let tags = answered.as_ref().filter(|_| !is_stay).map_or(0, |a| a.tagged.sets[a.tagged.of[first + i] as usize] & holding);
+                let by_tags = (!any_step && own.is_empty()).then_some(tags);
+                if let Some(said) = by_tags.and_then(|tags| told.tagged(of, tags)) {
+                    if is_stay { &mut part.stays } else { &mut part.steps }.push(said);
+                    continue;
+                }
                 step.fill(0);
+                if let Some(answered) = &answered {
+                    answered.step(tags, &mut step);
+                }
                 if any_step {
                     states.get_near(to, &mut next, &mut other);
                     w.state.clone_from(&state);
@@ -784,20 +946,22 @@ fn ask(
                         told.failed(e);
                     }
                 }
-                let is_stay = i == graph.at[n as usize + 1] - graph.at[n as usize];
                 // One of these changes a variable, so it isn't the one that stays.
                 if !own.is_empty() && !is_stay {
                     let key = states.key_of(to);
                     own.iter().filter(|own| own.0 == key).for_each(|own| step[own.1 as usize / 64] |= 1 << (own.1 % 64));
                 }
-                if is_stay { &mut part.stays } else { &mut part.steps }.push(told.step(of, &step));
+                let said = told.step(of, &step, by_tags);
+                if is_stay { &mut part.stays } else { &mut part.steps }.push(said);
             }
         }
         told.parts.push(part);
     };
     let work = |w: &mut Worker, talk: Talk| {
         let mut memory = w.memory.take().unwrap_or_else(|| Box::new(Memory::new(p, w, None, states.places())));
-        memory.set_literals(p, literals, kinds.clone());
+        let (tagged, known) = answered.as_ref().map_or((Vec::new(), 0), |a| (a.taken(), a.known));
+        memory.set_literals(p, literals, kinds.clone(), &tagged);
+        memory.set_tags(p, answered.as_ref().map_or(&[], |a| &a.tags), known);
         let mut lately = kinds.is_some().then(|| w.lately.take().unwrap_or_else(|| Box::new(Lately::new())));
         memory.listen(talk);
         let mut told = Told::new(words, sides.mixed());
@@ -1723,7 +1887,7 @@ pub(crate) fn check(
     p: &Program,
     states: &States,
     initial: Initial,
-    found: &[Steps],
+    found: Vec<Steps>,
     looked: &Looked,
     workers: &mut [Worker],
 ) -> Out<Option<Broken>> {

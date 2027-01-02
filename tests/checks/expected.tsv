@@ -691,6 +691,18 @@ Taken.each.cfg	75	error		0
 Taken.init.cfg	75	error		0
 Taken.next.cfg	75	error		1
 Taken.two.cfg	0	pass	2	0
+Takes.Both.cfg	13	temporal property		3
+Takes.Each.cfg	0	pass	8	0
+Takes.OddOne.cfg	255	error		0
+Takes.One.cfg	13	temporal property		4
+Takes.Out.cfg	0	pass	4	0
+Takes.Same.cfg	0	pass	8	0
+Takes.Strong.cfg	0	pass	8	0
+Takes.Two.cfg	0	pass	8	0
+Takes.Unlike.cfg	255	error		0
+Takes.UpOne.cfg	13	temporal property		4
+Takes.UpTwo.cfg	0	pass	8	0
+Takes.Weak.cfg	13	temporal property		4
 Taking.cfg	0	pass	2491	0
 Taking.few.cfg	0	pass	2491	0
 Taking.firstfails.cfg	75	error		1
